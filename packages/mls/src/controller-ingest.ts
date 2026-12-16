@@ -11,20 +11,18 @@ import {
   LOG_NOT_AUTHORITATIVE,
   mergeLogs,
 } from '@kokuin/controller'
-import type { CryptoProvider } from '@kokuin/crypto'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import { currentChainSegment, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+} from './embedded-resolver.js'
 import { RevokeProofError } from './errors.js'
 import type { ControllerProjection } from './registry.js'
 import type { YieldOptions } from './types.js'
 
 export type FoldOk = Extract<FoldResult, { ok: true }>
-
-const authenticatedFolds = new WeakMap<
-  ControllerLog,
-  { controller: string; digest: string; folded: FoldOk; crypto: CryptoProvider | undefined }
->()
 
 export type IngestedControllerLog = {
   log: ControllerLog
@@ -38,7 +36,8 @@ export type IngestControllerLogParams = {
   recorded: ControllerLog | undefined
   proof: ControllerLog
   previous?: ControllerProjection
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function ingestControllerLog({
@@ -48,16 +47,11 @@ export async function ingestControllerLog({
   previous,
   ...options
 }: IngestControllerLogParams): Promise<IngestedControllerLog> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   let before: FoldOk | undefined
   if (recorded != null) {
-    const cached = authenticatedFolds.get(recorded)
-    const folded =
-      cached?.controller === did &&
-      cached.crypto === options?.crypto &&
-      cached.digest === digestOf(recorded)
-        ? structuredClone(cached.folded)
-        : await foldControllerLog({ did, log: recorded, options })
+    const folded = await foldControllerLog({ did, log: recorded, options })
     if (!folded.ok) throw new RevokeProofError('not-authority-signed')
     before = folded
   }
@@ -97,9 +91,16 @@ export async function ingestControllerLog({
     const loaded =
       recorded == null
         ? joined
-        : await mergeLogs({ ...options, did: did, left: recorded, right: joined })
+        : await mergeLogs({
+            ...options,
+            foldScope: options.controllerHeadCache,
+            did: did,
+            left: recorded,
+            right: joined,
+          })
     authoritative = await authoritativeLog({
       ...options,
+      foldScope: options.controllerHeadCache,
       did,
       loaded,
       seen: recorded,
@@ -144,12 +145,6 @@ export async function ingestControllerLog({
     )
       throw new RevokeProofError('not-endorsed')
   }
-  authenticatedFolds.set(log, {
-    controller: did,
-    digest: digestOf(log),
-    folded: structuredClone(after),
-    crypto: options?.crypto,
-  })
   return { log, ...(before == null ? {} : { before }), after, introduced }
 }
 

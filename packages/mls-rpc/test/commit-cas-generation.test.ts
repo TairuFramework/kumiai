@@ -42,6 +42,7 @@ import { guardedReplace } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 
@@ -210,6 +211,7 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
           expect(await journal.get()).toBeNull()
           await peer.dispose()
           author.handle = await restoreGroupState({
+            resolveControllerChain: fixtureResolveControllerChain,
             serialized: {
               ...serializeGroupState(author.handle),
               mlsState: saved,
@@ -391,6 +393,7 @@ async function reservationPeer(name: string, loseCAS: boolean) {
     strands: () => strands,
     restartHandle: async () => {
       author.handle = await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
         serialized: {
           ...serializeGroupState(author.handle),
           mlsState: saved,

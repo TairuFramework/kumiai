@@ -2,6 +2,7 @@ import { exportGroupInfo, joinGroupExternal, renewLeaf } from '@kumiai/mls'
 import {
   commitTopic,
   createCarriedTokenResolver,
+  createCommitEntryResolvers,
   createGroupPeer,
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -18,6 +19,7 @@ import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
@@ -142,7 +144,10 @@ test('an external commit authenticates its envelope without opening the sealed c
     groupInfo,
     ledgerEntries: f.source.ledgerTokens,
     resync: true,
-    options: { capabilityTokens: f.bound.capabilityTokens },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      capabilityTokens: f.bound.capabilityTokens,
+    },
   })
   const access = simpleHandleAccess({
     handle: () => f.source,
@@ -165,6 +170,49 @@ test('an external commit authenticates its envelope without opening the sealed c
   expect(open).not.toHaveBeenCalled()
 })
 
+test.each(['unreadable', 'missing'] as const)(
+  'an external commit advances with real companion resolvers and a %s companion',
+  async (companion) => {
+    const f = await createDelegatedGroup()
+    const { groupInfo } = await exportGroupInfo({ group: f.source })
+    const joined = await joinGroupExternal({
+      now: Date.now,
+      identity: f.identity,
+      credential: f.member.credential,
+      controller: f.bound.binding,
+      groupInfo,
+      ledgerEntries: f.source.ledgerTokens,
+      resync: true,
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: f.bound.capabilityTokens,
+      },
+    })
+    const access = simpleHandleAccess({ handle: () => f.source, adopt: () => {} })
+    const crypto = createGroupCrypto({ access })
+    const senderCrypto = createGroupCrypto({
+      access: simpleHandleAccess({ handle: () => joined.group, adopt: () => {} }),
+    })
+    const { sealed } = await senderCrypto.sealEntries(
+      encodeLedgerEntries({ entries: [], tokens: [] }),
+    )
+    const sealedEntries = companion === 'missing' ? new Uint8Array() : sealed
+    await expect(crypto.openEntries(sealedEntries)).rejects.toThrow()
+    const openEntries = vi.fn(crypto.openEntries)
+    const mls = createGroupMLS({ access, identity: f.creator, entrySlot: createLedgerEntrySlot() })
+    const before = Number(f.source.epoch)
+    await expect(
+      mls.processCommit({
+        commit: joined.commitMessage,
+        context: createCommitEntryResolvers({ sealedEntries, openEntries }),
+      }),
+    ).resolves.toMatchObject({ advanced: true, epochBefore: before, epochAfter: before + 1 })
+    expect(f.source.epoch).toBe(joined.group.epoch)
+    expect(openEntries).not.toHaveBeenCalled()
+  },
+  3000,
+)
+
 test('a valid fresh external replacement has an authenticated committer header', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(150_000)
@@ -181,7 +229,10 @@ test('a valid fresh external replacement has an authenticated committer header',
       groupInfo,
       ledgerEntries: f.source.ledgerTokens,
       resync: true,
-      options: { capabilityTokens: fresh.capabilityTokens },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: fresh.capabilityTokens,
+      },
     })
     const receiver = f.source.clone()
     await receiver.processMessage({ message: joined.commitMessage })
@@ -322,5 +373,45 @@ test('a valid commit with a companion handle read fault leaves the receive curso
     expect(f.source.epoch).toBe(epoch)
   } finally {
     await peer.dispose()
+  }
+})
+
+test('processCommit starts both companion reads and preserves token error precedence', async () => {
+  const f = await createDelegatedGroup()
+  const built = await renewLeaf({
+    now: Date.now,
+    group: f.member,
+    binding: f.bound.binding,
+    capabilityTokens: f.bound.capabilityTokens,
+  })
+  const access = simpleHandleAccess({ handle: () => f.source, adopt: () => {} })
+  const mls = createGroupMLS({ access, identity: f.creator, entrySlot: createLedgerEntrySlot() })
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const tokenError = new Error('tokens')
+  const chainError = new Error('chains')
+  let chainsStarted = false
+  const processing = mls.processCommit({
+    commit: built.commitMessage,
+    context: {
+      resolveCarriedTokens: async () => {
+        started.resolve()
+        await release.promise
+        throw tokenError
+      },
+      resolveControllerChains: async () => {
+        chainsStarted = true
+        throw chainError
+      },
+    },
+  })
+  const rejected = expect(processing).rejects.toBe(tokenError)
+  try {
+    await started.promise
+    await Promise.resolve()
+    expect(chainsStarted).toBe(true)
+  } finally {
+    release.resolve()
+    await rejected
   }
 })

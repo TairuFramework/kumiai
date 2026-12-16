@@ -3,6 +3,7 @@ import { expect, test } from 'vitest'
 
 import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '../src/index.js'
 import { buildEpoch } from './fixtures/controller.js'
+import { fixtureChain } from './fixtures/controller-head.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
 
 test('recovery refuses an unusable binding offered again with retained history', async () => {
@@ -39,8 +40,8 @@ test('recovery refuses an unusable binding offered again with retained history',
     }),
     entrySlot: createLedgerEntrySlot(),
   })
-  expect(f.bound.binding.prefix).toHaveLength(3)
-  expect(member.bindingOfDID(f.identity.id)?.prefix).toEqual([epoch.inception, reset])
+  expect(fixtureChain(f.bound.binding.head)).toHaveLength(3)
+  expect(member.bindingOfDID(f.identity.id)?.head).toEqual(f.bound.binding.head)
   expect(await requester.prepareRecovery()).toBe('ready')
   const requestID = 'unusable-retained-binding'
   const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })

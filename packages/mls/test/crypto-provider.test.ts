@@ -52,6 +52,7 @@ import {
   rememberToken,
 } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
@@ -257,8 +258,9 @@ describe('capability check', () => {
       managerKey: manager.publicKey,
     })
     const params = {
+      resolveControllerChain: fixtureResolveControllerChain,
       capability: cap.capability,
-      prefix: cap.prefix,
+      head: fixtureHead(cap.prefix),
       controllerID: cap.controllerID,
       audience: manager.id,
       leafKey: manager.publicKey,
@@ -281,7 +283,7 @@ describe('leaf authentication', () => {
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
       verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential,
         signaturePublicKey: leaf.publicKey,
       }),
@@ -291,6 +293,7 @@ describe('leaf authentication', () => {
         credential,
         signaturePublicKey: leaf.publicKey,
         deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusingToken(fixtureToken(binding.capabilityDigest as string)),
         },
@@ -300,7 +303,11 @@ describe('leaf authentication', () => {
       verifyLeafCredential({
         credential,
         signaturePublicKey: leaf.publicKey,
-        deps: { tokens: fixtureLookup, crypto: refusing() },
+        deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+          crypto: refusing(),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'controller-mismatch')
   })
@@ -318,7 +325,7 @@ describe('leaf authentication', () => {
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
       verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential,
         signaturePublicKey: leaf.publicKey,
       }),
@@ -328,6 +335,7 @@ describe('leaf authentication', () => {
         credential,
         signaturePublicKey: leaf.publicKey,
         deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusingToken(fixtureToken(binding.capabilityDigest as string)),
         },
@@ -348,7 +356,11 @@ describe('leaf authentication', () => {
       verifyLeafCredential({
         credential,
         signaturePublicKey: leaf.publicKey,
-        deps: { tokens: fixtureLookup, crypto: refusingToken(parent) },
+        deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+          crypto: refusingToken(parent),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
     await expect(
@@ -356,6 +368,7 @@ describe('leaf authentication', () => {
         credential,
         signaturePublicKey: leaf.publicKey,
         deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusingToken(parent),
           judging: () => ({ stage: 'structural', mode: 'rejudge' }),
@@ -371,14 +384,30 @@ describe('leaf authentication', () => {
     })
     const validate = async (service: AuthenticationService) =>
       await acceptsCredential(service, { credential, signaturePublicKey: leaf.publicKey })
-    expect(await validate(createDIDAuthenticationService({ tokens: fixtureLookup }))).toBe(true)
     expect(
-      await validate(createDIDAuthenticationService({ tokens: fixtureLookup, crypto: refusing() })),
+      await validate(
+        createDIDAuthenticationService({
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      await validate(
+        createDIDAuthenticationService({
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+          crypto: refusing(),
+        }),
+      ),
     ).toBe(false)
 
     const { cipherSuite, authService } = nativeContext(
       nativeContext(
-        await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+        await resolveMLSContext({
+          resolveControllerChain: fixtureResolveControllerChain,
+          capabilityTokens: [...fixtureLookup().held.values()],
+        }),
       ),
     )
     expect(await validate(authService)).toBe(true)
@@ -388,7 +417,10 @@ describe('leaf authentication', () => {
           nativeContext(
             createMLSContext({
               cipherSuite,
-              options: { capabilityTokens: [...fixtureLookup().held.values()] },
+              options: {
+                resolveControllerChain: fixtureResolveControllerChain,
+                capabilityTokens: [...fixtureLookup().held.values()],
+              },
             }),
           ),
         ).authService,
@@ -400,7 +432,11 @@ describe('leaf authentication', () => {
           nativeContext(
             createMLSContext({
               cipherSuite,
-              options: { capabilityTokens: [...fixtureLookup().held.values()], crypto: refusing() },
+              options: {
+                resolveControllerChain: fixtureResolveControllerChain,
+                capabilityTokens: [...fixtureLookup().held.values()],
+                crypto: refusing(),
+              },
             }),
           ),
         ).authService,
@@ -410,6 +446,7 @@ describe('leaf authentication', () => {
       await validate(
         nativeContext(
           await resolveMLSContext({
+            resolveControllerChain: fixtureResolveControllerChain,
             capabilityTokens: [...fixtureLookup().held.values()],
             crypto: refusing(),
           }),
@@ -452,6 +489,7 @@ describe('lifecycle proof', () => {
         verified: seedEntry(),
         registry: registrySeed(),
         options: {
+          resolveControllerChain: fixtureResolveControllerChain,
           crypto: refusing(),
         },
       }),
@@ -666,7 +704,7 @@ describe('default provider', () => {
           ...shared,
           controller: {
             id: did,
-            prefix: [first],
+            head: fixtureHead([first]),
             capabilityDigest: rememberToken(
               await mintLeafCapability({
                 now: Date.now,
@@ -689,7 +727,7 @@ describe('default provider', () => {
           crypto,
           controller: {
             id: did,
-            prefix: [first],
+            head: fixtureHead([first]),
             capabilityDigest: rememberToken(
               await mintLeafCapability({
                 now: Date.now,

@@ -29,6 +29,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createGapHub } from './gap-hub.js'
 
 test('real MLS publishes paired snapshots only after an awaited adoption callback', async () => {
@@ -144,7 +145,13 @@ test('accepted adoption entries seal at the matching admission epoch once the de
     adoptJournalled: async (blob) => {
       const serialized = decodeJournal(blob)
       if (readGroupStateSummary(serialized).epoch <= handle.epoch) return
-      await guardedReplace({ access, next: await restoreGroupState({ serialized }) })
+      await guardedReplace({
+        access,
+        next: await restoreGroupState({
+          resolveControllerChain: fixtureResolveControllerChain,
+          serialized,
+        }),
+      })
     },
   })
   try {

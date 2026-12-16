@@ -58,6 +58,7 @@ import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { agent, timedBinding } from './fixtures/controller.js'
+import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createRegistryMember } from './fixtures/registry-world.js'
@@ -100,7 +101,11 @@ async function fixture(hub = false) {
   })
   real.bodies.set(ledgerEntryDigest(token), token)
   const recipient = randomIdentity()
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: recipient })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: recipient,
+  })
   const target = real.members[1]
   if (target == null) throw new Error('Missing target')
   const prepareInvite = async ({ group }: { group: GroupHandle }) => {
@@ -366,6 +371,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       await guardedReplace({ access: f.access, next: removed.newGroup })
       const { groupInfo } = await exportGroupInfo({ group: f.author.handle })
       const moved = await joinGroupExternal({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         identity: f.target.identity,
         credential: f.target.handle.credential,
@@ -592,6 +598,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
             expect(result.welcomeMessage).not.toEqual(results[0]?.welcomeMessage)
           }
           const joined = await processWelcome({
+            options: { resolveControllerChain: fixtureResolveControllerChain },
             identity: f.recipient,
             invite: result.invite,
             welcome: result.welcomeMessage,
@@ -623,7 +630,7 @@ test('invite bodies exclude preservation entries appended by MLS', async () => {
           identity: creator,
           groupID: 'preservation-invite',
           controller: creatorBinding,
-          controllerLog: { chain: creatorBinding.prefix, events: [] },
+          controllerLog: { chain: fixtureChain(creatorBinding.head), events: [] },
         }),
       )
     ).group

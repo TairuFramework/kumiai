@@ -1,3 +1,4 @@
+import { type InceptionEvent, keyTarget } from '@kokuin/controller'
 import { expect, test } from 'vitest'
 
 import {
@@ -42,6 +43,7 @@ import {
 } from '../src/index.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 test('removal evidence and survivor targets are available through the package entry point', async () => {
   const { did, log, members } = await buildEpoch({ members: 1 })
@@ -67,7 +69,11 @@ test('controller log helpers are available through the package entry point', asy
     generation: false,
   })
 
-  const registry = await registryForLog({ controller: did, log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: did,
+    log,
+  })
   const projection: ControllerProjection | undefined = registry.controllers.get(did)
   expect(projection?.recordedLog).toEqual(log)
   expect(recordedLogOf({ registry, controller: did })).toEqual(log)
@@ -77,11 +83,15 @@ test('member authority and effect helpers are available through the package entr
   const { did, log, members } = await buildEpoch({ members: 1 })
   const member = members[0]
   if (member == null) throw new Error('Missing member')
-  const registry = await registryForLog({ controller: did, log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: did,
+    log,
+  })
   const leaf: LeafRef = {
     did: member.did,
     leafKey: member.identity.publicKey,
-    binding: { id: did, prefix: log.chain, member: { add: member.add, g: 0 }, iat: 100 },
+    binding: { id: did, head: fixtureHead(log.chain), member: { add: member.add, g: 0 }, iat: 100 },
   }
   const status: MemberRootStatus = await memberRootStatus({
     registry,
@@ -96,7 +106,13 @@ test('member authority and effect helpers are available through the package entr
   expect(status.status).toBe('effective')
   const slot: EvidenceSlot = 'membership'
   expect(
-    await effectiveAuthorityOf({ tokens: fixtureLookup(), leaf, registry, controller: did }),
+    await effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
+      tokens: fixtureLookup(),
+      leaf,
+      registry,
+      controller: did,
+    }),
   ).toMatchObject({ slot })
   expect(await memberDropIndices({ did, chain: log.chain, add: member.add })).toEqual([])
   expect(
@@ -113,6 +129,7 @@ test('member authority and effect helpers are available through the package entr
   ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
   expect(
     await cascadeOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaves: [{ ...leaf, leafIndex: 0 }],
       claims: [],
@@ -144,10 +161,20 @@ test('registry controller resolution is available through the package entry poin
   const resolver = createRegistryControllerResolver({
     controllerID: did,
     prefix: log.chain,
-    registry: await registryForLog({ controller: did, log }),
+    registry: await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
+      controller: did,
+      log,
+    }),
   })
-  await expect(resolver.frozen().resolve({ did: did, header: {} })).resolves.toMatchObject({
-    alg: 'EdDSA',
+  const inception = log.chain[0]?.event
+  if (inception?.t !== 'icp') throw new Error('Missing inception')
+  const key = (inception as InceptionEvent).k[0]
+  if (key == null) throw new Error('Missing controller key')
+  await expect(
+    resolver.frozen().resolve({ did: did, header: { kid: keyTarget(key) } }),
+  ).resolves.toMatchObject({
+    alg: 'ML-DSA-65-Ed25519',
   })
 })
 

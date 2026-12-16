@@ -18,6 +18,7 @@ import {
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const LABEL = 'kumiai/app-topic/v1'
 const CONTEXT = new TextEncoder().encode('room')
@@ -38,6 +39,7 @@ async function threeMemberGroup(groupID: string) {
     })
 
   const { group: created } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: alice,
     groupID,
@@ -55,7 +57,11 @@ async function threeMemberGroup(groupID: string) {
       permission: 'member',
     })
     publish(invite)
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity })
+    const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity,
+    })
     const added = await commitInvite({
       now: Date.now,
       group: admin,
@@ -67,7 +73,7 @@ async function threeMemberGroup(groupID: string) {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries },
+      options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
     })
     return { adminGroup: added.newGroup, joined, commit: added.commitMessage }
   }

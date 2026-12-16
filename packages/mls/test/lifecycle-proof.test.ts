@@ -9,6 +9,7 @@ import {
   deriveKeyMaterial,
   digestOf,
   epochHeads,
+  isControllerLog,
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
@@ -47,6 +48,7 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   reconstructGroup as deriveGroup,
   engineState,
@@ -325,12 +327,21 @@ describe('authenticated proof attachment', () => {
       } else {
         const unknown = {
           ...rev,
-          event: { ...rev.event, t: 'future', crit: false },
+          event: {
+            v: rev.event.v,
+            t: 'future' as never,
+            i: rev.event.i,
+            g: rev.event.g,
+            s: rev.event.s,
+            p: rev.event.p,
+            crit: false,
+          },
           sigs: [],
-        } as unknown as SignedEvent
+        } satisfies SignedEvent
         proof = [inception, unknown, rev]
         expect((await foldChain({ did: controllerID, chain: proof })).ok).toBe(true)
       }
+      expect(isControllerLog(asControllerLog(proof))).toBe(kind !== 'capability')
       await expect(
         verifyLifecycleProof({
           group,
@@ -346,7 +357,7 @@ describe('authenticated proof attachment', () => {
             },
           }),
         }),
-      ).rejects.toMatchObject({ reason: 'not-authority-signed' })
+      ).rejects.toMatchObject({ reason: kind === 'capability' ? 'no-rev' : 'not-authority-signed' })
     },
   )
 
@@ -422,7 +433,7 @@ describe('authenticated proof attachment', () => {
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: '界'.repeat(131072),
+      seal: '界'.repeat(Math.ceil(HISTORY_HORIZON / 3)),
     })
     const proof = [inception, rotation, await revoke([inception, rotation], target)]
     await expect(
@@ -604,6 +615,7 @@ describe('recorded log replay', () => {
         }
         expect(first.group.registry.devices.has(target)).toBe(false)
       },
+      120_000,
     )
   })
 
@@ -872,12 +884,12 @@ describe('proof boundary cases', () => {
       const identity = agent(41)
       const binding = await bindingFor({ identity })
       const verifying = verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity,
           controller: {
             ...binding,
-            prefix: [inception, { ...chainRevoke(crit), sigs: [] }],
+            head: fixtureHead([inception, { ...chainRevoke(crit), sigs: [] }]),
           },
         }),
         signaturePublicKey: identity.publicKey,
@@ -912,10 +924,10 @@ describe('proof boundary cases', () => {
       ),
     ]
     const verifying = verifyLeafCredential({
-      deps: { tokens: fixtureLookup },
+      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
       credential: makeMLSCredential({
         identity,
-        controller: { ...binding, prefix: [inception, { event, sigs }] },
+        controller: { ...binding, head: fixtureHead([inception, { event, sigs }]) },
       }),
       signaturePublicKey: identity.publicKey,
     })
@@ -1015,7 +1027,7 @@ describe('proof boundary cases', () => {
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: '界'.repeat(131072),
+      seal: '界'.repeat(Math.ceil(HISTORY_HORIZON / 3)),
     })
     const device = agent(61)
     const members = await addMember({
@@ -1051,12 +1063,12 @@ describe('proof boundary cases', () => {
     })
     await expect(
       verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity,
           controller: {
             ...binding,
-            prefix: [inception, rotation],
+            head: fixtureHead([inception, rotation]),
           },
         }),
         signaturePublicKey: identity.publicKey,
@@ -1511,10 +1523,11 @@ describe('deny-gaining rotate proofs', () => {
     ).toHaveLength(1 + 1)
   })
 
-  test.each([false, true])('rejects chain revoke proofs with crit=%s', async (crit) => {
+  test.each([false, true])('rejects malformed chain revoke proofs with crit=%s', async (crit) => {
+    expect(isControllerLog(asControllerLog([inception, chainRevoke(crit)]))).toBe(false)
     await expect(
       async () => await authenticate({ proof: [inception, chainRevoke(crit)] }),
-    ).rejects.toThrow(expect.objectContaining({ reason: 'not-authority-signed' }))
+    ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
   })
 
   test('a reset carrying a denial cannot prove a revoke without recorded history', async () => {

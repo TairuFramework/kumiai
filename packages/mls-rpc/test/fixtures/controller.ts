@@ -28,6 +28,7 @@ import {
 import { type ControllerBinding, mintLeafCapability, mintTrustedGrant } from '@kumiai/mls'
 
 import { rememberToken } from './capability-tokens.js'
+import { fixtureHead } from './controller-head.js'
 
 const controllerSeed = new Uint8Array(32).fill(31)
 const inception = await createInception({ seed: controllerSeed, profile: 0 })
@@ -163,13 +164,13 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
   const bob = kind === 'membership' ? member.identity : agent(61)
   const binding = async (iat: number, pin = member): Promise<ControllerBinding> => {
     if (kind === 'membership')
-      return { id: epoch.did, prefix: log.chain, member: { add: pin.add, g: 0 }, iat }
+      return { id: epoch.did, head: fixtureHead(log.chain), member: { add: pin.add, g: 0 }, iat }
     if (kind === 'root') return timedBinding({ identity: bob, iat, exp: now + 1000 })
     return grant({ identity: bob, pin, iat })
   }
   const grant = async ({ identity, pin = member, iat = now - 20 }: GrantParams) => ({
     id: epoch.did,
-    prefix: log.chain,
+    head: fixtureHead(log.chain),
     capabilityDigest: rememberToken(
       stringifyToken(
         await pin.identity.signToken({
@@ -246,7 +247,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
     }))
   return {
     id: controllerID,
-    prefix,
+    head: fixtureHead(prefix),
     ...(params.parent == null
       ? {}
       : {
@@ -302,7 +303,7 @@ export async function bindingFor({
   })
   return {
     id: controllerID,
-    prefix,
+    head: fixtureHead(prefix),
     capabilityDigest: rememberToken(capability),
     ...(holderGrant == null ? {} : { holderGrantDigest: rememberToken(holderGrant) }),
   }

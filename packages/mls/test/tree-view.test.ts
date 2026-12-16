@@ -10,11 +10,17 @@ import {
   type GroupHandle,
   removeMember,
 } from '../src/group.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { constructFromEngine, engineContext, engineState } from './fixtures/engine.js'
 
 async function initial() {
   const identity = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'tree-view' })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity,
+    groupID: 'tree-view',
+  })
   return { group, identity }
 }
 
@@ -26,7 +32,11 @@ async function add(group: GroupHandle, identity: OwnIdentity) {
     recipientDID: member.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: member })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: member,
+  })
   return (await commitInvite({ now: Date.now, group, invite, keyPackage: bundle.publicPackage }))
     .newGroup
 }

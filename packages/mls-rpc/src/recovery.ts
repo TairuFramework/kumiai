@@ -4,9 +4,9 @@ import {
   assertRecoveryBinding,
   assertRetainsKnownEffects,
   type ControllerBinding,
+  ControllerHeadUnavailableError,
   confirmationKey,
   confirmationTag,
-  currentChainSegment,
   type DeviceRegistry,
   type GroupHandle,
   joinGroupExternal,
@@ -76,7 +76,7 @@ export function createRecoveryBindingState({
   const bindingID = (value: ControllerBinding): string =>
     JSON.stringify([
       value.id,
-      currentChainSegment(value.prefix),
+      value.head,
       value.capabilityDigest,
       value.holderGrantDigest,
       value.member,
@@ -115,17 +115,18 @@ export function createRecoveryBindingState({
         capabilityTokens: candidate.capabilityTokens,
       })
       return true
-    } catch {
+    } catch (error) {
+      if (error instanceof ControllerHeadUnavailableError) throw error
       return false
     }
   }
   function current(group: GroupHandle): ControllerBinding | undefined {
     const leaf = group.bindingOfDID(identity.id)
-    return leaf?.controller == null || leaf.prefix == null
+    return leaf?.controller == null || leaf.head == null
       ? undefined
       : {
           id: leaf.controller,
-          prefix: leaf.prefix,
+          head: leaf.head,
           ...(leaf.member == null
             ? { capabilityDigest: leaf.capabilityDigest }
             : { member: leaf.member, iat: leaf.iat }),
@@ -188,6 +189,7 @@ export function createRecoveryBindingState({
               controller: group.anchor.controller,
               known: group.registry,
               candidate: source.registry,
+              resolveControllerChain: group.resolveControllerChain,
               crypto: group.crypto,
             })
             if (
@@ -206,6 +208,7 @@ export function createRecoveryBindingState({
           },
           options: {
             capabilityTokens: candidate?.capabilityTokens ?? [],
+            resolveControllerChain: group.resolveControllerChain,
             crypto: group.crypto,
             commitPolicy: group.commitPolicy,
             resolveLedgerEntries: group.resolveLedgerEntries,
@@ -223,6 +226,7 @@ export function createRecoveryBindingState({
       try {
         return await candidate(binding)
       } catch (error) {
+        if (error instanceof ControllerHeadUnavailableError) throw error
         if (
           !signerEligible ||
           group.anchor.controller == null ||
@@ -239,6 +243,7 @@ export function createRecoveryBindingState({
         try {
           return await candidate(binding)
         } catch (replacementError) {
+          if (replacementError instanceof ControllerHeadUnavailableError) throw replacementError
           if (!signerEligible) return null
           return replacementError instanceof LeafBindingError ||
             replacementError instanceof LeafLapsedError ||

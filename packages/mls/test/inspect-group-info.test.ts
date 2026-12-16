@@ -12,6 +12,7 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 describe('inspectGroupInfo', () => {
   test('round-trips epoch and treeHash matching the source handle', async () => {
@@ -90,6 +91,7 @@ describe('inspectGroupInfo', () => {
       invite: bobInvite,
     })
     const { credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: welcomeMessage,
@@ -98,6 +100,7 @@ describe('inspectGroupInfo', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,

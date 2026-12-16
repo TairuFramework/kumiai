@@ -1,8 +1,8 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 
 export const MAX_TOPIC_PAGE_SIZE = 500
-export const MAX_PAYLOAD_LENGTH = 1_048_576
-export const MAX_KEY_PACKAGE_LENGTH = 16_384
+export const MAX_PAYLOAD_LENGTH = 5_471_232
+export const MAX_KEY_PACKAGE_LENGTH = 65_536
 export const MAX_KEY_PACKAGES_PER_UPLOAD = 50
 
 const topicIDSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } as const

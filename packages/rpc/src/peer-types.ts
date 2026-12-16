@@ -6,6 +6,7 @@ import type {
   RequestProcedureDefinition,
   ReturnOf,
 } from '@enkaku/protocol'
+import type { SignedEvent } from '@kokuin/controller'
 import type {
   GatheredReply,
   GatherOptions,
@@ -205,6 +206,7 @@ export type GroupPeerDropAppFrameParams = {
 }
 
 export type GroupPeerCommitParams = {
+  controllerChains?: Array<Array<SignedEvent>>
   build: () => Promise<PendingCommit>
   holdLogSends?: true
 }

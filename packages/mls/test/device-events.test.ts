@@ -4,6 +4,7 @@ import { defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
+import { ControllerHeadUnavailableError } from '../src/embedded-resolver.js'
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import {
@@ -14,6 +15,7 @@ import {
 } from '../src/group-device.js'
 import type { GroupHandle } from '../src/group-handle.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
+import { serializeGroupState } from '../src/group-state.js'
 import {
   beaconOf as _barrelBeaconOf,
   type ControllerBeacon as _CB,
@@ -470,39 +472,44 @@ describe('device events', () => {
     expect(seen).toEqual([normalizeDID(g.targetDeviceID)])
   })
 
-  test('a failed bootstrap persist emits no revoke; retry emits it once', async () => {
-    const g = await twoDeviceProfileGroup()
-    const res = await revokeDevice({
-      group: g.managerGroup,
-      identity: g.managerIdentity,
-      device: g.targetDeviceID,
-      capability: g.capability,
-    })
-    const fresh = await restoreFromState({
-      state: engineState(res.newGroup),
-      credential: res.newGroup.credential,
-      ledgerEntries: [],
-    })
-    const seen: Array<string> = []
-    fresh.events.on('deviceRevoked', (batch) => {
-      seen.push(...batch.map((entry) => entry.device))
-    })
-    await expect(
-      fresh.bootstrapLedger({
-        tokens: res.newGroup.ledgerTokens,
-        persist: async () => {
-          throw new Error('disk failed')
-        },
-      }),
-    ).rejects.toThrow('disk failed')
-    expect(fresh.ledgerTokens).toEqual([])
-    expect(seen).toEqual([])
-    await fresh.bootstrapLedger({ tokens: res.newGroup.ledgerTokens, persist: async () => {} })
-    expect(seen).toEqual([normalizeDID(g.targetDeviceID)])
-    await fresh.bootstrapLedger({ tokens: res.newGroup.ledgerTokens, persist: async () => {} })
-    fresh.confirmAdopted()
-    expect(seen).toEqual([normalizeDID(g.targetDeviceID)])
-  })
+  test.each([new Error('disk failed'), new ControllerHeadUnavailableError()])(
+    'a failed bootstrap persist restores state and emits no revoke; retry emits it once (%s)',
+    async (failure) => {
+      const g = await twoDeviceProfileGroup()
+      const res = await revokeDevice({
+        group: g.managerGroup,
+        identity: g.managerIdentity,
+        device: g.targetDeviceID,
+        capability: g.capability,
+      })
+      const fresh = await restoreFromState({
+        state: engineState(res.newGroup),
+        credential: res.newGroup.credential,
+        ledgerEntries: [],
+      })
+      const seen: Array<string> = []
+      fresh.events.on('deviceRevoked', (batch) => {
+        seen.push(...batch.map((entry) => entry.device))
+      })
+      const before = serializeGroupState(fresh)
+      await expect(
+        fresh.bootstrapLedger({
+          tokens: res.newGroup.ledgerTokens,
+          persist: async () => {
+            throw failure
+          },
+        }),
+      ).rejects.toBe(failure)
+      expect(serializeGroupState(fresh)).toEqual(before)
+      expect(fresh.ledgerTokens).toEqual([])
+      expect(seen).toEqual([])
+      await fresh.bootstrapLedger({ tokens: res.newGroup.ledgerTokens, persist: async () => {} })
+      expect(seen).toEqual([normalizeDID(g.targetDeviceID)])
+      await fresh.bootstrapLedger({ tokens: res.newGroup.ledgerTokens, persist: async () => {} })
+      fresh.confirmAdopted()
+      expect(seen).toEqual([normalizeDID(g.targetDeviceID)])
+    },
+  )
 
   test('a receiver processing a register/add-only commit fires no deviceRevoked', async () => {
     const g = await twoDeviceProfileGroup()

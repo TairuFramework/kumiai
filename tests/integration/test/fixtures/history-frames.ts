@@ -1,9 +1,12 @@
 import { createControllerIdentity, createRotate, type SignedEvent } from '@kokuin/controller'
 import { encodeMultibase, now, stringifyToken } from '@kokuin/token'
+import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
 import {
   createGroup,
   createRecoveryRequest,
   exportGroupInfo,
+  HISTORY_HORIZON,
+  historySize,
   ledgerEntryDigest,
   mintLeafCapability,
   mintTrustedGrant,
@@ -24,6 +27,7 @@ import { concatBytes } from '@sozai/bytes'
 
 import { fixtureOptions, fixtureToken, rememberToken } from './capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './controller-chain.js'
+import { fixtureHead, fixtureResolveControllerChain } from './controller-head.js'
 import {
   buildCommit,
   buildLog,
@@ -53,7 +57,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
   const bob = await peer(51)
   const target = await peer(71)
   const log = await buildLog({
-    count: options?.logSize ?? (options?.onlyHorizon ? 900 : 2000),
+    count: options?.logSize ?? 128,
     target: target.id,
   })
   const sums = [0]
@@ -73,7 +77,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     })
     return {
       id: controllerID,
-      prefix,
+      head: fixtureHead(prefix),
       capabilityDigest: rememberToken(
         await mintLeafCapability({
           now: Date.now,
@@ -138,7 +142,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     if (exactHorizon && distribution === 'tree') {
       const prior = prefix.at(-2)
       if (prior == null) throw new Error('Missing rotation prior')
-      const gap = (393216 - 3 * historyBytes(prefix)) / 3
+      const gap = HISTORY_HORIZON - historyBytes(prefix)
       prefix[count - 1] = await createRotate({
         seed: seed,
         profile: 0,
@@ -188,7 +192,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       if (exactHorizon) {
         const priorRotate = rotations.at(-2)
         if (priorRotate == null) throw new Error('Missing proof rotation prior')
-        const sealSize = 393216 - 3 * historyBytes(prefix) - historyBytes(proof.slice(1)) - 7
+        const sealSize = HISTORY_HORIZON - historyBytes(prefix) - historyBytes(proof.slice(1)) - 7
         let matched = false
         for (let offset = -2; offset <= 2; offset++) {
           const rotation = await createRotate({
@@ -210,7 +214,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
               subject: target.id,
             }),
           ]
-          if (3 * historyBytes(prefix) + historyBytes(proof.slice(1)) === 393216) {
+          if (historyBytes(prefix) + historyBytes(proof.slice(1)) === HISTORY_HORIZON) {
             matched = true
             break
           }
@@ -315,6 +319,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       payload: encodeRecoveryReply({ requestID, groupInfo: sealed }),
     })
     const requester = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: { groupID, inviterID: alice.id, recipientDID: bob.id, ledgerEntries: tokens },
       welcome,
@@ -425,7 +430,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       printTable([
         {
           distribution,
-          historyBytes: 393216,
+          historyBytes: HISTORY_HORIZON,
           consumerBytes: 65536,
           provisionalReplyBytes: provisional.length,
           finalReplyBytes: reply.length,
@@ -437,7 +442,12 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         },
       ])
     }
-    const history = 3 * historyBytes(prefix) + historyBytes(proof.slice(1))
+    const history = historySize({
+      tree: derived.members(),
+      entries: derived.ledger.map(({ verified }) => verified),
+    })
+    if (history !== historyBytes(prefix) + historyBytes(proof.slice(1)))
+      throw new Error('History measurement differs from the complete candidate ledger')
     const measured = {
       history,
       frames: Object.fromEntries(
@@ -463,12 +473,12 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       while (
         near + 1 <= log.length &&
         (distribution === 'tree'
-          ? 3 * (sums[near + 1] ?? 0)
-          : 3 * jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= 393216
+          ? (sums[near + 1] ?? 0)
+          : jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= HISTORY_HORIZON
       )
         near++
       const horizon = await measure({ count: near, distribution, consumer, exactHorizon: true })
-      if (horizon.history !== 393216) throw new Error('Horizon sample is not exact')
+      if (horizon.history !== HISTORY_HORIZON) throw new Error('Horizon sample is not exact')
       for (const [frame, size] of Object.entries(horizon.frames))
         rows.push({
           distribution,
@@ -477,8 +487,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           events: near,
           historyBytes: horizon.history,
           ...size,
-          rawMargin: 786432 - size.rawBytes,
-          base64Margin: 1048576 - size.base64Chars,
+          rawMargin: Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) - size.rawBytes,
+          base64Margin: MAX_PAYLOAD_LENGTH - size.base64Chars,
         })
       printTable([
         {
@@ -509,8 +519,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         const horizonSize = horizon.frames[frame]
         if (
           horizonSize != null &&
-          horizonSize.rawBytes <= 786432 &&
-          horizonSize.base64Chars <= 1048576
+          horizonSize.rawBytes <= Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) &&
+          horizonSize.base64Chars <= MAX_PAYLOAD_LENGTH
         ) {
           ceilings.push({
             distribution,
@@ -526,7 +536,11 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         const slope = distribution === 'tree' ? 912 : 608
         let low = Math.min(
           1998,
-          near + Math.floor((786432 - (sample.frames[frame]?.rawBytes ?? 0)) / slope),
+          near +
+            Math.floor(
+              (Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) - (sample.frames[frame]?.rawBytes ?? 0)) /
+                slope,
+            ),
         )
         let high = low + 1
         let bracketed = false
@@ -534,13 +548,17 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           const lower = await measure({ count: low, distribution, consumer })
           const upper = await measure({ count: high, distribution, consumer })
           if (
-            (lower.frames[frame]?.rawBytes ?? Number.POSITIVE_INFINITY) <= 786432 &&
-            (upper.frames[frame]?.rawBytes ?? 0) > 786432
+            (lower.frames[frame]?.rawBytes ?? Number.POSITIVE_INFINITY) <=
+              Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) &&
+            (upper.frames[frame]?.rawBytes ?? 0) > Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4)
           ) {
             bracketed = true
             break
           }
-          if ((lower.frames[frame]?.rawBytes ?? Number.POSITIVE_INFINITY) > 786432) {
+          if (
+            (lower.frames[frame]?.rawBytes ?? Number.POSITIVE_INFINITY) >
+            Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4)
+          ) {
             low--
             high--
           } else {
@@ -552,8 +570,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         const fits = await measure({ count: low, distribution, consumer })
         const fails = await measure({ count: high, distribution, consumer })
         if (
-          (fits.frames[frame]?.base64Chars ?? Number.POSITIVE_INFINITY) > 1048576 ||
-          (fails.frames[frame]?.base64Chars ?? 0) <= 1048576
+          (fits.frames[frame]?.base64Chars ?? Number.POSITIVE_INFINITY) > MAX_PAYLOAD_LENGTH ||
+          (fails.frames[frame]?.base64Chars ?? 0) <= MAX_PAYLOAD_LENGTH
         )
           throw new Error('Ceiling does not bracket frame cap')
         ceilings.push({

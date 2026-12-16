@@ -15,6 +15,7 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineKeyPackage } from './fixtures/engine.js'
 
 describe('createLastResortKeyPackageBundle', () => {
@@ -103,7 +104,7 @@ describe('createLastResortKeyPackageBundle', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries },
+      options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
     })
 
     expect(joined.findMemberLeafIndex(bob.id)).not.toBeNull()
@@ -155,7 +156,7 @@ describe('createLastResortKeyPackageBundle', () => {
       invite: inviteA,
       welcome: addedA.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries },
+      options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
     })
 
     const { group: groupB } = await createGroup(
@@ -184,7 +185,7 @@ describe('createLastResortKeyPackageBundle', () => {
       invite: inviteB,
       welcome: addedB.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries },
+      options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
     })
 
     expect(joinedA.findMemberLeafIndex(bob.id)).not.toBeNull()

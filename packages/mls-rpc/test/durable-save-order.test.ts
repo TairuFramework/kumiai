@@ -6,6 +6,7 @@ import { describe, expect, test } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -112,6 +113,7 @@ describe('real MLS durable host save ordering', () => {
     expect(await saveHandle({ state: before, version: 1 })).toBe(false)
     expect(savedState).toEqual(serializeGroupState(receiver.handle).mlsState)
     const restored = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serializeGroupState(receiver.handle), mlsState: savedState },
     })
     await expect(restored.decrypt({ message: sealed, expectedAAD: aad })).rejects.toThrow()

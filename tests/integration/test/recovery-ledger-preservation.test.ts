@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
@@ -58,15 +59,16 @@ import {
   renewAuthor,
 } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { drainUntil } from './fixtures/drain.js'
 import { sealStockVerdict } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
-  inception: ControllerBinding['prefix'][number]
+  inception: SignedEvent
   agent: (byte: number) => OwnIdentity
   controllerID: string
-  resetPrefix: () => Promise<ControllerBinding['prefix']>
+  resetPrefix: () => Promise<Array<SignedEvent>>
   oversizedBinding: (params: {
     identity: OwnIdentity
     iat: number
@@ -78,7 +80,7 @@ const fixture = (await import('./fixtures/lifecycle.js')) as {
     exp: number
     parent?: string
     issuer?: OwnIdentity
-    prefix?: ControllerBinding['prefix']
+    prefix?: Array<SignedEvent>
   }) => Promise<ControllerBinding>
 }
 
@@ -133,7 +135,10 @@ async function setup(
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries: slot.resolve },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: slot.resolve,
+      },
     })
   ).group
   const access = simpleHandleAccess({
@@ -229,6 +234,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   s.installBob(
     (
       await processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity: s.bob,
         invite: {
           groupID: 'lifecycle-recovery',
@@ -264,6 +270,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   const prefix = await fixture.resetPrefix()
   const replacement = await joinGroupExternal(
     fixtureExternalOptions({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: s.bob,
       groupInfo: (await exportGroupInfo({ group: s.aliceGroup() })).groupInfo,
@@ -451,7 +458,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     const adopted = s.bobGroup()
     expect(adopted.ledgerTokens).toEqual(expected)
     expect(await adopted.isLedgerComplete()).toBe(true)
-    const restored = await restoreGroupState({ serialized: serializeGroupState(adopted) })
+    const restored = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: serializeGroupState(adopted),
+    })
     for (const handle of [adopted, restored]) {
       expect(handle.registry.controllers.get(fixture.controllerID)).toMatchObject({
         genFloor: 1,

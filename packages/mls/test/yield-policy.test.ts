@@ -23,6 +23,7 @@ import {
   rememberToken,
 } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { bundleBytes, engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
@@ -77,7 +78,7 @@ test('cold survivor proof verification preserves the per-call yield policy and b
       identity: device,
       binding: {
         id: epoch.did,
-        prefix: epoch.log.chain,
+        head: fixtureHead(epoch.log.chain),
         capabilityDigest: rememberToken(await grant(removed)),
       },
     })
@@ -261,7 +262,11 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     expect(added.newGroup.ledgerTokens).toEqual(f.source.ledgerTokens)
     schedules()
     timers.mockClear()
-    const joined = await processWelcome({ ...f.welcome, ...policy })
+    const joined = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
+      ...f.welcome,
+      ...policy,
+    })
     expect(joined.group.ledgerTokens).toEqual(f.source.ledgerTokens)
     schedules()
     const demotion = f.source.ledgerTokens[0]
@@ -368,7 +373,10 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       },
       welcome: encode(mlsMessageEncoder, added.result.welcome),
       keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: recipient.id }),
-      options: { crypto: { ...nobleCrypto } },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        crypto: { ...nobleCrypto },
+      },
       ...policy,
     })
     expect(joined.group.listMembers()).toHaveLength(2)

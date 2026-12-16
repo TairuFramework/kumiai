@@ -2,6 +2,7 @@ import { normalizeDID, type SigningIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
 import { parseMLSCredentialIdentity } from './credential.js'
+import { createControllerHeadCache } from './embedded-resolver.js'
 import {
   type EngineProposal,
   addProposal as engineAddProposal,
@@ -38,6 +39,7 @@ export async function registerDevice({
   identity,
   ...params
 }: RegisterDeviceParams): Promise<DeviceWriteResult> {
+  const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
       yield: params.yield,
@@ -54,6 +56,7 @@ export async function registerDevice({
       },
     })
     const result = await commitWithEntries({
+      controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
       proposals: [],
@@ -63,10 +66,10 @@ export async function registerDevice({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options: params,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, params)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
@@ -87,6 +90,7 @@ export async function labelDevice({
   identity,
   ...params
 }: LabelDeviceParams): Promise<DeviceWriteResult> {
+  const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
       yield: params.yield,
@@ -99,6 +103,7 @@ export async function labelDevice({
       },
     })
     const result = await commitWithEntries({
+      controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
       proposals: [],
@@ -108,10 +113,10 @@ export async function labelDevice({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options: params,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, params)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
@@ -135,6 +140,7 @@ export async function addDevice({
   identity,
   ...params
 }: AddDeviceParams): Promise<DeviceWriteResult & { welcomeMessage: Uint8Array }> {
+  const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     assertKeyPackageCiphersuite(params.keyPackage)
     const credential = devicePackageIdentity(params.keyPackage)
@@ -162,6 +168,7 @@ export async function addDevice({
     })
     const addProposal = engineAddProposal(params.keyPackage)
     const result = await commitWithEntries({
+      controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
       now,
@@ -176,10 +183,10 @@ export async function addDevice({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options: params,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, params)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
@@ -200,6 +207,7 @@ export async function revokeDevice({
   identity,
   ...params
 }: RevokeDeviceParams): Promise<DeviceWriteResult> {
+  const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
       yield: params.yield,
@@ -215,6 +223,7 @@ export async function revokeDevice({
     const proposals: Array<EngineProposal> =
       leafIndex === undefined ? [] : [removeProposal(leafIndex)]
     const result = await commitWithEntries({
+      controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
       proposals: proposals,
@@ -224,10 +233,10 @@ export async function revokeDevice({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options: params,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, params)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
@@ -248,6 +257,7 @@ export async function announceControllerBeacon({
   identity,
   ...params
 }: AnnounceControllerBeaconParams): Promise<DeviceWriteResult> {
+  const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
       yield: params.yield,
@@ -260,6 +270,7 @@ export async function announceControllerBeacon({
       },
     })
     const result = await commitWithEntries({
+      controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
       proposals: [],
@@ -269,10 +280,10 @@ export async function announceControllerBeacon({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options: params,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, params)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,

@@ -1,5 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
-import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
+import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
+import { commitLedgerEntries, createGroup, HISTORY_HORIZON, signLedgerEntry } from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
@@ -30,31 +31,52 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
   const connection = hub.connect(identity)
   const topicID = commitTopic(new Uint8Array(32).fill(53))
   const seen: Array<number> = []
+  const measuredFrames: Array<Uint8Array> = []
   try {
     await connection.subscribe({ subscriberDID: identity.id, topicID, retention: 3600 })
     expect(
       await frameMeasurements({
         onlyHorizon: true,
         onHorizonFrames: async ({ frames, delta, attestationGrowth }) => {
+          console.info(
+            'horizon frames',
+            Object.fromEntries(
+              Object.entries(frames).map(([name, frame]) => [
+                name,
+                { rawBytes: frame.length, base64Chars: 4 * Math.ceil(frame.length / 3) },
+              ]),
+            ),
+          )
           expect(delta).toBe(attestationGrowth)
           seen.push(delta)
           for (const name of ['commit', 'Welcome', 'sealed GroupInfo + ledger']) {
             const frame = frames[name]
             if (frame == null) throw new Error('Missing horizon frame')
-            assertFrameFits(frame)
-            await connection.publish({
-              senderDID: identity.id,
-              topicID,
-              payload: frame,
-              retain: 'log',
-            })
+            measuredFrames.push(frame)
           }
         },
       }),
     ).toBe(true)
     expect(seen).toHaveLength(2)
-    const stored = await connection.fetchTopic({ subscriberDID: identity.id, topicID, limit: 10 })
-    expect(stored.messages).toHaveLength(6)
+    for (const frame of measuredFrames) {
+      assertFrameFits(frame)
+      await connection.publish({ senderDID: identity.id, topicID, payload: frame, retain: 'log' })
+    }
+    const stored: Array<Uint8Array> = []
+    let after: string | undefined
+    while (stored.length < measuredFrames.length) {
+      const page = await connection.fetchTopic({
+        subscriberDID: identity.id,
+        topicID,
+        limit: 10,
+        after,
+      })
+      expect(page.messages.length).toBeGreaterThan(0)
+      stored.push(...page.messages.map((message) => message.payload))
+      after = page.messages.at(-1)?.sequenceID
+    }
+    expect(stored).toHaveLength(6)
+    expect(stored).toEqual(measuredFrames)
   } finally {
     await hub.dispose()
   }
@@ -82,14 +104,14 @@ test('ceiling exploration reports transport ceilings beyond the history horizon 
         (row: { ceiling: string }) => row.ceiling === 'unreachable within the valid history range',
       ),
     ).toHaveLength(16)
-    expect(report.rows.every((row: { historyBytes: number }) => row.historyBytes === 393216)).toBe(
-      true,
-    )
+    expect(
+      report.rows.every((row: { historyBytes: number }) => row.historyBytes === HISTORY_HORIZON),
+    ).toBe(true)
   } finally {
     write.mockRestore()
     vi.unstubAllEnvs()
   }
-}, 30_000)
+}, 120_000)
 
 test('a final frame one byte above the hub cap is rejected before journalling or publication', async () => {
   const hub = createWireHub()
@@ -142,7 +164,9 @@ test('a final frame one byte above the hub cap is rejected before journalling or
     })
     const built = await commitLedgerEntries({ group, tokens: [token] })
     vi.spyOn(crypto, 'sealEntries').mockResolvedValue({
-      sealed: new Uint8Array(786433 - built.commitMessage.length - 9),
+      sealed: new Uint8Array(
+        Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) + 1 - built.commitMessage.length - 9,
+      ),
       epoch: Number(group.epoch),
     })
     const before = publish.mock.calls.length

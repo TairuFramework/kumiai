@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 
 import { createGroup } from '../src/group.js'
 import { signLedgerEntry } from '../src/ledger.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   decodeEngine,
   encodeEngine,
@@ -19,7 +20,12 @@ test('reports clone versus serialized restore with 50 held ledger entries', asyn
     ],
     didMethod: 'peer:4',
   })
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'clone-benchmark' })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity,
+    groupID: 'clone-benchmark',
+  })
   const tokens: Array<string> = []
   for (let index = 0; index < 50; index++) {
     tokens.push(

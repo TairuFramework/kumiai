@@ -20,6 +20,7 @@ import {
 import { GroupStateMismatchError, type GroupStateMismatchField } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   decodeEngine,
   encodeEngine,
@@ -65,7 +66,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup, aliceIdentity: alice, tokens }
 }
@@ -138,7 +139,10 @@ test('a consumption that failed to persist stays consumed after merge', async ()
     }),
   ).rejects.toBe(failure)
   const volatile = serializeGroupState(alice).mlsState
-  const merged = await restoreGroupState({ serialized: mergeReceiveState(durable, volatile) })
+  const merged = await restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
+    serialized: mergeReceiveState(durable, volatile),
+  })
   expect(engineCheckpoint(merged).reservation).toEqual({
     epoch: alice.epoch,
     generation: 1,
@@ -154,8 +158,12 @@ test('consumed on the durable side wins over an unconsumed volatile copy', async
     durable = serializeGroupState(handle)
   })
   expect(
-    engineCheckpoint(await restoreGroupState({ serialized: mergeReceiveState(durable, volatile) }))
-      .reservation,
+    engineCheckpoint(
+      await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
+        serialized: mergeReceiveState(durable, volatile),
+      }),
+    ).reservation,
   ).toEqual({ epoch: alice.epoch, generation: 1, consumed: true })
 })
 
@@ -167,6 +175,7 @@ test('a higher fresh reservation replaces a lower consumed one', async () => {
   expect(
     engineCheckpoint(
       await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
         serialized: mergeReceiveState(durable, serializeGroupState(alice).mlsState),
       }),
     ).reservation,
@@ -180,8 +189,12 @@ test('a higher reservation on the durable side replaces a lower volatile one', a
   await alice.reserveHandshakeGeneration(() => {})
   const durable = serializeGroupState(alice)
   expect(
-    engineCheckpoint(await restoreGroupState({ serialized: mergeReceiveState(durable, volatile) }))
-      .reservation,
+    engineCheckpoint(
+      await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
+        serialized: mergeReceiveState(durable, volatile),
+      }),
+    ).reservation,
   ).toEqual({ epoch: alice.epoch, generation: 2, consumed: false })
 })
 
@@ -194,6 +207,7 @@ test('a reservation behind the merged handshake ratchet is dropped', async () =>
     checkpoint.reservation = null
   })
   const merged = await restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
     serialized: mergeReceiveState(durable, volatile.mlsState),
   })
   expect(engineCheckpoint(merged).reservation).toBeNull()
@@ -212,7 +226,10 @@ test('a reservation on one side only is kept', async () => {
   ] as const) {
     expect(
       engineCheckpoint(
-        await restoreGroupState({ serialized: mergeReceiveState(durable, volatile.mlsState) }),
+        await restoreGroupState({
+          resolveControllerChain: fixtureResolveControllerChain,
+          serialized: mergeReceiveState(durable, volatile.mlsState),
+        }),
       ).reservation,
     ).toEqual({ epoch: alice.epoch, generation: 1, consumed: false })
   }
@@ -235,7 +252,10 @@ test('a reservation from another epoch is dropped', async () => {
   })
   expect(
     engineCheckpoint(
-      await restoreGroupState({ serialized: mergeReceiveState(durable, volatile.mlsState) }),
+      await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
+        serialized: mergeReceiveState(durable, volatile.mlsState),
+      }),
     ).reservation,
   ).toBeNull()
 })
@@ -257,7 +277,10 @@ test('a stale-epoch reservation on the durable side is dropped', async () => {
   })
   expect(
     engineCheckpoint(
-      await restoreGroupState({ serialized: mergeReceiveState(durable, volatile.mlsState) }),
+      await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
+        serialized: mergeReceiveState(durable, volatile.mlsState),
+      }),
     ).reservation,
   ).toBeNull()
 })

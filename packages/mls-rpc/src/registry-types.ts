@@ -9,6 +9,7 @@ import {
   type LedgerEntryResolver,
   type LedgerEntrySink,
   type LedgerLogEntry,
+  type ResolveControllerChain,
   type RosterState,
   type SerializedGroupState,
   type TokenSet,
@@ -194,6 +195,7 @@ export type HandleCallOptions = {
 }
 
 export type GroupHandleRegistryParams<TScope> = {
+  resolveControllerChain?: ResolveControllerChain
   runtime: Runtime
   crypto?: CryptoProvider
   onAppOpenFailure?: (failure: DecryptFailure) => void
@@ -290,7 +292,7 @@ export type AdoptionEvents = {
 export type TransactionIntent<TScope> = {
   adoption: AdoptionEvents
   scope: TScope
-  handle: GroupHandle
+  handle: GroupHandle | null
   epoch: number
   version: number
   deleted: boolean

@@ -1,5 +1,11 @@
 import { CAPABILITY_DIGEST_PATTERN } from '@kokuin/capability'
-import { type ControllerLog, digestOf, isControllerLog, resolveBranches } from '@kokuin/controller'
+import {
+  type ControllerLog,
+  digestOf,
+  isControllerLog,
+  isKeyTarget,
+  resolveBranches,
+} from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import type { GroupAnchor } from './anchor.js'
@@ -14,6 +20,11 @@ import {
   revokeIndices,
 } from './controller-log.js'
 import type { MLSCredentialIdentity } from './credential.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { RecoveryKnowledgeError, RevokeProofError } from './errors.js'
 import type { FoldDrop, FoldInput } from './fold.js'
 import type { GroupHandle } from './group-handle.js'
@@ -254,7 +265,7 @@ export type RegistryApplyParams = {
   verified: VerifiedLedgerEntry<DeviceValue>
   state: DeviceRegistry
   controllerID?: string
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function registryApply({
@@ -264,6 +275,10 @@ export async function registryApply({
   controllerID,
   options,
 }: RegistryApplyParams): Promise<DeviceRegistry> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
   const devices = new Map(state.devices)
@@ -448,7 +463,7 @@ export function isResetOnly(record: DeviceRecord): boolean {
 export type MayReadmitResetDeviceParams = {
   registry: DeviceRegistry
   parsed: MLSCredentialIdentity
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function mayReadmitResetDevice({
@@ -465,7 +480,16 @@ export async function mayReadmitResetDevice({
     normalizeDID(binding.id) !== record.controller
   )
     return false
-  const folded = await foldChain({ did: binding.id, chain: binding.prefix, options })
+  const folded = await foldChain({
+    did: binding.id,
+    chain: await resolveControllerHead({
+      ...options,
+      registry,
+      controllerID: binding.id,
+      head: binding.head,
+    }),
+    options,
+  })
   return (
     folded.ok &&
     (folded.states.at(-1)?.gen ?? 0) >= (registry.controllers.get(record.controller)?.genFloor ?? 0)
@@ -505,11 +529,31 @@ export function recordedLogOf({
   return registry.controllers.get(normalizeDID(controller))?.recordedLog
 }
 
+export type RecordedKeyDenialsParams = {
+  registry: DeviceRegistry
+  controllerID: string
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
+  YieldOptions
+
+export async function recordedKeyDenials({
+  registry,
+  controllerID,
+  ...options
+}: RecordedKeyDenialsParams): Promise<ReadonlySet<string>> {
+  const log = recordedLogOf({ registry, controller: controllerID })
+  if (log == null) return new Set()
+  const folded = await foldControllerLog({ did: controllerID, log, options })
+  if (!folded.ok) throw new Error(folded.reason)
+  return new Set([...folded.head.deny].filter(isKeyTarget))
+}
+
 export type AssertRetainsKnownEffectsParams = {
   controller: string
   known: DeviceRegistry
   candidate: DeviceRegistry
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function assertRetainsKnownEffects({
@@ -518,21 +562,26 @@ export async function assertRetainsKnownEffects({
   candidate,
   ...options
 }: AssertRetainsKnownEffectsParams): Promise<void> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   const held = known.controllers.get(did)
   const offered = candidate.controllers.get(did)
-  const before =
-    held?.recordedLog == null
-      ? undefined
-      : await foldControllerLog({ did, log: held.recordedLog, options })
-  const after =
-    offered?.recordedLog == null
-      ? undefined
-      : await foldControllerLog({ did, log: offered.recordedLog, options })
+  const folded = await Promise.allSettled(
+    [held, offered].map((projection) =>
+      projection?.recordedLog == null
+        ? undefined
+        : foldControllerLog({ did, log: projection.recordedLog, options }),
+    ),
+  )
+  const [before, after] = folded.map((result) => {
+    if (result.status === 'rejected') throw result.reason
+    return result.value
+  })
   if (before?.ok && (!after?.ok || after.head.saturated))
     throw new RecoveryKnowledgeError('epoch-event')
   if (held?.recordedLog != null && offered?.recordedLog != null) {
     const branches = await resolveBranches({
+      foldScope: options?.controllerHeadCache,
       ...options,
       did: did,
       chains: [held.recordedLog.chain, offered.recordedLog.chain],
@@ -585,7 +634,8 @@ export async function assertRetainsKnownEffects({
 export type RegistryForLogParams = {
   controller: string
   log: ControllerLog
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function registryForLog({
@@ -593,6 +643,7 @@ export async function registryForLog({
   log,
   ...options
 }: RegistryForLogParams): Promise<DeviceRegistry> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const { log: recordedLog, after } = await ingestControllerLog({
     controller,
     recorded: undefined,
@@ -620,7 +671,7 @@ type SeedEffectsParams = {
   controller: string
   devices: Map<string, DeviceRecord>
   projection: ControllerProjection & { recordedLog: ControllerLog }
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function seedEffects({
@@ -684,7 +735,8 @@ export type FoldControlParams = {
   anchor: GroupAnchor
   groupID: string
   onDrop?: (drop: FoldDrop) => void
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function foldControl({
@@ -695,6 +747,7 @@ export async function foldControl({
   onDrop,
   ...options
 }: FoldControlParams): Promise<{ roster: RosterState; registry: DeviceRegistry }> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   let roster = roleReducer.seed(anchor)
   let registry = registrySeed()
   for (const [position, { verified, entryID }] of entries.entries()) {

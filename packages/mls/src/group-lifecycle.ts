@@ -12,13 +12,12 @@ import type { Now } from '@sozai/runtime'
 
 import { type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
-import {
-  closureOf,
-  currentControllerBinding,
-  foldControllerLog,
-  isDetachedFoldReason,
-} from './controller-log.js'
+import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+} from './embedded-resolver.js'
 import {
   type EngineProposal,
   pendingSelfRemovals,
@@ -67,10 +66,11 @@ import type { YieldOptions } from './types.js'
 
 export type CommitResult = DeviceWriteResult
 
-export type ControllerLogDeltaParams = YieldOptions & {
-  group: GroupHandle
-  log: ControllerLog
-}
+export type ControllerLogDeltaParams = ControllerHeadResolutionOptions &
+  YieldOptions & {
+    group: GroupHandle
+    log: ControllerLog
+  }
 
 export async function controllerLogDelta({
   group,
@@ -79,7 +79,12 @@ export async function controllerLogDelta({
 }: ControllerLogDeltaParams): Promise<ControllerLog | null> {
   const controller = group.anchor.controller
   if (controller == null) throw new RevokeProofError('wrong-controller')
-  const options = { crypto: group.crypto, yield: policy.yield }
+  const options = {
+    controllerHeadCache: policy.controllerHeadCache ?? createControllerHeadCache(),
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+    yield: policy.yield,
+  }
   const recorded = recordedLogOf({ registry: group.registry, controller })
   if (recorded == null) throw new RevokeProofError('detached')
   const first = log.chain[0]?.event
@@ -99,19 +104,20 @@ export async function controllerLogDelta({
     throw new RevokeProofError(
       isDetachedFoldReason(folded.reason) ? 'detached' : 'not-authority-signed',
     )
-  const pruned = await pruneLog({ ...options, did: controller, input: log })
-  const incoming = await ingestControllerLog({
-    controller,
-    recorded: undefined,
-    proof: pruned,
+  const pruned = await pruneLog({
     ...options,
+    foldScope: options.controllerHeadCache,
+    did: controller,
+    input: log,
   })
-  const previous = await ingestControllerLog({
-    controller,
-    recorded: undefined,
-    proof: recorded,
-    ...options,
-  })
+  const [incomingResult, previousResult] = await Promise.allSettled([
+    ingestControllerLog({ controller, recorded: undefined, proof: pruned, ...options }),
+    ingestControllerLog({ controller, recorded: undefined, proof: recorded, ...options }),
+  ])
+  if (incomingResult.status === 'rejected') throw incomingResult.reason
+  if (previousResult.status === 'rejected') throw previousResult.reason
+  const incoming = incomingResult.value
+  const previous = previousResult.value
   const reset = incoming.after.head.gen > previous.after.head.gen
   const priorSegment = previous.log.chain
   const nextSegment = incoming.log.chain
@@ -142,8 +148,14 @@ export async function publishControllerLog({
   log,
   ...options
 }: PublishControllerLogParams): Promise<DeviceWriteResult | null> {
+  const controllerHeadCache = createControllerHeadCache()
   return mutexFor(group).run(async () => {
-    const delta = await controllerLogDelta({ yield: options.yield, group, log })
+    const delta = await controllerLogDelta({
+      controllerHeadCache,
+      yield: options.yield,
+      group,
+      log,
+    })
     if (delta == null) return null
     const controller = group.anchor.controller
     if (controller == null) throw new RevokeProofError('wrong-controller')
@@ -151,6 +163,7 @@ export async function publishControllerLog({
       controller,
       recorded: recordedLogOf({ registry: group.registry, controller }),
       proof: delta,
+      controllerHeadCache,
       previous: group.registry.controllers.get(normalizeDID(controller)),
       crypto: group.crypto,
       yield: options.yield,
@@ -168,7 +181,7 @@ export async function publishControllerLog({
         value: { op: 'log', proof: delta },
       },
     })
-    return buildResult({ group, proposals: [], tokens: [token], ...options })
+    return buildResult({ controllerHeadCache, group, proposals: [], tokens: [token], ...options })
   })
 }
 
@@ -183,11 +196,13 @@ export async function commitSelfRemovals(
   group: GroupHandle,
   options?: YieldOptions,
 ): Promise<CommitResult | null> {
+  const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const pendingState = pendingSelfRemovals(engineStateFor(group))
     if (!hasPendingProposals(pendingState)) return null
     const tokens: Array<string> = []
     const result = await commitWithEntries({
+      controllerHeadCache: operationOptions.controllerHeadCache,
       yield: options?.yield,
       group,
       proposals: [],
@@ -195,8 +210,8 @@ export async function commitSelfRemovals(
       enacted: tokens,
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup({ group, state: result.state, options })
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    const newGroup = await deriveGroup({ group, state: result.state, options: operationOptions })
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
@@ -216,12 +231,13 @@ function ownIdentity(group: GroupHandle) {
   return ownSigningIdentity(engineStateFor(group), { crypto: group.crypto })
 }
 
-export type PreservationClockParams = YieldOptions & {
-  tokens?: TokenLookup
-  group: GroupHandle
-  candidateTree: TreeView
-  candidateRegistry: DeviceRegistry
-}
+export type PreservationClockParams = ControllerHeadResolutionOptions &
+  YieldOptions & {
+    tokens?: TokenLookup
+    group: GroupHandle
+    candidateTree: TreeView
+    candidateRegistry: DeviceRegistry
+  }
 
 export async function preservationClock({
   group,
@@ -232,23 +248,28 @@ export async function preservationClock({
 }: PreservationClockParams): Promise<Array<string>> {
   const controller = group.anchor.controller
   if (controller == null) return []
-  const before = await treeTime({
-    group,
-    controllerID: controller,
-    registry: group.registry,
-    options: { yield: options.yield },
-  })
-  if (
-    (await attestedTreeTime({
+  const [current, candidate] = await Promise.allSettled([
+    treeTime({
+      group,
+      controllerID: controller,
+      registry: group.registry,
+      options: { yield: options.yield, controllerHeadCache: options.controllerHeadCache },
+    }),
+    attestedTreeTime({
       tokens,
       tree: candidateTree,
       registry: candidateRegistry,
       controllerID: controller,
+      controllerHeadCache: options.controllerHeadCache,
+      resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: options.yield,
-    })) >= before
-  )
-    return []
+    }),
+  ])
+  if (current.status === 'rejected') throw current.reason
+  if (candidate.status === 'rejected') throw candidate.reason
+  const before = current.value
+  if (candidate.value >= before) return []
   return [
     await signLedgerEntry({
       yield: options.yield,
@@ -274,6 +295,7 @@ export async function attestTreeTime({
   ...options
 }: AttestTreeTimeParams): Promise<DeviceWriteResult | null> {
   const time = now() / 1000
+  const controllerHeadCache = createControllerHeadCache()
   return mutexFor(group).run(async () => {
     const controller = group.anchor.controller
     if (controller == null) return null
@@ -283,6 +305,7 @@ export async function attestTreeTime({
       did: controller,
       log: projection.recordedLog,
       options: {
+        controllerHeadCache,
         crypto: group.crypto,
         yield: options.yield,
       },
@@ -304,23 +327,29 @@ export async function attestTreeTime({
         value: { op: 'clock', time, attest: true },
       },
     })
-    return buildResult({ group, proposals: [], tokens: [token], ...options })
+    return buildResult({ controllerHeadCache, group, proposals: [], tokens: [token], ...options })
   })
 }
 
-type BuildResultParams = YieldOptions & {
-  group: GroupHandle
-  proposals: Array<EngineProposal>
-  tokens: Array<string>
-  hubHandover?: SignedHubStatement
-  requireAdmin?: boolean
-  commitState?: EngineState
-  capabilityTokens?: Array<string>
-}
+type BuildResultParams = YieldOptions &
+  ControllerHeadResolutionOptions & {
+    group: GroupHandle
+    proposals: Array<EngineProposal>
+    tokens: Array<string>
+    hubHandover?: SignedHubStatement
+    requireAdmin?: boolean
+    commitState?: EngineState
+    capabilityTokens?: Array<string>
+  }
 
 async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult> {
   const { group, proposals, tokens, commitState } = params
+  const operationOptions = {
+    ...params,
+    controllerHeadCache: params.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const result = await commitWithEntries({
+    controllerHeadCache: operationOptions.controllerHeadCache,
     yield: params.yield,
     group,
     proposals: proposals,
@@ -338,10 +367,10 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
   const newGroup = await deriveGroup({
     group,
     state: result.state,
-    options: params,
+    options: operationOptions,
     capabilityTokens: result.capabilityTokens,
   })
-  await newGroup.applyLedgerEntries(result.enacted, params)
+  await newGroup.applyLedgerEntries(result.enacted, operationOptions)
   return {
     carriedTokens: result.carriedTokens,
     commitMessage: result.commit,
@@ -361,10 +390,10 @@ export type RenewLeafParams = YieldOptions & {
 export async function renewLeaf({
   now,
   group,
-  binding: suppliedBinding,
+  binding,
   ...options
 }: RenewLeafParams): Promise<DeviceWriteResult> {
-  const binding = currentControllerBinding(suppliedBinding)
+  const controllerHeadCache = createControllerHeadCache()
 
   return mutexFor(group).run(async () => {
     assertBindingAuthorTime({
@@ -377,6 +406,7 @@ export async function renewLeaf({
     let candidate = group.registry
     if (options?.controllerLog != null) {
       const delta = await controllerLogDelta({
+        controllerHeadCache,
         yield: options.yield,
         group,
         log: options.controllerLog,
@@ -399,6 +429,7 @@ export async function renewLeaf({
         })
         if (verified == null) throw new Error('Invalid authored log entry')
         const folded = await foldEnvelope({
+          controllerHeadCache,
           tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },
           crypto: group.crypto,
           yield: options.yield,
@@ -424,6 +455,7 @@ export async function renewLeaf({
       leaf: own,
       previous: original,
       judging: {
+        controllerHeadCache,
         tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },
         yield: options.yield,
         registry: candidate,
@@ -441,6 +473,7 @@ export async function renewLeaf({
       if (after > HISTORY_HORIZON && after > before) throw new LeafBindingError('history-horizon')
     }
     return buildResult({
+      controllerHeadCache,
       group,
       proposals: [],
       tokens,
@@ -460,12 +493,16 @@ export async function removeLapsedLeaves(
   group: GroupHandle,
   options?: YieldOptions & { hubHandover?: SignedHubStatement },
 ): Promise<RemoveLapsedLeavesResult> {
+  const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const removed: Array<string> = []
     const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
       const leaf = stateLeaf(engineStateFor(group), member.leafIndex)
-      if (leaf == null || !(await isLapsed({ group, leaf, registry: group.registry, options })))
+      if (
+        leaf == null ||
+        !(await isLapsed({ group, leaf, registry: group.registry, options: operationOptions }))
+      )
         continue
       removed.push(member.id)
       proposals.push(removeProposal(member.leafIndex))
@@ -474,7 +511,13 @@ export async function removeLapsedLeaves(
     const tokens: Array<string> = []
     return {
       removed,
-      result: await buildResult({ group, proposals, tokens, ...options, requireAdmin: true }),
+      result: await buildResult({
+        group,
+        proposals,
+        tokens,
+        ...operationOptions,
+        requireAdmin: true,
+      }),
     }
   })
 }
@@ -531,21 +574,24 @@ export async function survivorTargets({
   add,
   ...options
 }: SurvivorTargetsParams): Promise<Array<{ did: string; leafKey: Uint8Array }>> {
+  const controllerHeadCache = createControllerHeadCache()
   const controller = group.anchor.controller
   if (controller == null) return []
   const descendants: Array<{ did: string; leafKey: Uint8Array }> = []
   for (const { id } of group.listMembers()) {
     const binding = group.bindingOfDID(id)
-    if (binding?.controller !== normalizeDID(controller) || binding.prefix == null) continue
+    if (binding?.controller !== normalizeDID(controller) || binding.head == null) continue
     const authority = await effectiveAuthorityOf({
       tokens: group.tokenLookup(),
       leaf: {
         did: id,
-        binding: { ...binding, id: binding.controller, prefix: binding.prefix },
+        binding: { ...binding, id: binding.controller, head: binding.head },
         leafKey: binding.leafKey,
       },
       registry: group.registry,
+      controllerHeadCache,
       controller,
+      resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: options.yield,
     })
@@ -572,11 +618,17 @@ export async function revokeWithProof({
   group,
   ...params
 }: RevokeWithProofParams): Promise<RevokeBuildResult> {
+  const controllerHeadCache = createControllerHeadCache()
   return mutexFor(group).run(async () => {
     try {
       const controller = group.anchor.controller
       if (controller == null) throw new RevokeProofError('wrong-controller')
-      const options = { crypto: group.crypto, yield: params.yield }
+      const options = {
+        controllerHeadCache,
+        resolveControllerChain: group.resolveControllerChain,
+        crypto: group.crypto,
+        yield: params.yield,
+      }
       const reset = 'reset' in params
       const requested = reset ? [] : (params.deny ?? []).map(normalizeDID)
       const removals = reset
@@ -588,7 +640,12 @@ export async function revokeWithProof({
       const projection = group.registry.controllers.get(normalizeDID(controller))
       if (params.log.chain.every(({ event }) => event.g < (projection?.genFloor ?? 0)))
         throw new RevokeProofError('generation-floor')
-      let proof = await controllerLogDelta({ yield: params.yield, group, log: params.log })
+      let proof = await controllerLogDelta({
+        controllerHeadCache,
+        yield: params.yield,
+        group,
+        log: params.log,
+      })
       if (!reset && params.evidence != null && proof != null) {
         const evidence = params.evidence.filter(
           (held) =>
@@ -706,7 +763,7 @@ export async function revokeWithProof({
         group,
         verified,
         registry: group.registry,
-        policy: params,
+        policy: { ...params, controllerHeadCache },
       })
       value.revoked = derived.revoked
       value.removed = derived.removed
@@ -717,7 +774,7 @@ export async function revokeWithProof({
         group,
         verified,
         registry: group.registry,
-        policy: params,
+        policy: { ...params, controllerHeadCache },
       })
       const proposals: Array<EngineProposal> = derived.removeLeafIndices.map(removeProposal)
       const tokens = [
@@ -731,6 +788,7 @@ export async function revokeWithProof({
         status: 'built',
         effects,
         result: await buildResult({
+          controllerHeadCache,
           group,
           proposals,
           tokens,

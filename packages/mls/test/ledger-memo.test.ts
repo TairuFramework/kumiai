@@ -11,6 +11,7 @@ import {
   processWelcome,
 } from '../src/group.js'
 import * as ledger from '../src/ledger.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   decodeEngine,
   reconstructGroup as deriveGroup,
@@ -22,7 +23,12 @@ import {
 
 async function fixture(groupID = 'ledger-memo') {
   const identity = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity, groupID })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity,
+    groupID,
+  })
   const restore = (tokens: Array<string>) => {
     const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(group)))
     if (checkpoint == null) throw new Error('invalid stored state')
@@ -198,7 +204,11 @@ describe('verified ledger replay', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const added = await commitInvite({
       now: Date.now,
       group,
@@ -212,6 +222,7 @@ describe('verified ledger replay', () => {
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
       options: {
+        resolveControllerChain: fixtureResolveControllerChain,
         resolveLedgerEntries: async (ids) =>
           ids.map((id) => {
             const token = bodies.get(id)

@@ -22,6 +22,7 @@ import {
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { parse, parseAllDocuments } from 'yaml'
 
+import { ControllerHeadUnavailableError } from '../src/embedded-resolver.js'
 import { createEngineContext } from '../src/engine/context.js'
 import { nobleCryptoProvider } from '../src/engine/crypto.js'
 import { type NativeState as EngineState, nativeContext } from '../src/engine/native-state.js'
@@ -48,6 +49,7 @@ import {
   fixtureOptions,
 } from './fixtures/capability-tokens.js'
 import { createClientPolicyContext } from './fixtures/client-policy.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -114,7 +116,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup }
 }
@@ -815,64 +817,70 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     expect(await framedGeneration(aliceGroup, encode(mlsMessageEncoder, next.commit))).toBe(1)
   })
 
-  test('failed reservation persistence wipes fresh consumed secrets without wiping the prior tree', async () => {
-    const { bobGroup } = await twoMemberGroup('reservation-wipe')
-    const counting = faultyProvider()
-    const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
-    if (checkpoint == null) throw new Error('missing state')
-    const current = await constructFromEngine({
-      ...checkpoint,
-      credential: bobGroup.credential,
-      ledger: bobGroup.ledger,
-      context: nativeContext(
-        nativeContext(
-          await createEngineContext({
-            engineProvider: counting.provider,
-            authService: engineContext(bobGroup).authService,
-          }),
+  test.each([new Error('disk failed'), new ControllerHeadUnavailableError()])(
+    'failed reservation persistence wipes fresh consumed secrets without wiping the prior tree (%s)',
+    async (failure) => {
+      const { bobGroup } = await twoMemberGroup('reservation-wipe')
+      const counting = faultyProvider()
+      const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
+      if (checkpoint == null) throw new Error('missing state')
+      const current = await constructFromEngine({
+        ...checkpoint,
+        credential: bobGroup.credential,
+        ledger: bobGroup.ledger,
+        context: nativeContext(
+          nativeContext(
+            await createEngineContext({
+              engineProvider: counting.provider,
+              authService: engineContext(bobGroup).authService,
+            }),
+          ),
         ),
-      ),
-    })
-    counting.control.failAt = Number.MAX_SAFE_INTEGER
-    const held = new Set(Object.values(engineState(current).secretTree.intermediateNodes))
-    await expect(
-      current.reserveHandshakeGeneration(async () => {
-        throw new Error('disk failed')
-      }),
-    ).rejects.toThrow('disk failed')
-    expect(counting.control.derived.length).toBeGreaterThan(0)
-    const treeSecrets = counting.control.derived.filter((secret) => secret.length === 64)
-    const consumedKey = counting.control.derived.find((secret) => secret.length === 32)
-    expect(treeSecrets.every((secret) => secret.every((byte) => byte === 0))).toBe(true)
-    expect(consumedKey?.every((byte) => byte === 0)).toBe(true)
-    expect([...held].every((secret) => secret.some((byte) => byte !== 0))).toBe(true)
-  })
+      })
+      counting.control.failAt = Number.MAX_SAFE_INTEGER
+      const held = new Set(Object.values(engineState(current).secretTree.intermediateNodes))
+      await expect(
+        current.reserveHandshakeGeneration(async () => {
+          throw failure
+        }),
+      ).rejects.toBe(failure)
+      expect(counting.control.derived.length).toBeGreaterThan(0)
+      const treeSecrets = counting.control.derived.filter((secret) => secret.length === 64)
+      const consumedKey = counting.control.derived.find((secret) => secret.length === 32)
+      expect(treeSecrets.every((secret) => secret.every((byte) => byte === 0))).toBe(true)
+      expect(consumedKey?.every((byte) => byte === 0)).toBe(true)
+      expect([...held].every((secret) => secret.some((byte) => byte !== 0))).toBe(true)
+    },
+  )
 
-  test('a failed persist leaves source state and secrets intact and can retry', async () => {
-    const { bobGroup } = await twoMemberGroup('reserve-handshake-failure')
-    const before = encodeEngine(engineCheckpoint(bobGroup))
-    await expect(
-      bobGroup.reserveHandshakeGeneration(async () => {
-        throw new Error('disk failed')
-      }),
-    ).rejects.toThrow('disk failed')
-    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
-    await bobGroup.reserveHandshakeGeneration(async () => {})
-    const firstSecret =
-      engineState(bobGroup).secretTree.leafNodes[Number(bobGroup.ownLeafIndex) * 2]?.handshake
-        .secret
-    await bobGroup.consumeHandshakeReservation(async () => {})
-    const after = encodeEngine(engineCheckpoint(bobGroup))
-    await expect(
-      bobGroup.reserveHandshakeGeneration(async () => {
-        throw new Error('disk failed')
-      }),
-    ).rejects.toThrow('disk failed')
-    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(after)
-    expect(firstSecret?.some((byte) => byte !== 0)).toBe(true)
-    await bobGroup.reserveHandshakeGeneration(async () => {})
-    expect(firstSecret?.every((byte) => byte === 0)).toBe(true)
-  })
+  test.each([new Error('disk failed'), new ControllerHeadUnavailableError()])(
+    'a failed persist leaves source state and secrets intact and can retry (%s)',
+    async (failure) => {
+      const { bobGroup } = await twoMemberGroup('reserve-handshake-failure')
+      const before = encodeEngine(engineCheckpoint(bobGroup))
+      await expect(
+        bobGroup.reserveHandshakeGeneration(async () => {
+          throw failure
+        }),
+      ).rejects.toBe(failure)
+      expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
+      await bobGroup.reserveHandshakeGeneration(async () => {})
+      const firstSecret =
+        engineState(bobGroup).secretTree.leafNodes[Number(bobGroup.ownLeafIndex) * 2]?.handshake
+          .secret
+      await bobGroup.consumeHandshakeReservation(async () => {})
+      const after = encodeEngine(engineCheckpoint(bobGroup))
+      await expect(
+        bobGroup.reserveHandshakeGeneration(async () => {
+          throw failure
+        }),
+      ).rejects.toBe(failure)
+      expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(after)
+      expect(firstSecret?.some((byte) => byte !== 0)).toBe(true)
+      await bobGroup.reserveHandshakeGeneration(async () => {})
+      expect(firstSecret?.every((byte) => byte === 0)).toBe(true)
+    },
+  )
 
   test('preserves pending proposals rather than imposing the application send gate', async () => {
     const { bobGroup } = await twoMemberGroup('reserve-with-proposals')

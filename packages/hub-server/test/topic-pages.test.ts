@@ -1,6 +1,7 @@
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
+import { nodeCrypto } from '@kokuin/crypto-node'
 import { randomIdentity } from '@kokuin/token'
 import type { FetchTopicParams, HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
@@ -16,7 +17,7 @@ function setup(store: HubStore) {
     AnyServerMessageOf<HubProtocol>,
     AnyClientMessageOf<HubProtocol>
   >()
-  const identity = randomIdentity()
+  const identity = randomIdentity({ crypto: nodeCrypto })
   const caller = randomIdentity()
   const hub = createHub({
     identity,

@@ -1,4 +1,10 @@
-import { type GroupHandle, restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import {
+  ControllerHeadUnavailableError,
+  LeafBindingError,
+  restoreGroupState,
+  restoreGroupStateForDeletion,
+  serializeGroupState,
+} from '@kumiai/mls'
 
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { GroupStateHooks, GroupStateSaveInfo } from './group-state-scopes.js'
@@ -128,11 +134,10 @@ export class RegistryLifecycle<TScope> {
       )
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     const p2pStore = await this.#params.core.scopes.store(scope)
-    const { row, restored } = await this.loadRow({
-      scope,
-      groupID,
-      generation: this.#params.core.generation(groupID),
-    })
+    const row = await p2pStore.get(groupID, { includeDeleted: true })
+    if (row == null || row.deleted) {
+      await this.loadRow({ scope, groupID, generation: this.#params.core.generation(groupID) })
+    }
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     if (
       expected != null &&
@@ -144,7 +149,23 @@ export class RegistryLifecycle<TScope> {
       throw new GroupHandleConflictError(groupID)
     }
     if (row == null || row.deleted) return
-    const handle = authoritativeHandle ?? (restored as RestoredHandle).handle
+    try {
+      await this.loadRow({ scope, groupID, generation: this.#params.core.generation(groupID) })
+    } catch (error) {
+      if (
+        !(error instanceof ControllerHeadUnavailableError) &&
+        !(error instanceof LeafBindingError && error.reason === 'controller-mismatch')
+      )
+        throw error
+    }
+    const handle = await restoreGroupStateForDeletion({
+      serialized:
+        authoritativeHandle == null ? row.serialized : serializeGroupState(authoritativeHandle),
+      resolveControllerChain: this.#params.core.resolverFor(scope),
+      crypto: this.#params.core.crypto,
+      yield: false,
+    })
+    this.#params.durableOpen.throwIfUncertainOpen(groupID)
     await this.#hooks?.beforeDelete?.(scope, { groupID, handle })
     if (scope === this.#params.core.scopes.base) {
       const removed = await p2pStore.delete({
@@ -177,10 +198,10 @@ export class RegistryLifecycle<TScope> {
         const created: TransactionIntent<TScope> = {
           adoption: { revoked: [], beacons: [] },
           scope,
-          handle: entry.handle as GroupHandle,
+          handle: entry.handle,
           epoch: storedEpoch(row),
           version: row.stateVersion,
-          deleted: false,
+          deleted: true,
           written: false,
           invalid: false,
           finish,
@@ -383,7 +404,9 @@ export class RegistryLifecycle<TScope> {
           entry.receiverFlush != null
         )
           return null
-        return entry.handle.clone()
+        return entry.handle.clone({
+          resolveControllerChain: this.#params.core.resolverFor(scope),
+        })
       },
     })
     const senderHWM = row.senderGenerationHWM ?? 0
@@ -404,12 +427,14 @@ export class RegistryLifecycle<TScope> {
       epoch: storedEpoch(row),
     })
     const handle = await restoreGroupState({
+      resolveControllerChain: this.#params.core.resolverFor(scope),
       serialized: row.serialized,
       yield: !this.#params.core.scopes.isTransactionBound(scope),
       crypto: this.#params.core.crypto,
     })
     await advanceRestoredSender(handle, senderTarget)
     const restored = { handle, stateVersion: row.stateVersion ?? 0, senderHWM }
+    const committed = scope === this.#params.core.scopes.base ? handle : handle.clone()
     await this.#params.mutations.runLocked({
       groupID,
       entry,
@@ -424,8 +449,8 @@ export class RegistryLifecycle<TScope> {
           handle:
             entry.durableEpoch === storedEpoch(row) &&
             entry.durableVersion === restored.stateVersion
-              ? (entry.handle ?? handle)
-              : handle,
+              ? (entry.handle ?? committed)
+              : committed,
           version: { epoch: storedEpoch(row), stateVersion: restored.stateVersion },
           senderHWM,
         })

@@ -34,7 +34,7 @@ A competing admission loses the epoch race and checks consumption again.
 
 ## Credentials and time
 
-`ControllerBinding` carries `id`, a chain-only `prefix`, and one binding form:
+`ControllerBinding` carries `id`, `head: { sequence, digest }`, and one binding form:
 
 - `capability`, with `holderGrant` for a chained leaf.
 - `member: { add, g }` and self-attested `iat`, binding the leaf to its own pinned membership incarnation.
@@ -54,7 +54,10 @@ Group limits can be lower. A child cannot outlive its parent or name its signer 
 Chains deeper than one are refused. The parent pins T's signing key through `cnf`.
 Root-issued direct capabilities pin `iss = sub = H`. Member-issued capabilities pin `iss` to the member DID and `sub` to H.
 Both pin the agent audience, permission and leaf key.
-Verification uses token reference times and embedded controller prefixes, without a clock or DID cache.
+Verification uses token reference times and a verified controller chain cut at the committed head.
+The recorded log comes first. Otherwise the host supplies `resolveControllerChain({ controllerID, head })`.
+Kumiai verifies links and signatures, and refuses answers that do not reach the exact sequence and digest.
+Verified chains are reused only within the current operation. Later events never supply authority for an older head.
 Authoring checks additionally require `iat <= now < exp`, including creation, key packages, external joins, invites and renewal.
 
 Tree time is `max(timeFloor, rootTime, quorum)`.
@@ -90,7 +93,14 @@ Terminally denied DIDs cannot enter as bound or floating leaves, or issue leaf c
 
 The ledger is the only revocation authority.
 Proof-bearing entries carry `proof: ControllerLog`, with `chain` and `events` arrays.
-The registry stores only the authoritative merged log. Leaves keep chain-only prefixes.
+The registry stores only the authoritative merged log. Leaves name a controller head.
+Resolving a head never changes recorded logs, denials or members. Member resolution still requires contained ancestry.
+Own-agents admission requires the candidate registry to contain the joiner head.
+Pass `controllerLog` to `createInvite` to record an advancing joiner head.
+Standard groups resolve their controller-bound leaves through the host resolver.
+Pass the resolver again when restoring a handle. Clones, derived handles and recovery handles preserve it.
+When neither source holds the head, `ControllerHeadUnavailableError` reports `controller-head-unavailable`.
+It remains distinct from a refusal, including management verification. An unavailable commit stays unprocessed.
 A delta carries an empty chain, a suffix after the recorded head, or a full chain for genesis or reset.
 `publishControllerLog(group, log)` publishes effect-free changes, including leases, added members and settlement.
 A `log` entry cannot introduce denials, member removals or generation changes.
@@ -128,6 +138,9 @@ An evidenced child keeps T as its issuer until it renews:
   If that leaf later leaves without a ledger revocation, its record returns to reset-revoked on every member and after reconstruction.
   Until accepted re-entry, the removed device confers no authority.
 
+Welcome and external joins identify the joining leaf by its tree index and refuse grants signed by controller keys denied in the recorded log.
+Other received leaves retain the exemption because the joiner has no authenticated record of their admission.
+
 This projection cannot distinguish a legitimately re-admitted leaf that later lapsed from a leaf inserted after its post-reset capability expired.
 A malicious member holding D's genuine post-reset key package can therefore present an expired D as active to a device that adopts that member's tree: a Welcome joiner, or an existing member that externally rejoins from the malicious member's GroupInfo.
 That device is on a fork the existing members reject. Ordinary Add/commit paths still enforce admission expiry.
@@ -154,16 +167,17 @@ The required host `serializeJournal(derived)` blob must restore MLS state AND th
 It rebuilds after a lost epoch race and returns `committed`, `already-revoked`, `self-affected` or `not-provable`.
 Another member publishes a self-affected proof. A thrown lane failure requires a host retry on reconnect.
 For `detached`, obtain a log through the recorded head. For `needs-reset`, publish the reset first.
-For `too-large`, use shorter reset prefixes or create a new group when ledger proofs alone fill the horizon.
+For `too-large`, create a new group when ledger proofs fill the horizon.
 The send hold and durable handover contract are in [the app lane](./app-lane.md).
 
 ## History and frames
 
-`HISTORY_HORIZON = 393,216` bytes is fixed, with no per-group override.
-History counts signed-event JSON bytes across every leaf prefix and every ledger proof, including repeated chain and epoch-event copies.
+`HISTORY_HORIZON = 786,432` bytes is fixed, with no per-group override.
+History counts signed-event JSON bytes in every ledger proof, including repeated chain and epoch-event copies.
+Leaf head references and fetched controller chains do not count. Removing a leaf releases no ledger history.
 A commit passes when `post <= horizon` or `post <= pre`, so shrinking remains possible above the horizon.
 Welcome/external revalidation has no absolute horizon check. Only that comparative commit gate authorises history growth.
-A reset shortens renewed prefixes to `[icp, reset, ...]`, but never compacts earlier ledger proofs.
+After a reset, resolution uses `[icp, reset, ...]` for the committed generation. Earlier ledger proofs remain counted.
 A group whose ledger alone fills the horizon needs a new group.
 
 Member-rooted admission permits at most 32 distinct applied current-epoch events (`MAX_EPOCH_EVENTS_FOR_LEAVES`).
@@ -173,7 +187,7 @@ Settlement clears the current epoch count.
 
 Consumer entries have only the whole-frame bound, not the history horizon.
 Every RPC-owned frame passes `assertFrameFits` before journalling or publishing.
-For n bytes, `4 * ceil(n / 3) <= 1,048,576` must hold.
+For n bytes, `4 * ceil(n / 3) <= 2,097,152` must hold.
 An oversized frame throws `FrameTooLargeError` without a journal or publish.
 A host publishing a Welcome through a hub checks its final framed bytes inside `build()`, before returning `PendingCommit`.
 Large consumer ledgers can therefore block invites, Welcomes and GroupInfo replies, ending recovery as `no-responder`.

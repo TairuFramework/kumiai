@@ -1,4 +1,4 @@
-import { type GroupHandle, serializeGroupState } from '@kumiai/mls'
+import { ControllerHeadUnavailableError, type GroupHandle, serializeGroupState } from '@kumiai/mls'
 import {
   createLedgerEntrySlot,
   createRegistryGroupCrypto,
@@ -329,8 +329,8 @@ test('beforeDelete receives the handle being deleted before the tombstone', asyn
 for (const cause of ['cached', 'dirty receives', 'moved row']) {
   test(
     cause === 'cached'
-      ? 'a cached row copy continues within the locally held sender lease'
-      : `a storage copy with ${cause} continues within the local sender lease`,
+      ? 'a rolled-back cached deletion keeps the locally held sender lease'
+      : `a rolled-back deletion with ${cause} keeps the local sender lease`,
     async () => {
       let captured: GroupHandle | undefined
       const s = await setup({
@@ -370,18 +370,16 @@ for (const cause of ['cached', 'dirty receives', 'moved row']) {
         }),
       ).rejects.toBe(abort)
       if (captured == null) throw new Error('missing deleted handle')
-      expect(captured.senderGeneration()).toBe(3)
-      const live =
-        cause === 'cached'
-          ? await captured.encrypt({ plaintext: bytes })
-          : await s.aliceCrypto.wrap({ bytes })
+      const deleted = captured
+      await expect(async () => deleted.encrypt({ plaintext: bytes })).rejects.toBeInstanceOf(
+        ControllerHeadUnavailableError,
+      )
+      const live = await s.aliceCrypto.wrap({ bytes })
       expect(
-        cause === 'cached'
-          ? captured.senderGeneration()
-          : await s.alice.registry.readHandle({
-              groupID: s.groupID,
-              fn: (handle) => handle.senderGeneration(),
-            }),
+        await s.alice.registry.readHandle({
+          groupID: s.groupID,
+          fn: (handle) => handle.senderGeneration(),
+        }),
       ).toBe(4)
       expect((await s.bobCrypto.unwrap({ bytes: live })).payload).toEqual(bytes)
       expect((await s.bobCrypto.unwrap({ bytes: retained })).payload).toEqual(bytes)

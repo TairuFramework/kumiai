@@ -40,6 +40,7 @@
     "@enkaku/protocol": "catalog:",
     "@enkaku/server": "catalog:",
     "@enkaku/transport": "catalog:",
+    "@kokuin/controller": "catalog:",
     "@kokuin/token": "catalog:",
     "@kumiai/broadcast": "workspace:^",
     "@kumiai/hub-chain": "workspace:^",

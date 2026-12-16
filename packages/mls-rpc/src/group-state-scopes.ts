@@ -1,9 +1,10 @@
-import type { GroupHandle } from '@kumiai/mls'
+import type { GroupHandle, ResolveControllerChain } from '@kumiai/mls'
 
 import type { GroupStateStore } from './group-state-store.js'
 
 export type GroupStateScopes<TScope> = {
   base: TScope
+  resolveControllerChain?(scope: TScope): ResolveControllerChain
   isTransactionBound(scope: TScope): boolean
   withTransaction<TResult>(scope: TScope, fn: (tx: TScope) => Promise<TResult>): Promise<TResult>
   onCommit(scope: TScope, fn: () => void): void

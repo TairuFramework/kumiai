@@ -22,6 +22,7 @@ import {
   fixtureOptions,
   fixtureTokenExtensions,
 } from './capability-tokens.js'
+import { fixtureResolveControllerChain } from './controller-head.js'
 import { bundleBytes } from './engine.js'
 import { buildManagementCapability } from './management-capability.js'
 
@@ -43,7 +44,10 @@ export async function buildBoundKeyPackageBundle(
 ): Promise<KeyPackageBundle> {
   const context = nativeContext(
     nativeContext(
-      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+      await resolveMLSContext({
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: [...fixtureLookup().held.values()],
+      }),
     ),
   )
   const keyPackage = await generateKeyPackageWithKey({
@@ -109,7 +113,10 @@ export async function joinBoundDevice(): Promise<{
     invite,
     welcome: welcomeMessage,
     keyPackageBundle,
-    options: { resolveLedgerEntries: mapResolver(tokens) },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: mapResolver(tokens),
+    },
   })
   updatedCreatorGroup.confirmAdopted()
 

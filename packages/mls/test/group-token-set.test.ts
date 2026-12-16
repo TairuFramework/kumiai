@@ -27,6 +27,7 @@ import { removeMember } from '../src/group-membership.js'
 import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { joinGroupExternal, processWelcome } from '../src/group-welcome.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import type { DelegatedMember } from './fixtures/delegated-member.js'
 import { delegatedMember } from './fixtures/delegated-member.js'
 import {
@@ -78,6 +79,7 @@ test('a bound creator persists its capability token set', async () => {
 
 async function inviteMember(group: GroupHandle, member: DelegatedMember) {
   const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: member.identity,
     controller: member.binding,
@@ -100,7 +102,10 @@ async function inviteMember(group: GroupHandle, member: DelegatedMember) {
     invite: result.invite,
     welcome: result.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: group.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: group.resolveLedgerEntries,
+    },
   })
   return { ...result, joined: joined.group, bundle }
 }
@@ -174,7 +179,10 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
   })
   expect(result.carriedTokens.length).toBeGreaterThan(0)
   const serialized = serializeGroupState(result.newGroup)
-  const restored = await restoreGroupState({ serialized })
+  const restored = await restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
+    serialized,
+  })
   expect([...restored.capabilityTokenHistory.keys()]).toEqual([
     ...result.newGroup.capabilityTokenHistory.keys(),
   ])
@@ -184,6 +192,7 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
   historicalToken[0] = `${historicalToken[0]}x`
   await expect(
     restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serialized, capabilityTokenHistory: JSON.stringify(history) },
     }),
   ).rejects.toMatchObject({ reason: 'capability-missing' })
@@ -223,14 +232,20 @@ test('restore rehashes tokens and member removal drops unreferenced closure toke
   const { group } = await pipelineGroup({ standard: true })
   const added = await inviteMember(group, await delegatedMember())
   const serialized = serializeGroupState(added.newGroup)
-  const restored = await restoreGroupState({ serialized })
+  const restored = await restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
+    serialized,
+  })
   expect(restored.capabilityTokenDigests().sort()).toEqual(
     added.newGroup.capabilityTokenDigests().sort(),
   )
   const tokens = JSON.parse(serialized.capabilityTokens) as Array<string>
   tokens[0] = `${tokens[0]}x`
   await expect(
-    restoreGroupState({ serialized: { ...serialized, capabilityTokens: JSON.stringify(tokens) } }),
+    restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: { ...serialized, capabilityTokens: JSON.stringify(tokens) },
+    }),
   ).rejects.toMatchObject({ reason: 'capability-missing' })
   const index = restored.findMemberLeafIndex(agent(61).id)
   if (index == null) throw new Error('Missing member')
@@ -284,7 +299,10 @@ test('an external replacement admits a delegated credential from its signed enve
     controller: renewal.binding,
     ledgerEntries: added.newGroup.ledgerTokens,
     resync: true,
-    options: { capabilityTokens: renewal.capabilityTokens },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      capabilityTokens: renewal.capabilityTokens,
+    },
   })
   await added.newGroup.processMessage({ message: result.commitMessage })
   expect(result.group.capabilityTokenDigests().sort()).toEqual(
@@ -313,7 +331,10 @@ test.each([true, false])(
         controller: renewal.binding,
         ...(withLedger ? { ledgerEntries: added.newGroup.ledgerTokens } : {}),
         resync: true,
-        options: { capabilityTokens: renewal.capabilityTokens },
+        options: {
+          resolveControllerChain: fixtureResolveControllerChain,
+          capabilityTokens: renewal.capabilityTokens,
+        },
       }),
     ).rejects.toMatchObject({ reason: 'capability-invalid' })
   },
@@ -358,6 +379,7 @@ test('exported delegated GroupInfo contains exactly the current capability closu
     added.newGroup.capabilityTokenDigests().sort(),
   )
   const result = await joinGroupExternal({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     now: Date.now,
     identity: agent(61),
     groupInfo,
@@ -390,6 +412,7 @@ test.each(['tampered', 'stripped', 'uncited'] as const)(
     const groupInfo = await groupInfoWithTokens(added.newGroup, carried)
     await expect(
       joinGroupExternal({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         identity: member.identity,
         groupInfo,
@@ -418,7 +441,10 @@ test('external join without ledger entries prunes the replaced leaf closure', as
     groupInfo,
     controller: fresh.binding,
     resync: true,
-    options: { capabilityTokens: fresh.capabilityTokens },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      capabilityTokens: fresh.capabilityTokens,
+    },
   })
   expect(joined.group.capabilityTokenDigests().sort()).toEqual(
     fresh.capabilityTokens.map(capabilityDigest).sort(),
@@ -445,6 +471,7 @@ test('restore rejects an uncited token in a retained historical epoch', async ()
   expect(history.length).toBeGreaterThan(0)
   await expect(
     restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serialized, capabilityTokenHistory: JSON.stringify(history) },
     }),
   ).rejects.toMatchObject({ reason: 'capability-invalid' })

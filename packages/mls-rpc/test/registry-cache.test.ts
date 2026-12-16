@@ -9,6 +9,7 @@ import { createMemoryGroupStateWorld, type MemoryScope } from '@kumiai/mls-rpc-t
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
 import {
   createManualScheduler,
@@ -275,7 +276,10 @@ test('a failed save neither publishes nor persists the staged ledger', async () 
   const s = await setup()
   const registry = restart(s.member)
   const serialized = serializeGroupState(s.handle)
-  const original = await restoreGroupState({ serialized: { ...serialized, ledgerEntries: '[]' } })
+  const original = await restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
+    serialized: { ...serialized, ledgerEntries: '[]' },
+  })
   const existing = await s.stored()
   expect(
     await s.store.save({

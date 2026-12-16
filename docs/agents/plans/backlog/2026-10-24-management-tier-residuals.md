@@ -27,7 +27,3 @@
 - **Attest replay in `registryApply` is narrower than admission.** It checks effectiveness, but not
   the lease, saturation or floor conditions of `effectiveAttestingMembers`. Live admission applies
   the full helper, so this is defence in depth only.
-- **The substitute deny set drops key-target entries** (`denySetOf`, `embedded-resolver.ts`,
-  `authentication.ts`). kumiai returns only device DIDs from `resolveDenySet`, so kokuin's
-  `namesADeniedKey` never sees `#key` denials. kokuin's own key resolution already refuses denied and
-  retired keys, but no test proves the gap is harmless.

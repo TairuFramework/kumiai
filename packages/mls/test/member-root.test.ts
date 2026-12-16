@@ -7,14 +7,13 @@ import {
   createRotate,
   digestOf,
   epochHeads,
-  type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
 import { type DIDString, normalizeDID, type SigningIdentity, stringifyToken } from '@kokuin/token'
 import { beforeAll, expect, test } from 'vitest'
 
 import { foldControllerLog } from '../src/controller-log.js'
-import type { ControllerBinding } from '../src/credential.js'
+import type { ControllerBinding, ControllerHeadRef } from '../src/credential.js'
 import * as api from '../src/index.js'
 import { memberRootsOf } from '../src/index.js'
 import type { EffectClaim, LeafRef, MemberRoot } from '../src/member-root.js'
@@ -31,6 +30,7 @@ import {
   type EpochMember,
   saturatedLog,
 } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { type LeafCapabilityFixture, leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 test('memberRootsOf reads direct, parent, holder, membership and root roots', async () => {
@@ -49,7 +49,7 @@ test('memberRootsOf reads direct, parent, holder, membership and root roots', as
       payload: { ...f.childPayload, capDigest: rememberToken(memberToken) },
     }),
   )
-  const binding = { id: f.controller.id, prefix: [] }
+  const binding = { id: f.controller.id, head: fixtureHead([]) }
   const member = { kind: 'member', did: f.trusted.id, add: 'member-add', gen: 2 }
   const root = { kind: 'root', controller: f.controller.id }
   const cases: Array<{ binding: ControllerBinding; expected: unknown }> = [
@@ -118,7 +118,7 @@ type AuthorityFixture = Epoch & {
   direct: string
   holder: string
   leaf: LeafRef
-  binding: { id: DIDString; prefix: Array<SignedEvent> }
+  binding: { id: DIDString; head: ControllerHeadRef }
   removedLog: ControllerLog
   before: DeviceRegistry
   after: DeviceRegistry
@@ -153,7 +153,7 @@ async function authorityFixture(): Promise<AuthorityFixture> {
     }),
   )
   const holder = await grant({ signer: b.identity, audience: tokens.device, add: b.add })
-  const binding = { id: f.did, prefix: f.log.chain }
+  const binding = { id: f.did, head: fixtureHead(f.log.chain) }
   const leaf: LeafRef = {
     did: tokens.device.id,
     binding: { ...binding, capabilityDigest: rememberToken(child) },
@@ -167,8 +167,16 @@ async function authorityFixture(): Promise<AuthorityFixture> {
     add: a.add,
   })
   const removedLog = { chain: f.log.chain, events: [...f.log.events, rmv] }
-  const before = await registryForLog({ controller: f.did, log: f.log })
-  const after = await registryForLog({ controller: f.did, log: removedLog })
+  const before = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: f.log,
+  })
+  const after = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: removedLog,
+  })
   return { ...f, a, b, tokens, grant, direct, holder, leaf, binding, removedLog, before, after }
 }
 
@@ -207,6 +215,7 @@ test.each([
       break
     case 'generation':
       registry = await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
         controller: f.did,
         log: {
           chain: [f.inception, await createReset({ seed: f.seed, profile: 0, gen: 1 })],
@@ -226,6 +235,7 @@ test.each([
         snapshot: snapshotOf({ state: await head(f.did, f.removedLog) }),
       })
       registry = await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
         controller: f.did,
         log: { chain: [f.inception, settle], events: [] },
       })
@@ -316,6 +326,7 @@ test('member introduced through a settlement snapshot is effective with no epoch
     snapshot: snapshotOf({ state: f.head }),
   })
   const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: { chain: [f.inception, settle], events: [] },
   })
@@ -341,6 +352,7 @@ test('memberRootStatus treats a canonically denied member as removed', async () 
     snapshot: { ...snapshotOf({ state: f.head }), deny: [f.a.identity.id] },
   })
   const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: { chain: [f.inception, reset], events: [] },
   })
@@ -365,6 +377,7 @@ test("effectiveAuthorityOf uses the holder substitute when the parent's member i
   }
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
       registry: f.before,
@@ -376,6 +389,7 @@ test("effectiveAuthorityOf uses the holder substitute when the parent's member i
   })
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
       registry: f.after,
@@ -399,6 +413,7 @@ test('effectiveAuthorityOf uses a registered survivor grant', async () => {
   }
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf: f.leaf,
       registry,
@@ -431,6 +446,7 @@ test.each(['aud', 'cnf'] as const)(
     }
     expect(
       await api.effectiveAuthorityOf({
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup(),
         leaf,
         registry: f.after,
@@ -449,6 +465,7 @@ test.each(['aud', 'cnf'] as const)(
     }
     expect(
       await api.effectiveAuthorityOf({
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup(),
         leaf: f.leaf,
         registry,
@@ -473,12 +490,13 @@ test('effectiveAuthorityOf reports a prefix absent from the recorded chain as un
     ...f.leaf,
     binding: {
       ...f.leaf.binding,
-      prefix: [f.inception, fork],
+      head: fixtureHead([f.inception, fork]),
       holderGrantDigest: rememberToken(f.holder),
     },
   }
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
       registry: f.before,
@@ -489,6 +507,7 @@ test('effectiveAuthorityOf reports a prefix absent from the recorded chain as un
   })
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
       registry: f.after,
@@ -540,7 +559,11 @@ test('reset-only member loss emits no remove claim and cascades its leaves', asy
     await expect(
       api.effectOf({ controller: f.did, log, claim, genFloor: 0 }),
     ).resolves.not.toThrow()
-  const after = await registryForLog({ controller: f.did, log })
+  const after = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log,
+  })
   expect(
     await api.cascadeOf({
       tokens: fixtureLookup(),
@@ -584,7 +607,11 @@ test('root denial of an effective member emits only a deny claim and cascades it
     await expect(
       api.effectOf({ controller: f.did, log, claim, genFloor: 0 }),
     ).resolves.not.toThrow()
-  const after = await registryForLog({ controller: f.did, log })
+  const after = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log,
+  })
   expect(
     await api.cascadeOf({
       tokens: fixtureLookup(),
@@ -763,6 +790,7 @@ test('unavailable holder authority cannot keep a leaf with a tombstoned primary'
   ).toEqual({ status: 'unavailable', why: 'saturated' })
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
       registry: after,
@@ -803,7 +831,11 @@ test('registered survivor authority exempts a leaf when its former immediate iss
     target: f.tokens.trusted.id,
   })
   const log = { ...f.removedLog, events: [...f.removedLog.events, rev] }
-  const registry = await registryForLog({ controller: f.did, log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log,
+  })
   const updated = registry.controllers.get(f.did)
   if (updated == null) throw new Error('Missing updated projection')
   const after = {
@@ -818,6 +850,7 @@ test('registered survivor authority exempts a leaf when its former immediate iss
   }
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
       registry: before,
@@ -826,6 +859,7 @@ test('registered survivor authority exempts a leaf when its former immediate iss
   ).toEqual(authority)
   expect(
     await api.effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
       registry: after,

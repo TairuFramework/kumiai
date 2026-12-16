@@ -20,18 +20,29 @@ afterEach(async () => {
 })
 
 async function start(
-  transportOptions?: { maxRequestBodySize?: number; maxSessionBufferBytes?: number },
+  transportOptions?: {
+    maxRequestBodySize?: number
+    maxSessionBufferBytes?: number
+    requestHeadroom?: boolean
+  },
   slow = false,
 ) {
+  const { requestHeadroom, ...serverTransportOptions } = transportOptions ?? {}
   const identity = randomIdentity()
   const sessions: Array<string> = []
+  const sizes: Array<{ kind: string; bytes: number }> = []
   const server = await createHubServer({
     db: ':memory:',
     identity,
     signReply: true,
     port: 0,
     hostname: '127.0.0.1',
-    transport: transportOptions,
+    transport: {
+      ...serverTransportOptions,
+      onFrameWritten: ({ kind, bytes }) => {
+        sizes.push({ kind, bytes })
+      },
+    },
   })
   cleanups.push(() => server.dispose())
   await server.listen()
@@ -39,7 +50,20 @@ async function start(
     const transport = new ClientTransport<HubProtocol>({
       url: `${server.url}/hub`,
       fetch: async (input, init) => {
-        const response = await fetch(input, init)
+        const requestInit =
+          requestHeadroom && typeof init?.body === 'string'
+            ? {
+                ...init,
+                body: init.body.padEnd(Math.ceil(Buffer.byteLength(init.body) * 1.25), ' '),
+              }
+            : init
+        if (typeof requestInit?.body === 'string') {
+          sizes.push({ kind: 'request', bytes: Buffer.byteLength(requestInit.body) })
+        }
+        const response = await fetch(input, requestInit)
+        if (!response.headers.get('content-type')?.includes('text/event-stream')) {
+          sizes.push({ kind: 'response', bytes: (await response.clone().arrayBuffer()).byteLength })
+        }
         const sessionID = response.headers.get('enkaku-session-id')
         if (sessionID != null) sessions.push(sessionID)
         if (slow && response.body != null && sessionID != null) {
@@ -70,11 +94,11 @@ async function start(
     })
     return { client, identity: caller }
   }
-  return { connect, sessions }
+  return { connect, sessions, sizes }
 }
 
 test('publishes, pushes and fetches a maximum payload with signed HTTP messages', async () => {
-  const { connect, sessions } = await start()
+  const { connect, sessions, sizes } = await start()
   const { client: receiver } = connect()
   const { client: publisher, identity: publisherIdentity } = connect()
   await receiver.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
@@ -98,12 +122,14 @@ test('publishes, pushes and fetches a maximum payload with signed HTTP messages'
     },
   ])
   expect(sessions).toHaveLength(1)
+  sizes.push({ kind: 'decoded page', bytes: Buffer.byteLength(JSON.stringify(page)) })
+  console.info('maximum publish and push', sizes)
 }, 20_000)
 
 test.each(['A'])(
   'uploads a full maximum KeyPackage batch containing %j',
   async (character) => {
-    const { connect } = await start()
+    const { connect, sizes } = await start()
     const { client } = connect()
     const keyPackages = Array.from({ length: MAX_KEY_PACKAGES_PER_UPLOAD }, (_, index) => {
       const prefix = String(index)
@@ -112,6 +138,7 @@ test.each(['A'])(
     await expect(
       client.request('hub/v1/keypackage/upload', { param: { keyPackages } }),
     ).resolves.toEqual({ stored: MAX_KEY_PACKAGES_PER_UPLOAD })
+    console.info('maximum KeyPackage upload', sizes)
   },
   20_000,
 )
@@ -233,7 +260,7 @@ test('buffers a signed maximum frame before the receive body starts draining', a
 }, 20_000)
 
 test('reads twenty maximum frames completely in order at default HTTP limits', async () => {
-  const { connect } = await start()
+  const { connect, sizes } = await start()
   const { client } = connect()
   await client.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
   const expected: Array<string> = []
@@ -247,6 +274,13 @@ test('reads twenty maximum frames completely in order at default HTTP limits', a
   let after: string | undefined
   while (true) {
     const page = await client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC, after } })
+    if (after == null) {
+      expect(page.messages.length).toBeGreaterThanOrEqual(1)
+      const bytes = sizes.at(-1)?.bytes
+      expect(bytes).toBeDefined()
+      expect(bytes).toBeLessThanOrEqual(16 * 1024 * 1024)
+      console.info('maximum frame page', { responseBytes: bytes, clientLimit: 16 * 1024 * 1024 })
+    }
     for (const message of page.messages) {
       expect(message.payload).toBe(PAYLOAD)
       received.push(message.sequenceID)
@@ -256,3 +290,13 @@ test('reads twenty maximum frames completely in order at default HTTP limits', a
   }
   expect(received).toEqual(expected)
 }, 30_000)
+
+test('a maximum publish has twenty-five percent HTTP request headroom', async () => {
+  const { connect } = await start({ requestHeadroom: true })
+  const { client } = connect()
+  await expect(
+    client.request('hub/v1/publish', {
+      param: { topicID: TOPIC, payload: PAYLOAD, retain: 'log' },
+    }),
+  ).resolves.toHaveProperty('sequenceID')
+})

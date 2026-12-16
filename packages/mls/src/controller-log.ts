@@ -9,7 +9,10 @@ import {
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
-import type { ControllerBinding } from './credential.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+} from './embedded-resolver.js'
 import type { YieldOptions } from './types.js'
 
 export const CHAIN_REVOKE_REFUSED = 'chain revoke refused'
@@ -23,10 +26,6 @@ export function currentChainSegment(chain: ReadonlyArray<SignedEvent>): Array<Si
   return chain.filter(({ event }, index) => index === 0 || event.g === generation)
 }
 
-export function currentControllerBinding(binding: ControllerBinding): ControllerBinding {
-  return { ...binding, prefix: currentChainSegment(binding.prefix) }
-}
-
 export function hasChainRevoke(chain: ReadonlyArray<unknown>): boolean {
   return chain.some((signed) => {
     if (signed == null || typeof signed !== 'object' || !('event' in signed)) return false
@@ -38,7 +37,7 @@ export function hasChainRevoke(chain: ReadonlyArray<unknown>): boolean {
 export type FoldChainParams = {
   did: string
   chain: ReadonlyArray<SignedEvent>
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function foldChain({ did, chain, options }: FoldChainParams): Promise<FoldResult> {
@@ -48,7 +47,7 @@ export async function foldChain({ did, chain, options }: FoldChainParams): Promi
 export type FoldControllerLogParams = {
   did: string
   log: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function foldControllerLog({
@@ -60,14 +59,14 @@ export async function foldControllerLog({
     const index = log.chain.findIndex((signed) => hasChainRevoke([signed]))
     return { ok: false, reason: CHAIN_REVOKE_REFUSED, index }
   }
-  return foldLog({ ...options, did: did, input: log })
+  return foldLog({ ...options, foldScope: options?.controllerHeadCache, did: did, input: log })
 }
 
 export type RevokeIndicesParams = {
   did: string
   chain: ReadonlyArray<SignedEvent>
   subject: string
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function revokeIndices({
@@ -76,7 +75,13 @@ export async function revokeIndices({
   subject,
   options,
 }: RevokeIndicesParams): Promise<Array<number>> {
-  return deviceRevokeIndices({ ...options, did: did, chain: [...chain], subject: subject })
+  return deviceRevokeIndices({
+    ...options,
+    foldScope: options?.controllerHeadCache,
+    did: did,
+    chain: [...chain],
+    subject: subject,
+  })
 }
 
 export type MemberDropIndicesParams = {
@@ -118,7 +123,7 @@ export type MemberTombstoneIndicesParams = {
   chain: ReadonlyArray<SignedEvent>
   add: string
   member: string
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function memberTombstoneIndices({
@@ -151,7 +156,7 @@ export type ClosureOfParams = {
   did: string
   log: ControllerLog
   targets: ReadonlyArray<string>
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function closureOf({
@@ -160,6 +165,10 @@ export async function closureOf({
   targets,
   options,
 }: ClosureOfParams): Promise<ControllerLog | undefined> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const folded = await foldControllerLog({ did, log, options })
   if (!folded.ok || folded.head.saturated) return undefined
   const applied = new Set(folded.applied)
@@ -167,7 +176,12 @@ export async function closureOf({
 
   const needed = new Set(targets)
   const events: ControllerLog['events'] = []
-  const pruned = await pruneLog({ ...options, did: did, input: log })
+  const pruned = await pruneLog({
+    ...options,
+    foldScope: options?.controllerHeadCache,
+    did: did,
+    input: log,
+  })
   for (const signed of pruned.events.toReversed()) {
     if (!needed.has(digestOf(signed.event))) continue
     events.push(signed)

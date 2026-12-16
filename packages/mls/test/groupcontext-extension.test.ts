@@ -15,6 +15,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { CommitPolicy, Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 function inviteLedger() {
@@ -62,6 +63,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
     const bob = randomIdentity()
 
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'anchored-group',
@@ -70,6 +72,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
     expect(readAnchor(aliceGroup.extensions())).toBe(alice.id)
 
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: memberCapabilities(),
@@ -91,6 +94,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
     expect(commitMessage).toBeInstanceOf(Uint8Array)
 
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -103,11 +107,16 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'plain-group',
     })
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -121,6 +130,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       invite,
     })
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -150,6 +160,7 @@ describe('Gap 2 — commit policy hook', () => {
     const bob = randomIdentity()
 
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g2-group',
@@ -157,6 +168,7 @@ describe('Gap 2 — commit policy hook', () => {
       commitPolicy: rejectAnchorMutation,
     })
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: memberCapabilities(),
@@ -178,7 +190,10 @@ describe('Gap 2 — commit policy hook', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobBundle,
-      options: { commitPolicy: rejectAnchorMutation },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        commitPolicy: rejectAnchorMutation,
+      },
     })
     const epochBefore = bobGroup.epoch
 
@@ -206,12 +221,17 @@ describe('Gap 2 — commit policy hook', () => {
     const carol = randomIdentity()
     const ledger = inviteLedger()
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g2-plain',
       commitPolicy: rejectAnchorMutation,
     })
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -230,12 +250,17 @@ describe('Gap 2 — commit policy hook', () => {
       welcome: welcomeMessage,
       keyPackageBundle: bobBundle,
       options: {
+        resolveControllerChain: fixtureResolveControllerChain,
         commitPolicy: rejectAnchorMutation,
         resolveLedgerEntries: ledger.resolveLedgerEntries,
       },
     })
 
-    const carolBundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -263,11 +288,16 @@ describe('Gap 2 — commit policy hook', () => {
 
     const ledger = inviteLedger()
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g2-override',
     })
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -285,11 +315,19 @@ describe('Gap 2 — commit policy hook', () => {
       invite: bobInvite,
       welcome: welcomeMessage,
       keyPackageBundle: bobBundle,
-      options: { commitPolicy: acceptAll, resolveLedgerEntries: ledger.resolveLedgerEntries },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        commitPolicy: acceptAll,
+        resolveLedgerEntries: ledger.resolveLedgerEntries,
+      },
     })
     const epochBefore = bobGroup.epoch
 
-    const carolBundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -314,6 +352,7 @@ describe('Gap 2 — commit policy hook', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g2-derive',
@@ -321,7 +360,11 @@ describe('Gap 2 — commit policy hook', () => {
     })
     expect(aliceGroup.commitPolicy).toBe(rejectAnchorMutation)
 
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -354,6 +397,7 @@ test('capabilities preserve unknown codepoints outside ciphersuites', async () =
     credentials: [...base.credentials, 0xf3ff],
   }
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'unknown-capabilities',
@@ -371,6 +415,7 @@ test('capabilities preserve unknown codepoints outside ciphersuites', async () =
 test('an unknown group extension round-trips', async () => {
   const data = new Uint8Array([1, 2, 3])
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'unknown-extension',

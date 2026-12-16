@@ -14,6 +14,7 @@ import {
 } from './anchor.js'
 import { tokenSetOf } from './capability-tokens.js'
 import type { MemberCredential } from './credential.js'
+import { createControllerHeadCache } from './embedded-resolver.js'
 import { prepareEngineCreator } from './engine/create.js'
 import { LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
@@ -44,6 +45,8 @@ export async function createGroup({
   hub,
   ...options
 }: CreateGroupParams): Promise<CreateGroupResult> {
+  const controllerHeadCache = createControllerHeadCache()
+  const operationOptions = { ...options, controllerHeadCache }
   let hubFields: Pick<GroupAnchor, 'hubGenesis' | 'hubInitialController'> = {}
   if (hub !== undefined) {
     if (
@@ -152,8 +155,10 @@ export async function createGroup({
     anchor.controller == null || options?.controllerLog == null
       ? undefined
       : await registryForLog({
+          controllerHeadCache,
           controller: anchor.controller,
           log: options.controllerLog,
+          resolveControllerChain: options.resolveControllerChain,
           crypto: options.crypto,
           yield: options.yield,
         })
@@ -178,7 +183,12 @@ export async function createGroup({
     )
   }
   const context = await resolveMLSContext(options, anchor)
-  const createEngineGroup = await prepareEngineCreator({ identity, options, anchor, registry })
+  const createEngineGroup = await prepareEngineCreator({
+    identity,
+    options: operationOptions,
+    anchor,
+    registry,
+  })
   const head = buildLedgerHeadExtension(
     extendHead({ head: genesisHead(groupID), entryIDs: tokens.map(ledgerEntryDigest) }),
   )
@@ -196,6 +206,8 @@ export async function createGroup({
     groupID,
   }
   const group = await createGroupHandle({
+    controllerHeadCache,
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: options.yield,
     state,
@@ -208,6 +220,6 @@ export async function createGroup({
     onLedgerEntries: options?.onLedgerEntries,
   })
 
-  await group.applyLedgerEntries(tokens, options)
+  await group.applyLedgerEntries(tokens, operationOptions)
   return { group, credential }
 }

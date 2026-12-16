@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
@@ -14,9 +15,10 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
-  inception: ControllerBinding['prefix'][number]
+  inception: SignedEvent
   agent: (byte: number) => OwnIdentity
   controllerID: string
   lowLevelExternal: (params: {
@@ -78,6 +80,7 @@ async function setup(
   group = added.newGroup
   const responderGroup = (
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: added.welcomeMessage,
@@ -140,6 +143,7 @@ test('the adapter refuses a reply whose ledger omits an own-ledger revocation', 
   })
   const malloryGroup = (
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: mallory,
       invite,
       welcome: added.welcomeMessage,

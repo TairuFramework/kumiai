@@ -1,5 +1,11 @@
 import { audienceConfirmation, now } from '@kokuin/capability'
-import { canonicalBytes, createReset, createRotate, type SignedEvent } from '@kokuin/controller'
+import {
+  canonicalBytes,
+  createReset,
+  createRotate,
+  isControllerLog,
+  type SignedEvent,
+} from '@kokuin/controller'
 import {
   createSigningIdentity,
   createUnsignedToken,
@@ -23,6 +29,7 @@ import {
   revokeDevice,
 } from '../src/group-device.js'
 import { CommitRejectedError } from '../src/group-handle.js'
+import { HISTORY_HORIZON } from '../src/history.js'
 import { signLedgerEntry } from '../src/ledger.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
@@ -267,7 +274,7 @@ describe('attack: history hidden in advisory or clock entries', async () => {
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 'a'.repeat(393216),
+    seal: 'a'.repeat(HISTORY_HORIZON),
   })
   const fields = [
     { proof: [inception, oversized] },
@@ -370,14 +377,22 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 'a'.repeat(393216),
+    seal: 'a'.repeat(HISTORY_HORIZON),
   })
   const rev = await authorityRevoke(target)
   const skipped = {
     ...rev,
-    event: { ...rev.event, t: 'future', crit: false },
+    event: {
+      v: rev.event.v,
+      t: 'future' as never,
+      i: rev.event.i,
+      g: rev.event.g,
+      s: rev.event.s,
+      p: rev.event.p,
+      crit: false,
+    },
     sigs: [],
-  } as unknown as SignedEvent
+  } satisfies SignedEvent
   const foreign = {
     ...rev,
     sigs: [toB64U(ed25519.sign(canonicalBytes(rev.event), new Uint8Array(32).fill(61)))],
@@ -385,7 +400,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
   const delegated = { ...rev, event: { ...rev.event, capDigest: rememberToken('forged-grant') } }
   const cases: Array<{
     attack: string
-    reason: RevokeProofReason
+    reason: RevokeProofReason | 'malformed-device'
     recorded?: boolean
     floor?: boolean
     proof: Array<SignedEvent>
@@ -418,7 +433,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
       proof: [inception, { ...(await authorityRevoke(target)), sigs: [] }],
     },
     { attack: 'non-authority signer', reason: 'not-authority-signed', proof: [inception, foreign] },
-    { attack: 'delegated revoke', reason: 'not-authority-signed', proof: [inception, delegated] },
+    { attack: 'delegated revoke', reason: 'malformed-device', proof: [inception, delegated] },
     { attack: 'skipped event', reason: 'not-authority-signed', proof: [inception, skipped, rev] },
     {
       attack: 'pre-reset revocation',
@@ -502,13 +517,24 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
         enacted: [token],
         requireAdmin: false,
       }).catch((error: unknown) => error)
-      expect(rejection).toBeInstanceOf(RevokeProofError)
-      expect(rejection).toMatchObject({ reason })
+      expect(isControllerLog(asControllerLog(proof))).toBe(reason !== 'malformed-device')
+      if (reason === 'malformed-device') {
+        expect(rejection).toBeInstanceOf(Error)
+        expect(rejection).not.toBeInstanceOf(RevokeProofError)
+        expect(rejection).toMatchObject({
+          message: expect.stringMatching(
+            /cannot enact ledger entry .*: malformed kumiai.device value/,
+          ),
+        })
+      } else {
+        expect(rejection).toBeInstanceOf(RevokeProofError)
+        expect(rejection).toMatchObject({ reason })
+      }
     },
   )
 
   test.each(cases)(
-    'receiver rejects $attack and retains $reason in the commit rejection cause',
+    'receiver rejects $attack with $reason',
     async ({ reason, recorded, floor, proof, controller, revoked }) => {
       const setup = await lifecycleGroup(floor ? [inception, reset] : [inception])
       const recipient = agent(51)
@@ -593,8 +619,14 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
         .catch((error: unknown) => error)
       expect(rejection).toBeInstanceOf(CommitRejectedError)
       if (!(rejection instanceof CommitRejectedError)) throw new Error('Expected commit rejection')
-      expect(rejection.cause).toBeInstanceOf(RevokeProofError)
-      expect(rejection.cause).toMatchObject({ reason })
+      expect(isControllerLog(asControllerLog(proof))).toBe(reason !== 'malformed-device')
+      if (reason === 'malformed-device') {
+        expect(rejection.reason).toBe('invalid')
+        expect(rejection.cause).toBeUndefined()
+      } else {
+        expect(rejection.cause).toBeInstanceOf(RevokeProofError)
+        expect(rejection.cause).toMatchObject({ reason })
+      }
       expect(members.joined.epoch).toBe(epoch)
     },
   )

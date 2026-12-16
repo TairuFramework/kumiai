@@ -43,17 +43,25 @@ export type { MemberDropIndicesParams } from './controller-log.js'
 export { currentChainSegment, memberDropIndices } from './controller-log.js'
 export {
   type ControllerBinding,
+  type ControllerHeadRef,
   didFromCredential,
   type GroupMember,
   type MemberCredential,
   type MLSCredentialIdentity,
   parseMLSCredentialIdentity,
+  type ResolveControllerChain,
   type ValidateMemberCredentialParams,
   validateMemberCredential,
 } from './credential.js'
 export type { LeafBinding } from './device-proof.js'
-export type { PrefixRelationParams } from './embedded-resolver.js'
-export { createRegistryControllerResolver, prefixRelation } from './embedded-resolver.js'
+export type { ControllerHeadCache, PrefixRelationParams } from './embedded-resolver.js'
+export {
+  ControllerHeadUnavailableError,
+  createControllerHeadCache,
+  createRegistryControllerResolver,
+  prefixRelation,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 export {
   type JudgingContext,
   MLS_DEVICES_ACT,
@@ -260,9 +268,11 @@ export {
   type LedgerEntryResolver,
   type LedgerEntrySink,
   mergeReceiveState,
+  type RestoreGroupStateForDeletionParams,
   type RestoreGroupStateParams,
   readGroupStateSummary,
   restoreGroupState,
+  restoreGroupStateForDeletion,
   type SerializedGroupState,
   serializeGroupState,
 } from './group-state.js'

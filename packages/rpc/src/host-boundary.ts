@@ -40,6 +40,7 @@ export const pendingRecoveryHostMembers = {
 } as const satisfies HostMembers<PendingRecovery>
 
 export const pendingCommitHostMembers = {
+  controllerChains: 'data',
   commit: 'data',
   bodies: 'data',
   tokens: 'data',

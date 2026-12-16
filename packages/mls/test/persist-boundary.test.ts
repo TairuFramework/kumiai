@@ -22,6 +22,7 @@ import { MissingLedgerEntriesError } from '../src/policy.js'
 import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
@@ -37,7 +38,7 @@ test('restored handle takes its own admission from the replayed ledger', async (
       identity: member.identity,
       binding: {
         id: epoch.did,
-        prefix: epoch.log.chain,
+        head: fixtureHead(epoch.log.chain),
         member: { add: member.add, g: epoch.head.gen },
         iat: 100,
       },
@@ -105,7 +106,11 @@ describe('received commit persistence boundary', () => {
       invite: bobInvite.invite,
       welcome: addedBob.welcomeMessage,
       keyPackageBundle: bobBundle,
-      options: { resolveLedgerEntries, onLedgerEntries: notified },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries,
+        onLedgerEntries: notified,
+      },
     })
     const note = await signLedgerEntry({
       identity: alice,
@@ -193,6 +198,7 @@ describe('received commit persistence boundary', () => {
       invite,
     })
     const { group: receiver } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: added.welcomeMessage,
@@ -242,6 +248,7 @@ describe('received commit persistence boundary', () => {
       invite,
     })
     const { group: proposer } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: added.welcomeMessage,
@@ -307,7 +314,7 @@ describe('received commit persistence boundary', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries },
+      options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
     })
     const note = await signLedgerEntry({
       identity: alice,

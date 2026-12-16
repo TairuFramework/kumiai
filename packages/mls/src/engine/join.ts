@@ -26,13 +26,14 @@ import {
 } from '../anchor.js'
 import { decodeCapabilityTokens, tokenClosure, tokenSetOf } from '../capability-tokens.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
+import type { ControllerHeadResolutionOptions } from '../embedded-resolver.js'
 import { LeafBindingError, UnsupportedCiphersuiteError } from '../errors.js'
 import { buildLeafCapabilities, resolveMLSContext } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { JoinGroupExternalParams } from '../group-welcome.js'
 import { verifyLedgerEntry } from '../ledger.js'
 import { type PrepareLifecycleGateParams, prepareLifecycleGate } from '../lifecycle.js'
-import type { DeviceValue } from '../registry.js'
+import { DEVICE_ENTRY_TYPE, type DeviceValue, isDeviceValue } from '../registry.js'
 import type { GroupOptions, Invite, KeyPackageBundle, YieldOptions } from '../types.js'
 import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
@@ -106,7 +107,9 @@ export async function joinEngineWelcome(
   return { state: state as NativeState, capabilityTokens }
 }
 
-export async function joinEngineExternal(params: JoinGroupExternalParams) {
+export async function joinEngineExternal(
+  params: JoinGroupExternalParams & ControllerHeadResolutionOptions,
+) {
   const {
     identity,
     groupInfo: groupInfoBytes,
@@ -217,8 +220,11 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       crypto: options?.crypto,
       yield: params.yield,
     })
-    if (verified?.entry.type === 'kumiai.device')
-      for (const digest of verified.entry.value.survivors ?? []) cited.add(digest)
+    if (verified?.entry.type === DEVICE_ENTRY_TYPE && isDeviceValue(verified.entry.value)) {
+      const value = verified.entry.value
+      if (value.proof != null) params.controllerHeadCache?.addChainSource(value.proof.chain)
+      for (const digest of value.survivors ?? []) cited.add(digest)
+    }
   }
   const allowed = new Set(cited)
   for (const digest of cited) {
@@ -236,6 +242,8 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       credential: item.credential,
       signaturePublicKey: item.signaturePublicKey,
       deps: {
+        controllerHeadCache: params.controllerHeadCache,
+        resolveControllerChain: options?.resolveControllerChain,
         tokens: () => ({
           held: new Map(),
           carried: tokenSetOf([...capabilityTokens, ...(options?.capabilityTokens ?? [])]),

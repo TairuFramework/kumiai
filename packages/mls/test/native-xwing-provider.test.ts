@@ -15,6 +15,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { nativeXWingCrypto } from './fixtures/native-xwing.js'
 
 const ikm = Uint8Array.from({ length: 64 }, (_, index) => index)
@@ -140,7 +141,11 @@ test('native X-Wing provider creates a group and joins a member through Welcome'
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { crypto, resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      crypto,
+      resolveLedgerEntries,
+    },
   })
   expect(joined.epoch).toBe(added.newGroup.epoch)
   expect(joined.memberCount).toBe(2)

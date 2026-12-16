@@ -9,8 +9,9 @@ import {
   type TokenLookup,
   tokenClosure,
 } from '../../src/capability-tokens.js'
-import type { ControllerBinding } from '../../src/credential.js'
+import type { ControllerBinding, ResolveControllerChain } from '../../src/credential.js'
 import { parseMLSCredentialIdentity } from '../../src/credential.js'
+import { fixtureResolveControllerChain } from './controller-head.js'
 
 const tokens = new Map<string, string>()
 
@@ -45,8 +46,9 @@ export function fixtureOptions<T extends object>(
     binding?: ControllerBinding
     capabilityTokens?: Array<string>
   },
-): T & { capabilityTokens: Array<string> } {
+): T & { capabilityTokens: Array<string>; resolveControllerChain: ResolveControllerChain } {
   return {
+    resolveControllerChain: fixtureResolveControllerChain,
     ...options,
     capabilityTokens:
       options.capabilityTokens ?? bindingTokens(options.controller ?? options.binding),

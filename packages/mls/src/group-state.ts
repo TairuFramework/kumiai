@@ -8,7 +8,8 @@ import {
   decodeCapabilityTokens,
   tokenSetOf,
 } from './capability-tokens.js'
-import type { MemberCredential } from './credential.js'
+import type { MemberCredential, ResolveControllerChain } from './credential.js'
+import { ControllerHeadUnavailableError, createControllerHeadCache } from './embedded-resolver.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { handleInternals } from './engine/handle-internals.js'
 import { mergeReceiveEngineState } from './engine/persistence.js'
@@ -22,7 +23,12 @@ import {
 import { MLS_CIPHERSUITE_ID } from './engine/suites.js'
 import { GroupStateMismatchError, LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
-import { createGroupHandle, type GroupHandle } from './group-handle.js'
+import {
+  createGroupHandle,
+  createRecordedControlGroupHandle,
+  type GroupHandle,
+  type GroupHandleParams,
+} from './group-handle.js'
 import { treeBindings } from './group-tokens.js'
 import { decodeLedgerHead, extendHead, genesisHead, headsMatch } from './head.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -58,6 +64,7 @@ export type LedgerEntryResolver = (ids: Array<string>) => Promise<Array<string>>
 export type LedgerEntrySink = (entries: Array<VerifiedLedgerEntry>) => void
 
 export type RestoreGroupStateParams = {
+  resolveControllerChain?: ResolveControllerChain
   resolveCarriedTokens?: () => Promise<Array<string>>
   crypto?: CryptoProvider
   yield?: boolean
@@ -65,6 +72,8 @@ export type RestoreGroupStateParams = {
   resolveLedgerEntries?: LedgerEntryResolver
   onLedgerEntries?: LedgerEntrySink
 }
+
+export type RestoreGroupStateForDeletionParams = RestoreGroupStateParams
 
 export function serializeGroupState(group: GroupHandle): SerializedGroupState {
   return {
@@ -111,16 +120,38 @@ function deserializeColumns(serialized: SerializedGroupState): DeserializedGroup
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
+  return restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+}
+
+export async function restoreGroupStateForDeletion(
+  params: RestoreGroupStateForDeletionParams,
+): Promise<GroupHandle> {
+  return deletionOnlyView(
+    await restoreGroupStateWithHandle({ params, createHandle: createRecordedControlGroupHandle }),
+  )
+}
+
+async function restoreGroupStateWithHandle({
+  params,
+  createHandle,
+}: {
+  params: RestoreGroupStateParams
+  createHandle: (params: GroupHandleParams) => Promise<GroupHandle>
+}): Promise<GroupHandle> {
+  const controllerHeadCache = createControllerHeadCache()
   const checkpoint = decodeState(params.serialized.mlsState)
   if (stateCiphersuiteID(checkpoint.state) !== MLS_CIPHERSUITE_ID)
     throw new GroupStateMismatchError('ciphersuite')
   checkSerializedEpoch(params.serialized, checkpoint)
   const { credential, ledgerEntries } = deserializeColumns(params.serialized)
-  const group = await createGroupHandle({
+  const group = await createHandle({
+    controllerHeadCache,
+    resolveControllerChain: params.resolveControllerChain,
     resolveCarriedTokens: params.resolveCarriedTokens,
     yield: params.yield,
     ...checkpoint,
     context: await resolveMLSContext({
+      resolveControllerChain: params.resolveControllerChain,
       crypto: params.crypto,
       ciphersuiteName: stateCiphersuiteName(checkpoint.state),
     }),
@@ -135,7 +166,7 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
       : {}),
     ...(params.onLedgerEntries != null ? { onLedgerEntries: params.onLedgerEntries } : {}),
   })
-  await group.applyLedgerEntries(ledgerEntries, params)
+  await group.applyLedgerEntries(ledgerEntries, { ...params, controllerHeadCache })
   advanceTokenSet({
     held: new Map(),
     carried: tokenSetOf(
@@ -198,4 +229,48 @@ function decodeTokenHistory(raw: string): ReadonlyMap<bigint, TokenSet> {
     history.set(BigInt(entry[0]), tokenSetOf(parseLedgerEntries(entry[1])))
   }
   return history
+}
+
+const DELETION_READS = new Set<PropertyKey>([
+  'members',
+  'extensions',
+  'pendingProposals',
+  'senderGeneration',
+  'receiveGenerations',
+  'receiveUnusedGenerations',
+  'tokenLookup',
+  'capabilityTokenDigests',
+  'currentDenySet',
+  'revokedDevices',
+  'isLedgerComplete',
+  'getLedger',
+  'findMemberLeafIndex',
+  'findMemberLongForm',
+  'listMembers',
+  'bindingOfDID',
+])
+
+function deletionOnlyView(group: GroupHandle): GroupHandle {
+  return new Proxy(group, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target)
+      if (typeof value !== 'function') return value
+      if (DELETION_READS.has(property)) return value.bind(target)
+      return () => {
+        throw new ControllerHeadUnavailableError()
+      }
+    },
+    set() {
+      throw new ControllerHeadUnavailableError()
+    },
+    defineProperty() {
+      throw new ControllerHeadUnavailableError()
+    },
+    deleteProperty() {
+      throw new ControllerHeadUnavailableError()
+    },
+    setPrototypeOf() {
+      throw new ControllerHeadUnavailableError()
+    },
+  })
 }

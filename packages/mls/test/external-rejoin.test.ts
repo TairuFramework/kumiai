@@ -39,6 +39,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
@@ -60,7 +61,7 @@ async function membershipRecovery(carriesAdd = true) {
   })
   const binding: ControllerBinding = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    head: fixtureHead(epoch.log.chain),
     member: { add: member.add, g: epoch.head.gen },
     iat: 100,
   }
@@ -87,7 +88,7 @@ async function membershipRecovery(carriesAdd = true) {
       identity: child,
       binding: {
         id: epoch.did,
-        prefix: epoch.log.chain,
+        head: fixtureHead(epoch.log.chain),
         capabilityDigest: rememberToken(capability),
       },
     })
@@ -114,6 +115,7 @@ test('external rejoin folds the bootstrap ledger once for both trees', async () 
     const fold = vi.spyOn(registryModule, 'foldControl')
     try {
       await joinGroupExternal({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         ...f.params,
         beforeBinding: async ({ source, pending }) => {
@@ -138,6 +140,7 @@ test('external rejoin judges an mbr source tree after the ledger bootstrap', asy
     const f = await membershipRecovery()
     let bootstrapped = false
     const { group, commitMessage } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       ...f.params,
       beforeBinding: async ({ pending, source }) => {
@@ -164,6 +167,7 @@ test('external rejoin whose membership binding the reply ledger cannot support i
     const f = await membershipRecovery(false)
     let bootstrapped = false
     const error: unknown = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       ...f.params,
       beforeBinding: async () => {
@@ -236,6 +240,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
     })
     const { group: bobGroup, credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: bobWelcome,
@@ -275,6 +280,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -374,6 +380,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
     })
     const { group: bobGroup, credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: bobWelcome,
@@ -410,6 +417,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -458,6 +466,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
     })
     const { credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -468,6 +477,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     const eve = randomIdentity()
     await expect(
       joinGroupExternal({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         identity: eve,
         groupInfo,
@@ -501,6 +511,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
     })
     const { credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -519,6 +530,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     await expect(
       joinGroupExternal({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -559,6 +571,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
     })
     const { credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -576,6 +589,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(bobRedux.id).toBe(bob.id)
 
     const { group: rejoined, commitMessage } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bobRedux,
       groupInfo,
@@ -702,6 +716,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceD })
     const { commitMessage: rejoinCommit, group: bobRejoined } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -755,6 +770,7 @@ test('public external join requires a bound replacement and survivors refuse a f
     const { groupInfo } = await exportGroupInfo({ group: author })
     await expect(
       joinGroupExternal({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -771,6 +787,7 @@ test('public external join requires a bound replacement and survivors refuse a f
     ).rejects.toThrow()
     const result = await joinGroupExternal({
       options: {
+        resolveControllerChain: fixtureResolveControllerChain,
         capabilityTokens: bindingTokens(await timedBinding({ identity: bob, iat: 150, exp: 250 })),
       },
       now: Date.now,
@@ -805,6 +822,7 @@ test('an external join authentication context follows the returned handle ledger
     const { groupInfo } = await exportGroupInfo({ group: author })
     const result = await joinGroupExternal({
       options: {
+        resolveControllerChain: fixtureResolveControllerChain,
         capabilityTokens: bindingTokens(await timedBinding({ identity: bob, iat: 150, exp: 250 })),
       },
       now: Date.now,

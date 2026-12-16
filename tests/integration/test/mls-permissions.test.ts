@@ -26,6 +26,7 @@ import { describe, expect, test } from 'vitest'
 
 import { fixtureTopic } from './fixture-topic.js'
 import { fixtureExternalOptions, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const unb64 = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, 'base64'))
 
@@ -285,6 +286,7 @@ describe('a promotion travels with the commit that relies on it', () => {
       invite: carolInvite,
     })
     const { group: carolGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: carol,
       invite: carolInvite,
       welcome: addCarol.welcomeMessage,
@@ -383,6 +385,7 @@ describe('a roster member may resync; a stranger may not', () => {
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
     const { commitMessage } = await joinGroupExternal(
       fixtureExternalOptions({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -431,6 +434,7 @@ describe('a roster member may resync; a stranger may not', () => {
     await expect(
       joinGroupExternal(
         fixtureExternalOptions({
+          options: { resolveControllerChain: fixtureResolveControllerChain },
           now: Date.now,
           identity: mallory,
           groupInfo,

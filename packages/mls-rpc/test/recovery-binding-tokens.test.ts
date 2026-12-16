@@ -10,6 +10,7 @@ import { expect, test, vi } from 'vitest'
 import type { RecoveryBindingResult } from '../src/recovery.js'
 import { createRecoveryBindingState } from '../src/recovery.js'
 import { agent, trustedGrant } from './fixtures/controller.js'
+import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
 
 test.each(['cited', 'uncited', 'tampered'] as const)(
@@ -40,7 +41,7 @@ test.each(['cited', 'uncited', 'tampered'] as const)(
                   ? fresh.capabilityTokens.map((token) => `${token}x`)
                   : [
                       ...fresh.capabilityTokens,
-                      await trustedGrant(agent(81), fresh.binding.prefix),
+                      await trustedGrant(agent(81), fixtureChain(fresh.binding.head)),
                     ],
             }
       const held = f.member.capabilityTokens
@@ -76,6 +77,7 @@ test('restoring a member without its current closure refuses the state before re
   const serialized = serializeGroupState(f.member)
   await expect(
     restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serialized, capabilityTokens: JSON.stringify([]) },
     }),
   ).rejects.toMatchObject({ reason: 'capability-missing' })

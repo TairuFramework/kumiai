@@ -11,6 +11,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 async function threeMemberGroup(groupID: string) {
@@ -28,6 +29,7 @@ async function threeMemberGroup(groupID: string) {
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   }
   const { group: created } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: alice,
     groupID,
@@ -40,7 +42,11 @@ async function threeMemberGroup(groupID: string) {
     permission: 'member',
   })
   publish(bobInvite)
-  const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bobBundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: bob,
+  })
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -52,7 +58,7 @@ async function threeMemberGroup(groupID: string) {
     invite: bobInvite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bobBundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   const { invite: carolInvite } = await createInvite({
     group: added.newGroup,
@@ -61,7 +67,11 @@ async function threeMemberGroup(groupID: string) {
     permission: 'member',
   })
   publish(carolInvite)
-  const carolBundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+  const carolBundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: carol,
+  })
   const next = await commitInvite({
     now: Date.now,
     group: added.newGroup,

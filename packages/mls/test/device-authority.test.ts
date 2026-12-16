@@ -17,6 +17,7 @@ import {
 } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 
@@ -93,7 +94,12 @@ describe('GroupHandle device registry', () => {
       keys: [{ purpose: 'sig', alg: 'EdDSA' }],
       didMethod: 'key',
     })
-    const { group } = await createGroup({ now: Date.now, identity: creator, groupID: GROUP })
+    const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: creator,
+      groupID: GROUP,
+    })
     expect(group.currentDenySet().size).toBe(0)
     expect(group.registry.devices.size).toBe(0)
   })
