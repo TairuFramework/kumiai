@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
@@ -99,4 +99,44 @@ test('an ambiguous same-epoch pending advance without an accepted journal still 
     await current.peer.dispose()
     await current.peer.drained()
   }
+})
+
+test('an app entry queued after an accepted replay that only saves the cursor is delivered', async () => {
+  const hub = new DurableFakeHub()
+  const stored = createMemoryAppOutbox()
+  let blocked = false
+  const appOutbox = {
+    ...stored,
+    putCommitCursor: async (cursor: Parameters<typeof stored.putCommitCursor>[0]) => {
+      if (blocked) throw new Error('cursor unavailable')
+      await stored.putCommitCursor(cursor)
+    },
+  }
+  const member = makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(0x72),
+    options: { appOutbox },
+  })
+  onTestFinished(async () => {
+    await member.peer.dispose()
+    await member.peer.drained()
+  })
+  await member.peer.replay()
+  blocked = true
+  await expect(
+    member.peer.commit({ build: buildLedgerCommit({ member, tokens: ['entry'] }) }),
+  ).rejects.toThrow('cursor unavailable')
+  expect(member.mls.epoch()).toBe(2)
+  blocked = false
+  await member.peer.replay()
+  expect(await member.journal.get()).toBeNull()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after' } })
+  for (let pass = 0; pass < 50 && (await stored.list()).length > 0; pass++)
+    await vi.advanceTimersByTimeAsync(1000)
+  expect(await stored.list()).toHaveLength(0)
 })

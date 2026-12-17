@@ -491,8 +491,8 @@ test.each(
         }
     } else if (boundary === 'durableAdopt') {
       const adopt = f.params.adopt
-      f.params.adopt = async (pending) => {
-        if (landed) await adopt(pending)
+      f.params.adopt = async (params) => {
+        if (landed) await adopt(params)
         throw failure
       }
     } else if (boundary === 'slot.save') {

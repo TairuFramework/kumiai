@@ -232,10 +232,19 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           installed.nodeID ===
             toB64U(deriveNodeID({ chainID: rotation.chainID, publicKey: rotation.childKey }))
       }
-      if (state.hubIdentity == null && handleEpoch > entry.epoch)
+      const alignFloor = async (): Promise<void> => {
+        const epoch = entry.epoch + 1
+        if (state.disposed || state.floor.epoch === epoch || (await mls.readEpoch()) !== epoch)
+          return
+        state.floor = { epoch, position: accepted, covered: true }
+      }
+      if (state.hubIdentity == null && handleEpoch > entry.epoch) {
         await commitCursor.saveCommitCursor(accepted)
-      else if (alreadyInstalled) await adoptIfLive()
-      else
+        await alignFloor()
+      } else if (alreadyInstalled) {
+        await adoptIfLive()
+        await alignFloor()
+      } else
         await anchorRotation.advanceHandle({
           port: mls,
           ratchet: adoptIfLive,

@@ -446,9 +446,10 @@ export function createAnchored(params: AnchoredParams): Anchored {
           }),
         )
       },
-      adopt: async (pending) => {
+      adopt: async ({ pending, position }) => {
         await anchorRotation.advanceHandle({
           port,
+          floorPosition: asLogPosition(position),
           ratchet: () => pending.onAccepted(),
           identity: {
             epochAfter: pending.epoch,
@@ -463,11 +464,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       prepare,
       checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),
       buildRuntime: activateRuntime,
-      requestFresh: async () => {
-        state.recoveryFreshRequested = true
-        state.healRequested = true
-        if (state.activeRecovery == null) recovery.retryRecovery()
-      },
+      requestFresh: async () => recovery.queueFresh(),
       requestKeyExpired: (record) =>
         state.recoveryRequestKey?.requestID === record.attempt.requestID &&
         monotonicNow() >= state.recoveryRequestKey.expiresAt,

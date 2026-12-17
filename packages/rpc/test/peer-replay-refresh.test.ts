@@ -17,6 +17,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { SecurityNotice } from '../src/adoption-types.js'
 import type { JournalEntry } from '../src/commit.js'
 import { createGroupPeer } from '../src/peer.js'
+import type { GroupPeerParams } from '../src/peer-types.js'
+import type { GroupProtocolDefinition } from '../src/protocol.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { createAdoptionStore } from './fixtures/adoption-store.js'
 import { ScriptedRecoveryHub } from './fixtures/anchored-hub.js'
@@ -28,6 +30,7 @@ import {
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
+import { chat } from './fixtures/peer.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -35,7 +38,18 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-async function replayFixture() {
+type ReplayApp<Protocols extends Record<string, GroupProtocolDefinition>> = Pick<
+  GroupPeerParams<Protocols>,
+  'protocols' | 'handlers'
+>
+
+function replayFixture() {
+  return appReplayFixture({ protocols: {}, handlers: {} })
+}
+
+async function appReplayFixture<Protocols extends Record<string, GroupProtocolDefinition>>(
+  app: ReplayApp<Protocols>,
+) {
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const recoverySecret = new Uint8Array(32).fill(0x93)
   const hubAnchor = { genesisKey: genesis.publicKey, initialControllerKey: null }
@@ -84,6 +98,7 @@ async function replayFixture() {
   const notices: Array<SecurityNotice> = []
   const forkNoticed = Promise.withResolvers<void>()
   const obligations = createAdoptionStore().port
+  const appOutbox = createMemoryAppOutbox()
   const peer = createGroupPeer({
     ...stores,
     hub: {
@@ -165,11 +180,10 @@ async function replayFixture() {
         await obligations.clear(publishID)
       },
     },
-    appOutbox: createMemoryAppOutbox(),
+    appOutbox,
     appOutboxLimit: 128,
     localDID: 'alice',
-    protocols: {},
-    handlers: {},
+    ...app,
     adoptJournalled: async (bytes) => {
       if (mls.epoch() === 1) mls.adopt(bytes)
       if (interruptAdoption) throw new Error('Adoption interrupted')
@@ -294,8 +308,12 @@ async function replayFixture() {
     obligations,
     originalDuties: await obligations.list(),
     stores,
+    appOutbox,
     interruptAdoption: () => {
       interruptAdoption = true
+    },
+    resumeAdoption: () => {
+      interruptAdoption = false
     },
     differentChild: () => {
       differentChild = true
@@ -323,6 +341,26 @@ function exactReplay(attempts: Array<HubPublishParams>, original: JournalEntry) 
     expect(attempt.transition).toEqual(original.transition)
   }
 }
+
+test('an app entry queued after an already-installed replay is delivered', async () => {
+  const f = await appReplayFixture({
+    protocols: { chat },
+    handlers: {
+      chat: { 'chat/changed': () => {}, 'chat/posted': () => {}, 'chat/echo': () => ({}) },
+    },
+  })
+  f.refuse(async () => {})
+  f.interruptAdoption()
+  await expect(f.peer.replay()).rejects.toThrow('Adoption interrupted')
+  f.resumeAdoption()
+  await f.peer.replay()
+  expect(await f.journal.get()).toBeNull()
+  await f.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after' } })
+  expect(await f.appOutbox.list()).toHaveLength(1)
+  for (let pass = 0; pass < 50 && (await f.appOutbox.list()).length > 0; pass++)
+    await vi.advanceTimersByTimeAsync(1000)
+  expect(await f.appOutbox.list()).toHaveLength(0)
+})
 
 test('stale replay republishes before walking with a local three-round refresh budget', async () => {
   const f = await replayFixture()

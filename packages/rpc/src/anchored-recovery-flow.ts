@@ -37,7 +37,7 @@ export type AnchoredRecoveryFlowParams = {
     key: Uint8Array
   }) => Promise<ConfirmationOutcome>
   reconcileIntent: (record: OpenRecoveryRecord) => Promise<void>
-  adopt: (pending: PendingRecovery) => Promise<void>
+  adopt: (params: { pending: PendingRecovery; position: string }) => Promise<void>
   walker: AnchoredCommitWalker
   proofs: HubProofManager
   mux: HubMux
@@ -252,7 +252,7 @@ export function createAnchoredRecoveryFlow(
         )
           return false
         check()
-        await params.adopt(pending)
+        await params.adopt({ pending, position })
         check()
         if (!(await installed(record))) throw new Error('Recovery adoption is unresolved')
         return true
