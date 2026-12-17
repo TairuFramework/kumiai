@@ -656,13 +656,13 @@ test.each([false, true])(
     const f = await recoveryFlowFixture()
     const adopt = f.params.adopt
     let first = true
-    f.params.adopt = async (pending) => {
+    f.params.adopt = async (params) => {
       if (first) {
         first = false
-        if (landed) await adopt(pending)
+        if (landed) await adopt(params)
         throw new Error('Uncertain adoption')
       }
-      await adopt(pending)
+      await adopt(params)
     }
     await expect(f.flow.attempt(f.candidate)).rejects.toThrow('Uncertain adoption')
     expect(f.order).not.toContain('prove')
