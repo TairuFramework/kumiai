@@ -94,6 +94,7 @@ export type Recovery = {
   ) => void
   clearRecoveryRetry: () => void
   retryRecovery: () => void
+  queueFresh: () => void
   recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
   healIfRequested: () => Promise<void>
   discardRecoveries: () => void
@@ -185,11 +186,30 @@ export function createRecovery(params: RecoveryParams): Recovery {
     reportBlock(error, error instanceof RecoveryConsistencyError ? 'consistency' : source)
   }
   let recoveryBackoff = 1000
+  let queuedFresh: { epoch: number; heal: boolean } | null = null
   const clearRecoveryRetry = (): void => {
     if (recoveryRetryTimer != null) clearTimeout(recoveryRetryTimer)
     recoveryRetryTimer = undefined
   }
+  const freshCaughtUp = (): boolean =>
+    queuedFresh != null &&
+    state.recoveryFreshRequested &&
+    crypto.epoch() > queuedFresh.epoch &&
+    !isStranded() &&
+    !state.stranded &&
+    recoveryBlock() == null &&
+    !state.anchorRecoveryPending &&
+    !state.bootstrapHealRequested &&
+    state.floor.covered
+  const settleFresh = (): void => {
+    if (queuedFresh?.heal) state.healRequested = false
+    queuedFresh = null
+    state.recoveryFreshRequested = false
+    clearRecoveryRetry()
+    recoveryBackoff = 1000
+  }
   const retryRecovery = (): void => {
+    if (queuedFresh != null && !state.healRequested) queuedFresh = { ...queuedFresh, heal: false }
     if (state.disposed || renewalHeld() || refusalHeld) return
     if (recoveryBlock() != null) {
       state.healRequested = true
@@ -199,10 +219,20 @@ export function createRecovery(params: RecoveryParams): Recovery {
     recoveryRetryTimer = setTimeout(() => {
       recoveryRetryTimer = undefined
       if (state.disposed || renewalHeld() || refusalHeld || state.activeRecovery != null) return
-      state.healRequested = true
+      if (freshCaughtUp()) settleFresh()
+      else state.healRequested = true
       void healIfRequested()
     }, recoveryBackoff)
     recoveryBackoff = Math.min(recoveryBackoff * 2, 60_000)
+  }
+  const queueFresh = (): void => {
+    queuedFresh = {
+      epoch: crypto.epoch(),
+      heal: !state.healRequested || queuedFresh?.heal === true,
+    }
+    state.recoveryFreshRequested = true
+    state.healRequested = true
+    if (state.activeRecovery == null) retryRecovery()
   }
   let renewalRequiredEpoch: number | null = null
   const renewalHeld = (): boolean => {
@@ -248,6 +278,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
       const anchored = (await port.hubAnchor()) != null
       state.recoveryResumed = false
       state.recoveryFreshRequested = false
+      queuedFresh = null
       const started = await lane.runSerial(async () => {
         if (state.recoveryGeneration !== generation && !isStranded() && !state.healRequested)
           return 'advanced'
@@ -858,6 +889,10 @@ export function createRecovery(params: RecoveryParams): Recovery {
       refusalHeld
     )
       return
+    if (queuedFresh?.heal && freshCaughtUp()) {
+      settleFresh()
+      return
+    }
     state.healRequested = false
     try {
       await runRecovery('automatic')
@@ -869,6 +904,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     blockRecovery,
     clearRecoveryRetry,
     retryRecovery,
+    queueFresh,
     recover,
     healIfRequested,
     discardRecoveries: () => {

@@ -302,6 +302,53 @@ test('three refusals end the attempt with backoff', async () => {
   expect(s.requests).toHaveLength(4)
 })
 
+const refuseThree = async (s: Awaited<ReturnType<typeof delegatedPeers>>) => {
+  s.lookups.push(liveParent(), liveParent(), liveParent())
+  s.publications.push(
+    error('HUB_HEAD_MISMATCH'),
+    error('HUB_SUPERSEDED'),
+    error('HUB_HEAD_MISMATCH'),
+  )
+  await s.alice.peer.recover()
+  s.setReply(false)
+  expect(s.requests).toHaveLength(3)
+}
+
+const catchUp = async (s: Awaited<ReturnType<typeof delegatedPeers>>) => {
+  await publishCommit({
+    hubAnchor: s.hubAnchor,
+    hub: s.hub,
+    senderDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x93),
+    epoch: 1,
+  })
+  await s.alice.peer.resync()
+  expect(s.alice.mls.epoch()).toBe(2)
+}
+
+test('a queued fresh request is dropped when ordinary commits catch the peer up', async () => {
+  const s = await delegatedPeers()
+  await refuseThree(s)
+  await catchUp(s)
+  expect(s.requests).toHaveLength(3)
+  const started = s.events.filter((event) => event.phase === 'started').length
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(s.requests).toHaveLength(3)
+  expect(s.events.filter((event) => event.phase === 'started')).toHaveLength(started)
+})
+
+test('a queued fresh request still runs when the peer has not caught up', async () => {
+  const s = await delegatedPeers()
+  await refuseThree(s)
+  const started = s.events.filter((event) => event.phase === 'started').length
+  await vi.advanceTimersByTimeAsync(1000)
+  await drainUntil({
+    done: () => s.requests.length === 4,
+    description: 'the queued fresh request runs',
+  })
+  expect(s.events.filter((event) => event.phase === 'started')).toHaveLength(started + 1)
+})
+
 test('a parent that is not live starts a fresh request without publishing', async () => {
   const s = await delegatedPeers()
   s.lookups.push(
