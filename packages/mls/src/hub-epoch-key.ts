@@ -1,5 +1,5 @@
+import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { sha256 } from '@noble/hashes/sha2.js'
 import { LRUCache } from '@sozai/cache'
 import { toB64U } from '@sozai/codec'
 
@@ -16,11 +16,14 @@ export type HubEpochKeyPair = {
 }
 
 export type DeriveHubEpochKeyParams = {
-  handle: Pick<GroupHandle, 'exportSecret' | 'epoch'>
+  handle: Pick<GroupHandle, 'exportSecret' | 'epoch'> & { crypto?: CryptoProvider }
 }
 
-function hubEpochPublicKey(secretKey: Uint8Array): Uint8Array {
-  const id = toB64U(sha256(secretKey))
+async function hubEpochPublicKey(
+  secretKey: Uint8Array,
+  crypto: CryptoProvider,
+): Promise<Uint8Array> {
+  const id = toB64U(await crypto.blake3({ input: secretKey, dkLen: 32 }))
   let publicKey = HUB_EPOCH_PUBLIC_KEYS.get(id)
   if (publicKey == null) {
     publicKey = ed25519.getPublicKey(secretKey)
@@ -41,7 +44,7 @@ export async function deriveHubEpochKey({
 
   return {
     epoch,
-    publicKey: hubEpochPublicKey(secretKey),
+    publicKey: await hubEpochPublicKey(secretKey, handle.crypto ?? nobleCrypto),
     secretKey,
   }
 }

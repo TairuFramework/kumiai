@@ -1,3 +1,4 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { describe, expect, test } from 'vitest'
@@ -156,10 +157,18 @@ describe('hub epoch key', () => {
       new Uint8Array(32).fill(2),
       new Uint8Array(32).fill(1),
     ]
+    const hashed: Array<number> = []
     const handle = {
       epoch: 4n,
       exportSecret: async () => secrets.shift() ?? new Uint8Array(32),
-    } satisfies Pick<GroupHandle, 'exportSecret' | 'epoch'>
+      crypto: {
+        ...nobleCrypto,
+        blake3: async (params: { input: Uint8Array; dkLen: number }) => {
+          hashed.push(params.dkLen)
+          return await nobleCrypto.blake3(params)
+        },
+      },
+    }
 
     const first = await deriveHubEpochKey({ handle })
     first.publicKey.fill(0)
@@ -172,6 +181,7 @@ describe('hub epoch key', () => {
     expect(forked.publicKey).toEqual(ed25519.getPublicKey(new Uint8Array(32).fill(2)))
     expect(restored.publicKey).toEqual(repeated.publicKey)
     expect(restored.publicKey).not.toBe(repeated.publicKey)
+    expect(hashed).toEqual([32, 32, 32, 32])
   })
 
   test('members at one epoch derive one key, a speculative handle derives the next, and it moves', async () => {
