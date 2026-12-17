@@ -171,10 +171,10 @@ export function createHubMux(params: HubMuxParams): HubMux {
   let started = false
   let disposed = false
   let disposePromise: Promise<void> | undefined
-  const publishing = new AbortController()
+  const suspended = new AbortController()
   const suspendPublishing = (): void => {
-    if (!publishing.signal.aborted)
-      publishing.abort(new PeerDisposedError('mux: publish after dispose'))
+    if (!suspended.signal.aborted)
+      suspended.abort(new PeerDisposedError('mux: suspended at dispose'))
   }
 
   const sleeping = new Set<() => void>()
@@ -501,14 +501,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
 
   const bus: HubMux['bus'] = {
     publish: async ({ topicID, payload, node }) => {
-      if (publishing.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
+      if (suspended.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(topicID)
       assertFrameFits(payload)
       const publication = { topicID, payload, ...(node == null ? {} : { node }) }
       params.assertPublishing?.(publication)
       await raceSignal(
         Promise.resolve(hub.publish({ senderDID: localDID, ...publication })),
-        publishing.signal,
+        suspended.signal,
       )
     },
     subscribe: ({ topicID, onMessage }) =>
@@ -518,11 +518,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const mailbox: HubMux['mailbox'] = {
     ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish: async (publishParams) => {
-      if (publishing.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
+      if (suspended.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(publishParams.topicID)
       assertFrameFits(publishParams.payload)
       params.assertPublishing?.(publishParams)
-      return await raceSignal(Promise.resolve(hub.publish(publishParams)), publishing.signal)
+      return await raceSignal(Promise.resolve(hub.publish(publishParams)), suspended.signal)
     },
     subscribe: ({ subscriberDID: _subscriberDID, topicID }) => {
       retain(topicID)
@@ -585,23 +585,26 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const assertPublishing = params.assertPublishing
 
   const publish = async (params: MuxPublishParams): Promise<{ sequenceID: string }> => {
-    if (publishing.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
+    if (suspended.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
     if (params.transition?.rotation == null || params.transition.delegation == null)
       assertSubscribable(params.topicID)
     assertFrameFits(params.payload)
     assertPublishing?.(params)
-    return await Promise.resolve(
-      hub.publish({
-        senderDID: localDID,
-        topicID: params.topicID,
-        ...(params.node != null ? { node: params.node } : {}),
-        payload: params.payload,
-        ...(params.retain != null ? { retain: params.retain } : {}),
-        ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
-        ...(params.publishID != null ? { publishID: params.publishID } : {}),
-        ...(params.transition != null ? { transition: params.transition } : {}),
-        ...(params.proof != null ? { proof: params.proof } : {}),
-      }),
+    return await raceSignal(
+      Promise.resolve(
+        hub.publish({
+          senderDID: localDID,
+          topicID: params.topicID,
+          ...(params.node != null ? { node: params.node } : {}),
+          payload: params.payload,
+          ...(params.retain != null ? { retain: params.retain } : {}),
+          ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
+          ...(params.publishID != null ? { publishID: params.publishID } : {}),
+          ...(params.transition != null ? { transition: params.transition } : {}),
+          ...(params.proof != null ? { proof: params.proof } : {}),
+        }),
+      ),
+      suspended.signal,
     )
   }
 
@@ -609,18 +612,21 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const state = subscriptions.get(params.topicID)
     if (state?.kind === 'asking') await state.ready
     assertSubscribable(params.topicID)
-    return await Promise.resolve(
-      hub.fetchTopic({
-        subscriberDID: localDID,
-        topicID: params.topicID,
-        ...(params.node != null ? { node: params.node } : {}),
-        ...(params.requireBound != null ? { requireBound: params.requireBound } : {}),
-        ...(params.after != null ? { after: params.after } : {}),
-        ...(params.limit != null ? { limit: params.limit } : {}),
-        ...(params.proof != null ? { proof: params.proof } : {}),
-        ...(params.liveHead === true ? { liveHead: params.liveHead } : {}),
-        ...(params.bound === true ? { bound: params.bound } : {}),
-      }),
+    return await raceSignal(
+      Promise.resolve(
+        hub.fetchTopic({
+          subscriberDID: localDID,
+          topicID: params.topicID,
+          ...(params.node != null ? { node: params.node } : {}),
+          ...(params.requireBound != null ? { requireBound: params.requireBound } : {}),
+          ...(params.after != null ? { after: params.after } : {}),
+          ...(params.limit != null ? { limit: params.limit } : {}),
+          ...(params.proof != null ? { proof: params.proof } : {}),
+          ...(params.liveHead === true ? { liveHead: params.liveHead } : {}),
+          ...(params.bound === true ? { bound: params.bound } : {}),
+        }),
+      ),
+      suspended.signal,
     )
   }
 

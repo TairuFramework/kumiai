@@ -132,7 +132,7 @@ test('disposal cancels the receive subscription before closing its parked iterat
   }
 })
 
-test('suspendPublishing rejects ephemeral publishes still parked in the hub', async () => {
+test('suspendPublishing rejects hub calls still parked in the hub', async () => {
   const base = new FakeHub()
   const reached: Array<string> = []
   const mux = createHubMux({
@@ -144,23 +144,44 @@ test('suspendPublishing rejects ephemeral publishes still parked in the hub', as
         reached.push(topicID)
         return new Promise(() => {})
       },
-      fetchTopic: (request) => base.fetchTopic(request),
+      fetchTopic: ({ topicID }) => {
+        reached.push(topicID)
+        return new Promise(() => {})
+      },
       receive: (request) => base.receive(request),
     },
   })
   mux.start()
-  const broadcast = mux.bus
-    .publish({ topicID: 'topic:bus', payload: new Uint8Array([1]) })
-    .catch((error: unknown) => error)
-  const directed = mux.mailbox
-    .publish({ senderDID: 'bob', topicID: 'topic:inbox', payload: new Uint8Array([2]) })
-    .catch((error: unknown) => error)
-  await vi.waitFor(() => expect(reached).toEqual(['topic:bus', 'topic:inbox']))
+  const parked = {
+    broadcast: mux.bus.publish({ topicID: 'topic:bus', payload: new Uint8Array([1]) }),
+    directed: mux.mailbox.publish({
+      senderDID: 'bob',
+      topicID: 'topic:inbox',
+      payload: new Uint8Array([2]),
+    }),
+    log: mux.publish({
+      topicID: 'topic:log',
+      payload: new Uint8Array([3]),
+      retain: 'log',
+      publishID: 'p1',
+    }),
+    fetch: mux.fetchTopic({ topicID: 'topic:fetch' }),
+  }
+  const outcomes = Object.fromEntries(
+    Object.entries(parked).map(([name, call]) => [name, call.catch((error: unknown) => error)]),
+  )
+  await vi.waitFor(() =>
+    expect(reached).toEqual(['topic:bus', 'topic:inbox', 'topic:log', 'topic:fetch']),
+  )
 
   mux.suspendPublishing()
   const pending = new Promise<void>((resolve) => setImmediate(resolve)).then(() => 'pending')
 
-  expect(await Promise.race([broadcast, pending])).toBeInstanceOf(PeerDisposedError)
-  expect(await Promise.race([directed, pending])).toBeInstanceOf(PeerDisposedError)
+  for (const name of Object.keys(parked)) {
+    expect([name, await Promise.race([outcomes[name], pending])]).toEqual([
+      name,
+      expect.any(PeerDisposedError),
+    ])
+  }
   await mux.dispose()
 })
