@@ -8,26 +8,20 @@ import {
   type StoredMessage,
 } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
-import { defer } from '@sozai/async'
 import { fromB64U, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 
 import { createAdoptionCoordinator } from './adoption.js'
-import { RollbackSuspectedError } from './adoption-errors.js'
 import { requestedNodes, validateInfo } from './adoption-validation.js'
 import { createAnchorSlotQueue } from './anchor-slot.js'
 import { createAnchoredCommitLane } from './anchored-commit.js'
 import { createAnchoredLifecycle } from './anchored-lifecycle.js'
 import { createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
 import { createAnchoredCommitWalker } from './anchored-walk.js'
-import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from './app-lane.js'
-import { createAppOutboxAcceptance } from './app-outbox.js'
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import { decodeCommitFrame } from './commit-frame.js'
-import type { PendingAppFrame } from './crypto.js'
 import { asLogPosition } from './cursor.js'
 import { HubActivationError, PeerDisposedError } from './errors.js'
-import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import {
   decodeHandshakeFrame,
   encodeHandshakeFrame,
@@ -45,9 +39,9 @@ import {
 import { createHubMux, type HubMux } from './hub-mux.js'
 import { createHubProofManager, hubPublicationProof } from './hub-proof.js'
 import { createCommitEntryResolvers } from './ledger-entries.js'
-import { checkedFetchResult, createLogDelivery } from './log-delivery.js'
 import { createInstalledNodeWatcher } from './node-status.js'
 import { createAnchorRotation } from './peer-anchor-rotation.js'
+import { createAppDelivery } from './peer-app-delivery.js'
 import { createCommitCursor } from './peer-commit-cursor.js'
 import { createCommitLane } from './peer-commit-lane.js'
 import { createCommitWalk } from './peer-commit-walk.js'
@@ -209,7 +203,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     throw new Error('GroupCrypto.pending requires mls and the durable commit lane')
   }
   const localDID = normalizeDID(params.localDID)
-  const onAppWindowPruned = params.onAppWindowPruned
   const platformRuntime = createRuntime(params.runtime)
   const { getRandomID, monotonicNow } = platformRuntime
   const newPublishID = getRandomID
@@ -237,15 +230,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     ...(params.onReceiveEnded != null ? { onReceiveEnded: params.onReceiveEnded } : {}),
   })
 
-  const appEventHandlers = new Map<string, BusHandlerMaps['events']>()
-  for (const [name, protocol] of Object.entries(protocols)) {
-    appEventHandlers.set(
-      name,
-      adaptBusHandlers({ protocol, handlers: handlers[name] as Record<string, unknown>, suppress })
-        .events,
-    )
-  }
-
   const lane = createPeerLane({
     state,
     host: params,
@@ -253,129 +237,30 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     healIfRequested: () => recovery.healIfRequested(),
   })
 
-  const appLane = createAppLane({
-    logSource: logSource,
-    cursorKey: async (tag) => {
-      const topicID = resolveTopic(tag)
-      const position = await state.proofs?.position()
-      return {
-        source: logSource,
-        topicID,
-        ...(position == null
-          ? {}
-          : {
-              authority: {
-                audience: position.audience,
-                chainID: position.chainID,
-                nodeID: position.nodeID,
-              },
-            }),
-      }
-    },
-    prepare: async ({ name, anchor }) =>
-      state.bindings?.prepare({
-        tag: protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: name }),
-        historical: true,
-      }) ?? 'bound',
-    guardRestored: async (records) => {
-      await state.bindings?.guardRestored(records)
-    },
+  const appDelivery = createAppDelivery({
+    state,
+    host: params,
+    lane,
     mux,
-    crypto,
+    logSource,
     localDID,
-    protocols,
-    eventHandlers: appEventHandlers,
-    retentionSeconds: appLogRetentionSeconds,
-    anchor: () => state.anchor,
-    groupID: () => state.commitTopicID,
-    ...(appCursorStore != null ? { appCursorStore } : {}),
-    ...(onAppWindowPruned != null ? { onAppWindowPruned } : {}),
-    ...(params.onAppDeliveryStalled != null
-      ? {
-          onAppDeliveryStalled: (event: AppDeliveryStalled) => {
-            lane.post(() => {
-              if (!state.disposed)
-                notifyHost((value) => params.onAppDeliveryStalled?.(value), event)
-            })
-          },
-        }
-      : {}),
-    ...(params.onAppDeliveryResumed != null
-      ? {
-          onAppDeliveryResumed: (event: AppDeliveryResumed) => {
-            const notify = () => {
-              if (!state.disposed)
-                notifyHost((value) => params.onAppDeliveryResumed?.(value), event)
-            }
-            if (lane.inSerial()) lane.post(notify)
-            else queueMicrotask(notify)
-          },
-        }
-      : {}),
-    scheduleDelivery: (start) => {
-      lane.post(start)
-    },
+    monotonicNow,
+    recoveryTimeoutMs,
+    appLogRetentionSeconds,
+    resolveTopic,
+    ready: () => ready,
+    replayJournal: () => replayJournal(),
+    rebuildEpoch: () => rebuildEpoch(),
+    sealForSegment: (segment) => sealForSegment(segment),
+    ensureLedger: (deadline) => ledgerBootstrap.ensureLedger(deadline),
+    reconcileCommits: () => commitWalk.reconcileCommits(),
+    healIfRequested: () => recovery.healIfRequested(),
+    heldJournalID: () => commitLane.heldJournalID(),
+    logSendsHeld: () => commitLane.logSendsHeld(),
+    logSubmissions: () => commitLane.logSubmissions,
+    isStranded: () => isStranded(),
   })
-
-  let appPullActive = false
-  let appPullTimer: ReturnType<typeof setTimeout> | undefined
-  let appPullRetryNow = false
-  const appPullWaiters = new Set<() => void>()
-  const armAppPull = (delay: number): void => {
-    if (state.disposed || appPullActive || appPullTimer != null) return
-    appPullTimer = setTimeout(() => {
-      appPullTimer = undefined
-      if (state.disposed) return
-      appPullActive = true
-      state.appPullNeeded = false
-      const waiters = [...appPullWaiters]
-      let retryDelay = 0
-      void (async () => {
-        try {
-          await ready
-          if (state.disposed) return
-          await lane.runSerial(async () => {
-            if (await replayJournal()) await rebuildEpoch()
-            if (!(await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-              throw new Error('app pull is waiting for the ledger')
-            }
-            await commitWalk.reconcileCommits()
-          })
-          await recovery.healIfRequested()
-          state.appPullBackoff = 1000
-          for (const resolve of waiters) {
-            appPullWaiters.delete(resolve)
-            resolve()
-          }
-        } catch {
-          state.appPullNeeded = true
-          retryDelay = state.appPullBackoff
-          state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
-        } finally {
-          appPullActive = false
-          if (state.appPullNeeded && !state.disposed) {
-            armAppPull(appPullRetryNow ? 0 : retryDelay)
-            appPullRetryNow = false
-          }
-        }
-      })()
-    }, delay)
-  }
-  const requestAppPull = (): void => {
-    state.appPullNeeded = true
-    armAppPull(0)
-  }
-  const retryAppPull = (): void => {
-    if (state.disposed) return
-    state.appPullBackoff = 1000
-    state.appPullNeeded = true
-    if (appPullTimer != null) {
-      clearTimeout(appPullTimer)
-      appPullTimer = undefined
-    }
-    appPullRetryNow = appPullActive
-    armAppPull(0)
-  }
+  const { appLane } = appDelivery
 
   const epochRuntime = createEpochRuntime<Protocols>({
     get member() {
@@ -415,128 +300,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     isDisposed: () => state.disposed,
     note: ({ name, topicID, message, failure }) =>
       appLane.note({ name, topicID, message, failure }),
-    requestAppPull: () =>
-      new Promise<void>((resolve) => {
-        if (state.disposed) {
-          resolve()
-          return
-        }
-        appPullWaiters.add(resolve)
-        requestAppPull()
-      }),
+    requestAppPull: appDelivery.awaitAppPull,
   })
   const { buildEpoch, teardownEpoch, rebuildEpoch, epochSettled, surfaceFor, sealForSegment } =
     epochRuntime
-
-  const initAppDelivery = (): void => {
-    state.appOutboxAcceptance =
-      mls == null
-        ? undefined
-        : createAppOutboxAcceptance({
-            outbox: params.appOutbox,
-            limit: params.appOutboxLimit,
-            admission: () => mls.sendAdmission(),
-          })
-
-    state.logDelivery =
-      state.appOutboxAcceptance == null || mls == null
-        ? undefined
-        : createLogDelivery({
-            monotonicNow,
-            queue: state.appOutboxAcceptance,
-            ready: async () => {
-              await ready
-              if (commitLane.heldJournalID() != null) {
-                await lane.runSerial(async () => {
-                  if (await replayJournal()) await rebuildEpoch()
-                })
-              }
-            },
-            floor: () => state.floor,
-            held: () =>
-              commitLane.logSendsHeld() ||
-              state.locallyRemoved ||
-              isStranded() ||
-              state.anchorRecoveryPending ||
-              state.sealBarrier != null ||
-              state.sealError != null ||
-              state.activeRecovery != null ||
-              !mls.sendAdmission().admissible,
-            probe: async () => {
-              if (state.commitTopicID == null) throw new Error('Commit topic is unavailable')
-              const installed = await state.proofs?.position()
-              const result = checkedFetchResult(
-                await mux.fetchTopic({
-                  topicID: state.commitTopicID,
-                  ...(installed == null
-                    ? {}
-                    : { node: installed.nodeID, requireBound: installed.chainID, bound: true }),
-                  ...(installed == null && state.floor.position != null
-                    ? { after: state.floor.position }
-                    : {}),
-                  limit: 1,
-                }),
-              )
-              state.commitLogHead = result.head == null ? null : asLogPosition(result.head)
-              return result
-            },
-            pull: async () => {
-              await lane.runSerial(async () => {
-                if (await replayJournal()) await rebuildEpoch()
-                await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs)
-                await commitWalk.reconcileCommits()
-              })
-              await recovery.healIfRequested()
-            },
-            heal: async () => {
-              state.healRequested = true
-              await recovery.healIfRequested()
-            },
-            seal: async (entry) => {
-              while (true) {
-                const at = state.anchor
-                const frame = await sealForSegment({
-                  name: entry.protocol,
-                  bytes: entry.data,
-                  intent: 'log',
-                })
-                const epoch = crypto.frameEpoch(frame.payload)
-                const snapshot = state.floor
-                const admission = mls.sendAdmission()
-                if (state.anchor !== at || state.sealBarrier != null || snapshot.epoch !== epoch)
-                  continue
-                if (state.sealError != null) throw state.sealError
-                if (!admission.admissible || admission.epoch !== epoch) {
-                  throw new Error('Application admission snapshot moved')
-                }
-                return { ...frame, floor: snapshot }
-              }
-            },
-            put: (entry) => params.appOutbox.put(entry),
-            publish: (frame) => {
-              if (commitLane.logSendsHeld()) return null
-              const { promise: completion, resolve: settle } = defer<void>()
-              commitLane.logSubmissions.add(completion)
-              const finish = (): void => {
-                commitLane.logSubmissions.delete(completion)
-                settle()
-              }
-              try {
-                const submission = mux.publish({ ...frame, retain: 'log' })
-                void submission.then(finish, finish)
-                return submission
-              } catch (error) {
-                finish()
-                throw error
-              }
-            },
-            remove: (seq) => params.appOutbox.remove(seq),
-            clear: () => params.appOutbox.clear(),
-            cleared: (notice) => notifyHost(params.onAppOutboxCleared, notice),
-            deliveredWindowMs: appLogRetentionSeconds * 1000,
-            deliveredLimit: params.appOutboxLimit,
-          })
-  }
 
   let disposePromise: Promise<void> | undefined
   const assertLive = (): void => {
@@ -598,7 +365,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     pullCommits: () => commitWalk.pullCommits(),
     repairRejoin: () => repairRejoin(),
     assertLive,
-    requestAppPull,
+    requestAppPull: appDelivery.requestAppPull,
   })
 
   const anchorRotation = createAnchorRotation({
@@ -629,8 +396,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     localDID,
     rebuildEpoch,
     armLedgerRetry: ledgerBootstrap.armLedgerRetry,
-    armAppPull,
-    isAppPullActive: () => appPullActive,
+    armAppPull: appDelivery.armAppPull,
+    isAppPullActive: appDelivery.isAppPullActive,
   })
 
   const onCommitDelivery = (_message: StoredMessage, ack: () => void): void => {
@@ -793,42 +560,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     ready: () => ready,
     replayJournal,
     rebuildEpoch,
-    requestAppPull,
+    requestAppPull: appDelivery.requestAppPull,
     assertLive,
     isStranded,
   })
-
-  let pendingRestoreTimer: ReturnType<typeof setTimeout> | undefined
-  let abortPendingRestore: (() => void) | undefined
-  const pendingRestoreAborted = new Promise<void>((resolve) => {
-    abortPendingRestore = resolve
-  })
-  const restorePending = async (): Promise<void> => {
-    if (crypto.pending == null) return
-    let backoff = 1000
-    while (!state.disposed) {
-      try {
-        const records = await Promise.race<Array<PendingAppFrame> | null>([
-          crypto.pending.list(),
-          pendingRestoreAborted.then(() => null),
-        ])
-        if (records == null || state.disposed) return
-        await appLane.restore(records)
-        return
-      } catch (error) {
-        if (error instanceof RollbackSuspectedError) throw error
-        if (state.disposed) return
-        await Promise.race([
-          new Promise<void>((resolve) => {
-            pendingRestoreTimer = setTimeout(resolve, backoff)
-          }),
-          pendingRestoreAborted,
-        ])
-        pendingRestoreTimer = undefined
-        backoff = Math.min(backoff * 2, 60_000)
-      }
-    }
-  }
 
   const composeAnchored = async (group: HubGroupIdentity): Promise<void> => {
     if (
@@ -1002,7 +737,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           commitTopicID: group.commitTopicID,
           rendezvousTopicID: group.rendezvousTopicID,
         })
-      await restorePending()
+      await appDelivery.restorePending()
       await rebuildEpoch()
     }
     const active = createAnchoredLifecycle({
@@ -1219,7 +954,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (state.disposed) return
     state.recoverySession = newPublishID()
     mux.start()
-    initAppDelivery()
+    appDelivery.initAppDelivery()
   })()
   const ready = (async () => {
     await configured
@@ -1246,7 +981,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       })
       return
     }
-    await restorePending()
+    await appDelivery.restorePending()
     if (state.disposed) return
     await initControlLanes()
     if (state.disposed) return
@@ -1266,7 +1001,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       } catch {
         if (state.disposed) return
         state.appPullNeeded = true
-        armAppPull(state.appPullBackoff)
+        appDelivery.armAppPull(state.appPullBackoff)
       }
     }
   })()
@@ -1346,7 +1081,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     retryAppDelivery: async (topicID) => {
       if (state.disposed) return
       appLane.retryDelivery(topicID)
-      retryAppPull()
+      appDelivery.retryAppPull()
     },
     dropAppFrame: async ({ topicID, position }) => {
       await ready
@@ -1406,19 +1141,16 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       commitLane.discardPendingCommits()
       recovery.discardRecoveries()
       boundary.close()
-      abortPendingRestore?.()
-      if (pendingRestoreTimer != null) clearTimeout(pendingRestoreTimer)
+      appDelivery.stopPendingRestore()
       appLane.dispose()
-      if (appPullTimer != null) clearTimeout(appPullTimer)
+      appDelivery.clearAppPullTimer()
       ledgerBootstrap.clearRetry()
-      appPullTimer = undefined
-      for (const resolve of appPullWaiters) resolve()
-      appPullWaiters.clear()
+      appDelivery.releaseAppPull()
       mux.suspendPublishing()
       ledgerBootstrap.finishGathers()
       handshakes.closeConfirmations()
       disposePromise = (async () => {
-        await Promise.race([settled, pendingRestoreAborted])
+        await Promise.race([settled, appDelivery.pendingRestoreAborted])
         await Promise.allSettled([...ledgerBootstrap.inFlightBootstraps])
         state.commitUnsubscribe?.()
         state.rendezvousUnsubscribe?.()
