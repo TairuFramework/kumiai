@@ -29,7 +29,7 @@ import { createAnchoredLifecycle } from './anchored-lifecycle.js'
 import { createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
 import { createAnchoredCommitWalker } from './anchored-walk.js'
 import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from './app-lane.js'
-import { type CommitCursor, createAppOutboxAcceptance } from './app-outbox.js'
+import { createAppOutboxAcceptance } from './app-outbox.js'
 import {
   type AppliedCommit,
   classifyCommit,
@@ -58,7 +58,6 @@ import {
   isMissingLedgerEntries,
   type PendingAppFrame,
   type ProcessCommitResult,
-  type RecoveryVerdict,
   type RosterEntry,
 } from './crypto.js'
 import { asLogPosition, assertForwardPage, type LogPosition } from './cursor.js'
@@ -92,9 +91,11 @@ import { createHubProofManager, hubPublicationProof } from './hub-proof.js'
 import { createCommitEntryResolvers, sealCommitCompanion } from './ledger-entries.js'
 import { checkedFetchResult, createLogDelivery } from './log-delivery.js'
 import { createInstalledNodeWatcher } from './node-status.js'
+import { createCommitCursor } from './peer-commit-cursor.js'
 import { createEpochRuntime } from './peer-epoch.js'
 import { createPeerLane } from './peer-lane.js'
 import { createOwedIntent } from './peer-owed-intent.js'
+import { createPeerRendezvous } from './peer-rendezvous.js'
 import { createPeerState, type RecoveryCandidate } from './peer-state.js'
 import {
   DEFAULT_APP_LOG_RETENTION_SECONDS,
@@ -114,29 +115,8 @@ import {
 } from './peer-types.js'
 import { InstalledProofUnavailableError } from './proof-readiness.js'
 import { retentionOf } from './protocol.js'
-import {
-  decodeLedgerReply,
-  decodeLedgerRequest,
-  decodeRecoveryConfirmRequest,
-  decodeRecoveryReply,
-  decodeRecoveryRequest,
-  decodeRecoveryVerdict,
-  encodeLedgerReply,
-  encodeLedgerRequest,
-  encodeRecoveryConfirmRequest,
-  encodeRecoveryReply,
-  encodeRecoveryRequest,
-  encodeRecoveryVerdict,
-  type RecoveryConfirmRequest,
-} from './recovery.js'
-import {
-  type ConfirmationOutcome,
-  type ConfirmationWaiter,
-  confirmationTag,
-  createRecoveryCache,
-  type RecoveryCommitOutcome,
-  waitForRecoveryConfirmation,
-} from './recovery-confirmation.js'
+import { encodeLedgerRequest, encodeRecoveryConfirmRequest } from './recovery.js'
+import { type ConfirmationOutcome, waitForRecoveryConfirmation } from './recovery-confirmation.js'
 import type { RecoveryJournal } from './recovery-journal.js'
 import {
   classifyRecordSuccessor,
@@ -189,14 +169,6 @@ const COMMIT_FETCH_LIMIT = 100
 
 const COMMIT_ATTEMPT_CEILING = 1000
 
-const SUPPRESSED_REQUESTS_MAX = 1024
-
-type RendezvousOutcome =
-  | { kind: 'reply'; sealed: Uint8Array }
-  | { kind: 'timeout'; atDeadline: boolean }
-  | { kind: 'disposed' }
-  | { kind: 'publish-failed'; error: unknown }
-
 type PendingAnchorRotation = NonNullable<AnchorSlot['pending']>
 
 function admissionsOf(entries: Array<RosterEntry>): Array<string> {
@@ -222,30 +194,6 @@ type AdvanceHandleParams<TResult> = {
   ratchet: () => Promise<TResult>
   identity: AdvanceIdentity
   floorPosition?: LogPosition
-}
-
-type RecoveryVerdictBinding = Pick<
-  RecoveryVerdict,
-  'groupID' | 'requestID' | 'position' | 'commitDigest'
->
-
-function verdictForOutcome(
-  binding: RecoveryVerdictBinding,
-  outcome: RecoveryCommitOutcome,
-): RecoveryVerdict {
-  switch (outcome.kind) {
-    case 'applied':
-      return {
-        ...binding,
-        verdict: 'confirmed',
-        epoch: outcome.epoch,
-        tag: confirmationTag(outcome.key, binding.requestID),
-      }
-    case 'superseded':
-      return { ...binding, verdict: 'superseded' }
-    case 'refused':
-      return { ...binding, verdict: 'refused', reason: outcome.reason }
-  }
 }
 
 export function createGroupPeer<Protocols extends Record<string, ProtocolDefinition>>(
@@ -843,113 +791,18 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (state.disposed) throw new PeerDisposedError('Peer is disposed')
   }
 
-  let durableCursor: CommitCursor | null = null
-  let cursorQualification: 'unqualified' | 'pending-rejection-write' | 'qualified' = 'unqualified'
-  const qualifyCommitCursor = async (): Promise<void> => {
-    if (mls == null || params.appOutbox == null) {
-      cursorQualification = 'qualified'
-      return
-    }
-    if (cursorQualification === 'unqualified') {
-      const cursor = await params.appOutbox.getCommitCursor()
-      const epoch = await mls.readEpoch()
-      if (
-        cursor != null &&
-        (cursor.source !== logSource ||
-          cursor.authority != null ||
-          cursor.stranded === true ||
-          cursor.epoch !== epoch)
-      ) {
-        durableCursor = { ...cursor, stranded: true }
-        state.stranded = true
-        state.healRequested = true
-        cursorQualification = cursor.stranded === true ? 'qualified' : 'pending-rejection-write'
-      } else {
-        durableCursor = cursor
-        if (cursor?.position != null) {
-          state.reconciledHead = asLogPosition(cursor.position)
-          state.floor = { epoch: cursor.epoch, position: state.reconciledHead, covered: true }
-        }
-        cursorQualification = 'qualified'
-      }
-    }
-    if (cursorQualification === 'pending-rejection-write' && durableCursor != null) {
-      await params.appOutbox.putCommitCursor(durableCursor)
-      cursorQualification = 'qualified'
-    }
-  }
-  const persistStrand = async (position?: LogPosition): Promise<void> => {
-    if (mls == null || params.appOutbox == null) return
-    await qualifyCommitCursor()
-    const epoch = await mls.readEpoch()
-    if (
-      durableCursor != null &&
-      (durableCursor.source !== logSource ||
-        durableCursor.authority != null ||
-        durableCursor.epoch !== epoch)
-    )
-      return
-    if (
-      durableCursor?.stranded === true &&
-      durableCursor.epoch === epoch &&
-      (position == null || durableCursor.position === position)
-    )
-      return
-    const cursor: CommitCursor = {
-      source: logSource,
-      position: position ?? (durableCursor?.epoch === epoch ? durableCursor.position : null),
-      epoch,
-      stranded: true,
-    }
-    durableCursor = cursor
-    cursorQualification = 'pending-rejection-write'
-    await params.appOutbox.putCommitCursor(cursor)
-    cursorQualification = 'qualified'
-  }
-  const pruneAbandoned = async (): Promise<void> => {
-    const position = durableCursor?.position
-    if (
-      mls == null ||
-      position == null ||
-      durableCursor?.stranded === true ||
-      cursorQualification !== 'qualified' ||
-      durableCursor?.source !== logSource ||
-      durableCursor.authority != null ||
-      durableCursor.epoch !== (await mls.readEpoch()) ||
-      ![...abandoned.keys()].some((abandonedPosition) => abandonedPosition < position)
-    )
-      return
-    try {
-      await recoveryJournal.forgetAbandonedBefore({ position })
-      for (const abandonedPosition of abandoned.keys()) {
-        if (abandonedPosition < position) abandoned.delete(abandonedPosition)
-      }
-    } catch {}
-  }
-  const saveCommitCursor = async (position: LogPosition, advanceStrand = false): Promise<void> => {
-    if (mls == null) return
-    await qualifyCommitCursor()
-    if (state.stranded) await persistStrand(advanceStrand ? position : undefined)
-    else if (params.appOutbox != null) {
-      const cursor: CommitCursor = {
-        source: logSource,
-        position,
-        epoch: await mls.readEpoch(),
-      }
-      await params.appOutbox.putCommitCursor(cursor)
-      durableCursor = cursor
-      cursorQualification = 'qualified'
-    }
-    await pruneAbandoned()
-    state.reconciledHead = position
-  }
-
   const appliedByEpoch = new Map<number, AppliedCommit & { confirmationEpoch?: number }>()
 
   let refusalHeld = false
   let freshSpent = false
   let expiredRecoveryPublication: string | null = null
   const abandoned = new Map<string, Uint8Array>()
+  const commitCursor = createCommitCursor({
+    state,
+    host: params,
+    logSource,
+    abandoned,
+  })
   let recoveryRetryTimer: ReturnType<typeof setTimeout> | undefined
   const recoveryBlock = () => state.recordBlock ?? state.consistencyBlock ?? state.intentBlock
   const reportedBlocks = new Map<string, string | null>()
@@ -1025,221 +878,29 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     blockRecovery: (error, source) => blockRecovery(error, source),
   })
 
-  const recoveryWaiters = new Map<string, (outcome: RendezvousOutcome) => void>()
-  const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  const pendingReplies = new Map<string, ReturnType<typeof setTimeout>>()
+  const handshakes = createPeerRendezvous({
+    state,
+    host: params,
+    lane,
+    mux,
+    appliedByEpoch,
+    localDID,
+    monotonicNow,
+    getReplyDelayMs,
+    recoveryTimeoutMs,
+    recoveryDeadlineMs,
+    ready: () => ready,
+    replayJournal: () => replayJournal(),
+    rebuildEpoch,
+    reconcileCommits: () => reconcileCommits(),
+    isStranded,
+  })
   const inFlightBootstraps = new Set<Promise<void>>()
-  const suppressedRequests = new Set<string>()
-  const confirmationWaiters = new Map<string, ConfirmationWaiter>()
-  const commitOutcomes = createRecoveryCache<RecoveryCommitOutcome>((outcome) => {
-    if (outcome.kind === 'applied') outcome.key.fill(0)
-  }, monotonicNow)
-  const recordCommitOutcome = (position: string, outcome: RecoveryCommitOutcome): void => {
-    if (commitOutcomes.get(position) != null) {
-      if (outcome.kind === 'applied') outcome.key.fill(0)
-      return
-    }
-    commitOutcomes.set({
-      key: position,
-      value: outcome,
-      expiresAt: monotonicNow() + recoveryDeadlineMs,
-    })
-  }
-  const verdictCache = createRecoveryCache<Promise<Uint8Array>>(undefined, monotonicNow)
-  const verdictTimers = new Set<ReturnType<typeof setTimeout>>()
-  const ledgerWaiters = new Map<string, (sealed: Uint8Array) => void>()
   const ledgerGatherFinishes = new Set<() => void>()
-  const pendingLedgerReplies = new Set<ReturnType<typeof setTimeout>>()
-
-  const handleRecoveryConfirmRequest = (request: RecoveryConfirmRequest): void => {
-    if (mls == null || state.rendezvousTopicID == null || state.disposed) return
-    const port = mls
-    const topicID = state.rendezvousTopicID
-    void (async () => {
-      const verified = await port.verifyRecoveryRequest(request.request)
-      if (
-        state.disposed ||
-        verified == null ||
-        verified.requestID !== request.requestID ||
-        normalizeDID(verified.requesterDID) === localDID
-      )
-        return
-      const blocked = () =>
-        state.pendingRecovery?.record.position != null &&
-        request.position >= state.pendingRecovery.record.position
-      if (blocked()) return
-      let record = commitOutcomes.get(request.position)
-      if (record == null) {
-        await ready
-        if (state.disposed) return
-        await lane.runSerial(async () => {
-          if (state.disposed) return
-          if (await replayJournal()) await rebuildEpoch()
-          await reconcileCommits()
-          if (
-            state.disposed ||
-            blocked() ||
-            isStranded() ||
-            commitOutcomes.get(request.position) != null
-          )
-            return
-          const currentEpoch = await port.readEpoch()
-          const applied = appliedByEpoch.get(currentEpoch - 1)
-          if (
-            applied?.confirmationEpoch !== currentEpoch ||
-            applied.sequenceID !== request.position ||
-            applied.digest !== request.commitDigest
-          )
-            return
-          const derived = await port.confirmationKey({
-            position: request.position,
-            commitDigest: request.commitDigest,
-          })
-          if (state.disposed || isStranded() || derived.epoch !== applied.confirmationEpoch) {
-            derived.key.fill(0)
-            return
-          }
-          recordCommitOutcome(request.position, {
-            kind: 'applied',
-            commitDigest: request.commitDigest,
-            ...derived,
-          })
-        })
-        if (state.disposed || blocked()) return
-        record = commitOutcomes.get(request.position)
-      }
-      if (record == null || record.value.commitDigest !== request.commitDigest) return
-      const cacheKey = JSON.stringify([
-        verified.requesterDID,
-        request.requestID,
-        Array.from(request.request),
-        request.position,
-        request.commitDigest,
-      ])
-      let cached = verdictCache.get(cacheKey)
-      if (cached == null) {
-        const verdict = verdictForOutcome(
-          {
-            groupID: verified.groupID,
-            requestID: request.requestID,
-            position: request.position,
-            commitDigest: request.commitDigest,
-          },
-          record.value,
-        )
-        const sealed = port
-          .sealRecoveryVerdict({ request: request.request, verdict })
-          .catch((error: unknown) => {
-            if (verdictCache.get(cacheKey)?.value === sealed) verdictCache.delete(cacheKey)
-            throw error
-          })
-        verdictCache.set({ key: cacheKey, value: sealed, expiresAt: record.expiresAt })
-        cached = { value: sealed, expiresAt: record.expiresAt }
-      }
-      const sealed = await cached.value
-      const expiresAt = cached.expiresAt
-      if (state.disposed || blocked() || expiresAt <= monotonicNow()) return
-      const timer = setTimeout(
-        () => {
-          verdictTimers.delete(timer)
-          if (state.disposed || blocked() || expiresAt <= monotonicNow()) return
-          void mux
-            .publish({
-              topicID,
-              payload: encodeHandshakeFrame({
-                kind: HANDSHAKE_KIND.recoveryVerdict,
-                payload: encodeRecoveryVerdict({ requestID: request.requestID, sealed }),
-              }),
-            })
-            .catch(() => {})
-        },
-        Math.max(0, Math.min(getReplyDelayMs(), recoveryTimeoutMs, expiresAt - monotonicNow())),
-      )
-      verdictTimers.add(timer)
-    })().catch(() => {})
-  }
-
-  const handleRecoveryRequest = (request: { requestID: string; request: Uint8Array }): void => {
-    const { requestID } = request
-    if (mls == null || state.rendezvousTopicID == null || state.pendingRecovery != null) return
-    if (suppressedRequests.has(requestID) || pendingReplies.has(requestID)) return
-    const port = mls
-    const topicID = state.rendezvousTopicID
-    const timer = setTimeout(() => {
-      pendingReplies.delete(requestID)
-      void (async () => {
-        try {
-          if (state.pendingRecovery != null) return
-          const groupInfo = await port.sealGroupInfo(request.request)
-          if (state.disposed || state.pendingRecovery != null) return
-          await mux.publish({
-            topicID,
-            payload: encodeHandshakeFrame({
-              kind: HANDSHAKE_KIND.recoveryReply,
-              payload: encodeRecoveryReply({ requestID, groupInfo }),
-            }),
-          })
-        } catch {}
-      })()
-    }, getReplyDelayMs())
-    pendingReplies.set(requestID, timer)
-  }
-
-  const handleRecoveryReply = (reply: { requestID: string; groupInfo: Uint8Array }): void => {
-    suppressedRequests.add(reply.requestID)
-    while (suppressedRequests.size > SUPPRESSED_REQUESTS_MAX) {
-      const oldest = suppressedRequests.values().next().value
-      if (oldest === undefined) break
-      suppressedRequests.delete(oldest)
-    }
-    const replyTimer = pendingReplies.get(reply.requestID)
-    if (replyTimer != null) {
-      clearTimeout(replyTimer)
-      pendingReplies.delete(reply.requestID)
-    }
-    const waiter = recoveryWaiters.get(reply.requestID)
-    if (waiter != null) {
-      recoveryWaiters.delete(reply.requestID)
-      const timer = recoveryTimers.get(reply.requestID)
-      if (timer != null) {
-        clearTimeout(timer)
-        recoveryTimers.delete(reply.requestID)
-      }
-      waiter({ kind: 'reply', sealed: reply.groupInfo })
-    }
-  }
-
-  const handleLedgerRequest = (request: { requestID: string; request: Uint8Array }): void => {
-    if (mls == null || state.rendezvousTopicID == null) return
-    const port = mls
-    const topicID = state.rendezvousTopicID
-    const timer = setTimeout(() => {
-      pendingLedgerReplies.delete(timer)
-      void (async () => {
-        try {
-          if (!(await port.isLedgerComplete())) return
-          const sealed = await port.sealLedger(request.request)
-          if (state.disposed) return
-          await mux.publish({
-            topicID,
-            payload: encodeHandshakeFrame({
-              kind: HANDSHAKE_KIND.ledgerReply,
-              payload: encodeLedgerReply({ requestID: request.requestID, sealed }),
-            }),
-          })
-        } catch {}
-      })()
-    }, getReplyDelayMs())
-    pendingLedgerReplies.add(timer)
-  }
-
-  const handleLedgerReply = (reply: { requestID: string; sealed: Uint8Array }): void => {
-    ledgerWaiters.get(reply.requestID)?.(reply.sealed)
-  }
 
   const advanceHandle = async <TResult>(params: AdvanceHandleParams<TResult>): Promise<TResult> => {
     const { port, ratchet, identity, floorPosition } = params
-    if (state.hubIdentity == null) await qualifyCommitCursor()
+    if (state.hubIdentity == null) await commitCursor.qualifyCommitCursor()
     assertLive()
     await resolveAnchorRotation({ port })
     assertLive()
@@ -1304,7 +965,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     try {
       const advanced = await ratchet()
       state.handleGeneration = {}
-      if (state.hubIdentity == null && floorPosition != null) await saveCommitCursor(floorPosition)
+      if (state.hubIdentity == null && floorPosition != null)
+        await commitCursor.saveCommitCursor(floorPosition)
       await observe()
       await resolveAnchorRotation({ port, knownUnlanded: true, landed: true })
       if (confirmedRecovery && state.anchorPending == null) state.anchorRecoveryPending = false
@@ -1362,7 +1024,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         state.floor = { ...state.floor, covered: false }
         state.stranded = true
         state.healRequested = true
-        await persistStrand()
+        await commitCursor.persistStrand()
         lane.observeStrand({
           position: pageAfter,
           commitDigest: null,
@@ -1386,7 +1048,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         try {
           frame = decodeHandshakeFrame(message.payload)
         } catch {
-          await saveCommitCursor(position)
+          await commitCursor.saveCommitCursor(position)
           continue
         }
         if (frame.version !== HANDSHAKE_VERSION) {
@@ -1399,7 +1061,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             state: { localDID, epoch: localEpoch, appliedByEpoch },
           })
           if (unreadable.row === 'ahead') state.stranded = true
-          await saveCommitCursor(position)
+          await commitCursor.saveCommitCursor(position)
           if (unreadable.row === 'ahead') {
             state.healRequested = true
             lane.observeStrand({
@@ -1414,7 +1076,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           continue
         }
         if (frame.kind !== HANDSHAKE_KIND.commit) {
-          await saveCommitCursor(position)
+          await commitCursor.saveCommitCursor(position)
           continue
         }
         let commitFrame: CommitFrame
@@ -1431,7 +1093,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               state: { localDID, epoch: localEpoch, appliedByEpoch },
             })
             if (unreadable.row === 'ahead') state.stranded = true
-            await saveCommitCursor(position)
+            await commitCursor.saveCommitCursor(position)
             if (unreadable.row === 'ahead') {
               state.healRequested = true
               lane.observeStrand({
@@ -1445,7 +1107,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             }
             continue
           }
-          await saveCommitCursor(position)
+          await commitCursor.saveCommitCursor(position)
           continue
         }
 
@@ -1491,13 +1153,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             const advanceStrand = !state.stranded
             state.stranded = true
             state.healRequested = true
-            await saveCommitCursor(position, advanceStrand)
+            await commitCursor.saveCommitCursor(position, advanceStrand)
             break
           }
           if (disposition.row === 'own-unmerged') {
             state.healRequested = true
             state.stranded = true
-            await persistStrand()
+            await commitCursor.persistStrand()
             lane.observeStrand({
               position,
               commitDigest,
@@ -1510,7 +1172,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           }
           if (disposition.row === 'ahead') {
             state.stranded = true
-            await saveCommitCursor(position)
+            await commitCursor.saveCommitCursor(position)
             state.healRequested = true
             lane.observeStrand({
               position,
@@ -1523,14 +1185,14 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             break
           }
           if (disposition.row === 'history') {
-            await saveCommitCursor(position)
+            await commitCursor.saveCommitCursor(position)
             break
           }
           if (disposition.row === 'fork') {
             if (header?.external && disposition.branch !== 'losing' && !state.stranded)
-              recordCommitOutcome(position, { commitDigest, kind: 'superseded' })
+              handshakes.recordCommitOutcome(position, { commitDigest, kind: 'superseded' })
             if (disposition.branch === 'losing') state.stranded = true
-            await saveCommitCursor(position)
+            await commitCursor.saveCommitCursor(position)
             if (disposition.branch === 'losing') {
               state.healRequested = true
               lane.observeStrand({
@@ -1545,7 +1207,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             break
           }
           if (disposition.row === 'poison') {
-            await saveCommitCursor(position)
+            await commitCursor.saveCommitCursor(position)
             break
           }
 
@@ -1573,7 +1235,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
                 })
                 if (header?.external && result.advanced && !state.stranded) {
                   const derived = await port.confirmationKey({ position, commitDigest })
-                  recordCommitOutcome(position, { kind: 'applied', commitDigest, ...derived })
+                  handshakes.recordCommitOutcome(position, {
+                    kind: 'applied',
+                    commitDigest,
+                    ...derived,
+                  })
                   confirmationEpoch = result.epochAfter
                 }
                 return result
@@ -1595,7 +1261,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               throw error
             }
             await resolveAnchorRotation({ port, knownUnlanded: true })
-            await saveCommitCursor(position)
+            await commitCursor.saveCommitCursor(position)
             break
           }
           if (state.disposed) return false
@@ -1614,12 +1280,12 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             if (header?.external) state.logDelivery?.rejoined(anchorEpochBefore)
           }
           if (header?.external && !applied.advanced && !state.stranded)
-            recordCommitOutcome(position, {
+            handshakes.recordCommitOutcome(position, {
               kind: 'refused',
               commitDigest,
               reason: applied.refusal ?? 'invalid',
             })
-          await saveCommitCursor(position)
+          await commitCursor.saveCommitCursor(position)
           break
         }
       }
@@ -1704,34 +1370,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       .then(() => healIfRequested())
   }
 
-  const onRendezvousMessage = (message: StoredMessage, ack: () => void): void => {
-    ack()
-    if (mls == null) return
-    let frame: DecodedHandshakeFrame
-    try {
-      frame = decodeHandshakeFrame(message.payload)
-    } catch {
-      return
-    }
-    if (frame.version !== HANDSHAKE_VERSION) return
-    try {
-      if (frame.kind === HANDSHAKE_KIND.recoveryRequest) {
-        handleRecoveryRequest(decodeRecoveryRequest(frame.payload))
-      } else if (frame.kind === HANDSHAKE_KIND.recoveryReply) {
-        handleRecoveryReply(decodeRecoveryReply(frame.payload))
-      } else if (frame.kind === HANDSHAKE_KIND.ledgerRequest) {
-        handleLedgerRequest(decodeLedgerRequest(frame.payload))
-      } else if (frame.kind === HANDSHAKE_KIND.ledgerReply) {
-        handleLedgerReply(decodeLedgerReply(frame.payload))
-      } else if (frame.kind === HANDSHAKE_KIND.recoveryConfirmRequest) {
-        handleRecoveryConfirmRequest(decodeRecoveryConfirmRequest(frame.payload))
-      } else if (frame.kind === HANDSHAKE_KIND.recoveryVerdict) {
-        const verdict = decodeRecoveryVerdict(frame.payload)
-        confirmationWaiters.get(verdict.requestID)?.receive(verdict.sealed)
-      }
-    } catch {}
-  }
-
   const installControlListeners = ({
     commitTopicID,
     rendezvousTopicID,
@@ -1748,7 +1386,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     })
     state.rendezvousUnsubscribe ??= mux.onInbound({
       topicID: rendezvousTopicID,
-      listener: onRendezvousMessage,
+      listener: handshakes.onRendezvousMessage,
     })
   }
 
@@ -1765,7 +1403,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     await lane
       .runSerial(async () => {
         if (state.disposed) return
-        await qualifyCommitCursor()
+        await commitCursor.qualifyCommitCursor()
         if (state.disposed || state.anchorRecoveryPending) return
         if (await replayJournal()) await rebuildEpoch()
         if (state.disposed) return
@@ -1873,7 +1511,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           installed.nodeID ===
             toB64U(deriveNodeID({ chainID: rotation.chainID, publicKey: rotation.childKey }))
       }
-      if (state.hubIdentity == null && handleEpoch > entry.epoch) await saveCommitCursor(accepted)
+      if (state.hubIdentity == null && handleEpoch > entry.epoch)
+        await commitCursor.saveCommitCursor(accepted)
       else if (alreadyInstalled) await adoptIfLive()
       else
         await advanceHandle({
@@ -2088,7 +1727,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       for (const identity of identities) {
         abandoned.set(identity.position, identity.identity)
       }
-      await pruneAbandoned()
+      await commitCursor.pruneAbandoned()
       if (state.pendingRecoveryClear != null) {
         try {
           await recoveryJournal.clear(state.pendingRecoveryClear)
@@ -2219,7 +1858,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         floorPosition: position,
       })
       assertLive()
-      await saveCommitCursor(position)
+      await commitCursor.saveCommitCursor(position)
       state.pendingRecoveryClear = record.publishID
       try {
         await recoveryJournal.clear(record.publishID)
@@ -2318,7 +1957,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       const finish = (complete: boolean): void => {
         if (settled) return
         settled = true
-        ledgerWaiters.delete(requestID)
+        handshakes.ledgerWaiters.delete(requestID)
         ledgerGatherFinishes.delete(finishOnDispose)
         clearTimeout(timer)
         if (bootstraps.size === 0) resolve(complete && !state.disposed)
@@ -2333,7 +1972,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       const finishOnDispose = () => finish(false)
       const timer = setTimeout(() => finish(false), Math.max(0, deadline - monotonicNow()))
       ledgerGatherFinishes.add(finishOnDispose)
-      ledgerWaiters.set(requestID, (sealed) => {
+      handshakes.ledgerWaiters.set(requestID, (sealed) => {
         void (async () => {
           if (settled || state.disposed) return
           try {
@@ -2594,49 +2233,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     })
   }
 
-  type RequestGroupInfoParams = {
-    request: Uint8Array
-    requestID: string
-    topicID: string
-    deadline: number
-  }
-
-  const requestGroupInfo = async ({
-    request,
-    requestID,
-    topicID,
-    deadline,
-  }: RequestGroupInfoParams): Promise<RendezvousOutcome> => {
-    const remaining = deadline - monotonicNow()
-    const wait = Math.max(0, Math.min(recoveryTimeoutMs, remaining))
-    const atDeadline = remaining <= recoveryTimeoutMs
-    return await new Promise<RendezvousOutcome>((resolve) => {
-      recoveryWaiters.set(requestID, resolve)
-      recoveryTimers.set(
-        requestID,
-        setTimeout(() => {
-          recoveryTimers.delete(requestID)
-          if (recoveryWaiters.delete(requestID)) resolve({ kind: 'timeout', atDeadline })
-        }, wait),
-      )
-      void Promise.resolve(
-        mux.publish({
-          topicID,
-          payload: encodeHandshakeFrame({
-            kind: HANDSHAKE_KIND.recoveryRequest,
-            payload: encodeRecoveryRequest({ requestID, request }),
-          }),
-        }),
-      ).catch((error: unknown) => {
-        if (!recoveryWaiters.delete(requestID)) return
-        const timer = recoveryTimers.get(requestID)
-        if (timer != null) clearTimeout(timer)
-        recoveryTimers.delete(requestID)
-        resolve({ kind: 'publish-failed', error })
-      })
-    })
-  }
-
   const readCommitHead = async (topicID: string): Promise<LogPosition | null> => {
     const result = checkedFetchResult(
       await mux.fetchTopic({
@@ -2797,7 +2393,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
                 )
             }
             assertLive()
-            const outcome = await requestGroupInfo({
+            const outcome = await handshakes.requestGroupInfo({
               request,
               requestID,
               topicID: rendezvous,
@@ -3054,7 +2650,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           key,
           deadline,
           timeoutMs: recoveryTimeoutMs,
-          waiters: confirmationWaiters,
+          waiters: handshakes.confirmationWaiters,
           send: () =>
             mux.publish({
               topicID: rendezvous,
@@ -3490,13 +3086,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             })
             if (header?.external) {
               if (applied.advanced)
-                recordCommitOutcome(position, {
+                handshakes.recordCommitOutcome(position, {
                   kind: 'applied',
                   commitDigest: digest,
                   ...(await port.confirmationKey({ position, commitDigest: digest })),
                 })
               else
-                recordCommitOutcome(position, {
+                handshakes.recordCommitOutcome(position, {
                   kind: 'refused',
                   commitDigest: digest,
                   reason: applied.refusal ?? 'invalid',
@@ -3540,7 +3136,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (state.rendezvousUnsubscribe == null)
             state.rendezvousUnsubscribe = mux.onInbound({
               topicID: group.rendezvousTopicID,
-              listener: onRendezvousMessage,
+              listener: handshakes.onRendezvousMessage,
               options: { requireBound: group.chainID },
             })
           return result
@@ -3627,7 +3223,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           key,
           deadline: monotonicNow() + recoveryDeadlineMs,
           timeoutMs: recoveryTimeoutMs,
-          waiters: confirmationWaiters,
+          waiters: handshakes.confirmationWaiters,
           send: () =>
             mux.publish({
               topicID: group.rendezvousTopicID,
@@ -3936,26 +3532,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       appPullWaiters.clear()
       mux.suspendPublishing()
       for (const finish of [...ledgerGatherFinishes]) finish()
-      for (const waiter of confirmationWaiters.values()) waiter.dispose()
-      commitOutcomes.clear()
-      verdictCache.clear()
-      for (const timer of verdictTimers) clearTimeout(timer)
-      verdictTimers.clear()
+      handshakes.closeConfirmations()
       disposePromise = (async () => {
         await Promise.race([settled, pendingRestoreAborted])
         await Promise.allSettled([...inFlightBootstraps])
         state.commitUnsubscribe?.()
         state.rendezvousUnsubscribe?.()
-        for (const waiter of recoveryWaiters.values()) waiter({ kind: 'disposed' })
-        recoveryWaiters.clear()
-        for (const timer of recoveryTimers.values()) clearTimeout(timer)
-        for (const timer of pendingReplies.values()) clearTimeout(timer)
-        for (const timer of pendingLedgerReplies) clearTimeout(timer)
-        recoveryTimers.clear()
-        pendingReplies.clear()
-        pendingLedgerReplies.clear()
-        ledgerWaiters.clear()
-        suppressedRequests.clear()
+        handshakes.closeRequests()
         const disposeErrors: Array<unknown> = []
         try {
           await teardownEpoch()
