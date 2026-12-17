@@ -478,7 +478,9 @@ only touched topics with surviving trusted records.
   source starts with empty pending stores and no copied coverage. Anchored source reassignment is
   unsupported.
 - One peer owns a group. Keep its stores and the shared hub adapter open until `dispose()` and
-  `drained()` complete. A replacement peer may then reuse the adapter.
+  `drained()` complete. A replacement peer may then reuse the adapter. At dispose, pending
+  hub calls reject with `PeerDisposedError`, so an in-flight ephemeral publish may reject even
+  though it was delivered.
 - Restart the hub whenever its database is replaced or recreated. Store IDs give equality and
   linkability only: a cloned or restored ID does not certify unchanged data.
 
