@@ -1,0 +1,162 @@
+import type { GroupMLS } from './crypto.js'
+import type { PeerState } from './peer-state.js'
+import {
+  type OwedEntriesIntent,
+  type RecoveryJournal,
+  settleOwedIntent,
+} from './recovery-journal.js'
+import type { RecoveryConsistencyError } from './recovery-publication.js'
+import {
+  decodeOwedIntent,
+  encodeOwedIntent,
+  type OpenRecoveryRecord,
+  RecoveryRecordError,
+} from './recovery-record.js'
+
+export type OwedIntentHost =
+  | { mls: GroupMLS; recoveryJournal: RecoveryJournal }
+  | { mls?: undefined; recoveryJournal?: undefined }
+
+export type OwedIntentParams = {
+  state: PeerState
+  host: OwedIntentHost
+  reportedBlocks: Map<string, string | null>
+  assertLive: () => void
+  blockRecovery: (
+    error: RecoveryConsistencyError | RecoveryRecordError,
+    source?: 'record' | 'intent',
+  ) => void
+}
+
+export type OwedIntent = {
+  isUncertain: () => boolean
+  loadIntent: () => Promise<void>
+  updateIntent: (
+    recoveryJournal: RecoveryJournal,
+    next: (current: OwedEntriesIntent | null) => OwedEntriesIntent | null,
+  ) => Promise<void>
+  settleHeldEntries: (params: { port: GroupMLS; bootstrapEntries?: Array<string> }) => Promise<void>
+  drainOwed: () => Promise<Array<string>>
+  retainUnadoptedIntent: (
+    record: OpenRecoveryRecord,
+    recoveryJournal: RecoveryJournal,
+  ) => Promise<void>
+  readIntentBytes: () => Promise<Uint8Array | null>
+}
+
+export function createOwedIntent(params: OwedIntentParams): OwedIntent {
+  const { state, reportedBlocks, assertLive, blockRecovery } = params
+  const { mls, recoveryJournal } = params.host
+  const handedOwed = new Set<string>()
+  let owedIntent: OwedEntriesIntent | null = null
+  let intentUncertain = false
+  let intentChain: Promise<void> = Promise.resolve()
+
+  const mirrorIntent = (intent: OwedEntriesIntent | null): void => {
+    owedIntent = intent
+    state.awaitingBootstrap = intent?.awaitingBootstrap ?? null
+    state.inFlightEntries = intent?.inFlight ?? state.awaitingBootstrap?.entries ?? null
+  }
+
+  const loadIntent = async (): Promise<void> => {
+    if (mls == null) return
+    try {
+      const bytes = await recoveryJournal.getIntent()
+      const intent = bytes == null ? null : decodeOwedIntent(bytes)
+      mirrorIntent(intent)
+      intentUncertain = false
+      state.intentBlock = null
+      reportedBlocks.delete('intent')
+    } catch (error) {
+      if (!(error instanceof RecoveryRecordError)) throw error
+      blockRecovery(error, 'intent')
+    }
+  }
+
+  const updateIntent = (
+    recoveryJournal: RecoveryJournal,
+    next: (current: OwedEntriesIntent | null) => OwedEntriesIntent | null,
+  ): Promise<void> => {
+    const update = intentChain.then(async () => {
+      if (intentUncertain) await loadIntent()
+      if (state.intentBlock != null) throw state.intentBlock
+      const intent = next(owedIntent)
+      if (intent === owedIntent) return
+      if (intent == null) {
+        if (owedIntent != null) await recoveryJournal.clearIntent()
+      } else await recoveryJournal.putIntent(encodeOwedIntent(intent))
+      mirrorIntent(intent)
+    })
+    intentChain = update.catch(() => {
+      intentUncertain = true
+    })
+    return update
+  }
+
+  const settleHeldEntries = async ({
+    port,
+    bootstrapEntries,
+  }: {
+    port: GroupMLS
+    bootstrapEntries?: Array<string>
+  }): Promise<void> => {
+    if (recoveryJournal == null) return
+    if (bootstrapEntries == null && !intentUncertain && !owedIntent?.owed.length) return
+    const held = new Set(await port.getLedger())
+    assertLive()
+    await updateIntent(recoveryJournal, (current) => {
+      const settled =
+        bootstrapEntries == null ? current : settleOwedIntent({ current, owed: bootstrapEntries })
+      if (settled == null) return null
+      const owed = settled.owed.filter((token) => !held.has(token))
+      if (owed.length === 0 && settled.awaitingBootstrap == null && settled.inFlight == null)
+        return null
+      return owed.length === settled.owed.length ? settled : { ...settled, owed }
+    })
+  }
+
+  const drainOwed = async (): Promise<Array<string>> => {
+    if (mls == null || state.intentBlock != null) return []
+    try {
+      return await intentChain.then(async () => {
+        if (intentUncertain) await loadIntent()
+        if (state.intentBlock != null) return []
+        const reenact = [...new Set(owedIntent?.owed ?? [])].filter(
+          (token) => !handedOwed.has(token),
+        )
+        for (const token of reenact) handedOwed.add(token)
+        return reenact
+      })
+    } catch {
+      return []
+    }
+  }
+
+  const retainUnadoptedIntent = async (
+    record: OpenRecoveryRecord,
+    recoveryJournal: RecoveryJournal,
+  ): Promise<void> => {
+    if (owedIntent?.awaitingBootstrap?.publishID !== record.publishID) return
+    await updateIntent(recoveryJournal, (current) => ({
+      owed: current?.owed ?? [],
+      inFlight: [
+        ...new Set([...(current?.inFlight ?? []), ...(current?.awaitingBootstrap?.entries ?? [])]),
+      ],
+      awaitingBootstrap: null,
+    }))
+  }
+
+  return {
+    isUncertain: () => intentUncertain,
+    loadIntent,
+    updateIntent,
+    settleHeldEntries,
+    drainOwed,
+    retainUnadoptedIntent,
+    readIntentBytes: async () => {
+      if (intentUncertain) await loadIntent()
+      if (state.intentBlock != null) throw state.intentBlock
+      return owedIntent == null ? null : encodeOwedIntent(owedIntent)
+    },
+  }
+}
