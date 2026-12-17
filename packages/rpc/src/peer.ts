@@ -29,12 +29,7 @@ import { createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
 import { createAnchoredCommitWalker } from './anchored-walk.js'
 import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from './app-lane.js'
 import { createAppOutboxAcceptance } from './app-outbox.js'
-import {
-  type AppliedCommit,
-  classifyCommit,
-  digestAppliedCommit,
-  UNKNOWN_FRAME_VERSION,
-} from './classify.js'
+import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import {
   CommitDeadlineError,
   type CommitJournal,
@@ -45,25 +40,13 @@ import {
   type PendingCommit,
   RecoveryRequiredError,
 } from './commit.js'
-import {
-  type CommitFrame,
-  decodeCommitFrame,
-  encodeCommitFrame,
-  isUnsupportedCommitFrameVersion,
-} from './commit-frame.js'
-import {
-  type AppliedRecovery,
-  type GroupMLS,
-  isMissingLedgerEntries,
-  type PendingAppFrame,
-  type ProcessCommitResult,
-} from './crypto.js'
-import { asLogPosition, assertForwardPage, type LogPosition } from './cursor.js'
+import { decodeCommitFrame, encodeCommitFrame } from './commit-frame.js'
+import type { AppliedRecovery, GroupMLS, PendingAppFrame } from './crypto.js'
+import { asLogPosition, type LogPosition } from './cursor.js'
 import { HubActivationError, PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import {
-  type DecodedHandshakeFrame,
   decodeHandshakeFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
@@ -91,8 +74,10 @@ import { checkedFetchResult, createLogDelivery } from './log-delivery.js'
 import { createInstalledNodeWatcher } from './node-status.js'
 import { createAnchorRotation } from './peer-anchor-rotation.js'
 import { createCommitCursor } from './peer-commit-cursor.js'
+import { createCommitWalk } from './peer-commit-walk.js'
 import { createEpochRuntime } from './peer-epoch.js'
 import { createPeerLane } from './peer-lane.js'
+import { createLedgerBootstrap } from './peer-ledger-bootstrap.js'
 import { createOwedIntent } from './peer-owed-intent.js'
 import { createPeerRendezvous } from './peer-rendezvous.js'
 import { createPeerState, type RecoveryCandidate } from './peer-state.js'
@@ -113,7 +98,7 @@ import {
   type RecoveryTrigger,
 } from './peer-types.js'
 import { retentionOf } from './protocol.js'
-import { encodeLedgerRequest, encodeRecoveryConfirmRequest } from './recovery.js'
+import { encodeRecoveryConfirmRequest } from './recovery.js'
 import { type ConfirmationOutcome, waitForRecoveryConfirmation } from './recovery-confirmation.js'
 import type { RecoveryJournal } from './recovery-journal.js'
 import {
@@ -155,8 +140,6 @@ export {
   type StrandKind,
   type StrandObservation,
 } from './peer-types.js'
-
-const COMMIT_FETCH_LIMIT = 100
 
 const COMMIT_ATTEMPT_CEILING = 1000
 
@@ -429,10 +412,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (state.disposed) return
           await lane.runSerial(async () => {
             if (await replayJournal()) await rebuildEpoch()
-            if (!(await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
+            if (!(await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
               throw new Error('app pull is waiting for the ledger')
             }
-            await reconcileCommits()
+            await commitWalk.reconcileCommits()
           })
           await healIfRequested()
           state.appPullBackoff = 1000
@@ -457,33 +440,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   const requestAppPull = (): void => {
     state.appPullNeeded = true
     armAppPull(0)
-  }
-  let ledgerRetryTimer: ReturnType<typeof setTimeout> | undefined
-  const armLedgerRetry = (): void => {
-    if (state.disposed || ledgerRetryTimer != null) return
-    ledgerRetryTimer = setTimeout(() => {
-      ledgerRetryTimer = undefined
-      if (state.disposed) return
-      let ledgerReady = false
-      void ready
-        .then(() => {
-          if (state.disposed) return
-          return lane.runSerial(async () => {
-            if (state.disposed) return
-            const replayed = await replayJournal()
-            if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-              ledgerReady = true
-              await finalizeBootstrap(mls)
-            }
-            if (state.disposed) return
-            const pulled = await pullCommits()
-            if (!state.disposed && (replayed || pulled)) await rebuildEpoch()
-          })
-        })
-        .catch(() => {})
-        .then(() => (ledgerReady ? healIfRequested() : undefined))
-    }, state.ledgerRetryBackoff)
-    state.ledgerRetryBackoff = Math.min(state.ledgerRetryBackoff * 2, 60_000)
   }
   const retryAppPull = (): void => {
     if (state.disposed) return
@@ -603,8 +559,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             pull: async () => {
               await lane.runSerial(async () => {
                 if (await replayJournal()) await rebuildEpoch()
-                await ensureLedger(monotonicNow() + recoveryTimeoutMs)
-                await reconcileCommits()
+                await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs)
+                await commitWalk.reconcileCommits()
               })
               await healIfRequested()
             },
@@ -777,11 +733,29 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     ready: () => ready,
     replayJournal: () => replayJournal(),
     rebuildEpoch,
-    reconcileCommits: () => reconcileCommits(),
+    reconcileCommits: () => commitWalk.reconcileCommits(),
     isStranded,
   })
-  const inFlightBootstraps = new Set<Promise<void>>()
-  const ledgerGatherFinishes = new Set<() => void>()
+  const ledgerBootstrap = createLedgerBootstrap({
+    state,
+    host: params,
+    lane,
+    mux,
+    handshakes,
+    owed,
+    newPublishID,
+    monotonicNow,
+    recoveryTimeoutMs,
+    recoveryDeadlineMs,
+    ready: () => ready,
+    replayJournal: () => replayJournal(),
+    rebuildEpoch,
+    healIfRequested: () => healIfRequested(),
+    pullCommits: () => commitWalk.pullCommits(),
+    repairRejoin: () => repairRejoin(),
+    assertLive,
+    requestAppPull,
+  })
 
   const anchorRotation = createAnchorRotation({
     state,
@@ -796,367 +770,24 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     assertLive,
   })
 
-  const walkCommits = async (port: GroupMLS, topicID: string): Promise<boolean> => {
-    if (state.anchorRecoveryPending) return false
-    let advancedEpoch = false
-    const started = state.logDelivery?.beginWalk() ?? 0
-    let covered = true
-    const takeHead = (head: string | null): void => {
-      state.commitLogHead = head == null ? null : asLogPosition(head)
-      if (covered && !state.stranded && state.floor.covered) {
-        if (!advancedEpoch) state.floor = { ...state.floor, position: state.reconciledHead }
-        state.logDelivery?.certify(state.floor.epoch, started)
-      }
-    }
-    while (true) {
-      if (state.disposed) return false
-      const pageAfter = state.reconciledHead
-      const result = checkedFetchResult(
-        await mux.fetchTopic({
-          topicID,
-          ...(state.reconciledHead != null ? { after: state.reconciledHead } : {}),
-          limit: COMMIT_FETCH_LIMIT,
-        }),
-      )
-      if (state.disposed) return false
-      const gap =
-        result.gap ||
-        (result.messages.length === 0 &&
-          result.head != null &&
-          pageAfter != null &&
-          result.head > pageAfter)
-      if (pageAfter == null && result.gap) {
-        covered = false
-        state.floor = { ...state.floor, covered: false }
-      } else if (pageAfter != null && gap) {
-        state.floor = { ...state.floor, covered: false }
-        state.stranded = true
-        state.healRequested = true
-        await commitCursor.persistStrand()
-        lane.observeStrand({
-          position: pageAfter,
-          commitDigest: null,
-          localEpoch: await port.readEpoch(),
-          claimedEpoch: null,
-          kind: 'retention-gap',
-          confidence: 'claimed',
-        })
-        return advancedEpoch
-      }
-      if (result.messages.length === COMMIT_FETCH_LIMIT) {
-        assertForwardPage(pageAfter, result.messages)
-      }
-      if (result.messages.length === 0) {
-        takeHead(result.head)
-        return advancedEpoch
-      }
-      for (const message of result.messages) {
-        const position = asLogPosition(message.sequenceID)
-        let frame: DecodedHandshakeFrame
-        try {
-          frame = decodeHandshakeFrame(message.payload)
-        } catch {
-          await commitCursor.saveCommitCursor(position)
-          continue
-        }
-        if (frame.version !== HANDSHAKE_VERSION) {
-          const localEpoch = await port.readEpoch()
-          if (state.disposed) return false
-          const unreadable = classifyCommit({
-            header: UNKNOWN_FRAME_VERSION,
-            sequenceID: position,
-            commitDigest: null,
-            state: { localDID, epoch: localEpoch, appliedByEpoch },
-          })
-          if (unreadable.row === 'ahead') state.stranded = true
-          await commitCursor.saveCommitCursor(position)
-          if (unreadable.row === 'ahead') {
-            state.healRequested = true
-            lane.observeStrand({
-              position,
-              commitDigest: null,
-              localEpoch,
-              claimedEpoch: null,
-              kind: 'unknown-version',
-              confidence: 'claimed',
-            })
-          }
-          continue
-        }
-        if (frame.kind !== HANDSHAKE_KIND.commit) {
-          await commitCursor.saveCommitCursor(position)
-          continue
-        }
-        let commitFrame: CommitFrame
-        try {
-          commitFrame = decodeCommitFrame(frame.payload)
-        } catch (error) {
-          if (isUnsupportedCommitFrameVersion(error)) {
-            const localEpoch = await port.readEpoch()
-            if (state.disposed) return false
-            const unreadable = classifyCommit({
-              header: UNKNOWN_FRAME_VERSION,
-              sequenceID: position,
-              commitDigest: null,
-              state: { localDID, epoch: localEpoch, appliedByEpoch },
-            })
-            if (unreadable.row === 'ahead') state.stranded = true
-            await commitCursor.saveCommitCursor(position)
-            if (unreadable.row === 'ahead') {
-              state.healRequested = true
-              lane.observeStrand({
-                position,
-                commitDigest: null,
-                localEpoch,
-                claimedEpoch: null,
-                kind: 'unknown-version',
-                confidence: 'claimed',
-              })
-            }
-            continue
-          }
-          await commitCursor.saveCommitCursor(position)
-          continue
-        }
-
-        const commitDigest = digestAppliedCommit(commitFrame.commit)
-        const resolvers = createCommitEntryResolvers({
-          sealedEntries: commitFrame.sealedEntries,
-          openEntries: crypto.openEntries,
-        })
-        const openRecord = state.pendingRecovery?.record ?? state.openRecoveryRecord
-        if (
-          openRecord != null &&
-          !openRecord.abandoned &&
-          toB64U(openRecord.identity) === commitDigest &&
-          (openRecord.attempt.expectedHead == null || position > openRecord.attempt.expectedHead)
-        )
-          return advancedEpoch
-        let localEpoch = await port.readEpoch()
-        if (state.disposed) return false
-        while (true) {
-          const readHeader = await port.readCommitHeader(commitFrame.commit)
-          if (state.disposed) return false
-          const header =
-            readHeader?.committerDID != null
-              ? { ...readHeader, committerDID: normalizeDID(readHeader.committerDID) }
-              : readHeader
-          const disposition = classifyCommit({
-            header,
-            sequenceID: position,
-            commitDigest,
-            state: { localDID, epoch: localEpoch, appliedByEpoch },
-          })
-
-          const abandonedIdentity = abandoned.get(position)
-          const abandonedOwnCommit =
-            abandonedIdentity != null && toB64U(abandonedIdentity) === commitDigest
-          const committerDID = header?.committerDID ?? (abandonedOwnCommit ? localDID : undefined)
-          if (
-            committerDID === localDID &&
-            header != null &&
-            header.epoch >= localEpoch &&
-            abandonedOwnCommit
-          ) {
-            const advanceStrand = !state.stranded
-            state.stranded = true
-            state.healRequested = true
-            await commitCursor.saveCommitCursor(position, advanceStrand)
-            break
-          }
-          if (disposition.row === 'own-unmerged') {
-            state.healRequested = true
-            state.stranded = true
-            await commitCursor.persistStrand()
-            lane.observeStrand({
-              position,
-              commitDigest,
-              localEpoch,
-              claimedEpoch: header?.epoch ?? null,
-              kind: 'own-unmerged',
-              confidence: 'authenticated',
-            })
-            return advancedEpoch
-          }
-          if (disposition.row === 'ahead') {
-            state.stranded = true
-            await commitCursor.saveCommitCursor(position)
-            state.healRequested = true
-            lane.observeStrand({
-              position,
-              commitDigest,
-              localEpoch,
-              claimedEpoch: header?.epoch ?? null,
-              kind: 'ahead',
-              confidence: 'claimed',
-            })
-            break
-          }
-          if (disposition.row === 'history') {
-            await commitCursor.saveCommitCursor(position)
-            break
-          }
-          if (disposition.row === 'fork') {
-            if (header?.external && disposition.branch !== 'losing' && !state.stranded)
-              handshakes.recordCommitOutcome(position, { commitDigest, kind: 'superseded' })
-            if (disposition.branch === 'losing') state.stranded = true
-            await commitCursor.saveCommitCursor(position)
-            if (disposition.branch === 'losing') {
-              state.healRequested = true
-              lane.observeStrand({
-                position,
-                commitDigest,
-                localEpoch,
-                claimedEpoch: header?.epoch ?? null,
-                kind: 'fork-losing',
-                confidence: 'observed',
-              })
-            }
-            break
-          }
-          if (disposition.row === 'poison') {
-            await commitCursor.saveCommitCursor(position)
-            break
-          }
-
-          if (state.disposed) return false
-          const framedEpoch = localEpoch
-          const anchorEpochBefore = state.anchor.epoch
-          let confirmationEpoch: number | undefined
-          let applied: ProcessCommitResult
-          try {
-            applied = await anchorRotation.advanceHandle({
-              port,
-              ratchet: async () => {
-                if (state.disposed) {
-                  return { advanced: false, epochBefore: framedEpoch, epochAfter: framedEpoch }
-                }
-                const result = await port.processCommit({
-                  commit: commitFrame.commit,
-                  ...(message.transition != null
-                    ? { transition: { ...message.transition, topicID: message.topicID } }
-                    : {}),
-                  context: {
-                    senderDID: message.senderDID,
-                    ...resolvers,
-                  },
-                })
-                if (header?.external && result.advanced && !state.stranded) {
-                  const derived = await port.confirmationKey({ position, commitDigest })
-                  handshakes.recordCommitOutcome(position, {
-                    kind: 'applied',
-                    commitDigest,
-                    ...derived,
-                  })
-                  confirmationEpoch = result.epochAfter
-                }
-                return result
-              },
-              identity: {
-                epochAfter: (header?.epoch ?? framedEpoch) + 1,
-                forced: header?.external === true,
-                advance: commitDigest,
-              },
-              floorPosition: position,
-            })
-          } catch (error) {
-            if (state.disposed) return false
-            if (!isMissingLedgerEntries(error)) {
-              throw error
-            }
-            if ((await port.readEpoch()) !== framedEpoch) {
-              await anchorRotation.resolveAnchorRotation({ port })
-              throw error
-            }
-            await anchorRotation.resolveAnchorRotation({ port, knownUnlanded: true })
-            await commitCursor.saveCommitCursor(position)
-            break
-          }
-          if (state.disposed) return false
-          if (!applied.advanced && applied.epochBefore !== framedEpoch) {
-            advancedEpoch = true
-            localEpoch = applied.epochBefore
-            continue
-          }
-          if (applied.advanced) {
-            advancedEpoch = true
-            appliedByEpoch.set(framedEpoch, {
-              sequenceID: position,
-              digest: commitDigest,
-              ...(confirmationEpoch == null ? {} : { confirmationEpoch }),
-            })
-            if (header?.external) state.logDelivery?.rejoined(anchorEpochBefore)
-          }
-          if (header?.external && !applied.advanced && !state.stranded)
-            handshakes.recordCommitOutcome(position, {
-              kind: 'refused',
-              commitDigest,
-              reason: applied.refusal ?? 'invalid',
-            })
-          await commitCursor.saveCommitCursor(position)
-          break
-        }
-      }
-      if (result.messages.at(-1)?.sequenceID === result.head) {
-        takeHead(result.head)
-        return advancedEpoch
-      }
-      assertForwardPage(pageAfter, result.messages)
-    }
-  }
-
-  const pullCommits = async (): Promise<boolean> => {
-    if (state.disposed) return false
-    if (!state.journalReplayed) {
-      throw new Error(
-        'pullCommits: the journal must be replayed first in every lane operation, or a peer that crashed on its own commit heals from it instead of adopting it',
-      )
-    }
-    if (mls == null || state.commitTopicID == null) return false
-    if (!(await mls.isLedgerComplete())) {
-      armLedgerRetry()
-      return false
-    }
-    state.ledgerRetryBackoff = 1000
-    const epochBefore = await mls.readEpoch()
-    if (state.disposed) return false
-    const anchorBefore = state.anchor
-    try {
-      const advanced =
-        state.walker == null
-          ? await walkCommits(mls, state.commitTopicID)
-          : await state.walker.walk()
-      if (advanced || state.walker?.isStranded())
-        await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
-      if (state.disposed) return false
-      await appLane.deliver()
-      if (state.disposed) return false
-      return advanced
-    } catch (error) {
-      if (state.disposed) return false
-      if (epochRuntime.hasInboxLane()) {
-        const epochAfter = await mls.readEpoch()
-        if (state.disposed) return false
-        if (epochAfter !== epochBefore || state.anchor !== anchorBefore) {
-          try {
-            await rebuildEpoch()
-          } catch {}
-        }
-      }
-      if (state.disposed) return false
-      if (crypto.pending != null && !appPullActive) {
-        state.appPullNeeded = true
-        armAppPull(state.appPullBackoff)
-        state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
-      }
-      throw error
-    }
-  }
-
-  const reconcileCommits = async (): Promise<void> => {
-    const advanced = await pullCommits()
-    if (!state.disposed && advanced) await rebuildEpoch()
-  }
+  const commitWalk = createCommitWalk({
+    state,
+    host: params,
+    mux,
+    lane,
+    appLane,
+    commitCursor,
+    handshakes,
+    anchorRotation,
+    epochRuntime,
+    appliedByEpoch,
+    abandoned,
+    localDID,
+    rebuildEpoch,
+    armLedgerRetry: ledgerBootstrap.armLedgerRetry,
+    armAppPull,
+    isAppPullActive: () => appPullActive,
+  })
 
   const onCommitDelivery = (_message: StoredMessage, ack: () => void): void => {
     ack()
@@ -1166,11 +797,14 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         return lane.runSerial(async () => {
           if (state.disposed) return
           const replayed = await replayJournal()
-          if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-            await finalizeBootstrap(mls)
+          if (
+            mls != null &&
+            (await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))
+          ) {
+            await ledgerBootstrap.finalizeBootstrap(mls)
           }
           if (state.disposed) return
-          const pulled = await pullCommits()
+          const pulled = await commitWalk.pullCommits()
           if (!state.disposed && (replayed || pulled)) await rebuildEpoch()
         })
       })
@@ -1215,13 +849,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         if (state.disposed || state.anchorRecoveryPending) return
         if (await replayJournal()) await rebuildEpoch()
         if (state.disposed) return
-        const ledgerReady = await ensureLedger(monotonicNow() + recoveryTimeoutMs)
+        const ledgerReady = await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs)
         if (state.disposed) return
         if (ledgerReady) {
-          await finalizeBootstrap(mls)
+          await ledgerBootstrap.finalizeBootstrap(mls)
           if (state.disposed) return
         }
-        await pullCommits()
+        await commitWalk.pullCommits()
       })
       .catch(() => {})
   }
@@ -1714,106 +1348,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }
   }
 
-  const finalizeBootstrap = async (port: GroupMLS): Promise<void> => {
-    assertLive()
-    if (state.awaitingBootstrap == null) return
-    if (
-      state.awaitingBootstrap.publishID != null &&
-      (state.unresolvedRecoveryPublication ||
-        state.recordBlock != null ||
-        state.consistencyBlock != null ||
-        state.pendingRecovery?.record.publishID === state.awaitingBootstrap.publishID ||
-        state.openRecoveryRecord?.publishID === state.awaitingBootstrap.publishID)
-    )
-      return
-    const { attemptID, trigger, entries } = state.awaitingBootstrap
-    await repairRejoin()
-    assertLive()
-    await owed.settleHeldEntries({ port, bootstrapEntries: entries })
-    if (state.bootstrapHealRequested) {
-      state.healRequested = false
-      state.bootstrapHealRequested = false
-    }
-    state.recoveryGeneration += 1
-    lane.closeEpisode()
-    requestAppPull()
-    if (state.commitTopicID != null) {
-      lane.emitRecovery({ phase: 'bootstrapped', groupID: state.commitTopicID, attemptID, trigger })
-    }
-  }
-
-  const ensureLedger = async (deadline: number): Promise<boolean> => {
-    if (mls == null || state.rendezvousTopicID == null) return true
-    await repairRejoin()
-    if (state.disposed) return false
-    const port = mls
-    const topicID = state.rendezvousTopicID
-    const complete = await port.isLedgerComplete()
-    if (state.disposed) return false
-    if (complete) return true
-
-    const requestID = newPublishID()
-    const request = await port.createRecoveryRequest({
-      purpose: 'ledger',
-      requestID,
-      deadlineMs: Math.max(recoveryTimeoutMs, recoveryDeadlineMs),
-    })
-    if (state.disposed) return false
-    const bootstrapped = await new Promise<boolean>((resolve) => {
-      let settled = false
-      const bootstraps = new Set<Promise<void>>()
-      const finish = (complete: boolean): void => {
-        if (settled) return
-        settled = true
-        handshakes.ledgerWaiters.delete(requestID)
-        ledgerGatherFinishes.delete(finishOnDispose)
-        clearTimeout(timer)
-        if (bootstraps.size === 0) resolve(complete && !state.disposed)
-        else
-          void Promise.allSettled([...bootstraps]).then((results) => {
-            resolve(
-              !state.disposed &&
-                (complete || results.some((result) => result.status === 'fulfilled')),
-            )
-          })
-      }
-      const finishOnDispose = () => finish(false)
-      const timer = setTimeout(() => finish(false), Math.max(0, deadline - monotonicNow()))
-      ledgerGatherFinishes.add(finishOnDispose)
-      handshakes.ledgerWaiters.set(requestID, (sealed) => {
-        void (async () => {
-          if (settled || state.disposed) return
-          try {
-            const tokens = await port.openSealedLedger({ sealed, requestID })
-            if (tokens == null) return
-            if (settled || state.disposed) return
-            const bootstrap = port.bootstrapLedger(tokens)
-            bootstraps.add(bootstrap)
-            inFlightBootstraps.add(bootstrap)
-            try {
-              await bootstrap
-            } finally {
-              bootstraps.delete(bootstrap)
-              inFlightBootstraps.delete(bootstrap)
-            }
-            finish(true)
-          } catch {}
-        })()
-      })
-      void mux
-        .publish({
-          topicID,
-          payload: encodeHandshakeFrame({
-            kind: HANDSHAKE_KIND.ledgerRequest,
-            payload: encodeLedgerRequest({ requestID, request }),
-          }),
-        })
-        .catch(() => {})
-    })
-    if (bootstrapped) await owed.settleHeldEntries({ port })
-    return bootstrapped
-  }
-
   const commit = async ({
     build: buildInput,
     ...options
@@ -1855,20 +1389,20 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       ) {
         throw new RecoveryRequiredError('commit: a recovery publication is awaiting confirmation')
       }
-      if (!(await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
+      if (!(await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
         assertLive()
         throw new RecoveryRequiredError(
           'commit: the ledger is incomplete, so this handle rejoined the group and its bootstrap has not completed — its roster has reset, and a commit built now would be judged against a group whose admins it cannot see. It must finish bootstrapping its ledger before it can commit again.',
         )
       }
-      await finalizeBootstrap(mls)
+      await ledgerBootstrap.finalizeBootstrap(mls)
       assertLive()
 
       const deadline = monotonicNow() + commitDeadlineMs
       for (let attempt = 0; attempt < COMMIT_ATTEMPT_CEILING; attempt++) {
         if (state.walker?.isStranded())
           throw new RecoveryRequiredError('commit: the anchored commit walk requires recovery')
-        await reconcileCommits()
+        await commitWalk.reconcileCommits()
         assertLive()
 
         if (isStranded() || state.anchorRecoveryPending) {
@@ -2033,8 +1567,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     assertLive()
     return lane.runSerial(async () => {
       if (await replayJournal()) await rebuildEpoch()
-      if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-        await finalizeBootstrap(mls)
+      if (mls != null && (await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
+        await ledgerBootstrap.finalizeBootstrap(mls)
       }
       assertLive()
       return await takeLost()
@@ -2129,7 +1663,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         if (recoveryBlock() != null) throw recoveryBlock()
         if (state.pendingRecoveryClear != null)
           throw new Error('Recovery publication clear is pending')
-        if (await ensureLedger(monotonicNow() + recoveryTimeoutMs)) await finalizeBootstrap(port)
+        if (await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))
+          await ledgerBootstrap.finalizeBootstrap(port)
         assertLive()
         return 'continue'
       })
@@ -2146,7 +1681,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (recoveryBlock() != null) throw recoveryBlock()
           if (!state.anchorRecoveryPending) {
             state.healRequested = false
-            if (!anchored) await reconcileCommits()
+            if (!anchored) await commitWalk.reconcileCommits()
           }
           assertLive()
 
@@ -2216,7 +1751,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               return failed(outcome.atDeadline ? 'deadline' : 'no-responder')
             }
 
-            if (!anchored) await reconcileCommits()
+            if (!anchored) await commitWalk.reconcileCommits()
             assertLive()
             let pending: AppliedRecovery
             try {
@@ -2603,7 +2138,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           }
           await state.retryRecoveryAdoption()
 
-          if (!(await ensureLedger(deadline))) {
+          if (!(await ledgerBootstrap.ensureLedger(deadline))) {
             assertLive()
             state.healRequested = true
             state.bootstrapHealRequested = true
@@ -3182,9 +2717,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (state.disposed) return
           if (await replayJournal()) await rebuildEpoch()
           if (state.disposed) return
-          await ensureLedger(monotonicNow() + recoveryTimeoutMs)
+          await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs)
           if (state.disposed) return
-          await reconcileCommits()
+          await commitWalk.reconcileCommits()
         })
       } catch {
         if (state.disposed) return
@@ -3279,8 +2814,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         await appLane.dropFrame(topicID, position)
         assertLive()
         if (await replayJournal()) await rebuildEpoch()
-        await ensureLedger(monotonicNow() + recoveryTimeoutMs)
-        await reconcileCommits()
+        await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs)
+        await commitWalk.reconcileCommits()
       })
       await healIfRequested()
       assertLive()
@@ -3333,17 +2868,16 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       if (pendingRestoreTimer != null) clearTimeout(pendingRestoreTimer)
       appLane.dispose()
       if (appPullTimer != null) clearTimeout(appPullTimer)
-      if (ledgerRetryTimer != null) clearTimeout(ledgerRetryTimer)
-      ledgerRetryTimer = undefined
+      ledgerBootstrap.clearRetry()
       appPullTimer = undefined
       for (const resolve of appPullWaiters) resolve()
       appPullWaiters.clear()
       mux.suspendPublishing()
-      for (const finish of [...ledgerGatherFinishes]) finish()
+      ledgerBootstrap.finishGathers()
       handshakes.closeConfirmations()
       disposePromise = (async () => {
         await Promise.race([settled, pendingRestoreAborted])
-        await Promise.allSettled([...inFlightBootstraps])
+        await Promise.allSettled([...ledgerBootstrap.inFlightBootstraps])
         state.commitUnsubscribe?.()
         state.rendezvousUnsubscribe?.()
         handshakes.closeRequests()
