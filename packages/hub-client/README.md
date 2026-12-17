@@ -21,6 +21,9 @@ procedure is a method with named parameters instead of a `request` call and a pa
   pacer; `HUB_REQUEST_PACE` stays under the hub's per-DID rate limit.
 - `createHTTPHubClient`, `CreateHTTPHubClientParams`, `CreateHubClient`, `CreateHubClientOptions` -
   a factory building a `Client<HubProtocol>` per hub URL over HTTP, with an optional `serverID`.
+  Factory parameters accept `crypto?: CryptoProvider` from `@kokuin/crypto` for request signing
+  and reply verification. Per-dial options can override `serverID` and `crypto`; omitted options
+  use the factory's values.
 - `createSenderScopedHubView`, `SenderScopedHubViewParams`, `publishWithin`,
   `createPeerScopedHubView`, `PeerScopedHubViewParams`, `createBufferedPeerHubView`,
   `BufferedPeerHubView`, `BufferedPeerHubViewParams`, `BufferedPeerHubViewError`,
