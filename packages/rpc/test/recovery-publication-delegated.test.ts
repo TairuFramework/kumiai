@@ -279,6 +279,69 @@ test('queued app reads refused for missing proof do not delay delegated recovery
   expect(
     s.calls.filter((call) => typeof call === 'object' && call != null && 'refusedRead' in call),
   ).toEqual(s.refusedReads.map((topicID) => ({ refusedRead: topicID })))
+  await drainUntil({
+    done: async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+      return (await s.alice.appOutbox.list()).length === 0
+    },
+    description: 'the queued app entry is delivered after recovery',
+    timeoutMs: 5000,
+  })
+})
+
+test('a queued app entry is delivered after an anchored delegated recovery', async () => {
+  const s = await delegatedPeers({ queuedApp: true })
+  expect(await s.alice.appOutbox.list()).toHaveLength(1)
+  s.lookups.push(liveParent())
+  s.publications.push('001')
+  s.verdicts.push('confirmed')
+  expect(await s.finish()).toMatchObject({ advanced: true })
+  expect(s.alice.mls.epoch()).toBe(2)
+  await drainUntil({
+    done: async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+      return (await s.alice.appOutbox.list()).length === 0
+    },
+    description: 'the queued app entry is delivered',
+    timeoutMs: 5000,
+  })
+  const appFrames = vi
+    .mocked(s.hub.publish)
+    .mock.calls.filter(
+      ([params]) =>
+        params.senderDID === 'alice' && params.retain === 'log' && params.topicID !== s.topic,
+    )
+  expect(appFrames.length).toBeGreaterThan(0)
+})
+
+test('a queued app entry is delivered after a restart finishes an adopted anchored recovery', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent())
+  s.publications.push('001')
+  s.verdicts.push('confirmed')
+  s.alice.recoveryJournal.crashAt({ method: 'clear', applied: false })
+  await expect(s.finish()).rejects.toThrow('crashed')
+  expect(s.alice.mls.epoch()).toBe(2)
+  await s.alice.peer.dispose()
+  await s.alice.appOutbox.put({
+    seq: 0,
+    protocol: 'chat',
+    prc: 'chat/posted',
+    data: new Uint8Array([1]),
+    lastAttempt: null,
+  })
+  const alice = await s.restart()
+  expect(await alice.appOutbox.list()).toHaveLength(1)
+  await alice.peer.replay()
+  expect(alice.recoveryJournal.record()).toBeNull()
+  await drainUntil({
+    done: async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+      return (await alice.appOutbox.list()).length === 0
+    },
+    description: 'the queued app entry is delivered after the restart',
+    timeoutMs: 5000,
+  })
 })
 
 test('three refusals end the attempt with backoff', async () => {

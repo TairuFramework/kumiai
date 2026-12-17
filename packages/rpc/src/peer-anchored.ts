@@ -446,9 +446,10 @@ export function createAnchored(params: AnchoredParams): Anchored {
           }),
         )
       },
-      adopt: async (pending) => {
+      adopt: async ({ pending, position }) => {
         await anchorRotation.advanceHandle({
           port,
+          floorPosition: asLogPosition(position),
           ratchet: () => pending.onAccepted(),
           identity: {
             epochAfter: pending.epoch,

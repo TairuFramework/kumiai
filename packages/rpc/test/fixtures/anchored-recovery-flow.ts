@@ -529,7 +529,7 @@ export async function recoveryFlowFixture(
           ),
         )
       },
-      adopt: async (pending: PendingRecovery) => {
+      adopt: async ({ pending }: { pending: PendingRecovery }) => {
         order.push('durableAdopt')
         await hooks.adopt()
         adopted()
