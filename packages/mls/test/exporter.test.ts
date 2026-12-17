@@ -149,6 +149,31 @@ describe('hub epoch key', () => {
     expect((await pending).epoch).toBe(2)
   })
 
+  test('derives the key from each exported secret, never from the epoch alone', async () => {
+    const secrets = [
+      new Uint8Array(32).fill(1),
+      new Uint8Array(32).fill(1),
+      new Uint8Array(32).fill(2),
+      new Uint8Array(32).fill(1),
+    ]
+    const handle = {
+      epoch: 4n,
+      exportSecret: async () => secrets.shift() ?? new Uint8Array(32),
+    } satisfies Pick<GroupHandle, 'exportSecret' | 'epoch'>
+
+    const first = await deriveHubEpochKey({ handle })
+    first.publicKey.fill(0)
+    const repeated = await deriveHubEpochKey({ handle })
+    const forked = await deriveHubEpochKey({ handle })
+    const restored = await deriveHubEpochKey({ handle })
+
+    expect(repeated.publicKey).toEqual(ed25519.getPublicKey(new Uint8Array(32).fill(1)))
+    expect(forked.epoch).toBe(4)
+    expect(forked.publicKey).toEqual(ed25519.getPublicKey(new Uint8Array(32).fill(2)))
+    expect(restored.publicKey).toEqual(repeated.publicKey)
+    expect(restored.publicKey).not.toBe(repeated.publicKey)
+  })
+
   test('members at one epoch derive one key, a speculative handle derives the next, and it moves', async () => {
     const { aliceGroup, bobGroup, carolGroup } = await threeMemberGroup('hub-epoch-key')
     const alice = await deriveHubEpochKey({ handle: aliceGroup })

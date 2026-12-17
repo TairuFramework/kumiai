@@ -1,8 +1,13 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { LRUCache } from '@sozai/cache'
+import { toB64U } from '@sozai/codec'
 
 import type { GroupHandle } from './group-handle.js'
 
 export const HUB_EPOCH_KEY_LABEL = 'kumiai/hub-epoch-key/v1'
+
+const HUB_EPOCH_PUBLIC_KEYS = new LRUCache<string, Uint8Array>({ maxEntries: 256 })
 
 export type HubEpochKeyPair = {
   epoch: number
@@ -12,6 +17,16 @@ export type HubEpochKeyPair = {
 
 export type DeriveHubEpochKeyParams = {
   handle: Pick<GroupHandle, 'exportSecret' | 'epoch'>
+}
+
+function hubEpochPublicKey(secretKey: Uint8Array): Uint8Array {
+  const id = toB64U(sha256(secretKey))
+  let publicKey = HUB_EPOCH_PUBLIC_KEYS.get(id)
+  if (publicKey == null) {
+    publicKey = ed25519.getPublicKey(secretKey)
+    HUB_EPOCH_PUBLIC_KEYS.set(id, publicKey)
+  }
+  return publicKey.slice()
 }
 
 export async function deriveHubEpochKey({
@@ -26,7 +41,7 @@ export async function deriveHubEpochKey({
 
   return {
     epoch,
-    publicKey: ed25519.getPublicKey(secretKey),
+    publicKey: hubEpochPublicKey(secretKey),
     secretKey,
   }
 }
