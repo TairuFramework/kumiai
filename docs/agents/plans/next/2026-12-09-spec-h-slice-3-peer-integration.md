@@ -2,8 +2,7 @@
 
 Date: 2026-12-09. Base: kumiai main `0ae64632`. Parent design: `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md` (Spec H). Section numbers below refer to Spec H. This document decides what Spec H left open for slice 3 and fixes the PR split. Spec H stays authoritative for everything this document does not change.
 
-Status, 2026-12-15: PR 5 (activation) is implemented on `feat/spec-h-activation`, not yet merged.
-Final acceptance and integration are open.
+Status, 2026-12-17: all five PRs are merged. PR 5 (activation) merged as #163, see `docs/agents/plans/completed/2026-12-17-spec-h-slice-3-pr-5-activation.complete.md`.
 
 ## Intent
 
