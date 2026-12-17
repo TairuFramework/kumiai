@@ -1,6 +1,6 @@
-import { randomIdentity } from '@kokuin/token'
 import * as hubChain from '@kumiai/hub-chain'
 import * as mls from '@kumiai/mls'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { commitTopic, rendezvousTopic } from '@kumiai/rpc'
 import { defer } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
@@ -15,7 +15,7 @@ const controller = hubChain.hubKeyPairFromSeed(new Uint8Array(32).fill(8))
 
 afterEach(() => vi.restoreAllMocks())
 
-function fixture() {
+async function fixture() {
   const order: Array<string> = []
   const seeds: Array<Uint8Array> = []
   const fetch = vi.fn<typeof globalThis.fetch>()
@@ -32,7 +32,7 @@ function fixture() {
   )
   let stored: Uint8Array | null = null
   const params: CreateHubAnchoredGroupParams = {
-    identity: randomIdentity(),
+    identity: await randomDeviceIdentity(),
     groupID: 'private-creator',
     now: Date.now,
     controllerSigner: {
@@ -62,7 +62,7 @@ function fixture() {
 }
 
 test('creation stores signed genesis before durable MLS persistence', async () => {
-  const f = fixture()
+  const f = await fixture()
   const putEntered = defer<void>()
   const releasePut = defer<void>()
   const persistEntered = defer<void>()
@@ -147,7 +147,7 @@ const failures = [
 test.each(failures)(
   'creation failures never publish or discard uncertain persistence',
   async (failure) => {
-    const f = fixture()
+    const f = await fixture()
     const error = new Error(failure)
     let persisted: mls.CreateGroupResult | null = null
     const build = vi.spyOn(mls, 'createGroup')
@@ -209,7 +209,7 @@ test.each(failures)(
 )
 
 test('creator erases ephemeral secrets on every exit', async () => {
-  const f = fixture()
+  const f = await fixture()
   await f.create(f.params)
   const retainedSeed = f.seeds[0]
   expect(retainedSeed?.every((byte) => byte === 0)).toBe(true)
@@ -222,7 +222,7 @@ test('creator rejects conflicting anchor extensions and controller keys', async 
     { alg: 'Ed25519', bytes: new Uint8Array(32) },
     { alg: JSON.parse('"unsupported"'), bytes: controller.publicKey },
   ]) {
-    const f = fixture()
+    const f = await fixture()
     f.params.controllerSigner.controllerKey = vi.fn(async () => ({
       alg: invalid.alg,
       bytes: invalid.bytes,
@@ -236,7 +236,7 @@ test('creator rejects conflicting anchor extensions and controller keys', async 
     expect(f.seeds[0]?.every((byte) => byte === 0)).toBe(true)
     build.mockRestore()
   }
-  const f = fixture()
+  const f = await fixture()
   f.params.extensions = [
     mls.buildGroupAnchorExtension({
       creatorDID: f.params.identity.id,

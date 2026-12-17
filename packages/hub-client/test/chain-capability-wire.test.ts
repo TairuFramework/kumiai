@@ -1,6 +1,6 @@
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { createIdentity, normalizeDID } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import {
   deriveBoundTopicID,
   deriveChainID,
@@ -18,17 +18,12 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test } from 'vitest'
 
 import { createHubLike } from '../src/hub-like.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 for (const controller of [false, true]) {
   test(`authenticated chain operations preserve bytes over the wire (controller: ${controller})`, async () => {
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
-    const device = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const identity = await deviceIdentity()
+    const device = await deviceIdentity()
     let now = Math.floor(Date.now() / 1000)
     const wire = new DirectTransports<
       AnyServerMessageOf<HubProtocol>,

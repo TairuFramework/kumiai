@@ -90,7 +90,11 @@ test('processCommit reports an advance when a post-persist host callback throws'
     },
   })
   group.bodies.set(ledgerEntryDigest(note), note)
-  const authored = await commitLedgerEntries({ group: group.committer.handle, tokens: [note] })
+  const authored = await commitLedgerEntries({
+    identity: group.committer.identity,
+    group: group.committer.handle,
+    tokens: [note],
+  })
   group.committer.handle = authored.newGroup
   const commit = authored.commitMessage
   const before = member.handle.epoch

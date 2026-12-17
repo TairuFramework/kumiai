@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type CommitInviteResult,
   commitInvite,
@@ -24,6 +24,7 @@ import {
   type MemoryGroupStateWorld,
   type MemoryScope,
   type RealGroup,
+  randomDeviceIdentity,
 } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 
@@ -51,7 +52,7 @@ export type RegistryMember = {
 export type RegistryOverrides = Partial<Omit<GroupHandleRegistryParams<MemoryScope>, 'scopes'>>
 export type CreateRegistryGroupParams = {
   hub?: HubAnchorKeys
-  committerIdentity?: OwnIdentity
+  committerIdentity?: MultiKeyIdentity
   id: string
   size: number
   registry?: RegistryOverrides
@@ -228,7 +229,7 @@ export type RegistryCryptoGroup = {
   groupID: string
   aliceRegistry: GroupHandleRegistry<MemoryScope>
   bobRegistry: GroupHandleRegistry<MemoryScope>
-  alice: OwnIdentity
+  alice: MultiKeyIdentity
   aliceMember: RegistryMember
   bobMember: RegistryMember
   scheduler: ManualScheduler
@@ -286,7 +287,7 @@ export async function createRegistryCryptoGroup(
       return registry
     },
     invite: async () => {
-      const identity = randomIdentity()
+      const identity = await randomDeviceIdentity()
       const bundle = await createKeyPackageBundle(
         fixtureOptions({
           now: Date.now,
@@ -308,6 +309,7 @@ export async function createRegistryCryptoGroup(
           for (const token of invite.ledgerEntries)
             group.real.bodies.set(ledgerEntryDigest(token), token)
           const built = await commitInvite({
+            identity: group.real.committer.identity,
             now: Date.now,
             yield: false,
             group: handle,

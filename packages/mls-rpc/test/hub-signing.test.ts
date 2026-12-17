@@ -1,4 +1,3 @@
-import { createIdentity, randomIdentity } from '@kokuin/token'
 import {
   decodeHubStatement,
   deriveChainID,
@@ -28,7 +27,7 @@ import {
   removeMember,
   signLedgerEntry,
 } from '@kumiai/mls'
-import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { createRealGroupFactory, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import type { RotationTranscript } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 import {
@@ -66,7 +65,7 @@ const createRealGroup = createRealGroupFactory(createLedgerEntrySlot, {
 const chainID = deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(9)).publicKey)
 const transcript: RotationTranscript = {
   chainID,
-  committerDID: randomIdentity().id,
+  committerDID: (await randomDeviceIdentity()).id,
   commitTopic: toB64U(new Uint8Array(32).fill(4)),
   expectedHead: null,
   publishID: 'rotation-1',
@@ -80,7 +79,11 @@ async function rotationFixture(hub = true) {
   if (member == null) throw new Error('Missing member')
   const leafIndex = parent.findMemberLeafIndex(member.identity.id)
   if (leafIndex == null) throw new Error('Missing leaf')
-  const { newGroup: child } = await removeMember({ group: parent, leafIndex })
+  const { newGroup: child } = await removeMember({
+    identity: real.committer.identity,
+    group: parent,
+    leafIndex,
+  })
   return { parent, child, member }
 }
 
@@ -88,13 +91,7 @@ const requesterStatementKinds: Array<'proof' | 'delegation'> = ['proof', 'delega
 
 for (const kind of requesterStatementKinds) {
   test(`${kind} signing normalises an X-Wing long-form requester`, async () => {
-    const requester = await createIdentity({
-      didMethod: 'peer:4',
-      keys: [
-        { purpose: 'sig', alg: 'EdDSA' },
-        { purpose: 'kem', alg: 'X-Wing' },
-      ],
-    })
+    const requester = await randomDeviceIdentity()
     if (requester.longForm == null) throw new Error('Missing long-form requester')
     expect(new TextEncoder().encode(requester.longForm).length).toBeGreaterThan(1024)
 
@@ -301,7 +298,7 @@ test('a rotation carrying a handover signs its digest', async () => {
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
   const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(2)).publicKey
   const anchoredChainID = deriveChainID(genesisKey)
-  const identity = randomIdentity()
+  const identity = await randomDeviceIdentity()
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -309,7 +306,7 @@ test('a rotation carrying a handover signs its digest', async () => {
     groupID: 'anchored-signing',
     hub: { genesisKey, initialControllerKey: controller.publicKey },
   })
-  const recipient = randomIdentity()
+  const recipient = await randomDeviceIdentity()
   const bundle = await createKeyPackageBundle({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -322,6 +319,7 @@ test('a rotation carrying a handover signs its digest', async () => {
     permission: 'member',
   })
   const { newGroup: parent } = await commitInvite({
+    identity: identity,
     now: Date.now,
     group,
     invite,
@@ -337,7 +335,7 @@ test('a rotation carrying a handover signs its digest', async () => {
       controllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(3)).publicKey,
     },
   })
-  const { newGroup: child } = await commitHubHandover({ group: parent, handover })
+  const { newGroup: child } = await commitHubHandover({ identity, group: parent, handover })
   const signed = await createRotationSigner({ parent, child }).signRotation({
     ...transcript,
     chainID: anchoredChainID,
@@ -348,7 +346,7 @@ test('a rotation carrying a handover signs its digest', async () => {
   ).toEqual(digestSignedHubStatement(handover))
   const leafIndex = parent.findMemberLeafIndex(recipient.id)
   if (leafIndex == null) throw new Error('Missing leaf')
-  const { newGroup: removed } = await removeMember({ group: parent, leafIndex })
+  const { newGroup: removed } = await removeMember({ identity, group: parent, leafIndex })
   const plain = await createRotationSigner({ parent, child: removed }).signRotation({
     ...transcript,
     chainID: anchoredChainID,
@@ -480,7 +478,11 @@ for (const hub of [false, true]) {
     if (leaf == null) throw new Error('Missing member')
     const leafIndex = other.committer.handle.findMemberLeafIndex(leaf.identity.id)
     if (leafIndex == null) throw new Error('Missing leaf')
-    const { newGroup: child } = await removeMember({ group: other.committer.handle, leafIndex })
+    const { newGroup: child } = await removeMember({
+      identity: other.committer.identity,
+      group: other.committer.handle,
+      leafIndex,
+    })
     await expect(createRotationSigner({ parent, child }).signRotation(transcript)).rejects.toThrow(
       'Hub signing',
     )
@@ -521,13 +523,17 @@ test('a Welcome addition is not a witness', async () => {
     },
   })
   real.bodies.set(ledgerEntryDigest(grant), grant)
-  const promoted = await commitLedgerEntries({ group: real.committer.handle, tokens: [grant] })
+  const promoted = await commitLedgerEntries({
+    identity: real.committer.identity,
+    group: real.committer.handle,
+    tokens: [grant],
+  })
   await alice.handle.processMessage({ message: promoted.commitMessage })
   await alice.peer.process(promoted.commitMessage)
   const parent = alice.handle
   const leafIndex = parent.findMemberLeafIndex(real.committer.identity.id)
   if (leafIndex == null) throw new Error('Missing leaf')
-  const carol = randomIdentity()
+  const carol = await randomDeviceIdentity()
   const { invite } = await createInvite({
     group: parent,
     identity: alice.identity,
@@ -584,15 +590,9 @@ test('a Welcome addition is not a witness', async () => {
   expect(pendingRemoval(parent, child).hubWitness).toEqual({ needsController: true })
 })
 
-test('another device of the committer is not a witness', async () => {
-  const alice = await createIdentity({
-    keys: [
-      { alg: 'EdDSA', purpose: 'sig' },
-      { alg: 'EdDSA', purpose: 'sig' },
-    ],
-  })
-  const secondKey = alice.keys[1]
-  if (secondKey == null) throw new Error('Missing signing key')
+test('another device cannot create a witness leaf using the committer DID', async () => {
+  const alice = await randomDeviceIdentity()
+  const secondKey = (await randomDeviceIdentity()).writeKey
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -600,7 +600,7 @@ test('another device of the committer is not a witness', async () => {
     groupID: 'same-DID-witness',
     hub: { genesisKey, initialControllerKey: null },
   })
-  const bob = randomIdentity()
+  const bob = await randomDeviceIdentity()
   const bobBundle = await createKeyPackageBundle({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -613,6 +613,7 @@ test('another device of the committer is not a witness', async () => {
     permission: 'member',
   })
   const { newGroup: withBob } = await commitInvite({
+    identity: alice,
     now: Date.now,
     group,
     invite: bobInvite.invite,
@@ -635,17 +636,16 @@ test('another device of the committer is not a witness', async () => {
     recipientDID: alice.id,
     permission: 'admin',
   })
-  const { newGroup: parent } = await commitInvite({
-    now: Date.now,
-    group: withBob,
-    invite,
-    keyPackage: keyPackageBytes(encode(keyPackageEncoder, keys.publicPackage)),
-  })
-  const leafIndex = parent.findMemberLeafIndex(bob.id)
-  if (leafIndex == null) throw new Error('Missing leaf')
-  const { newGroup: child } = await removeMember({ group: parent, leafIndex })
-  expect(child.listMembers().filter(({ id }) => id === alice.id)).toHaveLength(2)
-  expect(pendingRemoval(parent, child).hubWitness).toEqual({ needsController: true })
+  await expect(
+    commitInvite({
+      identity: alice,
+      now: Date.now,
+      group: withBob,
+      invite,
+      keyPackage: keyPackageBytes(encode(keyPackageEncoder, keys.publicPackage)),
+    }),
+  ).rejects.toThrow()
+  expect(withBob.listMembers().filter(({ id }) => id === alice.id)).toHaveLength(1)
 })
 
 test('a surviving prior member is a witness', async () => {
@@ -655,7 +655,11 @@ test('a surviving prior member is a witness', async () => {
   if (bob == null) throw new Error('Missing member')
   const leafIndex = parent.findMemberLeafIndex(bob.identity.id)
   if (leafIndex == null) throw new Error('Missing leaf')
-  const { newGroup: child } = await removeMember({ group: parent, leafIndex })
+  const { newGroup: child } = await removeMember({
+    identity: real.committer.identity,
+    group: parent,
+    leafIndex,
+  })
   expect(pendingRemoval(parent, child).hubWitness).toEqual({ needsController: false })
 })
 

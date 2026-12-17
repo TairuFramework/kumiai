@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { createIdentity, normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { normalizeDID, randomIdentity, type SigningIdentity } from '@kokuin/token'
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubReceiveSubscription, MailboxHub } from '@kumiai/hub-tunnel'
@@ -14,6 +14,7 @@ import { createBufferedPeerHubView } from '../src/buffered-peer-hub-view.js'
 import { createHubLike, type ReconnectingDeviceHub } from '../src/hub-like.js'
 import { createPeerScopedHubView } from '../src/peer-scoped-hub-view.js'
 import { createSenderScopedHubView, publishWithin } from '../src/sender-scoped-hub-view.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 type HubTransports = DirectTransports<
   AnyServerMessageOf<HubProtocol>,
@@ -39,19 +40,13 @@ function text(message: StoredMessage | undefined): string | undefined {
 }
 
 async function peer4() {
-  return await createIdentity({
-    didMethod: 'peer:4',
-    keys: [
-      { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X-Wing' },
-    ],
-  })
+  return await deviceIdentity()
 }
 
 type DeviceOptions = { embedLongForm?: boolean }
 
 function startHub(): {
-  device: (identity: OwnIdentity, options?: DeviceOptions) => ReconnectingDeviceHub
+  device: (identity: SigningIdentity, options?: DeviceOptions) => ReconnectingDeviceHub
 } {
   const hubIdentity = randomIdentity()
   const serverTransports: HubTransports = new DirectTransports()
@@ -101,7 +96,7 @@ function startHub(): {
 
 type PublishParams = {
   device: ReconnectingDeviceHub
-  sender: OwnIdentity
+  sender: SigningIdentity
   topicID: string
   payload: string
 }

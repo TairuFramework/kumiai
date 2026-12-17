@@ -100,7 +100,7 @@ test('reply omitting a known revocation is refused', async () => {
     head: f.head,
     parents: await epochHeads({ did: f.did, log: f.log }),
     signer: { root: { seed: f.seed, profile: 0 } },
-    target: fixture.agent(81).id,
+    target: (await fixture.agent(81)).id,
   })
   const known = await mls.registryForLog({
     controller: f.did,
@@ -126,7 +126,7 @@ test.each(['attestation', 'timeFloor', 'genFloor'] as const)(
     const f = await buildEpoch()
     const member = f.members[0]
     if (member == null) throw new Error('Missing member')
-    const key = encodeKey({ publicKey: member.identity.publicKey, alg: 'EdDSA' })
+    const key = encodeKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' })
     const candidate = await mls.registryForLog({ controller: f.did, log: f.log })
     const known = project({
       registry: candidate,
@@ -208,7 +208,7 @@ test('reply whose chain settles past the omitted epoch events is accepted (its f
   const f = await buildEpoch()
   const member = f.members[0]
   if (member == null) throw new Error('Missing member')
-  const key = encodeKey({ publicKey: member.identity.publicKey, alg: 'EdDSA' })
+  const key = encodeKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' })
   const clocks = { timeFloor: 1200, attestations: new Map([[key, 1100]]) }
   const known = project({
     registry: await mls.registryForLog({ controller: f.did, log: f.log }),
@@ -425,7 +425,7 @@ test('unapplied event bytes confer no recovery knowledge', async () => {
 
 async function recoveryGroup(f: Epoch, log = f.log) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
-  const identity = fixture.agent(41)
+  const identity = await fixture.agent(41)
   const signer = f.members[1]
   if (signer == null) throw new Error('Missing signer')
   let known = (
@@ -458,6 +458,7 @@ async function recoveryGroup(f: Epoch, log = f.log) {
     recipientDID: signer.identity.id,
   })
   const added = await mls.commitInvite({
+    identity,
     now: Date.now,
     group: known,
     keyPackage: bundle.publicPackage,
@@ -503,6 +504,7 @@ async function recoveryGroup(f: Epoch, log = f.log) {
   })
   return {
     signer,
+    identity,
     requester,
     responder,
     group: () => known,
@@ -531,6 +533,7 @@ async function recovery() {
   const f = await removal()
   const r = await recoveryGroup(f)
   const removed = await mls.revokeWithProof({
+    identity: r.identity,
     group: r.group(),
     log: f.removedLog,
     remove: [{ did: f.a.identity.id, add: f.a.add }],
@@ -567,7 +570,11 @@ test('recovery cannot roll back a published settlement to revive a lapsed signer
     ],
     events: [],
   }
-  const published = await mls.publishControllerLog({ group: r.group(), log: settled })
+  const published = await mls.publishControllerLog({
+    identity: r.identity,
+    group: r.group(),
+    log: settled,
+  })
   if (published == null) throw new Error('Expected settlement publication')
   r.adopt(published.newGroup)
   vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
@@ -623,6 +630,7 @@ test.each(['at', 'ahead'] as const)(
     const r = await recoveryGroup(f, log)
     if (position === 'ahead') {
       const published = await mls.publishControllerLog({
+        identity: r.signer.identity,
         group: r.source(),
         log: await settle(f, log),
       })
@@ -691,6 +699,7 @@ test('recovery adoption refuses knowledge bootstrapped after preparation, includ
   const sealed = await r.responder.sealGroupInfo(request)
   const partialLedger = r.group().ledgerTokens
   const removed = await mls.revokeWithProof({
+    identity: r.identity,
     group: r.group(),
     log: f.removedLog,
     remove: [{ did: f.a.identity.id, add: f.a.add }],

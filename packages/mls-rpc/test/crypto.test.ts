@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -10,6 +10,7 @@ import {
   processWelcome,
   removeMember,
 } from '@kumiai/mls'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -29,8 +30,8 @@ const LABEL = 'kumiai/mls-rpc-test/export'
 const OTHER_LABEL = 'kumiai/mls-rpc-test/export-other'
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomDeviceIdentity()
+  const bob = await randomDeviceIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -59,6 +60,7 @@ async function twoMemberGroup(groupID: string) {
   publish(invite)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
+    identity: alice,
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -76,8 +78,8 @@ async function twoMemberGroup(groupID: string) {
 
 async function addMember(params: {
   group: GroupHandle
-  admin: OwnIdentity
-  invitee: OwnIdentity
+  admin: MultiKeyIdentity
+  invitee: MultiKeyIdentity
   publish: (invite: Invite) => void
   resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
 }): Promise<{ adminGroup: GroupHandle; joinedGroup: GroupHandle }> {
@@ -92,6 +94,7 @@ async function addMember(params: {
     fixtureOptions({ now: Date.now, identity: params.invitee }),
   )
   const added = await commitInvite({
+    identity: params.admin,
     now: Date.now,
     group: params.group,
     keyPackage: bundle.publicPackage,
@@ -131,7 +134,7 @@ describe('createGroupCrypto', () => {
     const { group: handle } = await createGroup(
       fixtureOptions({
         now: Date.now,
-        identity: randomIdentity(),
+        identity: await randomDeviceIdentity(),
         groupID: 'entry-key-wiping',
       }),
     )
@@ -168,7 +171,7 @@ describe('createGroupCrypto', () => {
   })
 
   test('epoch and exportSecret follow the live handle, and every member at an epoch agrees', async () => {
-    const { aliceGroup, bobGroup } = await twoMemberGroup('ports-export')
+    const { alice: identity, aliceGroup, bobGroup } = await twoMemberGroup('ports-export')
     const alice = cryptoOver(aliceGroup)
     const bob = cryptoOver(bobGroup)
 
@@ -179,7 +182,7 @@ describe('createGroupCrypto', () => {
 
     expect((await alice.crypto.exportSecret({ label: OTHER_LABEL })).secret).not.toEqual(shared)
 
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({ identity, group: aliceGroup, leafIndex: 1 })
     await alice.adopt(removed.newGroup)
     expect(alice.crypto.epoch()).toBe(2)
     const { secret: rotated } = await alice.crypto.exportSecret({ label: LABEL })
@@ -234,7 +237,7 @@ describe('createGroupCrypto', () => {
     const { adminGroup, joinedGroup } = await addMember({
       group: aliceGroup,
       admin: aliceID,
-      invitee: randomIdentity(),
+      invitee: await randomDeviceIdentity(),
       publish,
       resolveLedgerEntries,
     })
@@ -287,12 +290,12 @@ describe('createGroupCrypto', () => {
   })
 
   test('unwrap refuses every epoch but the handle current one', async () => {
-    const { aliceGroup, bobGroup } = await twoMemberGroup('ports-epoch')
+    const { alice: identity, aliceGroup, bobGroup } = await twoMemberGroup('ports-epoch')
     const alice = cryptoOver(aliceGroup)
     const bob = cryptoOver(bobGroup)
 
     const atOne = await alice.crypto.wrap({ bytes: utf8.encode('epoch one') })
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({ identity, group: aliceGroup, leafIndex: 1 })
     alice.adopt(removed.newGroup)
     const atTwo = await alice.crypto.wrap({ bytes: utf8.encode('epoch two') })
 
@@ -303,12 +306,16 @@ describe('createGroupCrypto', () => {
 
   describe('the ledger-entry seal', () => {
     test('is PER-EPOCH: a member at another epoch cannot open the blob', async () => {
-      const { aliceGroup, bobGroup } = await twoMemberGroup('ports-entry-per-epoch')
+      const {
+        alice: identity,
+        aliceGroup,
+        bobGroup,
+      } = await twoMemberGroup('ports-entry-per-epoch')
       const alice = cryptoOver(aliceGroup)
       const bob = cryptoOver(bobGroup)
 
       const { sealed: atOne } = await alice.crypto.sealEntries(utf8.encode('entries at one'))
-      const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+      const removed = await removeMember({ identity, group: aliceGroup, leafIndex: 1 })
       alice.adopt(removed.newGroup)
       const { sealed: atTwo } = await alice.crypto.sealEntries(utf8.encode('entries at two'))
 
@@ -362,14 +369,14 @@ describe('createGroupCrypto', () => {
 
   describe('frameEpoch', () => {
     test('answers for an app frame and for a commit alike, from cleartext, at any epoch', async () => {
-      const { aliceGroup, bobGroup } = await twoMemberGroup('ports-frame-epoch')
+      const { alice: identity, aliceGroup, bobGroup } = await twoMemberGroup('ports-frame-epoch')
       const alice = cryptoOver(aliceGroup)
       const bob = cryptoOver(bobGroup)
 
       const appFrame = await alice.crypto.wrap({ bytes: utf8.encode('framed') })
       expect(alice.crypto.frameEpoch(appFrame)).toBe(1)
 
-      const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+      const removed = await removeMember({ identity, group: aliceGroup, leafIndex: 1 })
       alice.adopt(removed.newGroup)
       const laterFrame = await alice.crypto.wrap({ bytes: utf8.encode('later') })
 

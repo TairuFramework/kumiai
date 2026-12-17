@@ -1,4 +1,4 @@
-import { normalizeDID, type OwnIdentity, randomIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -13,8 +13,16 @@ import {
   verifyRecoveryRequest,
 } from '@kumiai/mls'
 import { concatBytes } from '@sozai/bytes'
-import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
+import {
+  contentTypes,
+  decode,
+  encode,
+  mlsMessageDecoder,
+  mlsMessageEncoder,
+  wireformats,
+} from 'ts-mls'
 
+import { randomDeviceIdentity } from './device-identity.js'
 import { type IndependentPeer, independentPeer } from './independent-peer.js'
 export type LedgerEntrySlot = {
   resolve: (ids: Array<string>) => Promise<Array<string>>
@@ -22,7 +30,7 @@ export type LedgerEntrySlot = {
 }
 export type RealMember = {
   peer?: IndependentPeer
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   handle: GroupHandle
   slot: LedgerEntrySlot
 }
@@ -37,7 +45,7 @@ export type RealGroup = {
 
 export type CreateRealGroupFactoryParams = {
   hub?: HubAnchorKeys
-  committerIdentity?: OwnIdentity
+  committerIdentity?: MultiKeyIdentity
   yield?: false
 }
 
@@ -61,7 +69,7 @@ export function createRealGroupFactory(
       return slot
     }
 
-    const committerIdentity = params.committerIdentity ?? randomIdentity()
+    const committerIdentity = params.committerIdentity ?? (await randomDeviceIdentity())
     const committerSlot = makeSlot()
     const { group } = await createGroup({
       now: Date.now,
@@ -79,7 +87,7 @@ export function createRealGroupFactory(
     const commits: Array<Uint8Array> = []
     const members: Array<RealMember> = []
     for (let index = 0; index < size; index++) {
-      const identity = randomIdentity()
+      const identity = await randomDeviceIdentity()
       const slot = makeSlot()
       const { invite } = await createInvite({
         ...(params.yield === false ? { yield: false } : {}),
@@ -95,6 +103,7 @@ export function createRealGroupFactory(
         now: Date.now,
         ...(params.yield === false ? { yield: false } : {}),
         group: committer.handle,
+        identity: committerIdentity,
         keyPackage: bundle.publicPackage,
         invite,
       })
@@ -132,12 +141,16 @@ export async function buildRealCommit(
     if (member == null) throw new Error(`no member at index ${options.removes}`)
     const leafIndex = group.committer.handle.findMemberLeafIndex(member.identity.id)
     if (leafIndex == null) throw new Error(`no leaf for ${member.identity.id}`)
-    const removed = await removeMember({ group: group.committer.handle, leafIndex })
+    const removed = await removeMember({
+      group: group.committer.handle,
+      identity: group.committer.identity,
+      leafIndex,
+    })
     group.committer.handle = removed.newGroup
     return removed.commitMessage
   }
 
-  const newcomer = randomIdentity()
+  const newcomer = await randomDeviceIdentity()
   const { invite } = await createInvite({
     group: group.committer.handle,
     identity: group.committer.identity,
@@ -149,6 +162,7 @@ export async function buildRealCommit(
   const added = await commitInvite({
     now: Date.now,
     group: group.committer.handle,
+    identity: group.committer.identity,
     keyPackage: bundle.publicPackage,
     invite,
   })
@@ -176,9 +190,9 @@ function rewriteExternalCommitIdentity(commit: Uint8Array, did: string): Uint8Ar
   if (decoded == null || decoded.wireformat !== wireformats.mls_public_message) {
     throw new Error('not a public message')
   }
-  const content = decoded.publicMessage.content as unknown as {
-    commit: { path: { leafNode: { credential: { identity: Uint8Array } } } }
-  }
+  const content = decoded.publicMessage.content
+  if (content.contentType !== contentTypes.commit || content.commit.path == null)
+    throw new Error('Missing commit path')
   const path = content.commit.path
   return encode(mlsMessageEncoder, {
     ...decoded,
@@ -201,7 +215,7 @@ function rewriteExternalCommitIdentity(commit: Uint8Array, did: string): Uint8Ar
         },
       },
     },
-  } as never)
+  })
 }
 
 export type SealRealRecoveryVerdictParams = {
@@ -215,7 +229,7 @@ export async function sealRealRecoveryVerdict({
   request,
   verdict,
 }: SealRealRecoveryVerdictParams): Promise<Uint8Array> {
-  const token = await member.identity.signToken({
+  const token = await member.identity.signAuthorityToken({
     payload: { ...verdict, type: 'kumiai.recovery-verdict' },
     embedLongForm: true,
   })

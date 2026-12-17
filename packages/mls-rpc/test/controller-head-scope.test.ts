@@ -31,8 +31,8 @@ async function setup(plainOnly = false, seed = true) {
   const settled = new Set<MemoryScope>()
   const calls: Array<MemoryScope | 'plain'> = []
   let fullLog = false
-  const alice = agent(41)
-  const bob = agent(51)
+  const alice = await agent(41)
+  const bob = await agent(51)
   const binding = await bindingFor({ identity: bob })
   const oldChain = fixtureChain(binding.head)
   const reset = await createReset({ seed: new Uint8Array(32).fill(31), profile: 0, gen: 1 })
@@ -96,6 +96,7 @@ async function setup(plainOnly = false, seed = true) {
     controllerLog: { chain: oldChain, events: [] },
   })
   const added = await commitInvite({
+    identity: alice,
     group,
     invite,
     keyPackage: bundle.publicPackage,
@@ -103,6 +104,7 @@ async function setup(plainOnly = false, seed = true) {
   })
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: alice,
       group: added.newGroup,
       now: Date.now,
       binding: await bindingFor({ identity: alice, prefix: [...oldChain, reset] }),
@@ -235,7 +237,7 @@ test('restoring a group whose other member reset their controller resolves the o
       groupID: f.groupID,
       scope,
       fn: async (handle) => {
-        expect(handle.bindingOfDID(agent(51).id)?.head).toEqual(f.binding.head)
+        expect(handle.bindingOfDID((await agent(51)).id)?.head).toEqual(f.binding.head)
         await f.probe(handle)
       },
     })

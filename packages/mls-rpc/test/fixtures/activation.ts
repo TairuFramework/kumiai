@@ -21,6 +21,7 @@ import {
   createRegistryHandleAccess,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { createGroupPeer } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import { createMemoryPeerStoresFixture, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
@@ -30,7 +31,7 @@ import { createMemoryCommitJournal } from './journal.js'
 import { createRegistryMember } from './registry-world.js'
 
 export async function localAnchorPeer(params: { anchored: boolean; registry: boolean }) {
-  const identity = randomIdentity()
+  const identity = await randomDeviceIdentity()
   const stores = createMemoryPeerStoresFixture().stores
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(8))
   const creation = { identity, groupID: 'local-anchor', now: Date.now }

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   decodeHubStatement,
   deriveChainID,
@@ -27,7 +26,7 @@ import {
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createRegistryHandleAccess } from '@kumiai/mls-rpc'
-import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { createRealGroupFactory, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import {
   createGroupPeer,
   encodeCommitFrame,
@@ -100,7 +99,7 @@ async function fixture(hub = false) {
     },
   })
   real.bodies.set(ledgerEntryDigest(token), token)
-  const recipient = randomIdentity()
+  const recipient = await randomDeviceIdentity()
   const bundle = await createKeyPackageBundle({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -129,9 +128,15 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     const options = { serializeJournal: () => new Uint8Array([7, 8, 9]) }
     const build =
       kind === 'ledger'
-        ? buildLedgerCommit({ access: f.access, tokens: [f.token], options })
+        ? buildLedgerCommit({
+            identity: f.author.identity,
+            access: f.access,
+            tokens: [f.token],
+            options,
+          })
         : kind === 'invite'
           ? buildInviteCommit({
+              identity: f.author.identity,
               access: f.access,
               now: Date.now,
               prepare: async ({ group }) => ({
@@ -141,6 +146,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
               }),
             })
           : buildRemoveCommit({
+              identity: f.author.identity,
               access: f.access,
               memberDID: f.target.identity.id,
               prepare: async () => ({ ledgerEntries: [f.token], options }),
@@ -198,9 +204,15 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     )
     const build =
       kind === 'ledger'
-        ? buildLedgerCommit({ access: f.access, tokens: entries, options: { serializeJournal } })
+        ? buildLedgerCommit({
+            identity: f.author.identity,
+            access: f.access,
+            tokens: entries,
+            options: { serializeJournal },
+          })
         : kind === 'invite'
           ? buildInviteCommit({
+              identity: f.author.identity,
               access: f.access,
               now: Date.now,
               prepare: async ({ group }) => {
@@ -212,6 +224,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
               },
             })
           : buildRemoveCommit({
+              identity: f.author.identity,
               access: f.access,
               memberDID: f.target.identity.id,
               prepare: prepareRemove,
@@ -269,9 +282,15 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       }
       const build =
         kind === 'ledger'
-          ? buildLedgerCommit({ access: f.access, tokens: [f.token], options })
+          ? buildLedgerCommit({
+              identity: f.author.identity,
+              access: f.access,
+              tokens: [f.token],
+              options,
+            })
           : kind === 'invite'
             ? buildInviteCommit({
+                identity: f.author.identity,
                 access: f.access,
                 now: Date.now,
                 prepare: async ({ group }) => ({
@@ -281,6 +300,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
                 }),
               })
             : buildRemoveCommit({
+                identity: f.author.identity,
                 access: f.access,
                 memberDID: f.target.identity.id,
                 prepare: async () => ({ ledgerEntries: [f.token], options }),
@@ -339,9 +359,15 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     }
     const build =
       kind === 'ledger'
-        ? buildLedgerCommit({ access: f.access, tokens: [f.token], options: options() })
+        ? buildLedgerCommit({
+            identity: f.author.identity,
+            access: f.access,
+            tokens: [f.token],
+            options: options(),
+          })
         : kind === 'invite'
           ? buildInviteCommit({
+              identity: f.author.identity,
               access: f.access,
               now: Date.now,
               prepare: async ({ group }) => {
@@ -354,6 +380,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
               },
             })
           : buildRemoveCommit({
+              identity: f.author.identity,
               access: f.access,
               memberDID: f.target.identity.id,
               prepare: async (params) => {
@@ -367,7 +394,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       if (lower == null) throw new Error('Missing lower member')
       const leafIndex = before.findMemberLeafIndex(lower.identity.id)
       if (leafIndex == null) throw new Error('Missing lower leaf')
-      const removed = await removeMember({ group: before, leafIndex })
+      const removed = await removeMember({ identity: f.author.identity, group: before, leafIndex })
       await guardedReplace({ access: f.access, next: removed.newGroup })
       const { groupInfo } = await exportGroupInfo({ group: f.author.handle })
       const moved = await joinGroupExternal({
@@ -386,7 +413,11 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
         before.findMemberLeafIndex(f.target.identity.id),
       )
     } else {
-      const advance = await commitLedgerEntries({ group: before, tokens: [f.token] })
+      const advance = await commitLedgerEntries({
+        identity: f.author.identity,
+        group: before,
+        tokens: [f.token],
+      })
       await guardedReplace({ access: f.access, next: advance.newGroup })
     }
     const live = f.author.handle
@@ -436,8 +467,18 @@ for (const kind of ['invite', 'remove'] as const) {
     })
     const build =
       kind === 'invite'
-        ? buildInviteCommit({ access: f.access, now: Date.now, prepare })
-        : buildRemoveCommit({ access: f.access, memberDID: f.target.identity.id, prepare })
+        ? buildInviteCommit({
+            identity: f.author.identity,
+            access: f.access,
+            now: Date.now,
+            prepare,
+          })
+        : buildRemoveCommit({
+            identity: f.author.identity,
+            access: f.access,
+            memberDID: f.target.identity.id,
+            prepare,
+          })
     await expect(build()).rejects.toBe(fault)
     expect(prepare).toHaveBeenCalledOnce()
     expect(f.author.handle).toBe(before)
@@ -460,7 +501,11 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
         },
       })
       f.real.bodies.set(ledgerEntryDigest(promotion), promotion)
-      const promoted = await commitLedgerEntries({ group: f.author.handle, tokens: [promotion] })
+      const promoted = await commitLedgerEntries({
+        identity: f.author.identity,
+        group: f.author.handle,
+        tokens: [promotion],
+      })
       await guardedReplace({ access: f.access, next: promoted.newGroup })
       await f.target.handle.processMessage({ message: promoted.commitMessage })
       f.replace.mockClear()
@@ -482,6 +527,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
         if (retry && !injected && params.publishID != null) {
           injected = true
           const competing = await commitLedgerEntries({
+            identity: f.target.identity,
             group: f.target.handle,
             tokens: [competingToken],
           })
@@ -542,10 +588,21 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       }
       const inner =
         kind === 'ledger'
-          ? buildLedgerCommit({ access: f.access, tokens: [f.token], options })
+          ? buildLedgerCommit({
+              identity: f.author.identity,
+              access: f.access,
+              tokens: [f.token],
+              options,
+            })
           : kind === 'invite'
-            ? buildInviteCommit({ access: f.access, now: Date.now, prepare })
+            ? buildInviteCommit({
+                identity: f.author.identity,
+                access: f.access,
+                now: Date.now,
+                prepare,
+              })
             : buildRemoveCommit({
+                identity: f.author.identity,
                 access: f.access,
                 memberDID: f.target.identity.id,
                 prepare: async () => ({ ledgerEntries: [f.token], options }),
@@ -620,8 +677,8 @@ test('invite bodies exclude preservation entries appended by MLS', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(140_000)
   try {
-    const creator = agent(41)
-    const recipient = agent(61)
+    const creator = await agent(41)
+    const recipient = await agent(61)
     const creatorBinding = await timedBinding({ identity: creator, iat: 100, exp: 1000 })
     let source = (
       await createGroup(
@@ -648,6 +705,7 @@ test('invite bodies exclude preservation entries appended by MLS', async () => {
     })
     source = (
       await commitInvite({
+        identity: creator,
         now: Date.now,
         group: source,
         invite,
@@ -673,6 +731,7 @@ test('invite bodies exclude preservation entries appended by MLS', async () => {
     let additions: Array<string> = []
     let built: InviteCommitResult | undefined
     const pending = await buildInviteCommit({
+      identity: creator,
       access,
       now: Date.now,
       prepare: async ({ group }) => {
@@ -710,9 +769,16 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     const build = () => {
       const access = f.access
       const options = { serializeJournal: () => new Uint8Array([5]) }
-      if (kind === 'ledger') return buildLedgerCommit({ access, tokens: [f.token], options })
+      if (kind === 'ledger')
+        return buildLedgerCommit({
+          identity: f.author.identity,
+          access,
+          tokens: [f.token],
+          options,
+        })
       if (kind === 'invite')
         return buildInviteCommit({
+          identity: f.author.identity,
           access,
           now: Date.now,
           prepare: async ({ group }) => ({
@@ -722,6 +788,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
           }),
         })
       return buildRemoveCommit({
+        identity: f.author.identity,
         access,
         memberDID: f.target.identity.id,
         prepare: async () => ({ ledgerEntries: [], options }),
@@ -758,6 +825,7 @@ test('an adoption override rolls back persisted state and can retry without defa
   const journal = new Uint8Array([6])
   try {
     const pending = await buildLedgerCommit({
+      identity: f.author.identity,
       access,
       tokens: [f.token],
       options: {
@@ -827,6 +895,7 @@ test('a registry-backed ledger commit advances and persists the handle on accept
     const before = await access.read((handle) => handle)
     const journal = new Uint8Array([3])
     const pending = await buildLedgerCommit({
+      identity: author.identity,
       access,
       tokens: [token],
       options: { serializeJournal: () => journal },
@@ -882,6 +951,7 @@ test('a prepared removal handover reaches the commit and the signed rotation', a
     },
   })
   const pending = await buildRemoveCommit({
+    identity: author.identity,
     access,
     memberDID: target.identity.id,
     prepare: async () => ({
@@ -910,6 +980,7 @@ test('a prepared removal handover reaches the commit and the signed rotation', a
 test('a rotation without a handover reports null', async () => {
   const f = await fixture(true)
   const pending = await buildRemoveCommit({
+    identity: f.author.identity,
     access: f.access,
     memberDID: f.target.identity.id,
     prepare: async () => ({
@@ -927,3 +998,35 @@ test('a rotation without a handover reports null', async () => {
   })
   expect(rotation.handover).toBeNull()
 })
+
+for (const kind of ['ledger', 'invite', 'remove'] as const) {
+  test(`${kind} builder refuses an authority from another local device`, async () => {
+    const f = await fixture()
+    const identity = await randomDeviceIdentity()
+    const before = serializeGroupState(f.author.handle)
+    const options = { serializeJournal: () => new Uint8Array([1]) }
+    const build =
+      kind === 'ledger'
+        ? buildLedgerCommit({ identity, access: f.access, tokens: [f.token], options })
+        : kind === 'invite'
+          ? buildInviteCommit({
+              identity,
+              access: f.access,
+              now: Date.now,
+              prepare: async ({ group }) => ({
+                ...(await f.prepareInvite({ group })),
+                keyPackage: f.bundle.publicPackage,
+                options,
+              }),
+            })
+          : buildRemoveCommit({
+              identity,
+              access: f.access,
+              memberDID: f.target.identity.id,
+              prepare: async () => ({ ledgerEntries: [], options }),
+            })
+    await expect(build()).rejects.toThrow('MLS authority identity must match the group member DID')
+    expect(serializeGroupState(f.author.handle)).toEqual(before)
+    expect(f.replace).not.toHaveBeenCalled()
+  })
+}

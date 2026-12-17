@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import * as mls from '@kumiai/mls'
 import {
   type ControllerBinding,
@@ -38,7 +38,7 @@ import {
 type HeldBinding = ControllerBinding & { holderGrantDigest: string }
 
 type ChainedRecovery = {
-  bob: OwnIdentity
+  bob: MultiKeyIdentity
   binding: HeldBinding
   refreshed: HeldBinding
   member: () => GroupHandle
@@ -49,8 +49,8 @@ type ChainedRecovery = {
 }
 
 async function chainedRecovery(): Promise<ChainedRecovery> {
-  const alice = fixture.agent(41)
-  const bob = fixture.agent(61)
+  const alice = await fixture.agent(41)
+  const bob = await fixture.agent(61)
   const now = Date.now()
   let holderGrant: string
   let refreshedGrant: string
@@ -86,6 +86,7 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
   )
   const { invite } = await createInvite({ group: source, identity: alice, recipientDID: bob.id })
   const added = await commitInvite({
+    identity: alice,
     now: Date.now,
     group: source,
     keyPackage: bundle.publicPackage,
@@ -101,7 +102,7 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
       keyPackageBundle: bundle,
     })
   ).group
-  const newcomer = fixture.agent(81)
+  const newcomer = await fixture.agent(81)
   const nextBundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -116,6 +117,7 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
   })
   source = (
     await commitInvite({
+      identity: alice,
       now: Date.now,
       group: source,
       keyPackage: nextBundle.publicPackage,
@@ -294,7 +296,7 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
 })
 
 test('recovery binding state carries a membership binding', async () => {
-  const identity = fixture.agent(41)
+  const identity = await fixture.agent(41)
   const capability = await fixture.bindingFor({ identity })
   const { group } = await createGroup(
     fixtureOptions({
@@ -314,7 +316,7 @@ test('recovery binding state carries a membership binding', async () => {
   const originalBinding = group.bindingOfDID.bind(group)
   group.bindingOfDID = (did) =>
     did === identity.id
-      ? { ...binding, controller: binding.id, leafKey: identity.publicKey }
+      ? { ...binding, controller: binding.id, leafKey: identity.writeKey.publicKey }
       : originalBinding(did)
   let offered = binding
   const host = vi.fn(async (_request: RecoveryBindingRequest) => ({

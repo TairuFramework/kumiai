@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   controlCapabilities,
@@ -21,6 +21,7 @@ import {
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import type { AppFrameRef, GroupCrypto, PendingAppFrames } from '@kumiai/rpc'
 import {
   APP_TOPIC_LABEL,
@@ -906,9 +907,13 @@ test('a failed dirty-receive recovery invalidates the cache and surfaces its err
 
 test('an invalidating open retains keys for untouched sender branches', async () => {
   const s = await setup('sender-branches')
-  const added: Array<{ member: RegistryMember; identity: OwnIdentity; slot: LedgerEntrySlot }> = []
+  const added: Array<{
+    member: RegistryMember
+    identity: MultiKeyIdentity
+    slot: LedgerEntrySlot
+  }> = []
   const addMember = async (_name: string) => {
-    const identity = randomIdentity()
+    const identity = await randomDeviceIdentity()
     const bundle = await createKeyPackageBundle(
       fixtureOptions({
         now: Date.now,
@@ -930,6 +935,7 @@ test('an invalidating open retains keys for untouched sender branches', async ()
         for (const token of invite.ledgerEntries)
           s.group.real.bodies.set(ledgerEntryDigest(token), token)
         const built = await commitInvite({
+          identity: s.alice,
           now: Date.now,
           yield: false,
           group: handle,

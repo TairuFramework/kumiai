@@ -218,10 +218,7 @@ testGroupMLSConformance({
     }),
   label: 'createGroupMLS over a transactional HandleAccess',
   createGroup: async ({ size, id, hub }) => {
-    const committerIdentity =
-      hub == null
-        ? undefined
-        : await createConformanceCommitter(id.endsWith('delegated requester alias'))
+    const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
     const group = await createRealGroupFactory(createLedgerEntrySlot, { hub, committerIdentity })(
       size,
       `tx-mls-conformance-${id}`,
@@ -292,7 +289,10 @@ testGroupMLSConformance({
             }),
           }),
           context: {
-            senderDID: group.committer.identity.id,
+            senderDID:
+              options?.delegated === true
+                ? group.committer.identity.longForm
+                : group.committer.identity.id,
             resolveLedgerEntries: group.resolveLedgerEntries,
           },
         }

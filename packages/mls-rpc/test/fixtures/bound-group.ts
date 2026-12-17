@@ -1,4 +1,4 @@
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import type { HubKeyPair } from '@kumiai/hub-chain'
 import {
   type ControllerBinding,
@@ -86,6 +86,7 @@ export async function createRealBoundRecovery({
     const stale = await createInvite({ group: source, identity: alice, recipientDID: bob.id })
     source = (
       await commitInvite({
+        identity: alice,
         now: Date.now,
         group: source,
         keyPackage: staleBundle.publicPackage,
@@ -103,6 +104,7 @@ export async function createRealBoundRecovery({
   )
   const { invite } = await createInvite({ group: source, identity: alice, recipientDID: bob.id })
   const added = await commitInvite({
+    identity: alice,
     now: Date.now,
     group: source,
     keyPackage: bundle.publicPackage,
@@ -162,8 +164,11 @@ export async function createRealBoundRecovery({
       const current = await access.read((handle) => handle)
       await guardedReplace({
         access,
-        next: (await renewLeaf(fixtureOptions({ now: Date.now, group: current, binding: cached })))
-          .newGroup,
+        next: (
+          await renewLeaf(
+            fixtureOptions({ identity: bob, now: Date.now, group: current, binding: cached }),
+          )
+        ).newGroup,
       })
     },
     replaceBinding: async () => {
@@ -174,6 +179,7 @@ export async function createRealBoundRecovery({
         const current = await access.read((handle) => handle)
         const renewed = await renewLeaf(
           fixtureOptions({
+            identity: bob,
             now: Date.now,
             group: current,
             binding: await fixture.timedBinding({
@@ -197,8 +203,9 @@ export async function createRealBoundRecovery({
       const log = await management.nextLog(op)
       const result =
         op === 'log'
-          ? await publishControllerLog({ group: source, log })
+          ? await publishControllerLog({ identity: alice, group: source, log })
           : await revokeWithProof({
+              identity: alice,
               group: source,
               log,
               ...(op === 'deny' || op === 'deny-alias'
@@ -316,7 +323,7 @@ export async function createRealBoundAdmission(
 
 async function independentExternalCommit(params: {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding: ControllerBinding
   resync: boolean
 }): Promise<Uint8Array> {

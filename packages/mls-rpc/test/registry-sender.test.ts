@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import type * as mls from '@kumiai/mls'
 import {
   commitInvite,
@@ -19,7 +18,11 @@ import {
   GroupHandleRegistry,
   type StoredGroupState,
 } from '@kumiai/mls-rpc'
-import { createMemoryGroupStateWorld, type MemoryScope } from '@kumiai/mls-rpc-testing'
+import {
+  createMemoryGroupStateWorld,
+  type MemoryScope,
+  randomDeviceIdentity,
+} from '@kumiai/mls-rpc-testing'
 import { encodeAppAAD, type GroupCrypto } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { createProposal, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
@@ -241,7 +244,7 @@ async function prepareAdvance(s: AdvanceSetup) {
     scope: authorWorld.scopes.base,
   })
   const store = await authorWorld.scopes.store(authorWorld.scopes.base)
-  const newcomer = randomIdentity()
+  const newcomer = await randomDeviceIdentity()
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: newcomer }))
   const built = await authorRegistry.readHandle({
     groupID: s.groupID,
@@ -254,6 +257,7 @@ async function prepareAdvance(s: AdvanceSetup) {
       })
       return {
         ...(await commitInvite({
+          identity: s.group.real.committer.identity,
           now: Date.now,
           group: handle,
           keyPackage: bundle.publicPackage,
@@ -451,6 +455,7 @@ test('a lapsed leaf restores as stored', async () => {
     recipientDID: bob.id,
   })
   const admitted = await commitInvite({
+    identity: alice,
     now: Date.now,
     group: created.group,
     keyPackage: bundle.publicPackage,
@@ -469,6 +474,7 @@ test('a lapsed leaf restores as stored', async () => {
   vi.setSystemTime(startedAt + 3_661_000)
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: bob,
       now: Date.now,
       group: receiver,
       binding: await timedBinding({

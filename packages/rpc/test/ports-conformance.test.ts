@@ -1,4 +1,3 @@
-import { createIdentity } from '@kokuin/token'
 import {
   decodeSignedHubStatement,
   deriveChainID,
@@ -37,6 +36,7 @@ import {
 } from '../src/crypto.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createFakeCrypto, fakeEpochSecret, signFakeRotation } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
@@ -249,10 +249,7 @@ async function createBoundRecovery(
   kind: 'root' | 'mbr' | 'membership' = 'root',
   hubAnchor?: HubAnchorKeys,
 ) {
-  const newcomer = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(63) }],
-    didMethod: 'peer:4',
-  })
+  const newcomer = await deviceIdentity()
   const newcomerLongForm = newcomer.longForm
   if (newcomerLongForm == null) throw new Error('Missing admission long form')
   const binding: MemoryRecoveryBinding = {

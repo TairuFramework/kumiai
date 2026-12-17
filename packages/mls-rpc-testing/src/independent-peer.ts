@@ -1,4 +1,4 @@
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   CAPABILITY_TOKENS_EXTENSION_TYPE,
   type ControllerBinding,
@@ -32,7 +32,7 @@ import {
 } from 'ts-mls'
 
 export type IndependentPeerParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   controller?: ControllerBinding
   capabilityTokens?: Array<string>
   lifetime?: { notBefore: bigint; notAfter: bigint }
@@ -68,7 +68,10 @@ export async function independentPeer({
       }),
     ],
     cipherSuite: context.cipherSuite,
-    signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
+    signatureKeyPair: {
+      signKey: identity.writeKey.privateKey,
+      publicKey: identity.writeKey.publicKey,
+    },
     credential: {
       credentialType: 1,
       identity: makeMLSCredential({ identity, controller }),

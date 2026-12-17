@@ -1,4 +1,4 @@
-import { createIdentity, normalizeDID } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
   deriveChainID,
@@ -19,7 +19,7 @@ import {
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createRegistryHandleAccess } from '@kumiai/mls-rpc'
-import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { createRealGroupFactory, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import type { CommitTransition } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
@@ -40,10 +40,7 @@ const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(2)).publicKey
 const chainID = deriveChainID(genesisKey)
 
 async function fixture(withHandover = false, selfRemoval = false) {
-  const committer = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-    didMethod: 'peer:4',
-  })
+  const committer = await randomDeviceIdentity()
   const real = await createRealGroupFactory(createLedgerEntrySlot, {
     hub: { genesisKey, initialControllerKey: controller.publicKey },
     committerIdentity: committer,
@@ -75,13 +72,14 @@ async function fixture(withHandover = false, selfRemoval = false) {
   })
   const authored = selfRemoval
     ? await removeMember({
+        identity: committer,
         group: parent,
         leafIndex: bob.handle.ownLeafIndex,
         ...(withHandover ? { hubHandover: handover } : {}),
       })
     : withHandover
-      ? await commitHubHandover({ group: parent, handover })
-      : await commitLedgerEntries({ group: parent, tokens: [token] })
+      ? await commitHubHandover({ identity: committer, group: parent, handover })
+      : await commitLedgerEntries({ identity: committer, group: parent, tokens: [token] })
   const rotation = await createRotationSigner({ parent, child: authored.newGroup }).signRotation({
     chainID,
     committerDID: real.committer.identity.id,
@@ -248,6 +246,7 @@ for (const variant of ['matching', 'other parent', 'requester alias'] as const) 
       : `a delegated rotation verifies through its delegation with ${variant}`,
     async () => {
       const f = await fixture()
+      if (variant === 'requester alias') f.context.senderDID = f.committer.longForm
       const delegate = hubKeyPairFromSeed(new Uint8Array(32).fill(6))
       const key = await deriveHubEpochKey({ handle: f.parent })
       try {
@@ -259,8 +258,7 @@ for (const variant of ['matching', 'other parent', 'requester alias'] as const) 
               chainID,
               parent: otherParent ? new Uint8Array(32).fill(7) : f.statement.parent,
               delegateKey: delegate.publicKey,
-              requesterDID:
-                variant === 'requester alias' ? f.committer.longForm : f.statement.committerDID,
+              requesterDID: f.statement.committerDID,
               notAfter: Math.floor(Date.now() / 1000) + 60,
               nonce: new Uint8Array(32).fill(8),
             },

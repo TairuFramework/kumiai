@@ -1,7 +1,7 @@
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { createIdentity, encodePeer4, randomIdentity } from '@kokuin/token'
+import { encodePeer4, randomIdentity } from '@kokuin/token'
 import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
 import {
   deriveBoundTopicID,
@@ -25,6 +25,7 @@ import { createHub } from '../src/hub.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
 import type { WakeDispatcher } from '../src/wake.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 const DID = 'did:key:publisher'
 const WITNESS = 'did:key:witness'
@@ -2730,14 +2731,11 @@ describe('chain handlers', () => {
 })
 
 test('chain statements compare requester and committer aliases canonically', async () => {
-  const identity = await createIdentity({
-    didMethod: 'peer:4',
-    keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-  })
+  const identity = await deviceIdentity()
   if (identity.longForm == null) throw new Error('Missing long form')
   const { handlers } = await setup()
   await handlers['hub/v1/chain/prove'](
-    context({ proof: toB64(proof({ requesterDID: identity.longForm })) }, identity.id),
+    context({ proof: toB64(proof({ requesterDID: identity.id })) }, identity.longForm),
   )
   await expect(
     handlers['hub/v1/publish'](
@@ -2747,8 +2745,8 @@ test('chain statements compare requester and committer aliases canonically', asy
           payload: toB64(child.publicKey),
           publishID: 'rotation-1',
           expectedHead: null,
-          rotation: toB64(rotation({ committerDID: identity.longForm }, delegate)),
-          delegation: toB64(delegation({ requesterDID: identity.longForm })),
+          rotation: toB64(rotation({ committerDID: identity.id }, delegate)),
+          delegation: toB64(delegation({ requesterDID: identity.id })),
         },
         identity.id,
       ),
@@ -2759,13 +2757,7 @@ test('chain statements compare requester and committer aliases canonically', asy
 test.each(['long-to-short', 'short-to-long'] as const)(
   'key-package lookup uses the canonical owner for %s DIDs',
   async (direction) => {
-    const identity = await createIdentity({
-      didMethod: 'peer:4',
-      keys: [
-        { purpose: 'sig', alg: 'EdDSA' },
-        { purpose: 'kem', alg: 'X-Wing' },
-      ],
-    })
+    const identity = await deviceIdentity()
     if (identity.longForm == null) throw new Error('Missing long form')
     const { handlers } = await setup()
     const owner = direction === 'long-to-short' ? identity.longForm : identity.id

@@ -37,7 +37,11 @@ export function createHubHandoverBuilder(
     const peer = member?.peer
     if (peer == null || member == null) throw new Error('Missing independent member')
     const parent = group.committer.handle
-    const result = await commitHubHandover({ group: parent, handover })
+    const result = await commitHubHandover({
+      identity: group.committer.identity,
+      group: parent,
+      handover,
+    })
     group.committer.handle = result.newGroup
     await peer.process(result.commitMessage)
     const pending = withRotationSigner({

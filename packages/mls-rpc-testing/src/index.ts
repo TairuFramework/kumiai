@@ -1,4 +1,5 @@
 export * from './bound-author.js'
+export { randomDeviceIdentity } from './device-identity.js'
 export * from './independent-peer.js'
 export {
   createMemoryGroupStateStore,

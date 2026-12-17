@@ -34,6 +34,7 @@ test.each(['valid', 'tampered'] as const)(
       vi.setSystemTime(170_000)
       const fresh = await f.replacement()
       const built = await renewLeaf({
+        identity: f.identity,
         now: Date.now,
         group: f.member,
         binding: fresh.binding,
@@ -68,6 +69,7 @@ test('processCommit opens carried tokens outside the mutation lock', async () =>
     vi.setSystemTime(170_000)
     const fresh = await f.replacement()
     const built = await renewLeaf({
+      identity: f.identity,
       now: Date.now,
       group: f.member,
       binding: fresh.binding,
@@ -103,6 +105,7 @@ test('processCommit opens carried tokens outside the mutation lock', async () =>
 test('processCommit classifies an unreadable carried-token companion as a binding refusal', async () => {
   const f = await createDelegatedGroup()
   const built = await renewLeaf({
+    identity: f.identity,
     now: Date.now,
     group: f.member,
     binding: f.bound.binding,
@@ -249,6 +252,7 @@ test('a valid fresh external replacement has an authenticated committer header',
 test('a handle read failure opening a valid companion surfaces without advancing epoch', async () => {
   const f = await createDelegatedGroup()
   const built = await renewLeaf({
+    identity: f.identity,
     now: Date.now,
     group: f.member,
     binding: f.bound.binding,
@@ -310,6 +314,7 @@ test('a valid commit with a companion handle read fault leaves the receive curso
   const companionCrypto = createGroupCrypto({ access: companionAccess })
   const sealed = await crypto.sealEntries(encodeLedgerEntries({ entries: [], tokens: [] }))
   const built = await renewLeaf({
+    identity: f.identity,
     now: Date.now,
     group: f.member,
     binding: f.bound.binding,
@@ -379,6 +384,7 @@ test('a valid commit with a companion handle read fault leaves the receive curso
 test('processCommit starts both companion reads and preserves token error precedence', async () => {
   const f = await createDelegatedGroup()
   const built = await renewLeaf({
+    identity: f.identity,
     now: Date.now,
     group: f.member,
     binding: f.bound.binding,

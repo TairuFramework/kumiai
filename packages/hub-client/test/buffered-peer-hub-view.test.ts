@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { MailboxHub } from '@kumiai/hub-tunnel'
 import { BackpressureError, encodeEnvelope } from '@kumiai/hub-tunnel'
@@ -16,6 +15,7 @@ import { createRuntime as createClockRuntime } from '@sozai/runtime'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import { createBufferedPeerHubView } from '../src/buffered-peer-hub-view.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 const logger = getLogger(['kumiai', 'hub-client', 'buffered-peer-hub-view-test'])
 
@@ -23,8 +23,8 @@ let ciphertext: Uint8Array
 let futureCiphertext: Uint8Array
 let frameEpoch: number
 beforeAll(async () => {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await deviceIdentity()
+  const bob = await deviceIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -51,6 +51,7 @@ beforeAll(async () => {
   const { newGroup } = await commitInvite({
     now: Date.now,
     group,
+    identity: alice,
     keyPackage: bundle.publicPackage,
     invite,
   })

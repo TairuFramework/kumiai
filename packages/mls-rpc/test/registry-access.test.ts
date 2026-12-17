@@ -4,7 +4,7 @@ import {
   createInception,
   didFromInception,
 } from '@kokuin/controller'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -30,7 +30,7 @@ import {
   guardedReplace,
   NoPublishedAdmissionError,
 } from '@kumiai/mls-rpc'
-import { independentPeer, type MemoryScope } from '@kumiai/mls-rpc-testing'
+import { independentPeer, type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import {
   createCommit,
   decode,
@@ -80,7 +80,7 @@ async function setup() {
   }
   const persistedEpoch = async () => (await persisted()).serialized.epoch
   const next = async () => {
-    const bob = randomIdentity()
+    const bob = await randomDeviceIdentity()
     const bundle = await createKeyPackageBundle(
       fixtureOptions({
         now: Date.now,
@@ -98,7 +98,13 @@ async function setup() {
           permission: 'member',
         })
         return (
-          await commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite })
+          await commitInvite({
+            identity,
+            now: Date.now,
+            group,
+            keyPackage: bundle.publicPackage,
+            invite,
+          })
         ).newGroup
       },
     })
@@ -236,7 +242,10 @@ async function boundSetup(lifetime = 3600) {
   const bob = s.group.real.members[1]
   if (alice == null || bob == null) throw new Error('missing identities')
   const now = Math.floor(Date.now() / 1000)
-  const binding = async (identity: OwnIdentity, iat = now - 20): Promise<ControllerBinding> => ({
+  const binding = async (
+    identity: MultiKeyIdentity,
+    iat = now - 20,
+  ): Promise<ControllerBinding> => ({
     id: controllerID,
     head: fixtureHead([inception]),
     capabilityDigest: rememberToken(
@@ -245,7 +254,7 @@ async function boundSetup(lifetime = 3600) {
         signer,
         controllerID,
         audience: identity.id,
-        leafKey: identity.publicKey,
+        leafKey: identity.writeKey.publicKey,
         exp: now + lifetime,
       }),
     ),
@@ -278,6 +287,7 @@ async function boundSetup(lifetime = 3600) {
     recipientDID: bob.identity.id,
   })
   const added = await commitInvite({
+    identity: alice.identity,
     now: Date.now,
     group: source,
     keyPackage: peer.bundle.publicPackage,
@@ -341,7 +351,12 @@ async function boundSetup(lifetime = 3600) {
   })
   const buildRootDenial = async (did: string) => {
     const handle = joined.group
-    const built = await revokeWithProof({ group: handle, log: await denialLog(did), deny: [did] })
+    const built = await revokeWithProof({
+      identity: bob.identity,
+      group: handle,
+      log: await denialLog(did),
+      deny: [did],
+    })
     if (built.status !== 'built') throw new Error(`root denial ${built.status}`)
     const next = built.result.newGroup
     const prior = new Set(handle.ledgerTokens)
@@ -373,7 +388,7 @@ async function boundSetup(lifetime = 3600) {
       context: { senderDID: bob.identity.id, resolveLedgerEntries: async () => tokens },
     }
   }
-  const buildRootAdmission = async (identity: OwnIdentity) => {
+  const buildRootAdmission = async (identity: MultiKeyIdentity) => {
     const joining = await independentPeer(
       fixtureOptions({
         identity,
@@ -416,7 +431,9 @@ test('groupAdmission is synchronous and published with the epoch', async () => {
   const token = await s.settings('After adoption', '2026-10-06T00:00:00.000Z:00000001:admission')
   const candidate = await s.registry.readHandle({
     groupID: s.groupID,
-    fn: async (handle) => (await commitLedgerEntries({ group: handle, tokens: [token] })).newGroup,
+    fn: async (handle) =>
+      (await commitLedgerEntries({ identity: s.aliceIdentity, group: handle, tokens: [token] }))
+        .newGroup,
   })
   const replace = s.registry.replaceHandle.bind(s.registry)
   const observations: Array<{ epoch: number; admissible: boolean }> = []
@@ -472,9 +489,19 @@ test('adoption emits each revocation event once', async () => {
   const emitted = vi.fn()
   const off = s.registry.onHandleEvent('deviceRevoked', emitted)
   const log = await s.denialLog(s.bobIdentity.id)
-  const built = await revokeWithProof({ group: original, log, deny: [s.bobIdentity.id] })
+  const built = await revokeWithProof({
+    identity: s.aliceIdentity,
+    group: original,
+    log,
+    deny: [s.bobIdentity.id],
+  })
   if (built.status !== 'built') throw new Error('revocation proof produced no candidate')
-  const losing = await revokeWithProof({ group: original, log, deny: [s.bobIdentity.id] })
+  const losing = await revokeWithProof({
+    identity: s.aliceIdentity,
+    group: original,
+    log,
+    deny: [s.bobIdentity.id],
+  })
   if (losing.status !== 'built') throw new Error('missing speculative losing candidate')
   expect(seen).toEqual([])
   original.confirmAdopted()
@@ -489,7 +516,11 @@ test('adoption emits each revocation event once', async () => {
     'After winning revocation',
     '2026-10-06T00:00:00.000Z:00000002:admission',
   )
-  const advanced = await commitLedgerEntries({ group: built.result.newGroup, tokens: [token] })
+  const advanced = await commitLedgerEntries({
+    identity: s.aliceIdentity,
+    group: built.result.newGroup,
+    tokens: [token],
+  })
   await guardedReplace({ access: s.access, next: advanced.newGroup })
   await guardedReplace({ access: s.access, next: losing.result.newGroup })
   original.confirmAdopted()
@@ -528,7 +559,7 @@ test('composed recovery refuses a stale reply that drops a known root denial', a
     requestID: 'retain-root-denial',
   })
   const staleReply = await responder.sealGroupInfo(request)
-  const denied = randomIdentity()
+  const denied = await randomDeviceIdentity()
   const denial = await buildRootDenial(denied.id)
   expect(
     await requester.processCommit({ commit: denial.commit, context: denial.context }),
@@ -563,7 +594,7 @@ test('composed adoption refuses a candidate that lost a denial learnt meanwhile'
     requestID: 'drop-known-effect',
   })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No bound candidate')
-  const denial = await buildRootDenial(randomIdentity().id)
+  const denial = await buildRootDenial((await randomDeviceIdentity()).id)
   expect(
     await requester.processCommit({ commit: denial.commit, context: denial.context }),
   ).toMatchObject({ advanced: true })

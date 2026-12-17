@@ -18,7 +18,7 @@ import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 async function setup(wrongChain = false) {
   const epoch = await buildEpoch({ revokes: 1 })
-  const alice = agent(41)
+  const alice = await agent(41)
   const { group } = await createGroup(
     fixtureOptions({
       identity: alice,
@@ -32,6 +32,7 @@ async function setup(wrongChain = false) {
   const reset = await createReset({ seed: epoch.seed, profile: 0, gen: 1 })
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: alice,
       group,
       now: Date.now,
       binding: await bindingFor({ identity: alice, prefix: [...epoch.log.chain, reset] }),
