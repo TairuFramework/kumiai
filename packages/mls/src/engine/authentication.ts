@@ -18,6 +18,7 @@ import {
   normalizeDID,
   type ResolvedMember,
   signingKeysOf,
+  validatePeer4LongForm,
   verifyToken,
 } from '@kokuin/token'
 import { constantTimeEqual } from '@sozai/bytes'
@@ -204,6 +205,12 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
       payload: claims,
       atTime: payload.iat,
       methods: [resolver],
+      resolver: (did) => {
+        const document = [params.audience, payload.iss].find(
+          (candidate) => isPeer4(candidate) && normalizeDID(candidate) === did && candidate !== did,
+        )
+        return document == null ? undefined : validatePeer4LongForm(document).doc
+      },
       maxDepth: 1,
       maxMemberGrantLifetime: MAX_TRUSTED_GRANT_LIFETIME,
     })
@@ -502,7 +509,7 @@ export async function verifyLeafCredential({
           resolver: frozen,
           prefix,
           controllerID: binding.id,
-          audience: parsed.id,
+          audience: parsed.longForm ?? parsed.id,
           permission: { act: MLS_LEAF_ACT, res: MLS_LEAF_RES },
           leafKey: signaturePublicKey,
           denySet,
@@ -551,7 +558,7 @@ export async function verifyLeafCredential({
       crypto: deps.crypto,
       prefix,
       controllerID: binding.id,
-      audience: parsed.id,
+      audience: parsed.longForm ?? parsed.id,
       permission: { act: MLS_LEAF_ACT, res: MLS_LEAF_RES },
       leafKey: signaturePublicKey,
       resolver: frozen,
