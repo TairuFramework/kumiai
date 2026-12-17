@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   createKeyPackageBundle,
   ORDINARY_KEY_PACKAGE_LIFETIME_DAYS,
@@ -6,13 +5,15 @@ import {
 } from '@kumiai/mls'
 import { describe, expect, test } from 'vitest'
 
+import { randomIdentity } from './fixtures/device.js'
+
 describe('ordinary key package lifetime', () => {
   test('is pinned here rather than inherited from ts-mls', () => {
     expect(ORDINARY_KEY_PACKAGE_LIFETIME_DAYS).toBe(30)
   })
 
   test('createKeyPackageBundle stamps the pinned lifetime, in SECONDS', async () => {
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+    const bundle = await createKeyPackageBundle({ now: Date.now, identity: await randomIdentity() })
     const lifetime = readKeyPackageInfo(bundle.publicPackage)
 
     const nowSeconds = Math.floor(Date.now() / 1000)
@@ -27,7 +28,7 @@ describe('ordinary key package lifetime', () => {
 
 test('injected clock stamps the key package lifetime', async () => {
   const bundle = await createKeyPackageBundle({
-    identity: randomIdentity(),
+    identity: await randomIdentity(),
     now: () => 1_700_000_000 * 1000,
   })
   expect(readKeyPackageInfo(bundle.publicPackage).notBefore).toBe(BigInt(1_700_000_000 - 86_400))

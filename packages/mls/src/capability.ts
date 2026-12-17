@@ -10,6 +10,7 @@ import {
   normalizeDID,
   type SignedToken,
   type SigningIdentity,
+  signingKeysOf,
   stringifyToken,
 } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
@@ -18,6 +19,7 @@ import type { Now } from '@sozai/runtime'
 
 import { MLS_LEAF_KEY_ALGORITHM } from './engine/suites.js'
 import { LeafBindingError } from './errors.js'
+import { authorityIdentity } from './identity.js'
 
 export const MLS_LEAF_ACT = 'authenticate'
 export const MLS_LEAF_RES = 'kumiai/mls-leaf'
@@ -186,7 +188,15 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
       throw new LeafBindingError('issuer-mismatch')
     }
     const key = capabilityKey(parent.payload)
-    if (!equalBytes(key.publicKey, params.signer.publicKey)) {
+    const [write] =
+      signingKeysOf({
+        did:
+          'longForm' in params.signer && typeof params.signer.longForm === 'string'
+            ? params.signer.longForm
+            : params.signer.id,
+        relationship: 'authentication',
+      }) ?? []
+    if (write == null || !equalBytes(key.publicKey, write.publicKey)) {
       throw new LeafBindingError('issuer-mismatch')
     }
     if (payload.exp > parent.payload.exp) throw new LeafBindingError('child-outlives-parent')
@@ -198,12 +208,22 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
       throw new Error('Parent capability is not valid at issuance')
     }
     return stringifyToken(
-      await params.signer.signToken({
+      await (params.signer.id.startsWith('did:kokuin:')
+        ? params.signer.signToken
+        : authorityIdentity(params.signer).signAuthorityToken)({
+        embedLongForm: true,
         payload: { ...payload, capDigest: capabilityDigest(params.parent) },
       }),
     )
   }
-  return stringifyToken(await params.signer.signToken({ payload: payload }))
+  return stringifyToken(
+    await (params.signer.id.startsWith('did:kokuin:')
+      ? params.signer.signToken
+      : authorityIdentity(params.signer).signAuthorityToken)({
+      payload: payload,
+      embedLongForm: true,
+    }),
+  )
 }
 
 export async function mintTrustedGrant(params: MintTrustedGrantParams): Promise<string> {
@@ -214,5 +234,12 @@ export async function mintTrustedGrant(params: MintTrustedGrantParams): Promise<
   if (params.member == null) {
     assertControllerGrant({ ...payload, iss: params.signer.id }, params.controllerID)
   }
-  return stringifyToken(await params.signer.signToken({ payload: payload }))
+  return stringifyToken(
+    await (params.signer.id.startsWith('did:kokuin:')
+      ? params.signer.signToken
+      : authorityIdentity(params.signer).signAuthorityToken)({
+      payload: payload,
+      embedLongForm: true,
+    }),
+  )
 }

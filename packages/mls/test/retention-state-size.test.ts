@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { createCommit, encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test } from 'vitest'
 
@@ -14,6 +13,7 @@ import {
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   reconstructGroup as deriveGroup,
   encodeEngine,
@@ -23,7 +23,7 @@ import {
 } from './fixtures/engine.js'
 
 async function group(size: number): Promise<Array<GroupHandle>> {
-  const admin = randomIdentity()
+  const admin = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => tokens.get(id) as string)
@@ -36,7 +36,7 @@ async function group(size: number): Promise<Array<GroupHandle>> {
   })
   const members: Array<GroupHandle> = []
   for (let i = 1; i < size; i++) {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const { invite } = await createInvite({
       group: adminGroup,
       identity: admin,
@@ -50,6 +50,7 @@ async function group(size: number): Promise<Array<GroupHandle>> {
       identity,
     })
     const added = await commitInvite({
+      identity: identityForGroup(adminGroup),
       now: Date.now,
       group: adminGroup,
       keyPackage: bundle.publicPackage,
@@ -90,5 +91,11 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
     admin.confirmAdopted()
   }
   const bytes = encodeEngine(engineCheckpoint(receiver)).length
-  expect(bytes).toBeLessThan(80 * 1024)
+  const documentBytes = receiver
+    .listMembers()
+    .reduce((total, member) => total + new TextEncoder().encode(member.longForm).length, 0)
+  // Each retained tree now includes three-key device documents.
+  expect(bytes).toBeLessThan(
+    80 * 1024 + (KUMIAI_KEY_RETENTION_CONFIG.retainEpochs + 1) * documentBytes,
+  )
 }, 120_000)

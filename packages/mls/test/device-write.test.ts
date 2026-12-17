@@ -1,4 +1,4 @@
-import { createFullIdentity, normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import {
   createCommit,
   defaultCredentialTypes,
@@ -29,6 +29,7 @@ import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureCarriedTokens, fixtureLookup } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { createFullIdentity, identityForGroup } from './fixtures/device.js'
 import {
   buildBoundKeyPackageBundle,
   joinBoundDevice,
@@ -50,7 +51,7 @@ import { buildManagementCapability } from './fixtures/management-capability.js'
 
 test('discarding a trusted-issuer revoke leaves live authentication and subscribers untouched', async () => {
   const { group: initial, tokens } = await lifecycleGroup()
-  const peer = agent(71)
+  const peer = await agent(71)
   const fixture = await lowLevelWelcome({
     group: initial,
     identity: peer,
@@ -58,8 +59,8 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   })
   const group = fixture.author
   group.confirmAdopted()
-  const issuer = agent(51)
-  const child = agent(61)
+  const issuer = await agent(51)
+  const child = await agent(61)
   const parent = await trustedGrant(issuer)
   const binding = await bindingFor({
     identity: child,
@@ -70,7 +71,7 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   expect(
     await acceptsCredential(engineContext(group).authService, {
       credential,
-      signaturePublicKey: child.publicKey,
+      signaturePublicKey: child.writeKey.publicKey,
     }),
   ).toBe(true)
   const seen: Array<unknown> = []
@@ -87,12 +88,17 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
       subject: issuer.id,
     }),
   ]
-  const discarded = await revokeWithProof({ group, deny: [issuer.id], log: asControllerLog(log) })
+  const discarded = await revokeWithProof({
+    identity: identityForGroup(group),
+    group,
+    deny: [issuer.id],
+    log: asControllerLog(log),
+  })
   if (discarded.status !== 'built') throw new Error('Missing revoke candidate')
   expect(
     await acceptsCredential(engineContext(group).authService, {
       credential,
-      signaturePublicKey: child.publicKey,
+      signaturePublicKey: child.writeKey.publicKey,
     }),
   ).toBe(true)
   expect(seen).toHaveLength(0)
@@ -109,10 +115,11 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   expect(
     await acceptsCredential(engineContext(discarded.result.newGroup).authService, {
       credential,
-      signaturePublicKey: child.publicKey,
+      signaturePublicKey: child.writeKey.publicKey,
     }),
   ).toBe(false)
   const winner = await revokeWithProof({
+    identity: identityForGroup(fixture.joined),
     group: fixture.joined,
     deny: [issuer.id],
     log: asControllerLog(log),
@@ -127,7 +134,7 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   expect(
     await acceptsCredential(engineContext(group).authService, {
       credential,
-      signaturePublicKey: child.publicKey,
+      signaturePublicKey: child.writeKey.publicKey,
     }),
   ).toBe(false)
   expect(seen).toHaveLength(1)
@@ -142,8 +149,8 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
       group,
       state: structuredClone(engineState(group)) as EngineState,
     })
-    const issuer = agent(51)
-    const child = agent(61)
+    const issuer = await agent(51)
+    const child = await agent(61)
     const parent = await trustedGrant(issuer)
     const binding = await bindingFor({
       identity: child,
@@ -156,20 +163,20 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
     expect(
       await acceptsCredential(engineContext(candidate).authService, {
         credential,
-        signaturePublicKey: child.publicKey,
+        signaturePublicKey: child.writeKey.publicKey,
       }),
     ).toBe(true)
     holder[limit] = 1
     expect(
       await acceptsCredential(engineContext(candidate).authService, {
         credential,
-        signaturePublicKey: child.publicKey,
+        signaturePublicKey: child.writeKey.publicKey,
       }),
     ).toBe(false)
     expect(
       await acceptsCredential(engineContext(group).authService, {
         credential,
-        signaturePublicKey: child.publicKey,
+        signaturePublicKey: child.writeKey.publicKey,
       }),
     ).toBe(true)
   },
@@ -266,7 +273,7 @@ describe('deny seam', () => {
       await joinBoundDevice()
     const { capability } = await buildManagementCapability({
       managerDID: deviceIdentity.id,
-      managerKey: deviceIdentity.publicKey,
+      managerKey: deviceIdentity.writeKey.publicKey,
     })
 
     const targetSeed = new Uint8Array(32).fill(53)
@@ -348,13 +355,12 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
       await joinBoundDevice()
     const { capability } = await buildManagementCapability({
       managerDID: deviceID,
-      managerKey: deviceIdentity.publicKey,
+      managerKey: deviceIdentity.writeKey.publicKey,
     })
 
     const targetSeed = new Uint8Array(32).fill(43)
-    const targetIdentity: OwnIdentity = {
-      ...createFullIdentity({ privateKey: targetSeed }),
-      privateKey: targetSeed,
+    const targetIdentity: MultiKeyIdentity = {
+      ...(await createFullIdentity({ privateKey: targetSeed })),
     }
     const targetLeaf = await buildBoundLeaf({ deviceSeed: targetSeed })
     const targetKeyPackageBundle = await buildBoundKeyPackageBundle(targetLeaf, targetSeed)

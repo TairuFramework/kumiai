@@ -9,7 +9,7 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import type { CryptoProvider } from '@kokuin/crypto'
-import { randomIdentity, stringifyToken } from '@kokuin/token'
+import { stringifyToken } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import { ingestControllerLog } from '../src/controller-ingest.js'
@@ -35,6 +35,7 @@ import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { countingProvider } from './fixtures/counting-provider.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { rawEnact } from './fixtures/lifecycle-ledger.js'
 
 async function fixture() {
@@ -68,8 +69,8 @@ test('public join operations verify each real hybrid event once and a second ope
     profile: 0,
     log: { chain: f.chain, events: [] },
   })
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   async function optionsFor(identity: typeof alice, issuedAt = now()) {
     const token = stringifyToken(
       await createCapability({
@@ -81,7 +82,7 @@ test('public join operations verify each real hybrid event once and a second ope
           res: 'kumiai/mls-leaf',
           iat: issuedAt,
           exp: issuedAt + 3600,
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
         },
       }),
     )
@@ -134,6 +135,7 @@ test('public join operations verify each real hybrid event once and a second ope
   assertOnce()
   const { invite } = await createInvite({ identity: alice, group, recipientDID: bob.id })
   const committed = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,
@@ -179,10 +181,17 @@ test('public join operations verify each real hybrid event once and a second ope
       snapshot: { members: [], deny: [] },
     }),
   )
-  expect(await publishControllerLog({ group, log: { chain: f.chain, events: [] } })).not.toBeNull()
+  expect(
+    await publishControllerLog({
+      identity: identityForGroup(group),
+      group,
+      log: { chain: f.chain, events: [] },
+    }),
+  ).not.toBeNull()
   assertOnce()
   const renewedOptions = await optionsFor(alice, now() + 1)
   await renewLeaf({
+    identity: identityForGroup(group),
     group,
     now: () => Date.now() + 1000,
     binding: renewedOptions.controller,
@@ -342,7 +351,7 @@ test('encrypt reuses only unchanged recorded projections between operations', as
     profile: 0,
     log: { chain: f.chain, events: [] },
   })
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const token = stringifyToken(
     await createCapability({
       signer,
@@ -353,7 +362,7 @@ test('encrypt reuses only unchanged recorded projections between operations', as
         res: 'kumiai/mls-leaf',
         iat: now(),
         exp: now() + 3600,
-        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
       },
     }),
   )
@@ -488,8 +497,8 @@ test('standalone proof closure shares its fold with pruning', async () => {
 async function managementFixture() {
   const f = await fixture()
   const counter = countingProvider()
-  const manager = randomIdentity()
-  const creator = randomIdentity()
+  const manager = await randomIdentity()
+  const creator = await randomIdentity()
   const signer = await createControllerIdentity({
     seed: f.seed,
     profile: 0,
@@ -514,7 +523,7 @@ async function managementFixture() {
           res,
           iat: now(),
           exp: now() + 3600,
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: manager.publicKey }),
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: manager.writeKey.publicKey }),
         },
       }),
     )
@@ -550,6 +559,7 @@ async function managementFixture() {
     permission: 'admin',
   })
   const committed = await commitInvite({
+    identity: identityForGroup(receiver),
     group: receiver,
     now: Date.now,
     invite,
@@ -581,7 +591,7 @@ test.each(['commit', 'receive'] as const)(
   '%s management checks verify every event signature once',
   async (operation) => {
     const f = await managementFixture()
-    const devices = [randomIdentity().id, randomIdentity().id]
+    const devices = [(await randomIdentity()).id, (await randomIdentity()).id]
     const tokens = await Promise.all(
       devices.map((device) =>
         signLedgerEntry({
@@ -595,7 +605,11 @@ test.each(['commit', 'receive'] as const)(
         }),
       ),
     )
-    const committed = await commitLedgerEntries({ group: f.group, tokens })
+    const committed = await commitLedgerEntries({
+      identity: identityForGroup(f.group),
+      group: f.group,
+      tokens,
+    })
     if (operation === 'receive') {
       for (const token of committed.newGroup.ledgerTokens)
         f.ledger.set(ledgerEntryDigest(token), token)
@@ -623,7 +637,7 @@ test('standalone management checks share a fallback scope and preserve refusals'
     controllerID: f.did,
     head: f.head,
     audience: f.manager.id,
-    leafKey: f.manager.publicKey,
+    leafKey: f.manager.writeKey.publicKey,
   }
   expect(await verifyManagementCapability(params)).toBe(true)
   expect([...f.counter.counts.values()]).toEqual(f.chain.map(() => 1))
@@ -637,12 +651,12 @@ test('standalone management checks share a fallback scope and preserve refusals'
     registerDevice({
       group: f.group,
       identity: f.manager,
-      device: randomIdentity().id,
+      device: (await randomIdentity()).id,
       controller: f.did,
       capability: wrongAudience,
     }),
   ).rejects.toThrow('proof verification failed')
-  const device = randomIdentity().id
+  const device = (await randomIdentity()).id
   const refused = await signLedgerEntry({
     identity: f.manager,
     entry: {

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { createProposal, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, expectTypeOf, test } from 'vitest'
 
@@ -23,13 +22,14 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { encodeEngine, engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -54,6 +54,7 @@ async function twoMemberGroup(groupID: string) {
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -71,7 +72,7 @@ async function twoMemberGroup(groupID: string) {
 
 async function soloGroup(groupID: string) {
   const { group } = await createGroup(
-    fixtureOptions({ now: Date.now, identity: randomIdentity(), groupID }),
+    fixtureOptions({ now: Date.now, identity: await randomIdentity(), groupID }),
   )
   return group
 }

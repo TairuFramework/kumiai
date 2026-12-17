@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { createProposal, defaultProposalTypes } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
@@ -13,6 +12,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 import { pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 import { groupAtFloor } from './fixtures/lifecycle-scenario.js'
@@ -20,8 +20,8 @@ import { groupAtFloor } from './fixtures/lifecycle-scenario.js'
 const utf8 = new TextEncoder()
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -49,6 +49,7 @@ async function twoMemberGroup(groupID: string) {
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -204,7 +205,11 @@ test('an active member can advance its sender', async () => {
 
 test('a removed member cannot advance its sender', async () => {
   const { aliceGroup: alice, bobGroup: bob } = await twoMemberGroup('accessor-removed')
-  const removed = await removeMember({ group: alice, leafIndex: 1 })
+  const removed = await removeMember({
+    identity: identityForGroup(alice),
+    group: alice,
+    leafIndex: 1,
+  })
   await bob.processMessage({ message: removed.commitMessage })
   expect(engineState(bob).groupActiveState.kind).toBe('removedFromGroup')
   expect(Object.keys(engineState(bob).unappliedProposals)).toHaveLength(0)

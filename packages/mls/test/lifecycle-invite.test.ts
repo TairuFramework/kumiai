@@ -48,6 +48,7 @@ import {
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup } from './fixtures/device.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
 import {
   bundleBytes,
@@ -80,7 +81,7 @@ function authorClock(time = 150) {
 async function admission(entries: Array<string> = []) {
   authorClock()
   const { group, identity } = await pipelineGroup()
-  const bob = agent(61)
+  const bob = await agent(61)
   const { invite } = await createInvite({ group, identity, recipientDID: bob.id, entries })
   const { bundle } = await rawAdd({
     group,
@@ -99,6 +100,7 @@ test('membership and Welcome require a recipient and no role token', async () =>
   expect(invite.recipientDID).toBe(bob.id)
   expect(invite.ledgerEntries).toEqual([seed.token])
   const result = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -116,16 +118,17 @@ test('membership and Welcome require a recipient and no role token', async () =>
   expect(joined.ledgerTokens).toEqual([seed.token])
   expect(joined.ledger).toEqual([seed])
   await expect(
-    createInvite({ group: joined, identity: bob, recipientDID: agent(62).id }),
+    createInvite({ group: joined, identity: bob, recipientDID: (await agent(62)).id }),
   ).resolves.toBeDefined()
 })
 
 test('the recipient binds both commit and Welcome, independent of ledger entries', async () => {
   const { group, bob, invite, bundle } = await admission()
-  const other = agent(62)
+  const other = await agent(62)
   const wrong = { ...invite, recipientDID: other.id }
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -137,6 +140,7 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
     actualDID: bob.id,
   })
   const result = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -156,13 +160,13 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
 test('consumer entries ride Add atomically and a concurrent consent loses the epoch race', async () => {
   authorClock()
   const setup = await pipelineGroup()
-  const carol = agent(62)
+  const carol = await agent(62)
   const { author: group, joined: receiver } = await lowLevelWelcome({
     group: setup.group,
     identity: carol,
     binding: await timedBinding({ identity: carol, iat: 100, exp: 200 }),
   })
-  const bob = agent(61)
+  const bob = await agent(61)
   const { bundle } = await rawAdd({
     group,
     identity: bob,
@@ -185,12 +189,14 @@ test('consumer entries ride Add atomically and a concurrent consent loses the ep
     entries: [token],
   })
   const first = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const second = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -230,9 +236,9 @@ test('an inviter and consumer issuer need a pre-commit leaf', async () => {
   if (seed == null) throw new Error('Missing seed')
   expect(seed.verified.entry.value).toMatchObject({ op: 'seed' })
   expect(group.ledgerTokens).toEqual([seed.token])
-  const outsider = agent(62)
+  const outsider = await agent(62)
   await expect(createInvite({ group, identity: outsider, recipientDID: bob.id })).rejects.toThrow(
-    /leaf/,
+    /authority identity must match/,
   )
   const token = await signLedgerEntry({
     identity: outsider,
@@ -245,6 +251,7 @@ test('an inviter and consumer issuer need a pre-commit leaf', async () => {
   })
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -264,6 +271,7 @@ test('Add refuses floating and malformed bindings and expired author capability'
   const floating = await rawAdd({ group, identity: bob })
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(floating.bundle.publicPackage),
@@ -282,6 +290,7 @@ test('Add refuses floating and malformed bindings and expired author capability'
   })
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(malformed.bundle.publicPackage),
@@ -295,6 +304,7 @@ test('Add refuses floating and malformed bindings and expired author capability'
   })
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(expired.bundle.publicPackage),
@@ -312,6 +322,7 @@ test('Add of a leaf lapsed at tree time rejects as lapsed before the author-time
   })
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(lapsed.bundle.publicPackage),
@@ -370,8 +381,8 @@ test.each([
     authorClock()
     for (const chained of [false, true]) {
       const { group, identity } = await pipelineGroup({ leafLifetime: limit })
-      const bob = agent(61)
-      const trusted = agent(71)
+      const bob = await agent(61)
+      const trusted = await agent(71)
       const parent = fixtureToken(
         (await timedBinding({ identity: trusted, iat: 90, exp: 2592090 })).capabilityDigest,
       )
@@ -434,8 +445,8 @@ test.each([
   async ({ limit, lifetime, accepted }) => {
     authorClock()
     const { group, identity } = await pipelineGroup({ trustedGrantLifetime: limit })
-    const bob = agent(61)
-    const trusted = agent(71)
+    const bob = await agent(61)
+    const trusted = await agent(71)
     const parent = fixtureToken(
       (await timedBinding({ identity: trusted, iat: 90, exp: 90 + lifetime })).capabilityDigest,
     )
@@ -501,7 +512,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
       group,
       state: (await rawCommit({ group })).newState as EngineState,
     })
-    const bob = agent(61)
+    const bob = await agent(61)
     const added = await rawAdd({
       group: invalid,
       identity: bob,
@@ -543,7 +554,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
 
 test("Welcome refuses a recipient using another member's joining key package", async () => {
   const { group, bob, invite } = await admission()
-  const other = agent(62)
+  const other = await agent(62)
   const added = await rawAdd({
     group,
     identity: other,
@@ -573,7 +584,7 @@ test.each([
   const bundle = await buildBoundKeyPackageBundle(leaf, seed)
   const { capability } = await buildManagementCapability({
     managerDID: setup.deviceID,
-    managerKey: setup.deviceIdentity.publicKey,
+    managerKey: setup.deviceIdentity.writeKey.publicKey,
   })
   const previous = engineState(setup.deviceGroup)
   await expect(
@@ -604,7 +615,7 @@ async function oversizedJoinGroup() {
   const prefix = [inception, rotation]
   let group = setup.group
   for (let index = 0; index < 3; index++) {
-    const identity = agent(80 + index)
+    const identity = await agent(80 + index)
     const fixture = await lowLevelWelcome({
       group,
       identity,
@@ -618,7 +629,7 @@ async function oversizedJoinGroup() {
     group = fixture.author
   }
   expect(historySize({ tree: group.members(), entries: [] })).toBe(0)
-  return { group, identity: setup.identity, target: agent(82) }
+  return { group, identity: setup.identity, target: await agent(82) }
 }
 
 test('external replacement does not count resolved leaf history', async () => {
@@ -654,7 +665,7 @@ test('external replacement does not count resolved leaf history', async () => {
 test('Welcome accepts Remove and Add without counting resolved leaf history', async () => {
   const { group, identity, target } = await oversizedJoinGroup()
   const sizeBefore = historySize({ tree: group.members(), entries: [] })
-  const bob = agent(61)
+  const bob = await agent(61)
   const { invite } = await createInvite({ group, identity, recipientDID: bob.id })
   const added = await rawAdd({
     group,
@@ -664,6 +675,7 @@ test('Welcome accepts Remove and Add without counting resolved leaf history', as
   const removed = group.findMemberLeafIndex(target.id)
   if (removed == null) throw new Error('Missing target')
   const result = await commitWithEntries({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     proposals: commitProposals([
@@ -710,8 +722,8 @@ test('the commit gate admits additional heads without leaf history growth', asyn
   const { group } = await oversizedJoinGroup()
   const added = await rawAdd({
     group,
-    identity: agent(61),
-    binding: await timedBinding({ identity: agent(61), iat: 102, exp: 300 }),
+    identity: await agent(61),
+    binding: await timedBinding({ identity: await agent(61), iat: 102, exp: 300 }),
   })
   expect(historySize({ tree: treeSnapshot(added.result.newState.ratchetTree), entries: [] })).toBe(
     historySize({ tree: group.members(), entries: [] }),
@@ -727,6 +739,7 @@ test('the commit gate admits additional heads without leaf history growth', asyn
   expect(engineState(group)).not.toBe(previous)
   await expect(
     commitWithEntries({
+      identity: identityForGroup(author),
       now: Date.now,
       ratchetTreeExtension: true,
       group: author,
@@ -958,7 +971,7 @@ async function stagedWelcome(membership = false, carriesAdd = true) {
   const { group, identity } = await pipelineGroup({
     controllerLog: { chain: epoch.log.chain, events: [] },
   })
-  const joiner = membership ? member.identity : agent(61)
+  const joiner = membership ? member.identity : await agent(61)
   const binding: ControllerBinding = {
     id: epoch.did,
     head: fixtureHead(epoch.log.chain),
@@ -967,13 +980,13 @@ async function stagedWelcome(membership = false, carriesAdd = true) {
       : {
           capabilityDigest: rememberToken(
             stringifyToken(
-              await member.identity.signToken({
+              await member.identity.signAuthorityToken({
                 payload: {
                   sub: epoch.did,
                   aud: joiner.id,
                   act: 'authenticate',
                   res: 'kumiai/mls-leaf',
-                  cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: joiner.publicKey }),
+                  cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: joiner.writeKey.publicKey }),
                   iat: 100,
                   exp: 200,
                   mbr: { add: member.add, g: epoch.head.gen },

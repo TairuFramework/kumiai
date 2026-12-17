@@ -1,4 +1,3 @@
-import type { OwnIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 import {
   type CustomExtension,
@@ -23,6 +22,7 @@ import type { ControllerBinding } from '../credential.js'
 import { createControllerHeadCache } from '../embedded-resolver.js'
 import { LeafBindingError } from '../errors.js'
 import { resolveMLSContext } from '../group-context.js'
+import { leafKeyPair, type MLSIdentity } from '../identity.js'
 import { memberRootsOf } from '../member-root.js'
 import { registryForLog } from '../registry.js'
 import type { GroupOptions, KeyPackageBundle } from '../types.js'
@@ -61,7 +61,7 @@ export function assertBindingAuthorTime({
 }
 
 type BuildBundleParams = {
-  identity: OwnIdentity
+  identity: MLSIdentity
   options: GroupOptions
   overrides: { extensions?: Array<CustomExtension>; lifetime?: Lifetime }
   nowSeconds: number
@@ -82,7 +82,8 @@ async function buildBundle({
   const source = advanceTokenSet({
     ...lookup,
     cited: citedTokenDigests({
-      leaves: controller == null ? [] : [{ ...controller, leafKey: identity.publicKey }],
+      leaves:
+        controller == null ? [] : [{ ...controller, leafKey: leafKeyPair(identity).publicKey }],
       ledger: [],
     }),
   })
@@ -108,7 +109,7 @@ async function buildBundle({
         : undefined
     await verifyLeafCredential({
       credential,
-      signaturePublicKey: identity.publicKey,
+      signaturePublicKey: leafKeyPair(identity).publicKey,
       deps: {
         controllerHeadCache,
         tokens: () => lookup,
@@ -121,7 +122,10 @@ async function buildBundle({
   const { cipherSuite } = nativeContext(await resolveMLSContext(options))
   const result = await generateKeyPackageWithKey({
     credential,
-    signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
+    signatureKeyPair: {
+      signKey: leafKeyPair(identity).privateKey,
+      publicKey: leafKeyPair(identity).publicKey,
+    },
     cipherSuite,
     capabilities: toEngineCapabilities(options?.capabilities ?? controlCapabilities()),
     extensions: [
@@ -150,7 +154,7 @@ function ordinaryLifetime(nowSeconds: number): Lifetime {
 }
 
 export type CreateKeyPackageBundleParams = {
-  identity: OwnIdentity
+  identity: MLSIdentity
   now: Now
 } & GroupOptions
 
@@ -180,7 +184,7 @@ function lastResortLifetime(nowSeconds: number): Lifetime {
 }
 
 export type CreateLastResortKeyPackageBundleParams = {
-  identity: OwnIdentity
+  identity: MLSIdentity
   now: Now
 } & GroupOptions
 

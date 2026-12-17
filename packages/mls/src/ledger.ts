@@ -13,6 +13,7 @@ import {
 } from '@kokuin/token'
 import { LRUCache } from '@sozai/cache'
 
+import { authorityIdentity } from './identity.js'
 import type { YieldOptions } from './types.js'
 
 const textEncoder = new TextEncoder()
@@ -49,7 +50,7 @@ export async function signLedgerEntry({
   entry,
   ...options
 }: SignLedgerEntryParams): Promise<string> {
-  const signed = await identity.signToken({
+  const signed = await authorityIdentity(identity).signAuthorityToken({
     payload: {
       type: entry.type,
       groupID: entry.groupID,
@@ -104,6 +105,7 @@ export async function verifyLedgerEntry<TValue = unknown>({
   let verified: Token<LedgerEntry<TValue>>
   try {
     verified = await verifyToken<LedgerEntry<TValue>>({
+      payloadType: 'ledger-entry',
       ...options,
       crypto: observedProvider(options.crypto ?? nobleCrypto),
       token: token,

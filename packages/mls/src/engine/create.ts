@@ -1,4 +1,3 @@
-import type { OwnIdentity } from '@kokuin/token'
 import { generateKeyPackageWithKey, createGroup as mlsCreateGroup } from 'ts-mls'
 
 import type { GroupAnchor } from '../anchor.js'
@@ -6,6 +5,7 @@ import { tokenSetOf } from '../capability-tokens.js'
 import type { ControllerHeadResolutionOptions } from '../embedded-resolver.js'
 import { buildLeafCapabilities, withJudging } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
+import { leafKeyPair, type MLSIdentity } from '../identity.js'
 import type { DeviceRegistry } from '../registry.js'
 import type { GroupExtension, GroupOptions, YieldOptions } from '../types.js'
 import { verifyLeafCredential } from './authentication.js'
@@ -15,7 +15,7 @@ import { type NativeState, nativeContext } from './native-state.js'
 import type { EngineContext } from './state.js'
 
 export type PrepareEngineCreatorParams = {
-  identity: OwnIdentity
+  identity: MLSIdentity
   options: GroupOptions & YieldOptions & ControllerHeadResolutionOptions
   anchor: GroupAnchor
   registry?: DeviceRegistry
@@ -31,7 +31,7 @@ export async function prepareEngineCreator({
   if (options?.controller != null) {
     await verifyLeafCredential({
       credential: mlsCredential,
-      signaturePublicKey: identity.publicKey,
+      signaturePublicKey: leafKeyPair(identity).publicKey,
       deps: {
         controllerHeadCache: options.controllerHeadCache,
         tokens: () => ({ held: new Map(), carried: tokenSetOf(options.capabilityTokens ?? []) }),
@@ -63,7 +63,10 @@ export async function prepareEngineCreator({
         const keyPackage = await generateKeyPackageWithKey({
           lifetime: defaultKeyPackageLifetime(),
           credential: mlsCredential,
-          signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
+          signatureKeyPair: {
+            signKey: leafKeyPair(identity).privateKey,
+            publicKey: leafKeyPair(identity).publicKey,
+          },
           cipherSuite: nativeContext(judgedContext).cipherSuite,
           capabilities: toEngineCapabilities(
             buildLeafCapabilities(extensions, options?.capabilities),

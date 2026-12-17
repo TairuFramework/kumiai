@@ -1,4 +1,4 @@
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import type * as Mls from 'ts-mls'
 import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { createGroup } from '../src/group-create.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
 import { fixtureCarriedTokens, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { identityForGroup } from './fixtures/device.js'
 import { commitProposals } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
@@ -44,11 +45,11 @@ vi.mock('ts-mls', async (importOriginal) => {
 
 async function fixture() {
   const now = Math.floor(Date.now() / 1000)
-  const publisher = agent(41)
-  const issuer = agent(51)
-  const child = agent(61)
+  const publisher = await agent(41)
+  const issuer = await agent(51)
+  const child = await agent(61)
   const tokens = new Map<string, string>()
-  const binding = (identity: OwnIdentity) =>
+  const binding = (identity: MultiKeyIdentity) =>
     timedBinding({ identity, iat: now - 20, exp: now + 1000 })
   const { group } = await createGroup(
     fixtureOptions({
@@ -85,6 +86,7 @@ async function fixture() {
       subject,
     })
     const built = await revokeWithProof({
+      identity: identityForGroup(joined.author),
       group: joined.author,
       deny: [subject],
       log: asControllerLog([inception, event]),
@@ -110,6 +112,7 @@ for (const direction of ['process', 'create'] as const) {
           message: revoked.commitMessage,
         })
         const committed = await commitWithEntries({
+          identity: identityForGroup(f.joined),
           group: f.joined,
           proposals: [],
           enacted: [],
@@ -144,7 +147,14 @@ for (const direction of ['process', 'create'] as const) {
         const binding = await f.childBinding(Math.floor(Date.now() / 1000) - 5)
         if (direction === 'create') {
           await expect(
-            renewLeaf(fixtureOptions({ now: Date.now, group: f.joined, binding })),
+            renewLeaf(
+              fixtureOptions({
+                identity: identityForGroup(f.joined),
+                now: Date.now,
+                group: f.joined,
+                binding,
+              }),
+            ),
           ).rejects.toMatchObject({
             reason: 'denied-issuer',
           })
@@ -167,7 +177,7 @@ for (const direction of ['process', 'create'] as const) {
         : 'a revoke proof refuses an inline Add outside its effects',
       async () => {
         const f = await fixture()
-        const newcomer = agent(81)
+        const newcomer = await agent(81)
         const revoked = await f.deny(newcomer.id)
         const bundle = await rawBundle({
           group: f.author,
@@ -185,6 +195,7 @@ for (const direction of ['process', 'create'] as const) {
         if (direction === 'create') {
           await expect(
             commitWithEntries({
+              identity: identityForGroup(f.author),
               ratchetTreeExtension: true,
               now: Date.now,
               group: f.author,
@@ -224,7 +235,7 @@ test('external resync does not retain a credential whose issuer is denied', asyn
 
 test('create refuses an inline Add whose device was already denied', async () => {
   const f = await fixture()
-  const newcomer = agent(81)
+  const newcomer = await agent(81)
   const revoked = await f.deny(newcomer.id)
   const bundle = await rawBundle({
     group: revoked.newGroup,
@@ -237,6 +248,7 @@ test('create refuses an inline Add whose device was already denied', async () =>
   })
   await expect(
     commitWithEntries({
+      identity: identityForGroup(revoked.newGroup),
       ratchetTreeExtension: true,
       now: Date.now,
       group: revoked.newGroup,
@@ -260,6 +272,7 @@ test('a credential without prior authentication evidence must pass admission', a
   try {
     await expect(
       commitWithEntries({
+        identity: identityForGroup(f.joined),
         group: f.joined,
         proposals: [],
         enacted: [],

@@ -11,6 +11,7 @@ import {
 import { fixtureLookup, rememberToken } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup } from './fixtures/device.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import { agent, controllerID, inception, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
@@ -46,9 +47,15 @@ test.each([false, true])(
     })
     const log = logOf([inception, old, reset, next])
     expect(await controllerLogDelta({ group, log })).toEqual(logOf([next]))
-    const published = await publishControllerLog({ group, log })
+    const published = await publishControllerLog({ identity: identityForGroup(group), group, log })
     if (published == null) throw new Error('Missing published delta')
-    expect(await publishControllerLog({ group: published.newGroup, log })).toBeNull()
+    expect(
+      await publishControllerLog({
+        identity: identityForGroup(published.newGroup),
+        group: published.newGroup,
+        log,
+      }),
+    ).toBeNull()
     expect(
       published.newGroup.registry.controllers.get(controllerID)?.recordedLog?.chain.at(-1)?.event,
     ).toEqual(next.event)
@@ -75,7 +82,7 @@ test.each([false, true])(
       tokens: fixtureLookup(),
       leaf: {
         did: f.trusted.id,
-        leafKey: f.trusted.publicKey,
+        leafKey: f.trusted.writeKey.publicKey,
         binding: {
           id: controllerID,
           head: fixtureHead(retainPrefix ? [inception, old, reset] : [inception, reset]),
@@ -113,7 +120,7 @@ test('authority refuses a binding ending at a pre-reset rotation', async () => {
       tokens: fixtureLookup(),
       leaf: {
         did: f.trusted.id,
-        leafKey: f.trusted.publicKey,
+        leafKey: f.trusted.writeKey.publicKey,
         binding: {
           id: controllerID,
           head: fixtureHead([inception, old]),
@@ -142,7 +149,7 @@ test('a genuine fork in the current generation stays refused', async () => {
   const fork = await rotateChain({
     ...options,
     chain: [inception, reset],
-    deny: [agent(61).id],
+    deny: [(await agent(61)).id],
   })
   expect(digestOf(next.event)).not.toBe(digestOf(fork.event))
   const recorded = logOf([inception, old, reset, next])

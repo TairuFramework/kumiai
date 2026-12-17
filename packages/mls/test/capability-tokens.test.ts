@@ -1,5 +1,5 @@
 import { capabilityDigest } from '@kokuin/capability'
-import { createSigningIdentity, stringifyToken } from '@kokuin/token'
+import { stringifyToken } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -10,12 +10,14 @@ import {
   tokenSetOf,
 } from '../src/capability-tokens.js'
 import { LeafBindingError } from '../src/errors.js'
+import { createSigningIdentity } from './fixtures/device.js'
 
-const signer = createSigningIdentity({ privateKey: new Uint8Array(32).fill(61) })
+const signer = await createSigningIdentity({ privateKey: new Uint8Array(32).fill(61) })
 
 async function signedToken(claims: Record<string, unknown> = {}): Promise<string> {
   return stringifyToken(
-    await signer.signToken({
+    await signer.signAuthorityToken({
+      embedLongForm: true,
       payload: {
         sub: signer.id,
         aud: signer.id,

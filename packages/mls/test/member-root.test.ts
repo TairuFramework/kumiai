@@ -6,14 +6,18 @@ import {
   createRevoke,
   createRotate,
   digestOf,
+  encodeKey,
   epochHeads,
+  keyTarget,
   snapshotOf,
 } from '@kokuin/controller'
-import { type DIDString, normalizeDID, type SigningIdentity, stringifyToken } from '@kokuin/token'
+import { createNapiCrypto } from '@kokuin/crypto-napi'
+import { type DIDString, type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import { beforeAll, expect, test } from 'vitest'
 
 import { foldControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding, ControllerHeadRef } from '../src/credential.js'
+import { createControllerHeadCache } from '../src/embedded-resolver.js'
 import * as api from '../src/index.js'
 import { memberRootsOf } from '../src/index.js'
 import type { EffectClaim, LeafRef, MemberRoot } from '../src/member-root.js'
@@ -36,7 +40,8 @@ import { type LeafCapabilityFixture, leafCapabilityFixture } from './fixtures/le
 test('memberRootsOf reads direct, parent, holder, membership and root roots', async () => {
   const f = await leafCapabilityFixture()
   const memberToken = stringifyToken(
-    await f.trusted.signToken({
+    await f.trusted.signAuthorityToken({
+      embedLongForm: true,
       payload: {
         ...f.childPayload,
         capDigest: undefined,
@@ -45,12 +50,13 @@ test('memberRootsOf reads direct, parent, holder, membership and root roots', as
     }),
   )
   const child = stringifyToken(
-    await f.device.signToken({
+    await f.device.signAuthorityToken({
+      embedLongForm: true,
       payload: { ...f.childPayload, capDigest: rememberToken(memberToken) },
     }),
   )
   const binding = { id: f.controller.id, head: fixtureHead([]) }
-  const member = { kind: 'member', did: f.trusted.id, add: 'member-add', gen: 2 }
+  const member = { kind: 'member', did: f.trusted.longForm, add: 'member-add', gen: 2 }
   const root = { kind: 'root', controller: f.controller.id }
   const cases: Array<{ binding: ControllerBinding; expected: unknown }> = [
     {
@@ -104,8 +110,8 @@ async function head(did: string, log: ControllerLog) {
 }
 
 type GrantParams = {
-  signer: SigningIdentity
-  audience: SigningIdentity
+  signer: MultiKeyIdentity
+  audience: MultiKeyIdentity
   add: string
   extra?: Record<string, unknown>
 }
@@ -131,13 +137,14 @@ async function authorityFixture(): Promise<AuthorityFixture> {
   const tokens = await leafCapabilityFixture()
   const grant = async ({ signer, audience, add, extra = {} }: GrantParams) =>
     stringifyToken(
-      await signer.signToken({
+      await signer.signAuthorityToken({
+        embedLongForm: true,
         payload: {
           sub: f.did,
           aud: audience.id,
           act: 'authenticate',
           res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: audience.publicKey }),
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: audience.writeKey.publicKey }),
           iat: 100,
           exp: 900,
           mbr: { add, g: 0 },
@@ -148,7 +155,8 @@ async function authorityFixture(): Promise<AuthorityFixture> {
   const parent = await grant({ signer: a.identity, audience: tokens.trusted, add: a.add })
   const direct = await grant({ signer: a.identity, audience: tokens.trusted, add: a.add })
   const child = stringifyToken(
-    await tokens.trusted.signToken({
+    await tokens.trusted.signAuthorityToken({
+      embedLongForm: true,
       payload: { ...tokens.childPayload, sub: f.did, capDigest: rememberToken(parent) },
     }),
   )
@@ -157,7 +165,7 @@ async function authorityFixture(): Promise<AuthorityFixture> {
   const leaf: LeafRef = {
     did: tokens.device.id,
     binding: { ...binding, capabilityDigest: rememberToken(child) },
-    leafKey: tokens.device.publicKey,
+    leafKey: tokens.device.writeKey.publicKey,
   }
   const rmv = await createRemove({
     did: f.did,
@@ -207,7 +215,12 @@ test.each([
       expected = { status: 'root' }
       break
     case 'effective':
-      expected = { status: 'effective', key: f.a.identity.publicKey, lease: 2000 }
+      expected = {
+        status: 'effective',
+        leafKey: f.a.identity.writeKey.publicKey,
+        authorityKey: f.a.identity.authorityKey?.publicKey,
+        lease: 2000,
+      }
       break
     case 'rmv':
       registry = f.after
@@ -281,7 +294,9 @@ test.each([
       expected = { status: 'unavailable', why: row }
       break
   }
-  expect(await api.memberRootStatus({ registry, controller: f.did, root })).toEqual(expected)
+  expect(
+    await api.memberRootStatus({ registry, controller: f.did, root, crypto: createNapiCrypto() }),
+  ).toEqual(expected)
 })
 
 test.each(['effective', 'removed'] as const)(
@@ -341,7 +356,12 @@ test('member introduced through a settlement snapshot is effective with no epoch
         gen: 0,
       },
     }),
-  ).toEqual({ status: 'effective', key: f.a.identity.publicKey, lease: 2000 })
+  ).toEqual({
+    status: 'effective',
+    leafKey: f.a.identity.writeKey.publicKey,
+    authorityKey: f.a.identity.authorityKey?.publicKey,
+    lease: 2000,
+  })
 })
 
 test('memberRootStatus treats a canonically denied member as removed', async () => {
@@ -368,6 +388,29 @@ test('memberRootStatus treats a canonically denied member as removed', async () 
       },
     }),
   ).toEqual({ status: 'removed' })
+})
+
+test('effectOf authenticates an exact device key denial in a reset snapshot', async () => {
+  const target = keyTarget(encodeKey(f.a.identity.writeKey))
+  const reset = await createReset({
+    seed: f.seed,
+    profile: 0,
+    gen: 1,
+    snapshot: { members: [], deny: [target] },
+  })
+  const log = { chain: [f.inception, reset], events: [] }
+  const folded = await foldControllerLog({ did: f.did, log })
+  expect(folded.ok).toBe(true)
+  if (!folded.ok) throw new Error(folded.reason)
+  expect(folded.head.deny.has(target)).toBe(true)
+  await expect(
+    api.effectOf({
+      controller: f.did,
+      log,
+      claim: { kind: 'deny', did: target, ref: { snapshot: 1 } },
+      genFloor: 1,
+    }),
+  ).resolves.toBeUndefined()
 })
 
 test("effectiveAuthorityOf uses the holder substitute when the parent's member is removed", async () => {
@@ -437,7 +480,10 @@ test.each(['aud', 'cnf'] as const)(
         [field]:
           field === 'aud'
             ? f.tokens.trusted.id
-            : audienceConfirmation({ alg: 'EdDSA', publicKey: f.tokens.trusted.publicKey }),
+            : audienceConfirmation({
+                alg: 'EdDSA',
+                publicKey: f.tokens.trusted.writeKey.publicKey,
+              }),
       },
     })
     const leaf = {
@@ -530,7 +576,7 @@ function removalLeaves() {
   return [
     {
       did: f.tokens.trusted.id,
-      leafKey: f.tokens.trusted.publicKey,
+      leafKey: f.tokens.trusted.writeKey.publicKey,
       leafIndex: 3,
       binding: { ...f.binding, capabilityDigest: rememberToken(f.direct) },
     },
@@ -538,7 +584,7 @@ function removalLeaves() {
     {
       did: f.a.did,
       leafIndex: 6,
-      leafKey: f.a.identity.publicKey,
+      leafKey: f.a.identity.writeKey.publicKey,
       binding: { ...f.binding, member: { add: f.a.add, g: 0 }, iat: 100 },
     },
   ]
@@ -686,7 +732,7 @@ test('cascadeOf: edge deny cascades its chained leaves only', async () => {
     { ...f.leaf, leafIndex: 1 },
     {
       did: f.b.did,
-      leafKey: f.b.identity.publicKey,
+      leafKey: f.b.identity.writeKey.publicKey,
       leafIndex: 2,
       binding: {
         ...f.binding,
@@ -753,6 +799,8 @@ test('cascadeOf: rmv writes no revoked device records', async () => {
 })
 
 test('unavailable holder authority cannot keep a leaf with a tombstoned primary', async () => {
+  const crypto = createNapiCrypto()
+  const controllerHeadCache = createControllerHeadCache()
   const projection = f.after.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')
   const after = {
@@ -766,6 +814,8 @@ test('unavailable holder authority cannot keep a leaf with a tombstoned primary'
   }
   expect(
     await api.memberRootStatus({
+      crypto,
+      controllerHeadCache,
       registry: after,
       controller: f.did,
       root: {
@@ -778,6 +828,8 @@ test('unavailable holder authority cannot keep a leaf with a tombstoned primary'
   ).toEqual({ status: 'removed' })
   expect(
     await api.memberRootStatus({
+      crypto,
+      controllerHeadCache,
       registry: after,
       controller: f.did,
       root: {
@@ -790,6 +842,8 @@ test('unavailable holder authority cannot keep a leaf with a tombstoned primary'
   ).toEqual({ status: 'unavailable', why: 'saturated' })
   expect(
     await api.effectiveAuthorityOf({
+      crypto,
+      controllerHeadCache,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf,
@@ -801,6 +855,8 @@ test('unavailable holder authority cannot keep a leaf with a tombstoned primary'
   })
   expect(
     await api.cascadeOf({
+      crypto,
+      controllerHeadCache,
       tokens: fixtureLookup(),
       leaves: [leaf],
       claims: [removal()],

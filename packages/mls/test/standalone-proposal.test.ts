@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   clientStateEncoder,
   createProposal,
@@ -25,6 +24,7 @@ import {
 } from '../src/index.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -38,8 +38,8 @@ import {
 const refused = { name: 'StandaloneProposalRefusedError', code: 'STANDALONE_PROPOSAL_REFUSED' }
 
 async function pair() {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity: alice, groupID: 'standalone' }),
   )
@@ -51,6 +51,7 @@ async function pair() {
   })
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const result = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,
@@ -80,7 +81,7 @@ async function proposal({ group, kind, wireAsPublicMessage = false }: ProposalPa
       wireAsPublicMessage,
     })
   const bundle = await createKeyPackageBundle(
-    fixtureOptions({ now: Date.now, identity: randomIdentity() }),
+    fixtureOptions({ now: Date.now, identity: await randomIdentity() }),
   )
   return await createProposal({
     context: engineContext(group),
@@ -165,6 +166,7 @@ for (const kind of ['add', 'update'] as const) {
     const pending = await proposal({ group: joined, kind })
     await expect(
       commitWithEntries({
+        identity: identityForGroup(author),
         group: author,
         enacted: [],
         proposals: [],

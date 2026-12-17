@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   createCommit,
   createGroupInfoWithExternalPubAndRatchetTree,
@@ -36,6 +35,7 @@ import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { readKeyPackageInfo } from '../src/index.js'
 import { fixtureToken } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   bundleBytes,
   encodeEngine,
@@ -54,7 +54,7 @@ const refusal = (ciphersuite: number | string) => ({
 })
 
 async function solo() {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -126,7 +126,7 @@ test('oldSuiteNameRefused', async () => {
     createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
-      identity: randomIdentity(),
+      identity: await randomIdentity(),
       groupID: 'old-name',
       ciphersuiteName: oldName,
     }),
@@ -168,7 +168,7 @@ test('restoreRefusesOldSuiteState', async () => {
 test('oldSuiteKeyPackageRefused', async () => {
   const { bob } = await oldFixture()
   const { group, identity } = await solo()
-  const recipient = randomIdentity()
+  const recipient = await randomIdentity()
   const { invite } = await createInvite({
     group,
     identity,
@@ -181,14 +181,20 @@ test('oldSuiteKeyPackageRefused', async () => {
   )
   const epoch = group.epoch
   await expect(
-    commitInvite({ now: Date.now, group, invite, keyPackage: bundle.publicPackage }),
+    commitInvite({
+      identity: identityForGroup(group),
+      now: Date.now,
+      group,
+      invite,
+      keyPackage: bundle.publicPackage,
+    }),
   ).rejects.toMatchObject(refusal(1))
   expect(group.epoch).toBe(epoch)
 })
 
 test('oldSuiteWelcomeRefused', async () => {
   const { bob, welcome } = await oldFixture()
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const params = {
     identity,
     welcome,
@@ -234,6 +240,7 @@ test('commitWithEntries refuses a stock suite 1 Add KeyPackage', async () => {
   const epoch = group.epoch
   await expect(
     commitWithEntries({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       proposals: [{ kind: 'add', keyPackage: bundle.publicPackage }],
@@ -261,7 +268,7 @@ test('creator capability override advertises only X-Wing and preserves other lis
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
-    identity: randomIdentity(),
+    identity: await randomIdentity(),
     groupID: 'creator-override',
     capabilities,
   })
@@ -279,7 +286,7 @@ test.each([
   async ({ create }) => {
     const capabilities = capabilityOverride()
     const original = structuredClone(capabilities)
-    const bundle = await create({ now: Date.now, identity: randomIdentity(), capabilities })
+    const bundle = await create({ now: Date.now, identity: await randomIdentity(), capabilities })
     expect(engineKeyPackage(bundle.publicPackage).leafNode.capabilities).toEqual({
       ...original,
       ciphersuites: [0xf00d],
@@ -310,7 +317,7 @@ test('external-join capability override advertises only X-Wing and preserves oth
 
 test('external join refuses a genuine stock suite 1 GroupInfo before anchor validation', async () => {
   const { groupInfo } = await oldFixture()
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const attempt = joinEngineExternal({
     now: Date.now,
     identity,

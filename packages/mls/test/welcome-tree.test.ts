@@ -1,4 +1,3 @@
-import { createFullIdentity, randomIdentity } from '@kokuin/token'
 import { createCommit, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
@@ -17,6 +16,7 @@ import * as lifecycle from '../src/lifecycle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureToken, rememberToken } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFullIdentity, identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   buildBoundKeyPackageBundle,
   joinBoundDevice,
@@ -40,8 +40,8 @@ import {
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 async function inviteFixture() {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -65,6 +65,7 @@ async function inviteFixture() {
 test("joins from commitInvite's Welcome without a side tree", async () => {
   const { group, bob, invite, keyPackageBundle } = await inviteFixture()
   const { newGroup: inviter, welcomeMessage } = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     invite,
@@ -92,10 +93,13 @@ test("joins from addDevice's Welcome without a side tree", async () => {
   } = await joinBoundDevice()
   const { capability } = await buildManagementCapability({
     managerDID: deviceID,
-    managerKey: deviceIdentity.publicKey,
+    managerKey: deviceIdentity.writeKey.publicKey,
   })
   const deviceSeed = new Uint8Array(32).fill(43)
-  const identity = { ...createFullIdentity({ privateKey: deviceSeed }), privateKey: deviceSeed }
+  const identity = {
+    ...(await createFullIdentity({ privateKey: deviceSeed })),
+    privateKey: deviceSeed,
+  }
   const leaf = await buildBoundLeaf({ deviceSeed })
   const keyPackageBundle = await buildBoundKeyPackageBundle(leaf, deviceSeed)
   const { invite: roleInvite } = await createInvite({
@@ -105,6 +109,7 @@ test("joins from addDevice's Welcome without a side tree", async () => {
     permission: 'member',
   })
   const grant = await commitLedgerEntries({
+    identity: identityForGroup(creatorGroup),
     group: creatorGroup,
     tokens: roleInvite.ledgerEntries.filter((token) => !creatorGroup.ledgerTokens.includes(token)),
   })
@@ -141,6 +146,7 @@ test('refuses an Add commit without the ratchet-tree extension', async () => {
   const { group, keyPackageBundle } = await inviteFixture()
   await expect(
     commitWithEntries({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       proposals: commitProposals([
@@ -186,7 +192,7 @@ test('Welcome admission rejudges an altered leaf capability after permissive eng
   const rejudge = vi.spyOn(lifecycle, 'validateWelcomeTree')
   try {
     const { group } = await pipelineGroup()
-    const identity = agent(61)
+    const identity = await agent(61)
     const binding = await timedBinding({ identity, iat: 100, exp: 200 })
     const token = fixtureToken(binding.capabilityDigest)
     const signatureStart = token.lastIndexOf('.') + 1
@@ -207,7 +213,7 @@ test('Welcome admission rejudges an altered leaf capability after permissive eng
       identity,
       invite: {
         groupID: group.groupID,
-        inviterID: agent(41).id,
+        inviterID: (await agent(41)).id,
         recipientDID: identity.id,
         ledgerEntries: group.ledgerTokens,
       },

@@ -23,7 +23,7 @@ test.each([true, false])(
   'restoring an unparseable leaf refuses the token projection without mutating the source registry (standard: %s)',
   async (standard) => {
     const setup = await pipelineGroup({ standard })
-    const target = agent(51)
+    const target = await agent(51)
     const { author: group } = await lowLevelWelcome({
       group: setup.group,
       identity: target,

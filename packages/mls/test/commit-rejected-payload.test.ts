@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   type ClientState,
   contentTypes,
@@ -33,11 +32,12 @@ import { ledgerEntryDigest } from '../src/ledger.js'
 import * as lifecycle from '../src/lifecycle.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
 
 async function twoMemberGroup(groupID: string, bobOptions?: { commitPolicy?: CommitPolicy }) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -69,6 +69,7 @@ async function twoMemberGroup(groupID: string, bobOptions?: { commitPolicy?: Com
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -108,7 +109,7 @@ async function addCommitBytes(
 describe('CommitRejectedError carries the rejected commit', () => {
   test('the default policy path captures proposals and the sender leaf index', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('rejected-payload-default')
-    const carol = randomIdentity()
+    const carol = await randomIdentity()
     const carolKP = await createKeyPackageBundle({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -135,7 +136,7 @@ describe('CommitRejectedError carries the rejected commit', () => {
       { commitPolicy },
     )
 
-    const carol = randomIdentity()
+    const carol = await randomIdentity()
     const carolKP = await createKeyPackageBundle({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -149,6 +150,7 @@ describe('CommitRejectedError carries the rejected commit', () => {
     })
     publish(carolInvite)
     const addedCarol = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: carolKP.publicPackage,
@@ -176,7 +178,7 @@ test('policy receives a kumiai IncomingChange', async () => {
   let seen: IncomingChange | undefined
   const setup = await twoMemberGroup('incoming-change')
   const { bobGroup, alice, publish } = setup
-  const third = randomIdentity()
+  const third = await randomIdentity()
   const thirdBundle = await createKeyPackageBundle({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -190,6 +192,7 @@ test('policy receives a kumiai IncomingChange', async () => {
   })
   publish(invite)
   const added = await commitInvite({
+    identity: identityForGroup(setup.aliceGroup),
     now: Date.now,
     group: setup.aliceGroup,
     keyPackage: thirdBundle.publicPackage,
@@ -200,7 +203,7 @@ test('policy receives a kumiai IncomingChange', async () => {
   const carol = await createKeyPackageBundle({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
-    identity: randomIdentity(),
+    identity: await randomIdentity(),
   })
   const credential = engineKeyPackage(carol.publicPackage).leafNode.credential
   if (!('identity' in credential)) throw new Error('Missing identity')
@@ -327,7 +330,7 @@ test.each([false, true])(
     const bobPackage = await createKeyPackageBundle({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
-      identity: randomIdentity(),
+      identity: await randomIdentity(),
     })
     const withBob = await createCommit({
       context: engineContext(aliceGroup),
@@ -347,7 +350,7 @@ test.each([false, true])(
     const carol = await createKeyPackageBundle({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
-      identity: randomIdentity(),
+      identity: await randomIdentity(),
     })
     const proposal = {
       proposalType: defaultProposalTypes.add,
@@ -387,7 +390,7 @@ test.each(['policy', 'postApply'] as const)(
       ...before,
       keySchedule: { ...before.keySchedule, exporterSecret: fresh },
     } as EngineState
-    const member = randomIdentity()
+    const member = await randomIdentity()
     const bundle = await createKeyPackageBundle({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,

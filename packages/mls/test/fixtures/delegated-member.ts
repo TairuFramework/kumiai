@@ -1,18 +1,18 @@
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 
 import type { ControllerBinding } from '../../src/credential.js'
 import { bindingTokens, fixtureToken } from './capability-tokens.js'
 import { agent, timedBinding } from './lifecycle-pipeline.js'
 
 export type DelegatedMember = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding: ControllerBinding
   capabilityTokens: Array<string>
 }
 
 export async function delegatedMember(seed = 61, iat = 100): Promise<DelegatedMember> {
-  const holder = agent(71)
-  const identity = agent(seed)
+  const holder = await agent(71)
+  const identity = await agent(seed)
   const parent = fixtureToken(
     (await timedBinding({ identity: holder, iat, exp: iat + 1000 })).capabilityDigest,
   )

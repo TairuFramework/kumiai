@@ -22,6 +22,7 @@ import { registryForLog } from '../src/registry.js'
 import { fixtureLookup, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup } from './fixtures/device.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -62,7 +63,7 @@ async function fixture(deny = true) {
     controller: controllerID,
     log,
   })
-  const device = agent(62)
+  const device = await agent(62)
   const binding = await timedBinding({ identity: device, iat: 100, exp: 200 })
   const verify = ({
     controller = binding,
@@ -75,7 +76,7 @@ async function fixture(deny = true) {
   } = {}) => {
     return verifyLeafCredential({
       credential: makeEngineCredential({ identity: device, controller }),
-      signaturePublicKey: device.publicKey,
+      signaturePublicKey: device.writeKey.publicKey,
       deps: {
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
@@ -107,7 +108,7 @@ test.each(['holder', 'parent'] as const)(
   'refuses the %s grant signed by a denied key',
   async (slot) => {
     const f = await fixture()
-    const holder = agent(61)
+    const holder = await agent(61)
     const fresh = await createControllerIdentity({
       seed: controllerSeed,
       profile: 0,
@@ -152,6 +153,7 @@ async function recordedGroup() {
   )
   const { invite } = await createInvite({ group, identity, recipientDID: f.device.id })
   const added = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     invite,
@@ -175,7 +177,11 @@ async function recordedGroup() {
         }),
     },
   })
-  const published = await publishControllerLog({ group: added.newGroup, log: f.log })
+  const published = await publishControllerLog({
+    identity: identityForGroup(added.newGroup),
+    group: added.newGroup,
+    log: f.log,
+  })
   if (published == null) throw new Error('Missing log publication')
   for (const token of published.newGroup.ledgerTokens) bodies.set(ledgerEntryDigest(token), token)
   await joined.group.processMessage({
@@ -189,6 +195,7 @@ test('a group that already holds such a leaf still commits', async () => {
   const f = await recordedGroup()
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(f.group),
       now: Date.now,
       group: f.group,
       binding: await timedBinding({
@@ -236,7 +243,7 @@ test('external rejoin refuses its own grant signed by a denied controller key', 
 
 test('a new device joins by Welcome while such a leaf is in the group', async () => {
   const f = await recordedGroup()
-  const newcomer = agent(63)
+  const newcomer = await agent(63)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -255,6 +262,7 @@ test('a new device joins by Welcome while such a leaf is in the group', async ()
     recipientDID: newcomer.id,
   })
   const added = await commitInvite({
+    identity: identityForGroup(f.group),
     now: Date.now,
     group: f.group,
     invite,
@@ -280,6 +288,7 @@ test('revoking the device removes such a leaf', async () => {
     deny: [f.device.id],
   })
   const revoked = await revokeWithProof({
+    identity: identityForGroup(f.group),
     group: f.group,
     log: asControllerLog([...f.log.chain, denial]),
     deny: [f.device.id],
@@ -293,6 +302,13 @@ test('such a leaf cannot renew its credential with a grant signed by the denied 
   const f = await recordedGroup()
   const binding = await timedBinding({ identity: f.device, iat: 120, exp: 220 })
   await expect(
-    renewLeaf(fixtureOptions({ now: Date.now, group: f.joined, binding })),
+    renewLeaf(
+      fixtureOptions({
+        identity: identityForGroup(f.joined),
+        now: Date.now,
+        group: f.joined,
+        binding,
+      }),
+    ),
   ).rejects.toMatchObject({ reason: 'denied-issuer' })
 })

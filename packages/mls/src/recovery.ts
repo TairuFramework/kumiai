@@ -6,6 +6,7 @@ import {
   normalizeDID,
   type SignedPayload,
   type SigningIdentity,
+  signingKeysOf,
   stringifyToken,
   type Token,
   verifyToken,
@@ -42,6 +43,7 @@ import {
 import { engineContextFor } from './group-handle.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
 import { signHubDelegation } from './hub-delegation.js'
+import { authorityIdentity } from './identity.js'
 import { ledgerEntryDigest } from './ledger.js'
 
 const utf8 = new TextEncoder()
@@ -110,10 +112,7 @@ export type VerifiedRecoveryRequest = {
 }
 
 export type RecoveryRequestRejection =
-  | 'unverified'
-  | 'malformed'
-  | 'group-mismatch'
-  | 'not-a-member'
+  'unverified' | 'malformed' | 'group-mismatch' | 'not-a-member'
 
 export type RecoveryRequestErrorParams = {
   reason: RecoveryRequestRejection
@@ -137,10 +136,7 @@ export class RecoveryRequestError extends Error {
 export type SealedReplyRejection = 'not-for-me' | 'malformed'
 
 export type SealedGroupInfoRejection =
-  | SealedReplyRejection
-  | 'unauthenticated'
-  | 'group-mismatch'
-  | 'invalid-delegation'
+  SealedReplyRejection | 'unauthenticated' | 'group-mismatch' | 'invalid-delegation'
 
 export type SealedLedgerRejection = SealedReplyRejection
 
@@ -275,7 +271,11 @@ export async function verifyRecoveryRequest({
 }: VerifyRecoveryRequestParams): Promise<VerifiedRecoveryRequest> {
   let verified: Token<RecoveryRequest>
   try {
-    verified = await verifyToken<RecoveryRequest>({ ...options, token: token })
+    verified = await verifyToken<RecoveryRequest>({
+      payloadType: 'recovery',
+      ...options,
+      token: token,
+    })
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
     throw new RecoveryRequestError({
@@ -366,7 +366,7 @@ export async function createRecoveryRequest(
     engineContextFor(group),
   )
 
-  const signed = await identity.signToken<RecoveryRequest>({
+  const signed = await authorityIdentity(identity).signAuthorityToken<RecoveryRequest>({
     payload: {
       type: RECOVERY_REQUEST_TYPE,
       groupID: group.groupID,
@@ -521,7 +521,7 @@ export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8A
   const ledger =
     group.anchor.controller == null ? undefined : encodeLedgerTokens(await group.getLedger())
 
-  const signed = await identity.signToken<ResponderAttestation>({
+  const signed = await authorityIdentity(identity).signAuthorityToken<ResponderAttestation>({
     payload: {
       type: RECOVERY_GROUPINFO_TYPE,
       groupID: verified.groupID,
@@ -567,6 +567,7 @@ async function assertResponderIsMember(
   let verified: Token<ResponderAttestation>
   try {
     verified = await verifyToken<ResponderAttestation>({
+      payloadType: 'recovery',
       crypto: group.crypto,
       token: attestation,
     })
@@ -606,11 +607,18 @@ async function assertResponderIsMember(
       message: 'responder attestation does not bind this group, request, and GroupInfo',
     })
   }
+  const authenticationKey = signingKeysOf({ did: iss, relationship: 'authentication' })?.[0]
+  if (authenticationKey == null) {
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'responder attestation signer has no authentication key',
+    })
+  }
   if (
     !(await isSignedBy({
       groupInfo,
       signature,
-      publicKey: verified.verifiedPublicKey,
+      publicKey: authenticationKey.publicKey,
       context: engineContextFor(group),
     }))
   ) {

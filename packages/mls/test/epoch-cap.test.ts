@@ -6,7 +6,7 @@ import {
   epochHeads,
   snapshotOf,
 } from '@kokuin/controller'
-import { type MultiKeyIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
@@ -28,6 +28,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup } from './fixtures/device.js'
 import { bundleBytes, publicPackageBytes } from './fixtures/engine.js'
 import { agent, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
@@ -35,7 +36,7 @@ afterEach(() => vi.restoreAllMocks())
 
 type Fixture = Epoch & {
   member: EpochMember
-  identity: MultiKeyIdentity | OwnIdentity
+  identity: MultiKeyIdentity
   group: GroupHandle
   publish: (entries: Array<string>) => void
 }
@@ -45,7 +46,7 @@ async function fixture(events = 33, creatorMember = false): Promise<Fixture> {
   const epoch = await buildEpoch({ members: 1, revokes: events - 1 })
   const member = epoch.members[0]
   if (member == null) throw new Error('Missing member')
-  const identity = creatorMember ? member.identity : agent(41)
+  const identity = creatorMember ? member.identity : await agent(41)
   const binding: ControllerBinding = creatorMember
     ? {
         id: epoch.did,
@@ -76,19 +77,20 @@ async function fixture(events = 33, creatorMember = false): Promise<Fixture> {
   return { ...epoch, member, identity, group, publish }
 }
 
-async function grant(f: Fixture, identity: OwnIdentity): Promise<ControllerBinding> {
+async function grant(f: Fixture, identity: MultiKeyIdentity): Promise<ControllerBinding> {
   return {
     id: f.did,
     head: fixtureHead(f.log.chain),
     capabilityDigest: rememberToken(
       stringifyToken(
-        await f.member.identity.signToken({
+        await f.member.identity.signAuthorityToken({
+          embedLongForm: true,
           payload: {
             sub: f.did,
             aud: identity.id,
             act: 'authenticate',
             res: 'kumiai/mls-leaf',
-            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
             iat: 100,
             exp: 800,
             mbr: { add: f.member.add, g: 0 },
@@ -176,11 +178,15 @@ test('epochEventCount counts distinct authenticated applied events of the curren
 test('GroupHandle.settleAdvisory reads the recorded log and defaults to ok without one', async () => {
   const f = await fixture()
   expect(await f.group.settleAdvisory()).toBe('blocked')
-  const result = await api.publishControllerLog({ group: f.group, log: await settled(f) })
+  const result = await api.publishControllerLog({
+    identity: identityForGroup(f.group),
+    group: f.group,
+    log: await settled(f),
+  })
   if (result == null) throw new Error('Missing settlement')
   expect(await result.newGroup.settleAdvisory()).toBe('ok')
   const { group } = await createGroup(
-    fixtureOptions({ now: Date.now, identity: agent(62), groupID: 'standard' }),
+    fixtureOptions({ now: Date.now, identity: await agent(62), groupID: 'standard' }),
   )
   expect(await group.settleAdvisory()).toBe('ok')
 })
@@ -189,7 +195,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
   'member-rooted Add refused with epoch-cap at 33 events: %s',
   async (form) => {
     const f = await fixture()
-    const identity = form === 'membership binding' ? f.member.identity : agent(62)
+    const identity = form === 'membership binding' ? f.member.identity : await agent(62)
     let binding: ControllerBinding
     if (form === 'membership binding') {
       binding = {
@@ -199,7 +205,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
         iat: 100,
       }
     } else if (form === 'member-rooted parent') {
-      const issuer = agent(61)
+      const issuer = await agent(61)
       binding = await timedBinding({
         identity,
         issuer,
@@ -211,7 +217,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
     await expect(
       verifyLeafCredential({
         credential: makeMLSCredential({ identity, controller: binding }),
-        signaturePublicKey: identity.publicKey,
+        signaturePublicKey: identity.writeKey.publicKey,
         deps: {
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
@@ -223,7 +229,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
       await expect(
         verifyLeafCredential({
           credential: makeMLSCredential({ identity, controller: binding }),
-          signaturePublicKey: identity.publicKey,
+          signaturePublicKey: identity.writeKey.publicKey,
           deps: {
             resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
@@ -235,7 +241,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
     await expect(
       verifyLeafCredential({
         credential: makeMLSCredential({ identity, controller: binding }),
-        signaturePublicKey: identity.publicKey,
+        signaturePublicKey: identity.writeKey.publicKey,
         deps: {
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
@@ -251,6 +257,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
     })
     await expect(
       api.commitInvite({
+        identity: identityForGroup(f.group),
         now: Date.now,
         group: f.group,
         keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -264,7 +271,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
 
 test('root-issued Add accepted at 33 events', async () => {
   const f = await fixture()
-  const identity = agent(62)
+  const identity = await agent(62)
   const bundle = await rawBundle({
     group: f.group,
     identity,
@@ -276,6 +283,7 @@ test('root-issued Add accepted at 33 events', async () => {
     recipientDID: identity.id,
   })
   const result = await api.commitInvite({
+    identity: identityForGroup(f.group),
     now: Date.now,
     group: f.group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -286,12 +294,12 @@ test('root-issued Add accepted at 33 events', async () => {
 
 test('admission cap reads the candidate registry when a log entry crosses 32 events', async () => {
   const f = await fixture(32)
-  const identity = agent(62)
+  const identity = await agent(62)
   const binding = await grant(f, identity)
   await expect(
     verifyLeafCredential({
       credential: makeMLSCredential({ identity, controller: binding }),
-      signaturePublicKey: identity.publicKey,
+      signaturePublicKey: identity.writeKey.publicKey,
       deps: {
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
@@ -308,6 +316,7 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
   })
   await expect(
     api.commitInvite({
+      identity: identityForGroup(f.group),
       now: Date.now,
       group: f.group,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -320,7 +329,7 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
 
 test('unchanged member-rooted committer still commits at 33 events', async () => {
   const f = await fixture(32, true)
-  const identity = agent(62)
+  const identity = await agent(62)
   const bundle = await rawBundle({
     group: f.group,
     identity,
@@ -332,6 +341,7 @@ test('unchanged member-rooted committer still commits at 33 events', async () =>
     recipientDID: identity.id,
   })
   const added = await api.commitInvite({
+    identity: identityForGroup(f.group),
     now: Date.now,
     group: f.group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -344,14 +354,23 @@ test('unchanged member-rooted committer still commits at 33 events', async () =>
     keyPackageBundle: bundleBytes({ ...bundle, ownerDID: identity.id }),
     options: { resolveLedgerEntries: f.group.resolveLedgerEntries },
   })
-  const grown = await api.publishControllerLog({ group: added.newGroup, log: await renewed(f) })
+  const grown = await api.publishControllerLog({
+    identity: identityForGroup(added.newGroup),
+    group: added.newGroup,
+    log: await renewed(f),
+  })
   if (grown == null) throw new Error('Missing log commit')
   f.publish(grown.newGroup.ledgerTokens)
   await joined.processMessage({
     resolveCarriedTokens: async () => grown.carriedTokens,
     message: grown.commitMessage,
   })
-  const result = await commitWithEntries({ group: grown.newGroup, proposals: [], enacted: [] })
+  const result = await commitWithEntries({
+    identity: identityForGroup(grown.newGroup),
+    group: grown.newGroup,
+    proposals: [],
+    enacted: [],
+  })
   expect(result.commit).toBeInstanceOf(Uint8Array)
   expect(Object.keys(result).sort()).toEqual([
     'capabilityTokens',
@@ -371,9 +390,13 @@ test('unchanged member-rooted committer still commits at 33 events', async () =>
 
 test('Welcome with member-rooted tree leaves joins at 33 events', async () => {
   const f = await fixture(32, true)
-  const grown = await api.publishControllerLog({ group: f.group, log: await renewed(f) })
+  const grown = await api.publishControllerLog({
+    identity: identityForGroup(f.group),
+    group: f.group,
+    log: await renewed(f),
+  })
   if (grown == null) throw new Error('Missing log commit')
-  const identity = agent(62)
+  const identity = await agent(62)
   const bundle = await rawBundle({
     group: grown.newGroup,
     identity,
@@ -385,6 +408,7 @@ test('Welcome with member-rooted tree leaves joins at 33 events', async () => {
     recipientDID: identity.id,
   })
   const added = await api.commitInvite({
+    identity: identityForGroup(grown.newGroup),
     now: Date.now,
     group: grown.newGroup,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -402,12 +426,16 @@ test('Welcome with member-rooted tree leaves joins at 33 events', async () => {
 
 test('log and revoke entries still land at 33 events', async () => {
   const f = await fixture()
-  const result = await api.publishControllerLog({ group: f.group, log: await renewed(f) })
+  const result = await api.publishControllerLog({
+    identity: identityForGroup(f.group),
+    group: f.group,
+    log: await renewed(f),
+  })
   if (result == null) throw new Error('Missing log commit')
   expect(
     recordedLogOf({ registry: result.newGroup.registry, controller: f.did })?.events,
   ).toHaveLength(34)
-  const subject = agent(63).id
+  const subject = (await agent(63)).id
   const rotation = await createRotate({
     seed: f.seed,
     profile: 0,
@@ -416,6 +444,7 @@ test('log and revoke entries still land at 33 events', async () => {
     snapshot: { ...snapshotOf({ state: f.head }), deny: [...f.head.deny, subject] },
   })
   const revoked = await api.revokeWithProof({
+    identity: identityForGroup(f.group),
     group: f.group,
     deny: [subject],
     log: asControllerLog([f.inception, rotation]),
@@ -427,7 +456,7 @@ test('log and revoke entries still land at 33 events', async () => {
 
 test('after a root settlement the refused Add is accepted', async () => {
   const f = await fixture()
-  const identity = agent(62)
+  const identity = await agent(62)
   const binding = await grant(f, identity)
   const bundle = await rawBundle({ group: f.group, identity, binding })
   const { invite } = await api.createInvite({
@@ -437,6 +466,7 @@ test('after a root settlement the refused Add is accepted', async () => {
   })
   await expect(
     api.commitInvite({
+      identity: identityForGroup(f.group),
       now: Date.now,
       group: f.group,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -452,6 +482,7 @@ test('after a root settlement the refused Add is accepted', async () => {
     controllerLog: await settled(f),
   })
   const accepted = await api.commitInvite({
+    identity: identityForGroup(f.group),
     now: Date.now,
     group: f.group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -470,7 +501,7 @@ test('after a root settlement the refused Add is accepted', async () => {
   await expect(
     verifyLeafCredential({
       credential: makeMLSCredential({ identity, controller: binding }),
-      signaturePublicKey: identity.publicKey,
+      signaturePublicKey: identity.writeKey.publicKey,
       deps: {
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,

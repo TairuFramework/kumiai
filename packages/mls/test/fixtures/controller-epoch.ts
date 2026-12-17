@@ -18,16 +18,17 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { createIdentity, type DIDString, type MultiKeyIdentity } from '@kokuin/token'
+import { createDeviceIdentity, type DIDString, type MultiKeyIdentity } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
 
 import { foldControllerLog } from '../../src/controller-log.js'
 import type { DeviceRegistry } from '../../src/registry.js'
+import { remember } from './device.js'
 
 export type EpochMember = {
   identity: MultiKeyIdentity
   did: DIDString
-  privateKey: Uint8Array
+  authorityPrivateKey: Uint8Array
   add: string
   event: SignedEvent<AddEvent>
 }
@@ -68,11 +69,14 @@ export async function buildEpoch({
   const pins = []
   for (let index = 0; index < members; index++) {
     const privateKey = new Uint8Array(32).fill(53 + index)
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey }],
-      didMethod: 'peer:4',
-    })
-    if (identity.longForm == null) throw new Error('Missing member long form')
+    const identity = remember(
+      await createDeviceIdentity({
+        writeSeed: privateKey,
+        authoritySeed: new Uint8Array(32).fill(93 + index),
+        agreementSeed: new Uint8Array(32).fill(123 + index),
+      }),
+    )
+    if (identity.authorityKey == null) throw new Error('Missing member authority key')
     const add = await createAdd({
       seed,
       profile: 0,
@@ -81,7 +85,7 @@ export async function buildEpoch({
       parents: await epochHeads({ did: did, log: log }),
       member: {
         did: identity.longForm,
-        key: encodeKey({ publicKey: identity.publicKey, alg: 'EdDSA' }),
+        key: encodeKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
         lease: renewEvery || 1000,
       },
     })
@@ -89,7 +93,7 @@ export async function buildEpoch({
     pins.push({
       identity,
       did: identity.longForm,
-      privateKey,
+      authorityPrivateKey: identity.authorityKey.privateKey,
       add: digestOf(add.event),
       event: add,
     })
@@ -118,7 +122,7 @@ export async function buildEpoch({
           signer:
             pins.length < 2 || author == null
               ? root
-              : { member: { privateKey: author.privateKey, add: author.add } },
+              : { member: { authorityPrivateKey: author.authorityPrivateKey, add: author.add } },
           add: pin.add,
           lease: at + renewEvery,
         })
@@ -170,9 +174,9 @@ export async function buildSaturatedLog(): Promise<ControllerLog> {
       sigs: [
         toB64U(
           await crypto.sign({
-            alg: 'EdDSA',
+            alg: 'ML-DSA-65-Ed25519',
             message: canonicalBytes(event),
-            privateKey: author.privateKey,
+            privateKey: author.authorityPrivateKey,
           }),
         ),
       ],

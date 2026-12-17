@@ -19,6 +19,7 @@ import { foldControllerLog } from '../src/controller-log.js'
 import * as api from '../src/index.js'
 import type { EffectClaim } from '../src/member-root.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { agent } from './fixtures/lifecycle-ledger.js'
 
 vi.mock('@kokuin/controller', { spy: true })
 
@@ -262,7 +263,7 @@ test('reset snapshot refs authenticate the target, generation and signature', as
       await api.effectOf({
         controller: f.did,
         log,
-        claim: { ...claim, did: 'did:key:other' },
+        claim: { ...claim, did: (await agent(181)).longForm },
         genFloor: 0,
       }),
   ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))

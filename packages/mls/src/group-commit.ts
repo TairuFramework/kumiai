@@ -1,5 +1,5 @@
 import type { ControllerLog } from '@kokuin/controller'
-import { normalizeDID, type SigningIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import type { SignedHubStatement } from '@kumiai/hub-chain'
 import type { Now } from '@sozai/runtime'
 
@@ -63,6 +63,7 @@ import {
   encodeHubControllerChain,
   HUB_CONTROLLER_EXTENSION_TYPE,
 } from './hub-controller.js'
+import { type AuthorityIdentity, assertGroupAuthority } from './identity.js'
 import {
   ledgerEntryDigest,
   signLedgerEntry,
@@ -116,7 +117,7 @@ export class InviteRecipientMismatchError extends Error {
 
 export type CreateInviteParams = YieldOptions & {
   group: GroupHandle
-  identity: SigningIdentity
+  identity: AuthorityIdentity
   recipientDID: string
   controllerLog?: ControllerLog
 } & (
@@ -132,6 +133,7 @@ const INVITE_ENTRIES = new WeakMap<Invite, ReadonlyArray<string>>()
 
 export async function createInvite(params: CreateInviteParams): Promise<CreateInviteResult> {
   const { group, identity, recipientDID } = params
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
   let appended: Array<string>
   if (group.anchor.controller != null) {
     if (params.permission != null)
@@ -216,6 +218,7 @@ export { proposedTree } from './engine/incoming.js'
 export type CommitWithEntriesParams = YieldOptions &
   ControllerHeadResolutionOptions & {
     group: GroupHandle
+    identity: AuthorityIdentity
     proposals: Array<EngineProposal>
     pendingState?: EngineState
     enacted: Array<string>
@@ -235,7 +238,8 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
   }
 > {
   const controllerHeadCache = params.controllerHeadCache ?? createControllerHeadCache()
-  const { group, proposals: extraProposals } = params
+  const { group, identity, proposals: extraProposals } = params
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
   for (const proposal of extraProposals) {
     if (isAddProposal(proposal)) assertKeyPackageCiphersuite(proposal.keyPackage)
   }
@@ -306,6 +310,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     extraProposals,
   )
   const clocks = await preservationClock({
+    identity,
     controllerHeadCache,
     tokens,
     yield: params.yield,
@@ -570,11 +575,13 @@ export type CommitLedgerEntriesResult = {
 
 export type CommitLedgerEntriesParams = YieldOptions & {
   group: GroupHandle
+  identity: AuthorityIdentity
   tokens: Array<string>
 }
 
 export async function commitLedgerEntries({
   group,
+  identity: signer,
   tokens,
   ...options
 }: CommitLedgerEntriesParams): Promise<CommitLedgerEntriesResult> {
@@ -585,6 +592,7 @@ export async function commitLedgerEntries({
       throw new Error('commitLedgerEntries: no ledger entries to commit')
     }
     const result = await commitWithEntries({
+      identity: signer,
       controllerHeadCache,
       yield: options.yield,
       group,
@@ -619,6 +627,7 @@ export type CommitInviteResult = {
 export type CommitInviteParams = YieldOptions & {
   now: Now
   group: GroupHandle
+  identity: AuthorityIdentity
   keyPackage: KeyPackageBytes
   invite: Invite
 }
@@ -626,6 +635,7 @@ export type CommitInviteParams = YieldOptions & {
 export async function commitInvite({
   now,
   group,
+  identity: signer,
   keyPackage: keyPackageInput,
   invite,
   ...options
@@ -691,6 +701,7 @@ export async function commitInvite({
         ? undefined
         : staleLeafIndex(stateLeafTree(engineStateFor(group)), keyPackage)
     const result = await commitWithEntries({
+      identity: signer,
       controllerHeadCache,
       yield: options.yield,
       now,
@@ -727,17 +738,20 @@ export async function commitInvite({
 
 export type CommitHubHandoverParams = YieldOptions & {
   group: GroupHandle
+  identity: AuthorityIdentity
   handover: SignedHubStatement
 }
 
 export async function commitHubHandover({
   group,
+  identity: signer,
   handover,
   ...options
 }: CommitHubHandoverParams): Promise<CommitLedgerEntriesResult> {
   const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const result = await commitWithEntries({
+      identity: signer,
       ...operationOptions,
       group,
       proposals: [],

@@ -1,4 +1,4 @@
-import { createIdentity, normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import type { GroupAnchor } from '../src/anchor.js'
@@ -18,11 +18,12 @@ import {
   type RoleValue,
   selectRoleEntries,
 } from '../src/roster.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 
 const GROUP = 'group-1'
 
-async function makeSigner(): Promise<Promise<OwnIdentity>> {
-  return await createIdentity({ keys: [{ purpose: 'sig', alg: 'EdDSA' }], didMethod: 'key' })
+async function makeSigner(): Promise<Promise<MultiKeyIdentity>> {
+  return await createFixtureIdentity({})
 }
 
 type RoleEntryParams = {
@@ -304,7 +305,7 @@ function positioned(input: FoldInput<RoleValue>, position: number): PositionedFo
   return { ...input, position }
 }
 
-async function logEntry(identity: OwnIdentity, entry: LedgerEntry): Promise<LedgerLogEntry> {
+async function logEntry(identity: MultiKeyIdentity, entry: LedgerEntry): Promise<LedgerLogEntry> {
   const token = await signLedgerEntry({ identity, entry })
   const verified = await verifyLedgerEntry({ token })
   if (verified == null) throw new Error('expected a verified entry')

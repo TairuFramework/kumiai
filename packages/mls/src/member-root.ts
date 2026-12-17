@@ -8,7 +8,7 @@ import {
   type MemberState,
   type SignedEvent,
 } from '@kokuin/controller'
-import { type CryptoOptions, normalizeDID } from '@kokuin/token'
+import { type CryptoOptions, documentDenied, normalizeDID, signingKeysOf } from '@kokuin/token'
 
 import { capabilityKey, readCapability } from './capability.js'
 import { resolveToken, type TokenLookup } from './capability-tokens.js'
@@ -27,15 +27,12 @@ import type { ControllerProjection, DeviceRegistry, RevokedEffect } from './regi
 import type { YieldOptions } from './types.js'
 
 export type MemberRoot =
-  | { kind: 'root'; controller: string }
-  | { kind: 'member'; did: string; add: string; gen: number }
+  { kind: 'root'; controller: string } | { kind: 'member'; did: string; add: string; gen: number }
 
 export type EvidenceSlot = 'capability' | 'parent' | 'holder' | 'membership' | 'survivor'
 
 export type ProofRef =
-  | { chainIndex: number }
-  | { snapshot: number }
-  | { event: string; epoch?: string }
+  { chainIndex: number } | { snapshot: number } | { event: string; epoch?: string }
 
 export type EffectClaim =
   | { kind: 'deny'; did: string; ref: ProofRef }
@@ -107,7 +104,7 @@ async function foldedLog({ controller, log, options }: FoldedLogParams) {
 }
 
 function denies(state: KeyState, did: string): boolean {
-  return [...state.deny].some((entry) => normalizeDID(entry) === normalizeDID(did))
+  return state.deny.has(did) || documentDenied({ deny: state.deny, did })
 }
 
 type EffectProofs = {
@@ -429,7 +426,7 @@ async function claimsWithProofs({
 
 export type MemberRootStatus =
   | { status: 'root' }
-  | { status: 'effective'; key: Uint8Array; lease: number }
+  | { status: 'effective'; leafKey: Uint8Array; authorityKey: Uint8Array; lease: number }
   | { status: 'removed' }
   | { status: 'unavailable'; why: 'no-log' | 'saturated' | 'unknown-incarnation' | 'prefix' }
 
@@ -492,7 +489,14 @@ export async function memberRootStatus({
   if (member == null) return { status: 'unavailable', why: 'unknown-incarnation' }
   if (member.removed || !member.effective || normalizeDID(member.did) !== normalizeDID(root.did))
     return { status: 'removed' }
-  return { status: 'effective', key: decodeKey(member.key).publicKey, lease: member.lease }
+  const [authorityKey] = signingKeysOf({ did: member.did, relationship: 'assertionMethod' }) ?? []
+  if (authorityKey == null) return { status: 'unavailable', why: 'unknown-incarnation' }
+  return {
+    status: 'effective',
+    leafKey: decodeKey(member.key).publicKey,
+    authorityKey: authorityKey.publicKey,
+    lease: member.lease,
+  }
 }
 
 export type LeafRef = { did: string; binding: ControllerBinding; leafKey: Uint8Array }

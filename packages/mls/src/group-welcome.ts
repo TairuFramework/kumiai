@@ -1,4 +1,4 @@
-import { normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
 import { advanceTokenSet, citedTokenDigests, tokenSetOf } from './capability-tokens.js'
@@ -18,6 +18,7 @@ import {
 } from './group-handle.js'
 import { treeBindings } from './group-tokens.js'
 import { assertHeadMatches, computeHead, readLedgerHead } from './head.js'
+import type { MLSIdentity } from './identity.js'
 import { ledgerEntryDigest, verifyLedgerEntry } from './ledger.js'
 import { validateWelcomeTree } from './lifecycle.js'
 import type { DeviceRegistry } from './registry.js'
@@ -30,7 +31,7 @@ export type ProcessWelcomeResult = {
 }
 
 export type ProcessWelcomeParams = YieldOptions & {
-  identity: OwnIdentity
+  identity: MLSIdentity
   invite: Invite
   welcome: Uint8Array
   keyPackageBundle: KeyPackageBundle
@@ -144,7 +145,7 @@ export type JoinGroupExternalParamsBeforeBindingParams = {
 
 export type JoinGroupExternalParams = YieldOptions & {
   now: Now
-  identity: OwnIdentity
+  identity: MLSIdentity
   groupInfo: Uint8Array
   credential: MemberCredential
   resync: true

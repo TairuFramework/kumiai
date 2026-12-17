@@ -10,6 +10,7 @@ import {
   keyTarget,
   snapshotOf,
 } from '@kokuin/controller'
+import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { normalizeDID } from '@kokuin/token'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
 
@@ -185,7 +186,11 @@ describe('createRegistryControllerResolver', () => {
         await expect(
           view.resolveMember?.({ subject: fixture.did, member: { did, add: member.add, gen: 0 } }),
         ).resolves.toEqual({
-          key: { alg: 'EdDSA', publicKey: member.identity.publicKey },
+          leafKey: { alg: 'EdDSA', publicKey: member.identity.writeKey.publicKey },
+          authorityKey: {
+            alg: 'ML-DSA-65-Ed25519',
+            publicKey: member.identity.authorityKey?.publicKey,
+          },
           lease: 2000,
         })
       }
@@ -456,6 +461,7 @@ describe('saturated recorded log', () => {
 
   test('resolveMember refuses on a saturated recorded log, while root-token historic resolution still answers from the prefix', async () => {
     const resolver = createRegistryControllerResolver({
+      crypto: createNapiCrypto(),
       controllerID: controller,
       prefix: log.chain,
       registry,
@@ -477,6 +483,7 @@ describe('saturated recorded log', () => {
 
   test('refuses saturation before returning injected denials, including in a frozen view', async () => {
     const resolver = createRegistryControllerResolver({
+      crypto: createNapiCrypto(),
       controllerID: controller,
       prefix: log.chain,
       registry: withDenied(registry, 'did:key:zDenied'),

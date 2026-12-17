@@ -5,7 +5,7 @@ import {
   didFromInception,
   type SignedEvent,
 } from '@kokuin/controller'
-import { type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -32,6 +32,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { fixtureHead } from './fixtures/controller-head.js'
+import { identityForGroup } from './fixtures/device.js'
 import { engineState } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
@@ -61,7 +62,7 @@ async function revoke(log: Array<SignedEvent>, subject: string): Promise<SignedE
   })
 }
 
-async function parentGrant(identity: OwnIdentity, iat: number): Promise<string> {
+async function parentGrant(identity: MultiKeyIdentity, iat: number): Promise<string> {
   vi.spyOn(Date, 'now').mockReturnValue(iat * 1000)
   const grant = rememberRawToken(
     await mintTrustedGrant({
@@ -73,7 +74,7 @@ async function parentGrant(identity: OwnIdentity, iat: number): Promise<string> 
       }),
       controllerID,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: 1000,
     }),
   )
@@ -109,9 +110,9 @@ type SetupOptions = {
 
 async function ownAgents(options: SetupOptions = {}) {
   const { group, identity, tokens } = await pipelineGroup()
-  const issuer = agent(51)
-  const bystander = agent(71)
-  const child = agent(61)
+  const issuer = await agent(51)
+  const bystander = await agent(71)
+  const child = await agent(61)
   const withIssuer = await lowLevelWelcome({
     group,
     identity: issuer,
@@ -176,6 +177,7 @@ async function ownAgents(options: SetupOptions = {}) {
 async function afterIssuerProof(options: SetupOptions = {}) {
   const setup = await ownAgents(options)
   const built = await revokeWithProof({
+    identity: identityForGroup(setup.publisher),
     group: setup.publisher,
     deny: [setup.issuer.id],
     log: asControllerLog(setup.log),
@@ -208,6 +210,7 @@ describe('revocation cascade', () => {
     const childIndex = setup.publisher.findMemberLeafIndex(setup.child.id)
     expect(childIndex).toBeDefined()
     const built = await revokeWithProof({
+      identity: identityForGroup(setup.publisher),
       group: setup.publisher,
       deny: [setup.issuer.id],
       log: asControllerLog(setup.log),
@@ -238,6 +241,7 @@ describe('revocation cascade', () => {
   test('evidencedChildSurvivesProofAndWelcome', async () => {
     const setup = await ownAgents()
     const built = await revokeWithProof({
+      identity: identityForGroup(setup.publisher),
       group: setup.publisher,
       deny: [setup.issuer.id],
       log: asControllerLog(setup.log),
@@ -280,7 +284,7 @@ describe('revocation cascade', () => {
     expect(child.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(child.findMemberLeafIndex(setup.issuer.id)).toBeUndefined()
 
-    const joiner = agent(81)
+    const joiner = await agent(81)
     const welcome = await welcomeBoundary({
       group: built.result.newGroup,
       identity: joiner,
@@ -296,7 +300,9 @@ describe('revocation cascade', () => {
     if (childLeaf == null || !('identity' in childLeaf.credential))
       throw new Error('Missing child leaf')
     const binding = JSON.parse(new TextDecoder().decode(childLeaf.credential.identity)).controller
-    expect(readCapability(fixtureToken(binding.capabilityDigest)).payload.iss).toBe(setup.issuer.id)
+    expect(normalizeDID(readCapability(fixtureToken(binding.capabilityDigest)).payload.iss)).toBe(
+      setup.issuer.id,
+    )
   })
 
   test('deniedIssuerLeafWithoutHolderEvidenceRefusedInWelcome', async () => {
@@ -331,7 +337,7 @@ describe('revocation cascade', () => {
     await forgedGroup.applyLedgerEntries([token])
     expect(forgedGroup.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(forgedGroup.findMemberLeafIndex(setup.child.id)).toBeDefined()
-    const joiner = agent(81)
+    const joiner = await agent(81)
     const welcome = await welcomeBoundary({
       group: forgedGroup,
       identity: joiner,
@@ -351,12 +357,22 @@ describe('revocation cascade', () => {
     expect(publisher.findMemberLeafIndex(child.id)).toBeDefined()
     expect(childHandle.findMemberLeafIndex(child.id)).toBeDefined()
     expect(
-      await revokeWithProof({ group: publisher, deny: [issuer.id], log: asControllerLog(log) }),
+      await revokeWithProof({
+        identity: identityForGroup(publisher),
+        group: publisher,
+        deny: [issuer.id],
+        log: asControllerLog(log),
+      }),
     ).toEqual({
       status: 'already-revoked',
     })
     expect(
-      await revokeWithProof({ group: childHandle, deny: [issuer.id], log: asControllerLog(log) }),
+      await revokeWithProof({
+        identity: identityForGroup(childHandle),
+        group: childHandle,
+        deny: [issuer.id],
+        log: asControllerLog(log),
+      }),
     ).toEqual({
       status: 'already-revoked',
     })
@@ -375,7 +391,11 @@ describe('commit authentication of evidenced children', () => {
         value: 'after the proof',
       },
     })
-    const committed = await commitLedgerEntries({ group: childHandle, tokens: [note] })
+    const committed = await commitLedgerEntries({
+      identity: identityForGroup(childHandle),
+      group: childHandle,
+      tokens: [note],
+    })
     await publishLedger(tokens, committed.newGroup)
     await publisher.processMessage({
       resolveCarriedTokens: async () => committed.carriedTokens,
@@ -389,6 +409,7 @@ describe('commit authentication of evidenced children', () => {
   test('survivorPublishesSecondRevocationBeforeRenewal', async () => {
     const { publisher, childHandle, bystander, log, tokens } = await afterIssuerProof()
     const second = await revokeWithProof({
+      identity: identityForGroup(childHandle),
       group: childHandle,
       deny: [bystander.id],
       log: asControllerLog([...log, await revoke(log, bystander.id)]),
@@ -426,6 +447,7 @@ describe('commit authentication of evidenced children', () => {
     expect(publisher.epoch).toBe(childHandle.epoch)
 
     const proof = await revokeWithProof({
+      identity: identityForGroup(childHandle),
       group: childHandle,
       deny: [bystander.id],
       log: asControllerLog([...log, await revoke(log, bystander.id)]),
@@ -458,7 +480,14 @@ describe('commit authentication of evidenced children', () => {
     const { publisher, childHandle, child, issuer, parent } = await afterIssuerProof()
     const fresh = await timedBinding({ identity: child, iat: 120, exp: 200, issuer, parent })
     await expect(
-      renewLeaf(fixtureOptions({ now: Date.now, group: childHandle, binding: fresh })),
+      renewLeaf(
+        fixtureOptions({
+          identity: identityForGroup(childHandle),
+          now: Date.now,
+          group: childHandle,
+          binding: fresh,
+        }),
+      ),
     ).rejects.toMatchObject({
       reason: 'denied-issuer',
     })
@@ -479,7 +508,7 @@ describe('commit authentication of evidenced children', () => {
       reason: 'binding',
       cause: 'denied-issuer',
     })
-    const newcomer = agent(91)
+    const newcomer = await agent(91)
     const bundle = await rawBundle({
       group: childHandle,
       identity: newcomer,
@@ -519,9 +548,9 @@ describe('commit authentication of evidenced children', () => {
 describe('groups whose anchor names no controller', () => {
   test('evidencedChildOfRevokedDeviceRefusedInStandardGroup', async () => {
     const { group, identity, tokens } = await pipelineGroup({ standard: true })
-    const manager = agent(52)
-    const issuer = agent(51)
-    const child = agent(61)
+    const manager = await agent(52)
+    const issuer = await agent(51)
+    const child = await agent(61)
     const withManager = await lowLevelWelcome({
       group,
       identity: manager,
@@ -540,7 +569,7 @@ describe('groups whose anchor names no controller', () => {
     })
     const { capability } = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
     })
     const register = await signLedgerEntry({
       identity: manager,
@@ -556,6 +585,7 @@ describe('groups whose anchor names no controller', () => {
       },
     })
     const registered = await commitWithEntries({
+      identity: identityForGroup(withChild.author),
       group: withChild.author,
       proposals: [],
       enacted: [register],
@@ -573,7 +603,7 @@ describe('groups whose anchor names no controller', () => {
       message: registered.commit,
     })
 
-    const joiner = agent(81)
+    const joiner = await agent(81)
     const entries = [
       await signLedgerEntry({
         identity: manager,
@@ -650,7 +680,12 @@ describe('renewal order', () => {
     const direct = await timedBinding({ identity: child, iat: 105, exp: 200 })
     expect(childHandle.registry.devices.get(issuer.id)?.status).toBe('revoked')
     const renewal = await renewLeaf(
-      fixtureOptions({ now: Date.now, group: childHandle, binding: direct }),
+      fixtureOptions({
+        identity: identityForGroup(childHandle),
+        now: Date.now,
+        group: childHandle,
+        binding: direct,
+      }),
     )
     await publishLedger(tokens, renewal.newGroup)
     await publisher.processMessage({
@@ -674,7 +709,14 @@ describe('renewal order', () => {
     expect(childHandle.registry.devices.get(setup.issuer.id)?.status).not.toBe('revoked')
     const direct = await timedBinding({ identity: setup.child, iat: 105, exp: 200 })
     await expect(
-      renewLeaf(fixtureOptions({ now: Date.now, group: childHandle, binding: direct })),
+      renewLeaf(
+        fixtureOptions({
+          identity: identityForGroup(childHandle),
+          now: Date.now,
+          group: childHandle,
+          binding: direct,
+        }),
+      ),
     ).rejects.toMatchObject({
       reason: 'renewal-order',
     })
@@ -702,7 +744,14 @@ describe('renewal order', () => {
       prefix: setup.log,
     })
     await expect(
-      renewLeaf(fixtureOptions({ now: Date.now, group: childHandle, binding: afterRev })),
+      renewLeaf(
+        fixtureOptions({
+          identity: identityForGroup(childHandle),
+          now: Date.now,
+          group: childHandle,
+          binding: afterRev,
+        }),
+      ),
     ).rejects.toMatchObject({
       reason: 'renewal-order',
     })
@@ -743,7 +792,10 @@ describe('renewal order', () => {
               aud: child.id,
               act: 'authenticate',
               res: 'kumiai/mls-leaf',
-              cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: agent(99).publicKey }),
+              cnf: audienceConfirmation({
+                alg: 'EdDSA',
+                publicKey: (await agent(99)).writeKey.publicKey,
+              }),
               iat: 105,
               exp: 200,
             },
@@ -752,7 +804,14 @@ describe('renewal order', () => {
       ),
     }
     await expect(
-      renewLeaf(fixtureOptions({ now: Date.now, group: childHandle, binding: wrongKey })),
+      renewLeaf(
+        fixtureOptions({
+          identity: identityForGroup(childHandle),
+          now: Date.now,
+          group: childHandle,
+          binding: wrongKey,
+        }),
+      ),
     ).rejects.toMatchObject({
       reason: 'confirmation-invalid',
     })
@@ -776,7 +835,7 @@ describe('renewal order', () => {
               aud: child.id,
               act: 'authenticate',
               res: 'kumiai/mls-leaf',
-              cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: child.publicKey }),
+              cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: child.writeKey.publicKey }),
               iat: 105,
               exp: 200,
             },
@@ -785,14 +844,28 @@ describe('renewal order', () => {
       ),
     }
     await expect(
-      renewLeaf(fixtureOptions({ now: Date.now, group: childHandle, binding: otherController })),
+      renewLeaf(
+        fixtureOptions({
+          identity: identityForGroup(childHandle),
+          now: Date.now,
+          group: childHandle,
+          binding: otherController,
+        }),
+      ),
     ).rejects.toMatchObject({
       reason: 'controller-mismatch',
     })
 
     const overlong = await timedBinding({ identity: child, iat: 105, exp: 105 + 86_401 })
     await expect(
-      renewLeaf(fixtureOptions({ now: Date.now, group: childHandle, binding: overlong })),
+      renewLeaf(
+        fixtureOptions({
+          identity: identityForGroup(childHandle),
+          now: Date.now,
+          group: childHandle,
+          binding: overlong,
+        }),
+      ),
     ).rejects.toMatchObject({
       reason: 'lifetime-cap',
     })

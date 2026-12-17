@@ -1,5 +1,5 @@
 import type { ControllerLog } from '@kokuin/controller'
-import { normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 
 import type { GroupHandle } from '../../src/group-handle.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../../src/ledger.js'
@@ -37,7 +37,7 @@ export async function groupAtFloor({
   timeFloor,
 }: {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   timeFloor: number
 }): Promise<GroupHandle> {
   const controller = group.anchor.controller

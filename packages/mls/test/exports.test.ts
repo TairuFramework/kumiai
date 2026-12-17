@@ -90,7 +90,7 @@ test('member authority and effect helpers are available through the package entr
   })
   const leaf: LeafRef = {
     did: member.did,
-    leafKey: member.identity.publicKey,
+    leafKey: member.identity.writeKey.publicKey,
     binding: { id: did, head: fixtureHead(log.chain), member: { add: member.add, g: 0 }, iat: 100 },
   }
   const status: MemberRootStatus = await memberRootStatus({

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { deriveChainID, deriveNodeID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { expect, test } from 'vitest'
 
@@ -11,9 +10,10 @@ import {
   verifyRecoveryRequest,
 } from '../src/recovery.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { randomIdentity } from './fixtures/device.js'
 
 async function fixture(anchored = true) {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
   const { group } = await createGroup(
     fixtureOptions({
@@ -135,7 +135,7 @@ async function craftedReply(mode: string) {
           mode === 'names another node'
             ? new Uint8Array(32).fill(5)
             : deriveNodeID({ chainID, publicKey: key.publicKey }),
-        requesterDID: mode === 'names another DID' ? randomIdentity().id : identity.id,
+        requesterDID: mode === 'names another DID' ? (await randomIdentity()).id : identity.id,
         delegateKey: mode === 'carries another key' ? another : delegateKey,
         notAfter: 2000000000,
         nonce: new Uint8Array(32).fill(9),
@@ -147,7 +147,7 @@ async function craftedReply(mode: string) {
   } finally {
     key.secretKey.fill(0)
   }
-  const signed = await identity.signToken({
+  const signed = await identity.signAuthorityToken({
     payload: {
       type: 'kumiai.recovery-groupinfo',
       groupID: group.groupID,
@@ -213,7 +213,7 @@ test.each(['a non-member', 'a request for another group'])(
   '%s is refused before anything is signed',
   async (mode) => {
     const { identity, group, delegateKey } = await fixture()
-    const outsider = randomIdentity()
+    const outsider = await randomIdentity()
     const { group: other } = await createGroup(
       fixtureOptions({
         now: Date.now,

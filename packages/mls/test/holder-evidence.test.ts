@@ -36,6 +36,7 @@ import {
 import { revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup } from './fixtures/device.js'
 import { publicPackageBytes } from './fixtures/engine.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
@@ -56,8 +57,8 @@ afterEach(() => vi.restoreAllMocks())
 async function fixture() {
   vi.spyOn(Date, 'now').mockReturnValue(150000)
   const { group, identity } = await pipelineGroup()
-  const holder = agent(61)
-  const device = agent(62)
+  const holder = await agent(61)
+  const device = await agent(62)
   const parent = await timedBinding({ identity: holder, iat: 100, exp: 1000 })
   const binding = await timedBinding({
     identity: device,
@@ -89,6 +90,7 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
       })
       await expect(
         commitInvite({
+          identity: identityForGroup(f.group),
           now: Date.now,
           group: f.group,
           keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -135,6 +137,7 @@ test('boundDeviceRenewedByPeerAccepted', async () => {
     recipientDID: f.device.id,
   })
   const added = await commitInvite({
+    identity: identityForGroup(f.group),
     now: Date.now,
     group: f.group,
     keyPackage: bundle.publicPackage,
@@ -168,7 +171,12 @@ test('boundDeviceRenewedByPeerAccepted', async () => {
     holderGrantDigest: f.evidenced.holderGrantDigest,
   }
   const renewed = await renewLeaf(
-    fixtureOptions({ now: Date.now, group: joined, binding: updatedBinding }),
+    fixtureOptions({
+      identity: identityForGroup(joined),
+      now: Date.now,
+      group: joined,
+      binding: updatedBinding,
+    }),
   )
   await added.newGroup.processMessage({
     resolveCarriedTokens: async () => renewed.carriedTokens,
@@ -201,7 +209,7 @@ test.each(['aud', 'cnf'] as const)('holderGrantMustNameLeafKey: %s', async (clai
         exp: 1000,
         cnf: audienceConfirmation({
           alg: 'EdDSA',
-          publicKey: claim === 'cnf' ? f.holder.publicKey : f.device.publicKey,
+          publicKey: claim === 'cnf' ? f.holder.writeKey.publicKey : f.device.writeKey.publicKey,
         }),
       },
     }),
@@ -213,7 +221,7 @@ test.each(['aud', 'cnf'] as const)('holderGrantMustNameLeafKey: %s', async (clai
         identity: f.device,
         controller: { ...f.evidenced, holderGrantDigest: rememberToken(holderGrant) },
       }),
-      signaturePublicKey: f.device.publicKey,
+      signaturePublicKey: f.device.writeKey.publicKey,
     }),
   ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
 })
@@ -228,6 +236,7 @@ test('deniedHolderGrantRefused', async () => {
     subject: f.device.id,
   })
   const revoked = await revokeWithProof({
+    identity: identityForGroup(f.group),
     group: f.group,
     deny: [f.device.id],
     log: asControllerLog([inception, revoke]),
@@ -240,6 +249,7 @@ test('deniedHolderGrantRefused', async () => {
   const { invite } = await createInvite({ group, identity: f.identity, recipientDID: f.device.id })
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -258,7 +268,7 @@ test('directCLeafUnchanged', async () => {
     verifyLeafCredential({
       deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
       credential,
-      signaturePublicKey: f.device.publicKey,
+      signaturePublicKey: f.device.writeKey.publicKey,
     }),
   ).resolves.toBeUndefined()
   expect(credential.credentialType).toBe(defaultCredentialTypes.basic)
@@ -280,13 +290,13 @@ test.each(['signature', 'issuer', 'subject', 'chain', 'permission', 'lifetime'] 
       res: 'kumiai/mls-leaf',
       iat: 100,
       exp: fault === 'lifetime' ? 31_536_101 : 1000,
-      cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.device.publicKey }),
+      cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.device.writeKey.publicKey }),
       ...(fault === 'chain' ? { capDigest: rememberToken(f.evidenced.holderGrantDigest) } : {}),
     }
     const signer = fault === 'issuer' ? f.holder : controller
     let holderGrant = stringifyToken(await signer.signToken({ payload: payload }))
     if (fault === 'signature') {
-      const forged = await f.holder.signToken({ payload: payload })
+      const forged = await f.holder.signAuthorityToken({ embedLongForm: true, payload: payload })
       holderGrant = `${holderGrant.slice(0, holderGrant.lastIndexOf('.') + 1)}${forged.signature}`
     }
     await expect(
@@ -296,7 +306,7 @@ test.each(['signature', 'issuer', 'subject', 'chain', 'permission', 'lifetime'] 
           identity: f.device,
           controller: { ...f.evidenced, holderGrantDigest: rememberToken(holderGrant) },
         }),
-        signaturePublicKey: f.device.publicKey,
+        signaturePublicKey: f.device.writeKey.publicKey,
       }),
     ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
   },
@@ -348,6 +358,7 @@ test('external replacement refuses missing evidence', async () => {
     recipientDID: f.device.id,
   })
   const { newGroup: author } = await commitInvite({
+    identity: identityForGroup(f.group),
     now: Date.now,
     group: f.group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -403,6 +414,7 @@ test.each(
     })
     await expect(
       commitInvite({
+        identity: identityForGroup(f.group),
         now: Date.now,
         group: f.group,
         keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -463,7 +475,7 @@ test.each(['key-package build', 'Add receipt'] as const)(
           iat: 100,
           nbf: 120,
           exp: 1000,
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.device.publicKey }),
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.device.writeKey.publicKey }),
         },
       }),
     )
@@ -521,7 +533,9 @@ test('expired holder grant refused on renewal', async () => {
     holderGrantDigest: grant.capabilityDigest,
   }
   const epoch = f.group.epoch
-  const renewing = renewLeaf(fixtureOptions({ now: Date.now, group: f.group, binding }))
+  const renewing = renewLeaf(
+    fixtureOptions({ identity: identityForGroup(f.group), now: Date.now, group: f.group, binding }),
+  )
   await expect(renewing).rejects.toBeInstanceOf(LeafBindingError)
   await expect(renewing).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
   expect(f.group.epoch).toBe(epoch)
@@ -536,6 +550,7 @@ test('expired holder grant refused on external replacement', async () => {
     recipientDID: f.device.id,
   })
   const { newGroup: author } = await commitInvite({
+    identity: identityForGroup(f.group),
     now: Date.now,
     group: f.group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -583,17 +598,17 @@ async function memberHolderFixture() {
     mbr: { add: member.add, g: 0 },
   }
   const parent = stringifyToken(
-    await member.identity.signToken({
+    await member.identity.signAuthorityToken({
       payload: {
         ...payload,
         aud: f.trusted.id,
-        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.trusted.publicKey }),
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.trusted.writeKey.publicKey }),
       },
       embedLongForm: true,
     }),
   )
   const holderGrant = stringifyToken(
-    await member.identity.signToken({ payload: payload, embedLongForm: true }),
+    await member.identity.signAuthorityToken({ payload: payload, embedLongForm: true }),
   )
   const leafPayload = {
     ...payload,
@@ -603,7 +618,9 @@ async function memberHolderFixture() {
     exp: 3800,
     capDigest: rememberToken(parent),
   }
-  const capability = stringifyToken(await f.trusted.signToken({ payload: leafPayload }))
+  const capability = stringifyToken(
+    await f.trusted.signAuthorityToken({ embedLongForm: true, payload: leafPayload }),
+  )
   const binding = {
     id: epoch.did,
     head: fixtureHead(epoch.log.chain),
@@ -622,13 +639,13 @@ async function memberHolderFixture() {
     leafLifetime: () => 3600,
     trustedGrantLifetime: () => 2_592_000,
   }
-  const verify = (overrides = {}, dependencies = deps) =>
+  const verify = async (overrides = {}, dependencies = deps) =>
     verifyLeafCredential({
       credential: makeMLSCredential({
-        identity: agent(41),
+        identity: await agent(41),
         controller: { ...binding, ...overrides },
       }),
-      signaturePublicKey: f.device.publicKey,
+      signaturePublicKey: f.device.writeKey.publicKey,
       deps: dependencies,
     })
   return { ...epoch, member, f, parent, holderGrant, leafPayload, binding, registry, deps, verify }
@@ -666,7 +683,7 @@ test('30-day member parent with a one-hour leaf authenticates', async () => {
 test('member holder grant over the group trustedGrantLifetime is refused', async () => {
   const f = await memberHolderFixture()
   const holderGrant = stringifyToken(
-    await f.member.identity.signToken({
+    await f.member.identity.signAuthorityToken({
       payload: {
         ...readCapability(f.holderGrant).payload,
         exp: 2_592_101,
@@ -682,7 +699,10 @@ test('member holder grant over the group trustedGrantLifetime is refused', async
 test('longer holder grant does not lengthen the leaf', async () => {
   const f = await memberHolderFixture()
   const capability = stringifyToken(
-    await f.f.trusted.signToken({ payload: { ...f.leafPayload, exp: 3801 } }),
+    await f.f.trusted.signAuthorityToken({
+      embedLongForm: true,
+      payload: { ...f.leafPayload, exp: 3801 },
+    }),
   )
   await expect(f.verify({ capabilityDigest: rememberToken(capability) })).rejects.toMatchObject({
     reason: 'lifetime-cap',
@@ -698,7 +718,7 @@ test('leaf minting accepts a well-formed member-rooted parent', async () => {
       signer: f.member.identity,
       controllerID: f.did,
       audience: f.f.trusted.id,
-      leafKey: f.f.trusted.publicKey,
+      leafKey: f.f.trusted.writeKey.publicKey,
       exp: 2_592_100,
       member: { add: f.member.add, g: 0 },
     }),
@@ -709,7 +729,7 @@ test('leaf minting accepts a well-formed member-rooted parent', async () => {
       signer: f.f.trusted,
       controllerID: f.did,
       audience: f.f.device.id,
-      leafKey: f.f.device.publicKey,
+      leafKey: f.f.device.writeKey.publicKey,
       exp: 3800,
       parent,
     }),
@@ -726,7 +746,7 @@ test.each([
   async (stage, forged) => {
     const f = await memberHolderFixture()
     const capability = stringifyToken(
-      await f.member.identity.signToken({
+      await f.member.identity.signAuthorityToken({
         payload: {
           ...readCapability(f.holderGrant).payload,
           exp: 200,
@@ -763,7 +783,8 @@ test.each(['retain', 'rejudge'] as const)(
       }),
     )
     const capability = stringifyToken(
-      await f.f.trusted.signToken({
+      await f.f.trusted.signAuthorityToken({
+        embedLongForm: true,
         payload: { ...f.leafPayload, capDigest: rememberToken(parent) },
       }),
     )

@@ -20,8 +20,8 @@ import {
   type SignedEvent,
   verifyEpochSignature,
 } from '@kokuin/controller'
+import { compositeSign } from '@kokuin/crypto'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { createIdentity } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { bytesToNumberLE, concatBytes } from '@noble/curves/utils.js'
 import { sha512 } from '@noble/hashes/sha2.js'
@@ -41,6 +41,7 @@ import {
 import { createRegistryControllerResolver } from '../src/embedded-resolver.js'
 import { revokeChain, rotateChain } from './fixtures/controller-chain.js'
 import { saturatedLog } from './fixtures/controller-epoch.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 
 const seed = new Uint8Array(32).fill(17)
 const inception = await createInception({ seed: seed, profile: 0 })
@@ -49,17 +50,14 @@ const params = { seed, profile: 0, did }
 
 async function memberLog() {
   const privateKey = new Uint8Array(32).fill(53)
-  const identity = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey }],
-    didMethod: 'peer:4',
-  })
+  const identity = await createFixtureIdentity({ writeSeed: privateKey })
   if (identity.longForm == null) throw new Error('Missing member long form')
   const folded = await foldChain({ did, chain: [inception] })
   if (!folded.ok) throw new Error(folded.reason)
   const head = folded.head
   const member = {
     did: identity.longForm,
-    key: encodeKey({ publicKey: identity.publicKey, alg: 'EdDSA' }),
+    key: encodeKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
     lease: 1000,
   }
   const add = await createAdd({ ...params, head, parents: [head.epoch], member })
@@ -73,7 +71,17 @@ async function memberLog() {
     lease: 2000,
   })
   const log: ControllerLog = { chain: [inception], events: [renew, add] }
-  return { log, add, renew, head, member, identity, privateKey }
+  const authorityKey = identity.authorityKey
+  if (authorityKey == null) throw new Error('Missing member authority key')
+  return {
+    log,
+    add,
+    renew,
+    head,
+    member,
+    identity,
+    privateKey: authorityKey.privateKey,
+  }
 }
 
 test('foldControllerLog applies member add and renew from events', async () => {
@@ -176,7 +184,7 @@ test('closureOf refuses a target not applied', async () => {
     did,
     head,
     parents: [addDigest],
-    signer: { member: { privateKey, add: addDigest } },
+    signer: { member: { authorityPrivateKey: privateKey, add: addDigest } },
     add: addDigest,
     lease: 3000,
   })
@@ -231,27 +239,36 @@ test('closureOf keeps authenticated copies and excludes unrelated events', async
 test.each([false, true])(
   'closureOf keeps kokuin canonical signatures with reversed input=%s',
   async (reverse) => {
-    const { log, add, head, privateKey, member } = await memberLog()
+    const { log, add, head, privateKey, identity } = await memberLog()
     const revoke = await createRevoke({
       did,
       head,
       parents: [digestOf(add.event)],
-      signer: { member: { privateKey, add: digestOf(add.event) } },
+      signer: { member: { authorityPrivateKey: privateKey, add: digestOf(add.event) } },
       target: 'did:key:canonical-copy',
     })
-    const { scalar, pointBytes } = ed25519.utils.getExtendedPublicKey(privateKey)
+    if (identity.authorityKey == null) throw new Error('Missing authority key')
+    const input = concatBytes(
+      new TextEncoder().encode('CompositeAlgorithmSignatures2025COMPSIG-MLDSA65-Ed25519-SHA512'),
+      new Uint8Array([0]),
+      sha512(canonicalBytes(revoke.event)),
+    )
+    const { scalar, pointBytes } = ed25519.utils.getExtendedPublicKey(privateKey.subarray(32))
     const nonce = 1n
     const point = ed25519.Point.BASE.multiply(nonce).toBytes()
-    const challenge = bytesToNumberLE(
-      sha512(concatBytes(point, pointBytes, canonicalBytes(revoke.event))),
-    )
+    const challenge = bytesToNumberLE(sha512(concatBytes(point, pointBytes, input)))
     const response = ed25519.Point.Fn.toBytes(ed25519.Point.Fn.create(nonce + challenge * scalar))
-    const alternative = { ...revoke, sigs: [toB64U(concatBytes(point, response))] }
+    const signature = compositeSign({ privateKey, message: canonicalBytes(revoke.event) })
+    signature.set(concatBytes(point, response), 3309)
+    const alternative = { ...revoke, sigs: [toB64U(signature)] }
     expect(alternative.sigs).not.toEqual(revoke.sigs)
     for (const signed of [revoke, alternative]) {
       expect(isEpochEventShape(signed)).toBe(true)
       expect(
-        await verifyEpochSignature({ signed: signed, signer: { memberKey: member.key } }),
+        await verifyEpochSignature({
+          signed,
+          signer: { memberAuthorityKey: identity.authorityKey },
+        }),
       ).toBe(true)
     }
     log.events = reverse ? [alternative, add, revoke] : [revoke, add, alternative]
@@ -270,7 +287,7 @@ test('closureOf includes every ancestor back to the epoch anchor', async () => {
     did,
     head,
     parents: [digestOf(renew.event)],
-    signer: { member: { privateKey, add: addDigest } },
+    signer: { member: { authorityPrivateKey: privateKey, add: addDigest } },
     target: 'did:key:edge-device',
   })
   const later = await createRenew({
@@ -331,7 +348,11 @@ describe('saturated controller epoch', () => {
     if (inception?.event.t !== 'icp' || add == null) throw new Error('Missing saturated fixture')
     controller = didFromInception(inception.event as InceptionEvent)
     addDigest = digestOf(add.event)
-    const folded = await foldControllerLog({ did: controller, log })
+    const folded = await foldControllerLog({
+      did: controller,
+      log,
+      options: { crypto: createNapiCrypto() },
+    })
     if (!folded.ok) throw new Error(folded.reason)
     expect(folded.applied).toHaveLength(MAX_EPOCH_EVENTS + 1)
     expect(folded.applied).toContain(addDigest)
@@ -339,11 +360,25 @@ describe('saturated controller epoch', () => {
   })
 
   test('closureOf refuses a saturated epoch for an applied target', async () => {
-    expect(await closureOf({ did: controller, log, targets: [addDigest] })).toBeUndefined()
+    expect(
+      await closureOf({
+        did: controller,
+        log,
+        options: { crypto: createNapiCrypto() },
+        targets: [addDigest],
+      }),
+    ).toBeUndefined()
   })
 
   test('closureOf refuses a saturated epoch even for empty targets', async () => {
-    expect(await closureOf({ did: controller, log, targets: [] })).toBeUndefined()
+    expect(
+      await closureOf({
+        did: controller,
+        log,
+        options: { crypto: createNapiCrypto() },
+        targets: [],
+      }),
+    ).toBeUndefined()
   })
 })
 

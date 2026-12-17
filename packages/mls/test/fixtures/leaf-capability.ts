@@ -5,14 +5,13 @@ import {
   type InceptionEvent,
   type SignedEvent,
 } from '@kokuin/controller'
+import { compositeSign, deriveCompositeKeyPair } from '@kokuin/crypto'
 import {
-  createSigningIdentity,
   type DIDString,
   type FullIdentity,
-  type SigningIdentity,
+  type MultiKeyIdentity,
   stringifyToken,
 } from '@kokuin/token'
-import { ed25519 } from '@noble/curves/ed25519.js'
 import { fromUTF, toB64U } from '@sozai/codec'
 import { b64uFromJSON } from '@sozai/json'
 import type { Credential } from 'ts-mls'
@@ -21,6 +20,7 @@ import { defaultCredentialTypes } from 'ts-mls'
 import { asControllerLog } from '../../src/controller-log.js'
 import { rememberToken } from './capability-tokens.js'
 import { fixtureHead } from './controller-head.js'
+import { createSigningIdentity } from './device.js'
 
 export type LeafCapabilityFixtureOptions = {
   child?: Record<string, unknown>
@@ -31,8 +31,8 @@ export type LeafCapabilityFixtureOptions = {
 
 export type LeafCapabilityFixture = {
   controller: FullIdentity
-  trusted: SigningIdentity
-  device: SigningIdentity
+  trusted: MultiKeyIdentity
+  device: MultiKeyIdentity
   parent: string
   credential: (capability?: string, id?: string) => Credential
   childPayload: {
@@ -61,14 +61,14 @@ export async function leafCapabilityFixture(
     log: asControllerLog([inception]),
   })
   const trustedSeed = new Uint8Array(32).fill(61)
-  const trusted = createSigningIdentity({ privateKey: trustedSeed })
-  const device = createSigningIdentity({ privateKey: new Uint8Array(32).fill(41) })
+  const trusted = await createSigningIdentity({ privateKey: trustedSeed })
+  const device = await createSigningIdentity({ privateKey: new Uint8Array(32).fill(41) })
   const parentPayload = {
     sub: controller.id,
     aud: trusted.id,
     act: 'authenticate',
     res: 'kumiai/mls-leaf',
-    cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: trusted.publicKey }),
+    cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: trusted.writeKey.publicKey }),
     iat: 1000,
     nbf: 1000,
     exp: 10000,
@@ -81,7 +81,7 @@ export async function leafCapabilityFixture(
     aud: device.id,
     act: 'authenticate',
     res: 'kumiai/mls-leaf',
-    cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: device.publicKey }),
+    cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: device.writeKey.publicKey }),
     iat: 2000,
     nbf: 2000,
     exp: 3000,
@@ -89,7 +89,9 @@ export async function leafCapabilityFixture(
     ...options.child,
   }
   const signer = options.wrongSigner ? device : trusted
-  const token = stringifyToken(await signer.signToken({ payload: childPayload }))
+  const token = stringifyToken(
+    await signer.signAuthorityToken({ embedLongForm: true, payload: childPayload }),
+  )
   const holderGrant = stringifyToken(
     await controller.signToken({
       payload: {
@@ -97,7 +99,7 @@ export async function leafCapabilityFixture(
         aud: device.id,
         act: 'authenticate',
         res: 'kumiai/mls-leaf',
-        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: device.publicKey }),
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: device.writeKey.publicKey }),
         iat: childPayload.iat,
         exp: childPayload.exp,
       },
@@ -108,6 +110,7 @@ export async function leafCapabilityFixture(
     identity: new TextEncoder().encode(
       JSON.stringify({
         id,
+        longForm: id === trusted.id ? trusted.longForm : device.longForm,
         controller: {
           id: controller.id,
           head: fixtureHead([inception]),
@@ -118,10 +121,15 @@ export async function leafCapabilityFixture(
     ),
   })
   const rawChild = (claims: string, signingSeed = trustedSeed) => {
-    const header = b64uFromJSON({ typ: 'JWT', alg: 'EdDSA' })
-    const payload = toB64U(fromUTF(claims))
+    const header = b64uFromJSON({ typ: 'JWT', alg: 'ML-DSA-65-Ed25519', kid: '#key-2' })
+    const payload = toB64U(fromUTF(claims.replace(trusted.id, trusted.longForm)))
     const data = `${header}.${payload}`
-    return `${data}.${toB64U(ed25519.sign(fromUTF(data), signingSeed))}`
+    const authorityKey =
+      signingSeed === trustedSeed
+        ? trusted.authorityKey
+        : deriveCompositeKeyPair({ seed: signingSeed })
+    if (authorityKey == null) throw new Error('Missing trusted authority key')
+    return `${data}.${toB64U(compositeSign({ message: fromUTF(data), privateKey: authorityKey.privateKey }))}`
   }
   return { controller, trusted, device, parent, credential, childPayload, rawChild, inception }
 }

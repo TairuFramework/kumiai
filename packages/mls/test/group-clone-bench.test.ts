@@ -1,10 +1,10 @@
 import { performance } from 'node:perf_hooks'
-import { createIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import { createGroup } from '../src/group.js'
 import { signLedgerEntry } from '../src/ledger.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 import {
   decodeEngine,
   encodeEngine,
@@ -13,13 +13,7 @@ import {
 } from './fixtures/engine.js'
 
 test('reports clone versus serialized restore with 50 held ledger entries', async () => {
-  const identity = await createIdentity({
-    keys: [
-      { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X-Wing' },
-    ],
-    didMethod: 'peer:4',
-  })
+  const identity = await createFixtureIdentity({})
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,

@@ -1,4 +1,3 @@
-import { createIdentity, randomIdentity } from '@kokuin/token'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -9,15 +8,10 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity, identityForGroup, randomIdentity } from './fixtures/device.js'
 
 async function peer4Identity() {
-  return await createIdentity({
-    keys: [
-      { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X-Wing' },
-    ],
-    didMethod: 'peer:4',
-  })
+  return await createFixtureIdentity({})
 }
 
 describe('GroupMember.longForm', () => {
@@ -36,8 +30,8 @@ describe('GroupMember.longForm', () => {
     expect(member?.longForm).not.toBe(member?.id)
   })
 
-  it('reports `id` as the long form for a did:key member, where the two are the same string', async () => {
-    const identity = randomIdentity()
+  it('reports the complete device document for a member created from random seeds', async () => {
+    const identity = await randomIdentity()
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -47,7 +41,7 @@ describe('GroupMember.longForm', () => {
 
     const member = group.listMembers()[0]
     expect(member?.id).toBe(identity.id)
-    expect(member?.longForm).toBe(identity.id)
+    expect(member?.longForm).toBe(identity.longForm)
   })
 
   it('reports a peer:4 member other than self on the leaf the local device did not write', async () => {
@@ -73,6 +67,7 @@ describe('GroupMember.longForm', () => {
       identity: bob,
     })
     const { welcomeMessage, newGroup: updatedAliceGroup } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKeyBundle.publicPackage,
@@ -121,8 +116,8 @@ describe('GroupHandle.findMemberLongForm', () => {
     expect(group.findMemberLongForm(identity.longForm)).toBe(identity.longForm)
   })
 
-  it('resolves a did:key member to their id', async () => {
-    const identity = randomIdentity()
+  it('resolves a device short DID to its complete document', async () => {
+    const identity = await randomIdentity()
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -130,7 +125,7 @@ describe('GroupHandle.findMemberLongForm', () => {
       groupID: 'lookup-didkey',
     })
 
-    expect(group.findMemberLongForm(identity.id)).toBe(identity.id)
+    expect(group.findMemberLongForm(identity.id)).toBe(identity.longForm)
   })
 
   it('returns undefined for a DID that is not a member', async () => {

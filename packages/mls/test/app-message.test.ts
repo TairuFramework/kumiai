@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -14,12 +13,13 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 
 const utf8 = new TextEncoder()
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -51,6 +51,7 @@ async function twoMemberGroup(groupID: string) {
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -83,7 +84,11 @@ describe('GroupHandle.decrypt', () => {
     const sealedAtOne = await aliceGroup.encrypt({ plaintext: utf8.encode('epoch one') })
     expect(readMessageEpoch(sealedAtOne)).toBe(1n)
 
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: 1,
+    })
     expect(removed.newGroup.epoch).toBe(2n)
     const sealedAtTwo = await removed.newGroup.encrypt({ plaintext: utf8.encode('epoch two') })
     expect(readMessageEpoch(sealedAtTwo)).toBe(2n)
@@ -96,7 +101,11 @@ describe('GroupHandle.decrypt', () => {
 
   test('refuses bytes that are not an application frame', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('app-message-not-app')
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: 1,
+    })
     await expect(bobGroup.decrypt({ message: removed.commitMessage })).rejects.toThrow(
       'not a PrivateMessage application frame',
     )
@@ -109,7 +118,11 @@ describe('GroupHandle.decrypt against a retained log', () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('app-message-log-walk')
 
     const atOne = await aliceGroup.encrypt({ plaintext: utf8.encode('one') })
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: 1,
+    })
     const atTwo = await removed.newGroup.encrypt({ plaintext: utf8.encode('two') })
 
     expect(bobGroup.epoch).toBe(1n)

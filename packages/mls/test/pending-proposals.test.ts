@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   createProposal,
   defaultProposalTypes,
@@ -14,6 +13,7 @@ import { toPendingProposals } from '../src/engine/proposals.js'
 import { createGroup, createKeyPackageBundle } from '../src/group.js'
 import type { GroupExtension, PendingProposal, ProposalSender } from '../src/index.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { randomIdentity } from './fixtures/device.js'
 import {
   engineContext,
   engineKeyPackage,
@@ -25,7 +25,7 @@ async function soloGroup(groupID: string) {
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
-    identity: randomIdentity(),
+    identity: await randomIdentity(),
     groupID,
   })
   return group
@@ -216,7 +216,7 @@ test('add and update proposals are reported as other', async () => {
   const bundle = await createKeyPackageBundle({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
-    identity: randomIdentity(),
+    identity: await randomIdentity(),
   })
   const proposals: UnappliedProposals = {
     add: {

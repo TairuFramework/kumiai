@@ -12,18 +12,15 @@ import type { SignedEvent } from '@kokuin/controller'
 import {
   type CryptoOptions,
   type DIDMethodResolver,
-  decodeMultibase,
-  decodePeer4,
-  getAlgorithmAndPublicKey,
+  documentDenied,
   getSignatureInfo,
-  getVerifier,
   isPeer4,
   normalizeDID,
   type ResolvedMember,
+  signingKeysOf,
   verifyToken,
 } from '@kokuin/token'
 import { constantTimeEqual } from '@sozai/bytes'
-import { fromB64U, fromUTF } from '@sozai/codec'
 import {
   type AuthenticationService,
   type Credential,
@@ -79,33 +76,13 @@ const EMPTY_DENY: ReadonlySet<string> = new Set()
 
 function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8Array): boolean {
   if (isPeer4(parsed.id)) {
-    if (parsed.longForm == null) return false
-    let decoded: ReturnType<typeof decodePeer4>
+    if (parsed.longForm == null || normalizeDID(parsed.longForm) !== parsed.id) return false
     try {
-      decoded = decodePeer4({ longForm: parsed.longForm })
+      const [key] = signingKeysOf({ did: parsed.longForm, relationship: 'authentication' }) ?? []
+      return key != null && constantTimeEqual(key.publicKey, signaturePublicKey)
     } catch {
       return false
     }
-    if (decoded.shortForm !== parsed.id) return false
-
-    const authIDs = new Set(decoded.doc.authentication ?? [])
-    if (authIDs.size === 0) return false
-    for (const vm of decoded.doc.verificationMethod ?? []) {
-      if (!authIDs.has(vm.id)) continue
-      if (typeof vm.publicKeyMultibase !== 'string') continue
-      let vmBytes: Uint8Array
-      try {
-        vmBytes = decodeMultibase(vm.publicKeyMultibase)
-      } catch {
-        continue
-      }
-
-      const stripped = getAlgorithmAndPublicKey(vmBytes)
-      if (stripped == null) continue
-      const [, publicKeyBytes] = stripped
-      if (constantTimeEqual(publicKeyBytes, signaturePublicKey)) return true
-    }
-    return false
   }
 
   try {
@@ -143,7 +120,7 @@ export type DIDAuthenticationDependencies = ControllerHeadResolutionOptions &
   }
 
 function isDenied(denied: ReadonlySet<string>, did: string): boolean {
-  return denied.has(did) || denied.has(normalizeDID(did))
+  return documentDenied({ deny: denied, did })
 }
 
 type VerifyPinnedCapabilityParams = ControllerHeadResolutionOptions &
@@ -234,6 +211,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   if (payload.capDigest === undefined) {
     assertControllerGrant(payload, params.controllerID)
     const verified = await verifyToken({
+      payloadType: 'leaf-cap',
       yield: params.yield,
       crypto: params.crypto,
       token: params.capability,
@@ -263,6 +241,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
     parent.payload,
     Math.min(params.trustedGrantLifetime ?? MAX_TRUSTED_GRANT_LIFETIME, MAX_TRUSTED_GRANT_LIFETIME),
   )
+  capabilityKey(parent.payload)
   if (normalizeDID(payload.iss) !== normalizeDID(parent.payload.aud)) {
     throw new LeafBindingError('issuer-mismatch')
   }
@@ -272,25 +251,24 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   if (payload.exp > parent.payload.exp) throw new LeafBindingError('child-outlives-parent')
   if (params.stage !== 'structural' && isDenied(denySet, payload.iss))
     throw new LeafBindingError('denied-issuer')
-  const issuerKey = capabilityKey(parent.payload)
-  if (token.header.alg !== issuerKey.alg) throw new LeafBindingError('signature-invalid')
-  if (
-    !(await getVerifier({
-      algorithm: token.header.alg,
-      yield: params.yield,
-      crypto: params.crypto,
-    })({
-      signature: fromB64U(token.signature),
-      message: fromUTF(token.data),
-      publicKey: issuerKey.publicKey,
-    }))
-  ) {
-    throw new LeafBindingError('signature-invalid')
-  }
+  const child = await verifyToken({
+    payloadType: 'leaf-cap',
+    token: params.capability,
+    crypto: params.crypto,
+    yield: params.yield,
+    methods: [resolver],
+    historic: true,
+    atTime: payload.iat,
+    allowUnsigned: false,
+  })
+  const [issuerKey] =
+    signingKeysOf({ did: child.payload.iss, relationship: 'assertionMethod' }) ?? []
+  if (issuerKey == null) throw new LeafBindingError('signature-invalid')
   assertNonExpired({ payload: payload, atTime: payload.iat })
   assertValidIssuedAt({ payload: payload, atTime: payload.iat })
   assertValidNotBefore({ payload: payload, atTime: payload.iat })
   const verifiedParent = await verifyToken({
+    payloadType: 'leaf-cap',
     yield: params.yield,
     crypto: params.crypto,
     token: parentRaw,
@@ -389,7 +367,8 @@ export function hasHolderEvidence({
   trustedGrantLifetime,
 }: HasHolderEvidenceParams): boolean {
   const binding = parsed.controller
-  if (binding == null || binding.member != null || isDenied(denied, parsed.id)) return false
+  if (binding == null || binding.member != null || isDenied(denied, parsed.longForm ?? parsed.id))
+    return false
   if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
   try {
     if (
@@ -435,12 +414,12 @@ export async function verifyLeafCredential({
     ? EMPTY_DENY
     : (deps.deviceDenySet?.() ?? (registry == null ? EMPTY_DENY : denySetOf(registry)))
   if (
-    isDenied(denied, parsed.id) &&
+    isDenied(denied, parsed.longForm ?? parsed.id) &&
     (registry == null || !(await mayReadmitResetDevice({ registry, parsed, options })))
   )
     throw new LeafBindingError('denied-id')
 
-  const denySet = isDenied(denied, parsed.id)
+  const denySet = isDenied(denied, parsed.longForm ?? parsed.id)
     ? new Set([...denied].filter((did) => normalizeDID(did) !== normalizeDID(parsed.id)))
     : denied
   const binding = parsed.controller
@@ -558,7 +537,7 @@ export async function verifyLeafCredential({
         unavailable()
         return
       }
-      if (!constantTimeEqual(member.key.publicKey, signaturePublicKey))
+      if (!constantTimeEqual(member.leafKey.publicKey, signaturePublicKey))
         throw new LeafBindingError('confirmation-invalid')
       await checkEpochCap()
       return

@@ -1,7 +1,7 @@
 import { audienceConfirmation } from '@kokuin/capability'
 import { createRemove, epochHeads } from '@kokuin/controller'
 import { nobleCrypto } from '@kokuin/crypto'
-import { randomIdentity, stringifyToken } from '@kokuin/token'
+import { stringifyToken } from '@kokuin/token'
 import type * as SozaiAsync from '@sozai/async'
 import { encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
@@ -24,6 +24,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { bundleBytes, engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
@@ -56,16 +57,16 @@ test('cold survivor proof verification preserves the per-call yield policy and b
     const [removed, survivor] = epoch.members
     if (removed == null || survivor == null) throw new Error('Missing members')
     const setup = await pipelineGroup({ controllerLog: epoch.log })
-    const device = agent(61)
+    const device = await agent(61)
     const grant = async (member: typeof removed) =>
       stringifyToken(
-        await member.identity.signToken({
+        await member.identity.signAuthorityToken({
           payload: {
             sub: epoch.did,
             aud: device.id,
             act: 'authenticate',
             res: 'kumiai/mls-leaf',
-            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: device.publicKey }),
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: device.writeKey.publicKey }),
             iat: 100,
             exp: 900,
             mbr: { add: member.add, g: 0 },
@@ -101,6 +102,7 @@ test('cold survivor proof verification preserves the per-call yield policy and b
       })
       timers.mockClear()
       const built = await revokeWithProof({
+        identity: identityForGroup(group),
         group,
         log: { chain: epoch.log.chain, events: [...epoch.log.events, removal] },
         remove: [{ did: removed.identity.id, add: removed.add }],
@@ -134,7 +136,7 @@ test('cold survivor proof verification preserves the per-call yield policy and b
 
 async function fixture() {
   const { group, identity, tokens } = await pipelineGroup({ standard: true })
-  const recipient = randomIdentity()
+  const recipient = await randomIdentity()
   const bundle = await createKeyPackageBundle(
     fixtureOptions({ now: Date.now, identity: recipient }),
   )
@@ -145,6 +147,7 @@ async function fixture() {
     permission: 'member',
   })
   const added = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     invite,
@@ -162,7 +165,11 @@ async function fixture() {
     entry: { type: 'app.note', groupID: group.groupID, subject: identity.id, value: 'hello' },
   })
   tokens.set(ledgerEntryDigest(token), token)
-  const committed = await commitLedgerEntries({ group: added.newGroup, tokens: [token] })
+  const committed = await commitLedgerEntries({
+    identity: identityForGroup(added.newGroup),
+    group: added.newGroup,
+    tokens: [token],
+  })
   return { ...committed, source: added.newGroup, receiver, token, welcome, group, invite, bundle }
 }
 
@@ -244,6 +251,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     const f = await fixture()
     timers.mockClear()
     const authored = await commitLedgerEntries({
+      identity: identityForGroup(f.source.clone()),
       group: f.source.clone(),
       tokens: [f.token],
       ...policy,
@@ -253,6 +261,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     schedules()
     timers.mockClear()
     const added = await commitInvite({
+      identity: identityForGroup(f.group.clone()),
       now: Date.now,
       group: f.group.clone(),
       invite: structuredClone(f.invite),
@@ -273,6 +282,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     if (demotion == null) throw new Error('Missing role entry')
     timers.mockClear()
     const removed = await removeMember({
+      identity: identityForGroup(f.source.clone()),
       group: f.source.clone(),
       leafIndex: f.receiver.ownLeafIndex,
       ledgerEntries: [demotion],
@@ -281,7 +291,12 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     expect(removed.newGroup.listMembers()).toHaveLength(1)
     schedules()
     await expect(
-      commitLedgerEntries({ group: f.source.clone(), tokens: [], ...policy }),
+      commitLedgerEntries({
+        identity: identityForGroup(f.source.clone()),
+        group: f.source.clone(),
+        tokens: [],
+        ...policy,
+      }),
     ).rejects.toThrow('no ledger entries to commit')
   })
 }
@@ -302,7 +317,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
 
 for (const policy of [{ yield: false }, {}, { yield: true }]) {
   test(`cold signing and lifecycle authentication yield=${policy.yield}`, async () => {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const now = Math.floor(Date.now() / 1000)
     const controller = await timedBinding({ identity, iat: now - 1, exp: now + 100 })
     timers.mockClear()
@@ -342,6 +357,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     timers.mockClear()
     const renewed = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(restored),
         now: Date.now,
         group: restored,
         binding: renewedBinding,
@@ -351,10 +367,15 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     expect(renewed.epoch).toBe(restored.epoch + 1n)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     timers.mockClear()
-    const built = await commitLedgerEntries({ group: restored, tokens: [token], ...policy })
+    const built = await commitLedgerEntries({
+      identity: identityForGroup(restored),
+      group: restored,
+      tokens: [token],
+      ...policy,
+    })
     expect(built.newGroup.ledgerTokens.at(-1)).toBe(token)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
-    const recipient = randomIdentity()
+    const recipient = await randomIdentity()
     const recipientBinding = await timedBinding({
       identity: recipient,
       iat: now - 1,

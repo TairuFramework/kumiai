@@ -5,12 +5,12 @@ import {
   didFromInception,
   type SignedEvent,
 } from '@kokuin/controller'
-import { createFullIdentity, createIdentity } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
 
 import { foldChain } from '../../src/controller-log.js'
 import { HISTORY_HORIZON } from '../../src/history.js'
 import { snapshotForChain } from './controller-chain.js'
+import { createFixtureIdentity, createFullIdentity } from './device.js'
 
 export function printTable(rows: Array<Record<string, unknown>>) {
   if (process.env.KUMIAI_PROBE_REPORT !== '1') return
@@ -29,10 +29,7 @@ export const historyBytes = (log: Array<SignedEvent>) =>
 export const base64Chars = (n: number) => 4 * Math.ceil(n / 3)
 
 export async function peer(byte: number) {
-  return createIdentity({
-    didMethod: 'peer:4',
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(byte) }],
-  })
+  return createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(byte) })
 }
 
 export type BuildLogParams = {
@@ -48,7 +45,7 @@ export async function buildLog({ count, target, mixed = false }: BuildLogParams)
     const prior = log.at(-1)
     if (prior == null) throw new Error('Missing prior')
     if (mixed && i % 4 === 0) {
-      const subject = createFullIdentity({ privateKey: sha256(jsonBytes([target, i])) }).id
+      const subject = (await createFullIdentity({ privateKey: sha256(jsonBytes([target, i])) })).id
       snapshot = { ...snapshot, deny: [...snapshot.deny, subject] }
     }
     log.push(

@@ -33,6 +33,7 @@ import {
   fixtureOptions,
 } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { identityForGroup } from './fixtures/device.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
 import {
   commitProposals,
@@ -155,8 +156,8 @@ test.each(['processMessage', 'bootstrapLedger'] as const)(
 
 test('lifecycle adoption emits the listed revocation and cascade once with their log positions', async () => {
   const { group } = await lifecycleGroup()
-  const issuer = agent(51)
-  const child = agent(61)
+  const issuer = await agent(51)
+  const child = await agent(61)
   const first = await lowLevelWelcome({
     group,
     identity: issuer,
@@ -189,6 +190,7 @@ test('lifecycle adoption emits the listed revocation and cascade once with their
     }),
   ]
   const built = await revokeWithProof({
+    identity: identityForGroup(fixture.author),
     group: fixture.author,
     deny: [issuer.id],
     log: asControllerLog(log),
@@ -228,7 +230,7 @@ test('lifecycle adoption emits the listed revocation and cascade once with their
   await fresh.bootstrapLedger({ tokens: built.result.newGroup.ledgerTokens })
   expect(replayed).toHaveBeenCalledOnce()
   replayed.mockClear()
-  const newcomer = agent(81)
+  const newcomer = await agent(81)
   const welcome = await welcomeBoundary({
     group: built.result.newGroup,
     identity: newcomer,
@@ -245,7 +247,7 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
   const clock = vi.spyOn(Date, 'now').mockReturnValue(150_000)
   try {
     const { group, identity } = await pipelineGroup()
-    const peer = agent(51)
+    const peer = await agent(51)
     const fixture = await lowLevelWelcome({
       group,
       identity: peer,
@@ -258,6 +260,7 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
     clock.mockReturnValue(150_000)
     const renewed = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(fixture.author),
         now: Date.now,
         group: fixture.author,
         binding: await timedBinding({ identity, iat: 150, exp: 250 }),
@@ -284,6 +287,7 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
     })
     const own = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(fixture.joined),
         now: Date.now,
         group: fixture.joined,
         binding: await timedBinding({ identity: peer, iat: 150, exp: 250 }),
@@ -298,7 +302,7 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
 
 test('an adopted reset reports its reason and proof reference only once', async () => {
   const { group, identity } = await lifecycleGroup()
-  const peer = agent(51)
+  const peer = await agent(51)
   const fixture = await lowLevelWelcome({
     group,
     identity: peer,
@@ -307,6 +311,7 @@ test('an adopted reset reports its reason and proof reference only once', async 
   const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(fixture.author),
       now: Date.now,
       group: fixture.author,
       binding: await bindingFor({ identity, prefix: log }),
@@ -317,6 +322,7 @@ test('an adopted reset reports its reason and proof reference only once', async 
     seen.push(batch)
   })
   const built = await revokeWithProof({
+    identity: identityForGroup(renewed.newGroup),
     group: renewed.newGroup,
     reset: true,
     log: asControllerLog(log),
@@ -452,6 +458,7 @@ describe('device events', () => {
     const removed = g.creatorGroup.findMemberLeafIndex(g.targetDeviceID)
     if (removed == null) throw new Error('missing target leaf')
     const combined = await commitWithEntries({
+      identity: identityForGroup(g.creatorGroup),
       group: g.creatorGroup,
       proposals: commitProposals([
         { proposalType: defaultProposalTypes.remove, remove: { removed } },

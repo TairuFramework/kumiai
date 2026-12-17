@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import { controlCapabilities, LEDGER_HEAD_EXTENSION_TYPE } from '../src/anchor.js'
@@ -18,6 +17,7 @@ import {
   readLedgerHeadExtension,
 } from '../src/head.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { randomIdentity } from './fixtures/device.js'
 
 describe('ledger head chain', () => {
   test('genesis is pure and group-scoped', () => {
@@ -88,7 +88,7 @@ describe('ledger head chain', () => {
   })
 
   test('readLedgerHead reads a head off a real group', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const head = computeHead({ groupID: 'scoped', entryIDs: ['e1', 'e2'] })
 
     const { group } = await createGroup({
@@ -111,7 +111,7 @@ describe('ledger head chain', () => {
   })
 
   test('createGroup auto-seeds the ledger head at genesis', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -124,7 +124,7 @@ describe('ledger head chain', () => {
   })
 
   test('readLedgerHead throws when the head extension is present but undecodable', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const corrupt = {
       type: LEDGER_HEAD_EXTENSION_TYPE,
       data: new Uint8Array([0xff, 0xff]),

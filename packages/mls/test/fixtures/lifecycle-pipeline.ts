@@ -10,7 +10,7 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import type { CryptoProvider } from '@kokuin/crypto'
-import { createIdentity, type FullIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type FullIdentity, type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
 import {
   createApplicationMessage,
   createCommit,
@@ -55,6 +55,7 @@ import { treeBindings } from '../../src/group-tokens.js'
 import { processWelcome } from '../../src/group-welcome.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
 import { HISTORY_HORIZON } from '../../src/history.js'
+import { authorityIdentity } from '../../src/identity.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import {
   bindingTokens,
@@ -66,6 +67,7 @@ import {
 import { snapshotForChain } from './controller-chain.js'
 import { buildEpoch } from './controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './controller-head.js'
+import { createFixtureIdentity } from './device.js'
 import {
   bundleBytes,
   constructFromEngine,
@@ -84,14 +86,11 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
   const [member, unknown] = epoch.members
   if (member == null || unknown == null) throw new Error('Missing members')
   let log: ControllerLog = { chain: epoch.log.chain, events: [member.event] }
-  const newcomer = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(63) }],
-    didMethod: 'peer:4',
-  })
+  const newcomer = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(63) })
   const newcomerLongForm = newcomer.longForm
   if (newcomerLongForm == null) throw new Error('Missing admission long form')
-  const alice = agent(41)
-  const bob = kind === 'membership' ? member.identity : agent(61)
+  const alice = await agent(41)
+  const bob = kind === 'membership' ? member.identity : await agent(61)
   const binding = async (iat: number, pin = member): Promise<ControllerBinding> => {
     if (kind === 'membership')
       return { id: epoch.did, head: fixtureHead(log.chain), member: { add: pin.add, g: 0 }, iat }
@@ -99,7 +98,7 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     return grant({ identity: bob, pin, iat })
   }
   type GrantParams = {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     pin?: typeof member
     iat?: number
   }
@@ -109,13 +108,13 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     head: fixtureHead(log.chain),
     capabilityDigest: rememberToken(
       stringifyToken(
-        await pin.identity.signToken({
+        await pin.identity.signAuthorityToken({
           payload: {
             sub: epoch.did,
             aud: identity.id,
             act: 'authenticate',
             res: 'kumiai/mls-leaf',
-            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
             iat,
             exp: now + 1000,
             mbr: { add: pin.add, g: 0 },
@@ -163,7 +162,7 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
 }
 
 export type TimedBindingParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   iat: number
   exp: number
   parent?: string
@@ -181,6 +180,9 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
       profile: 0,
       log: asControllerLog(prefix),
     }))
+  const sign = signer.id.startsWith('did:kokuin:')
+    ? signer.signToken
+    : authorityIdentity(signer).signAuthorityToken
   return {
     id: controllerID,
     head: fixtureHead(prefix),
@@ -192,13 +194,14 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
         }),
     capabilityDigest: rememberToken(
       stringifyToken(
-        await signer.signToken({
+        await sign({
+          embedLongForm: true,
           payload: {
             sub: controllerID,
             aud: identity.id,
             act: 'authenticate',
             res: 'kumiai/mls-leaf',
-            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
             iat,
             exp,
             ...(params.parent == null ? {} : { capDigest: rememberToken(params.parent) }),
@@ -218,7 +221,7 @@ export type PipelineGroupOptions = {
 }
 
 export async function pipelineGroup(options: PipelineGroupOptions = {}) {
-  const identity = agent(41)
+  const identity = await agent(41)
   const tokens = new Map<string, string>()
   const { group } = await createGroup(
     fixtureOptions({
@@ -253,7 +256,7 @@ export async function pipelineGroup(options: PipelineGroupOptions = {}) {
 
 export type RawBundleParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding?: ControllerBinding
   extensions?: Array<ReturnType<typeof makeCustomExtension>>
 }
@@ -269,7 +272,10 @@ export async function rawBundle({ group, identity, binding, extensions }: RawBun
     ],
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller: binding }),
-    signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
+    signatureKeyPair: {
+      signKey: identity.writeKey.privateKey,
+      publicKey: identity.writeKey.publicKey,
+    },
     cipherSuite: engineContext(group).cipherSuite,
     capabilities: own?.nodeType === nodeTypes.leaf ? own.leaf.capabilities : undefined,
   })
@@ -378,7 +384,7 @@ export async function rawCommit(params: RawCommitParams) {
 
 export type RawAddParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding?: ControllerBinding
 }
 
@@ -395,7 +401,7 @@ export async function rawAdd({ group, identity, binding }: RawAddParams) {
 
 export type LowLevelWelcomeParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding: ControllerBinding
 }
 
@@ -444,7 +450,7 @@ export async function lowLevelWelcome({ group, identity, binding }: LowLevelWelc
 
 export type BelowGateWelcomeParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding: ControllerBinding
 }
 
@@ -498,7 +504,7 @@ export function withoutHolderEvidence(binding: ControllerBinding): ControllerBin
 
 export type LowLevelExternalParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding?: ControllerBinding
   resync?: boolean
 }
@@ -532,7 +538,7 @@ export async function lowLevelExternal(params: LowLevelExternalParams) {
 
 export type RawUpdateParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding?: ControllerBinding
 }
 
@@ -541,8 +547,8 @@ export async function rawUpdate({ group, identity, binding }: RawUpdateParams) {
   const node = state.ratchetTree[state.privatePath.leafIndex * 2]
   if (node?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
   node.leaf.credential = makeMLSCredential({ identity, controller: binding })
-  state.signaturePrivateKey = identity.privateKey
-  node.leaf.signaturePublicKey = identity.publicKey
+  state.signaturePrivateKey = identity.writeKey.privateKey
+  node.leaf.signaturePublicKey = identity.writeKey.publicKey
   const result = await createUpdateProposal({ context: engineContext(group), state })
   return encode(mlsMessageEncoder, result.message)
 }
@@ -558,7 +564,7 @@ export async function rawApplication(group: GroupHandle) {
 
 export type WelcomeBoundaryParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding: ControllerBinding
 }
 
@@ -573,13 +579,13 @@ export async function welcomeBoundary({ group, identity, binding }: WelcomeBound
   if (result.welcome == null) throw new Error('Missing Welcome')
   const welcome = result.welcome.welcome
   return {
-    process: () =>
+    process: async () =>
       processWelcome({
         options: { resolveControllerChain: fixtureResolveControllerChain },
         identity,
         invite: {
           groupID: group.groupID,
-          inviterID: agent(41).id,
+          inviterID: (await agent(41)).id,
           recipientDID: identity.id,
           ledgerEntries: group.ledgerTokens,
         },
@@ -616,7 +622,7 @@ export async function lowLevelApply(group: GroupHandle, message: Uint8Array) {
 }
 
 export type OversizedBindingParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   iat: number
   exp: number
 }

@@ -30,6 +30,7 @@ import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import type { DelegatedMember } from './fixtures/delegated-member.js'
 import { delegatedMember } from './fixtures/delegated-member.js'
+import { identityForGroup } from './fixtures/device.js'
 import {
   engineContext,
   engineKeyPackage,
@@ -46,7 +47,7 @@ test('ts-mls preserves KeyPackage extensions in Add proposals', async () => {
     extensionType: 0xf103,
     extensionData: new TextEncoder().encode('["proof"]'),
   })
-  const bundle = await rawBundle({ group, identity: agent(61), extensions: [extension] })
+  const bundle = await rawBundle({ group, identity: await agent(61), extensions: [extension] })
   const result = await createCommit({
     state: structuredClone(engineState(group)),
     context: { ...engineContext(group), authService: unsafeTestingAuthenticationService },
@@ -87,11 +88,12 @@ async function inviteMember(group: GroupHandle, member: DelegatedMember) {
   })
   const { invite } = await createInvite({
     group,
-    identity: agent(41),
+    identity: await agent(41),
     recipientDID: member.identity.id,
     ...(group.anchor.controller == null ? { permission: 'member' as const } : {}),
   })
   const result = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     invite,
@@ -152,12 +154,13 @@ test('a KeyPackage without its closure is refused with capability-missing', asyn
   })
   const { invite } = await createInvite({
     group,
-    identity: agent(41),
+    identity: await agent(41),
     recipientDID: member.identity.id,
     ...(group.anchor.controller == null ? { permission: 'member' as const } : {}),
   })
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       invite,
@@ -172,6 +175,7 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
   const added = await inviteMember(group, await delegatedMember())
   const renewal = await delegatedMember(61, 140)
   const result = await renewLeaf({
+    identity: identityForGroup(added.joined),
     now: Date.now,
     group: added.joined,
     binding: renewal.binding,
@@ -219,6 +223,7 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
     result.newGroup.capabilityTokenDigests().sort(),
   )
   const path = await commitWithEntries({
+    identity: identityForGroup(result.newGroup),
     group: result.newGroup,
     proposals: [],
     enacted: [],
@@ -247,9 +252,13 @@ test('restore rehashes tokens and member removal drops unreferenced closure toke
       serialized: { ...serialized, capabilityTokens: JSON.stringify(tokens) },
     }),
   ).rejects.toMatchObject({ reason: 'capability-missing' })
-  const index = restored.findMemberLeafIndex(agent(61).id)
+  const index = restored.findMemberLeafIndex((await agent(61)).id)
   if (index == null) throw new Error('Missing member')
-  const removed = await removeMember({ group: restored, leafIndex: index })
+  const removed = await removeMember({
+    identity: identityForGroup(restored),
+    group: restored,
+    leafIndex: index,
+  })
   expect(removed.newGroup.capabilityTokenDigests()).toEqual([])
   await added.joined.processMessage({ message: removed.commitMessage })
   expect(added.joined.capabilityTokenDigests()).toEqual([])
@@ -260,9 +269,13 @@ test('a lagging peer applies add then remove with the epoch token sets', async (
   const { group, tokens } = await pipelineGroup({ standard: true })
   const first = await inviteMember(group, await delegatedMember())
   const second = await inviteMember(first.newGroup, await delegatedMember(81))
-  const index = second.newGroup.findMemberLeafIndex(agent(81).id)
+  const index = second.newGroup.findMemberLeafIndex((await agent(81)).id)
   if (index == null) throw new Error('Missing member')
-  const removed = await removeMember({ group: second.newGroup, leafIndex: index })
+  const removed = await removeMember({
+    identity: identityForGroup(second.newGroup),
+    group: second.newGroup,
+    leafIndex: index,
+  })
   for (const token of second.newGroup.ledgerTokens) tokens.set(ledgerEntryDigest(token), token)
   await first.joined.processMessage({ message: second.commitMessage })
   await first.joined.processMessage({ message: removed.commitMessage })
@@ -381,7 +394,7 @@ test('exported delegated GroupInfo contains exactly the current capability closu
   const result = await joinGroupExternal({
     options: { resolveControllerChain: fixtureResolveControllerChain },
     now: Date.now,
-    identity: agent(61),
+    identity: await agent(61),
     groupInfo,
     credential: added.joined.credential,
     controller: (await delegatedMember()).binding,
@@ -457,6 +470,7 @@ test('restore rejects an uncited token in a retained historical epoch', async ()
   const added = await inviteMember(group, await delegatedMember())
   const fresh = await delegatedMember(61, 140)
   const renewed = await renewLeaf({
+    identity: identityForGroup(added.joined),
     now: Date.now,
     group: added.joined,
     binding: fresh.binding,

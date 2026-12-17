@@ -1,4 +1,4 @@
-import { createIdentity, now } from '@kokuin/token'
+import { now } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -13,6 +13,7 @@ import {
 } from '../src/group-credential.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureLookup, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 import {
   reconstructGroup as deriveGroup,
   engineKeyPackage,
@@ -87,10 +88,7 @@ test.each([
 })
 
 test('bindingOfDID returns the membership form', async () => {
-  const identity = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(41) }],
-    didMethod: 'key',
-  })
+  const identity = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(41) })
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'membership-reader' }),
   )
@@ -110,7 +108,7 @@ test('bindingOfDID returns the membership form', async () => {
     head: controller.head,
     member: { add: 'member-add', g: 0 },
     iat: 100,
-    leafKey: identity.publicKey,
+    leafKey: identity.writeKey.publicKey,
   })
   expect(bound.bindingOfDID(identity.id)?.capabilityDigest).toBeUndefined()
 })
@@ -173,10 +171,7 @@ describe('parseMLSCredentialIdentity controller', () => {
 
 test('bound constructors preserve the authenticated controller binding', async () => {
   const leaf = await buildBoundLeaf()
-  const identity = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(41) }],
-    didMethod: 'key',
-  })
+  const identity = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(41) })
   const controller = parseMLSCredentialIdentity(leaf.identity).controller
   if (controller == null) throw new Error('fixture has no controller binding')
   const credential = makeMLSCredential({ identity, controller })
@@ -195,10 +190,7 @@ test('bound constructors preserve the authenticated controller binding', async (
 })
 
 test('bound constructors refuse expired and future-issued capabilities', async () => {
-  const identity = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(41) }],
-    didMethod: 'key',
-  })
+  const identity = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(41) })
   const timestamp = now()
   for (const capabilityOverrides of [
     { iat: timestamp - 3600, exp: timestamp },

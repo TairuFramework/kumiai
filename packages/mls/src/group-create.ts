@@ -1,4 +1,4 @@
-import { normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
 import type { Now } from '@sozai/runtime'
 
@@ -21,6 +21,7 @@ import { resolveMLSContext } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import { buildLedgerHeadExtension, extendHead, genesisHead } from './head.js'
+import type { MLSIdentity } from './identity.js'
 import { ledgerEntryDigest, signLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE, registryForLog } from './registry.js'
 import type { GroupOptions, YieldOptions } from './types.js'
@@ -31,7 +32,7 @@ export type CreateGroupResult = {
 }
 
 export type CreateGroupParams = {
-  identity: OwnIdentity
+  identity: MLSIdentity
   groupID: string
   now: Now
   hub?: HubAnchorKeys

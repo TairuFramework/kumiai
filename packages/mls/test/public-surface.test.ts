@@ -1,9 +1,9 @@
-import { randomIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import { ControllerHeadUnavailableError } from '../src/embedded-resolver.js'
 import { createGroup, GroupHandle } from '../src/index.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { randomIdentity } from './fixtures/device.js'
 import { engineCheckpoint, engineState } from './fixtures/engine.js'
 
 test('GroupHandle exposes no engine state', async () => {
@@ -29,7 +29,7 @@ async function group() {
   return (
     await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
-      identity: randomIdentity(),
+      identity: await randomIdentity(),
       groupID: 'public-surface',
       now: Date.now,
     })

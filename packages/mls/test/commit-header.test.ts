@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -15,10 +15,11 @@ import {
 } from '../src/group.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 
 async function twoMemberGroup() {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const { group: aliceGroup } = await createGroup(
     fixtureOptions({
       now: Date.now,
@@ -45,6 +46,7 @@ async function twoMemberGroup() {
     commitMessage,
     newGroup: aliceAfterBob,
   } = await commitInvite({
+    identity: identityForGroup(aliceGroup),
     now: Date.now,
     group: aliceGroup,
     keyPackage: bobBundle.publicPackage,
@@ -60,8 +62,8 @@ async function twoMemberGroup() {
   return { alice, bob, aliceAfterBob, bobGroup, bobCred, addBobCommit: commitMessage }
 }
 
-async function addSomeone(group: GroupHandle, alice: OwnIdentity) {
-  const newcomer = randomIdentity()
+async function addSomeone(group: GroupHandle, alice: MultiKeyIdentity) {
+  const newcomer = await randomIdentity()
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -75,7 +77,13 @@ async function addSomeone(group: GroupHandle, alice: OwnIdentity) {
     recipientDID: newcomer.id,
     permission: 'member',
   })
-  return await commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite })
+  return await commitInvite({
+    identity: identityForGroup(group),
+    now: Date.now,
+    group,
+    keyPackage: bundle.publicPackage,
+    invite,
+  })
 }
 
 function rewriteExternalCommitIdentity(commit: Uint8Array, did: string): Uint8Array {
@@ -114,7 +122,7 @@ function rewriteExternalCommitIdentity(commit: Uint8Array, did: string): Uint8Ar
 describe('GroupHandle.readCommitHeader — member commit', () => {
   test('returns the MLS-authenticated committer DID and epoch', async () => {
     const { alice, aliceAfterBob, bobGroup } = await twoMemberGroup()
-    const carol = randomIdentity()
+    const carol = await randomIdentity()
     const carolBundle = await createKeyPackageBundle(
       fixtureOptions({
         now: Date.now,
@@ -129,6 +137,7 @@ describe('GroupHandle.readCommitHeader — member commit', () => {
       permission: 'member',
     })
     const { commitMessage } = await commitInvite({
+      identity: identityForGroup(aliceAfterBob),
       now: Date.now,
       group: aliceAfterBob,
       keyPackage: carolBundle.publicPackage,
@@ -146,7 +155,7 @@ describe('GroupHandle.readCommitHeader — member commit', () => {
 
   test('is non-mutating — the handle epoch is unchanged after a read', async () => {
     const { alice, aliceAfterBob, bobGroup } = await twoMemberGroup()
-    const carol = randomIdentity()
+    const carol = await randomIdentity()
     const carolBundle = await createKeyPackageBundle(
       fixtureOptions({
         now: Date.now,
@@ -161,6 +170,7 @@ describe('GroupHandle.readCommitHeader — member commit', () => {
       permission: 'member',
     })
     const { commitMessage } = await commitInvite({
+      identity: identityForGroup(aliceAfterBob),
       now: Date.now,
       group: aliceAfterBob,
       keyPackage: carolBundle.publicPackage,
@@ -268,7 +278,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
 
   test('returns null (does not reject) for a truncated commit frame that makes ts-mls decode throw', async () => {
     const { alice, aliceAfterBob, bobGroup } = await twoMemberGroup()
-    const carol = randomIdentity()
+    const carol = await randomIdentity()
     const carolBundle = await createKeyPackageBundle(
       fixtureOptions({
         now: Date.now,
@@ -283,6 +293,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
       permission: 'member',
     })
     const { commitMessage } = await commitInvite({
+      identity: identityForGroup(aliceAfterBob),
       now: Date.now,
       group: aliceAfterBob,
       keyPackage: carolBundle.publicPackage,

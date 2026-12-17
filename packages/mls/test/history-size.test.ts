@@ -31,7 +31,7 @@ import {
 test('mixed history gains a distinct denial every fourth event', async () => {
   const folded = await foldChain({
     did: controllerID,
-    chain: await buildLog({ count: 13, target: agent(71).id, mixed: true }),
+    chain: await buildLog({ count: 13, target: (await agent(71)).id, mixed: true }),
   })
   expect(folded.ok).toBe(true)
   if (!folded.ok) throw new Error(folded.reason)
@@ -56,19 +56,19 @@ test('historyCountsUtf8AndEveryCopy', async () => {
     seal: '組合 café 🚀',
   })
   const prefix = [inception, rotation]
-  const alice = agent(41)
+  const alice = await agent(41)
   const initial = await lifecycleGroup(prefix)
   const added = await addMember({
     group: initial.group,
-    identity: agent(51),
-    binding: await bindingFor({ identity: agent(51), prefix }),
+    identity: await agent(51),
+    binding: await bindingFor({ identity: await agent(51), prefix }),
   })
   const revoke = await revokeChain({
     seed: controllerSeed,
     profile: 0,
     did: controllerID,
     chain: [inception, rotation],
-    subject: agent(61).id,
+    subject: (await agent(61)).id,
   })
   const oldProof = [...prefix, revoke]
   const resetPrefix = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
@@ -76,11 +76,11 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   const tokens: Array<string> = []
   for (const value of [
     {
-      effects: denyEffects(oldProof.slice(1), agent(61).id),
+      effects: denyEffects(oldProof.slice(1), (await agent(61)).id),
       removed: [],
       op: 'revoke',
       proof: asControllerLog(oldProof.slice(1)),
-      revoked: [{ did: agent(61).id }],
+      revoked: [{ did: (await agent(61)).id }],
     },
     { effects: [], removed: [], op: 'reset', proof: asControllerLog(resetPrefix), revoked: [] },
   ]) {
@@ -106,8 +106,8 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   const resetGroup = await lifecycleGroup(resetPrefix)
   const renewed = await addMember({
     group: resetGroup.group,
-    identity: agent(51),
-    binding: await bindingFor({ identity: agent(51), prefix: resetPrefix }),
+    identity: await agent(51),
+    binding: await bindingFor({ identity: await agent(51), prefix: resetPrefix }),
   })
   const revoked = await enact(renewed.group, [tokens[0] as string])
   const recorded = await enact(revoked.group, [tokens[1] as string])
@@ -131,7 +131,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   const floating = await createGroup(
     fixtureOptions({
       now: Date.now,
-      identity: agent(71),
+      identity: await agent(71),
       groupID: 'floating-history',
     }),
   )
@@ -239,7 +239,7 @@ test('P2 workload fits the horizon held once', async () => {
   expect(deltas).toHaveLength(24)
   const tree = []
   for (let index = 0; index < 50; index++) {
-    const identity = agent(80 + index)
+    const identity = await agent(80 + index)
     const bundle = await createKeyPackageBundle(
       fixtureOptions({
         now: Date.now,

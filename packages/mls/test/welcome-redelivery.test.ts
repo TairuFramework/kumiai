@@ -1,4 +1,4 @@
-import { normalizeDID, randomIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -12,6 +12,7 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { GroupOptions, Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 
 function mapResolver(tokens: Map<string, string>): GroupOptions['resolveLedgerEntries'] {
   return async (ids) => ids.map((id) => tokens.get(id)).filter((t): t is string => t != null)
@@ -25,9 +26,9 @@ function publishInvite(tokens: Map<string, string>, invite: Invite): void {
 
 describe('a Welcome delivered a second time', () => {
   test('builds a second group state at the stale epoch: it neither throws nor no-ops', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const carol = await randomIdentity()
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
@@ -49,6 +50,7 @@ describe('a Welcome delivered a second time', () => {
       identity: bob,
     })
     const { welcomeMessage, newGroup: groupWithBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKeyBundle.publicPackage,
@@ -81,6 +83,7 @@ describe('a Welcome delivered a second time', () => {
       identity: carol,
     })
     const { commitMessage: addCarol, newGroup: groupWithCarol } = await commitInvite({
+      identity: identityForGroup(groupWithBob),
       now: Date.now,
       group: groupWithBob,
       keyPackage: carolKP.publicPackage,
@@ -128,8 +131,8 @@ describe('a Welcome delivered a second time', () => {
   })
 
   test('the repeat is accepted even when the invitee is still at the joining epoch', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
@@ -151,6 +154,7 @@ describe('a Welcome delivered a second time', () => {
       identity: bob,
     })
     const { welcomeMessage } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKeyBundle.publicPackage,
@@ -176,9 +180,9 @@ describe('a Welcome delivered a second time', () => {
 
 describe('the safe join path', () => {
   test('a first join returns the handle; the repeat returns null and the live handle stands', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const carol = await randomIdentity()
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
@@ -200,6 +204,7 @@ describe('the safe join path', () => {
       identity: bob,
     })
     const { welcomeMessage, newGroup: groupWithBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKeyBundle.publicPackage,
@@ -234,6 +239,7 @@ describe('the safe join path', () => {
       identity: carol,
     })
     const { commitMessage: addCarol, newGroup: groupWithCarol } = await commitInvite({
+      identity: identityForGroup(groupWithBob),
       now: Date.now,
       group: groupWithBob,
       keyPackage: carolKP.publicPackage,
@@ -257,8 +263,8 @@ describe('the safe join path', () => {
   })
 
   test('a Welcome for a group the member does not hold still joins', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
@@ -280,6 +286,7 @@ describe('the safe join path', () => {
       identity: bob,
     })
     const { welcomeMessage } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKeyBundle.publicPackage,

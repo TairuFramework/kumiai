@@ -6,7 +6,7 @@ import {
   didFromInception,
   type SignedEvent,
 } from '@kokuin/controller'
-import { createFullIdentity, type OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { createCommit, defaultProposalTypes, encode, joinGroup, mlsMessageEncoder } from 'ts-mls'
 
 import { mintLeafCapability, mintTrustedGrant } from '../../src/capability.js'
@@ -34,6 +34,7 @@ import {
   rememberToken,
 } from './capability-tokens.js'
 import { fixtureHead, fixtureResolveControllerChain } from './controller-head.js'
+import { createFullIdentity, identityForGroup } from './device.js'
 import {
   constructFromEngine,
   engineContext,
@@ -47,15 +48,15 @@ export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
 export const controllerID = didFromInception(inception.event)
 
-export function agent(seedByte: number): OwnIdentity {
+export async function agent(seedByte: number): Promise<MultiKeyIdentity> {
   const privateKey = new Uint8Array(32).fill(seedByte)
-  return { ...createFullIdentity({ privateKey: privateKey }), privateKey }
+  return await createFullIdentity({ privateKey })
 }
 
-export type BindingIssuer = { identity: OwnIdentity; parent: string }
+export type BindingIssuer = { identity: MultiKeyIdentity; parent: string }
 
 export type BindingForParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   prefix?: Array<SignedEvent>
   issuer?: BindingIssuer
 }
@@ -78,7 +79,7 @@ export async function bindingFor({
     signer,
     controllerID,
     audience: identity.id,
-    leafKey: identity.publicKey,
+    leafKey: identity.writeKey.publicKey,
     exp: now() + 3600,
     ...(issuer == null ? {} : { parent: issuer.parent }),
   })
@@ -91,7 +92,7 @@ export async function bindingFor({
 }
 
 export async function trustedGrant(
-  identity: OwnIdentity,
+  identity: MultiKeyIdentity,
   prefix: Array<SignedEvent> = [inception],
 ) {
   return rememberRawToken(
@@ -104,7 +105,7 @@ export async function trustedGrant(
       }),
       controllerID,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: now() + 7200,
     }),
   )
@@ -114,7 +115,7 @@ export async function lifecycleGroup(
   prefix: Array<SignedEvent> = [inception],
   controllerLog: ControllerLog = asControllerLog([inception]),
 ) {
-  const identity = agent(41)
+  const identity = await agent(41)
   const tokens = new Map<string, string>()
   const { group } = await createGroup(
     fixtureOptions({
@@ -137,7 +138,7 @@ export async function lifecycleGroup(
 
 export type AddMemberParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding: ControllerBinding
 }
 
@@ -204,6 +205,7 @@ export async function addMember({ group, identity, binding }: AddMemberParams) {
 
 export async function enact(group: GroupHandle, tokens: Array<string>) {
   const result = await commitWithEntries({
+    identity: identityForGroup(group),
     group,
     proposals: [],
     enacted: tokens,

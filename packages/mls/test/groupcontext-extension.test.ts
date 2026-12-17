@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { createCommit, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -16,6 +15,7 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { CommitPolicy, Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 function inviteLedger() {
@@ -59,8 +59,8 @@ function readAnchor(
 
 describe('Gap 1 — custom GroupContext extension capabilities', () => {
   test('anchored group can invite and admit a member who reads the anchor', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group: aliceGroup } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -86,6 +86,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
     })
 
     const { welcomeMessage, commitMessage } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobBundle.publicPackage,
@@ -104,8 +105,8 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
   })
 
   test('group without custom extensions is unaffected', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const { group: aliceGroup } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -124,6 +125,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       permission: 'member',
     })
     const { welcomeMessage } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobBundle.publicPackage,
@@ -156,8 +158,8 @@ const rejectAnchorMutation: CommitPolicy = (incoming) => {
 
 describe('Gap 2 — commit policy hook', () => {
   test('per-handle policy rejects an anchor-mutating commit and keeps the epoch', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group: aliceGroup } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -180,6 +182,7 @@ describe('Gap 2 — commit policy hook', () => {
       permission: 'member',
     })
     const { welcomeMessage, newGroup: aliceAfterBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobBundle.publicPackage,
@@ -216,9 +219,9 @@ describe('Gap 2 — commit policy hook', () => {
   })
 
   test('normal Add commit is unaffected by the policy', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const carol = await randomIdentity()
     const ledger = inviteLedger()
     const { group: aliceGroup } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -239,6 +242,7 @@ describe('Gap 2 — commit policy hook', () => {
       permission: 'member',
     })
     const { welcomeMessage, newGroup: aliceAfterBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobBundle.publicPackage,
@@ -269,6 +273,7 @@ describe('Gap 2 — commit policy hook', () => {
     })
     ledger.publish(carolInvite)
     const { commitMessage } = await commitInvite({
+      identity: identityForGroup(aliceAfterBob),
       now: Date.now,
       group: aliceAfterBob,
       keyPackage: carolBundle.publicPackage,
@@ -280,9 +285,9 @@ describe('Gap 2 — commit policy hook', () => {
   })
 
   test('per-call commitPolicy overrides the per-handle default', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const carol = await randomIdentity()
     const acceptAll: CommitPolicy = () => 'accept'
     const rejectAll: CommitPolicy = () => 'reject'
 
@@ -305,6 +310,7 @@ describe('Gap 2 — commit policy hook', () => {
       permission: 'member',
     })
     const { welcomeMessage, newGroup: aliceAfterBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobBundle.publicPackage,
@@ -336,6 +342,7 @@ describe('Gap 2 — commit policy hook', () => {
     })
     ledger.publish(carolInvite)
     const { commitMessage } = await commitInvite({
+      identity: identityForGroup(aliceAfterBob),
       now: Date.now,
       group: aliceAfterBob,
       keyPackage: carolBundle.publicPackage,
@@ -349,8 +356,8 @@ describe('Gap 2 — commit policy hook', () => {
   })
 
   test('commit policy survives on handles derived via commitInvite/removeMember', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const { group: aliceGroup } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -372,6 +379,7 @@ describe('Gap 2 — commit policy hook', () => {
       permission: 'member',
     })
     const { newGroup: aliceAfterBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobBundle.publicPackage,
@@ -380,6 +388,7 @@ describe('Gap 2 — commit policy hook', () => {
     expect(aliceAfterBob.commitPolicy).toBe(rejectAnchorMutation)
 
     const { newGroup: aliceAfterRemove } = await removeMember({
+      identity: identityForGroup(aliceAfterBob),
       group: aliceAfterBob,
       leafIndex: 1,
     })
@@ -399,7 +408,7 @@ test('capabilities preserve unknown codepoints outside ciphersuites', async () =
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
-    identity: randomIdentity(),
+    identity: await randomIdentity(),
     groupID: 'unknown-capabilities',
     capabilities,
   })
@@ -417,7 +426,7 @@ test('an unknown group extension round-trips', async () => {
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
-    identity: randomIdentity(),
+    identity: await randomIdentity(),
     groupID: 'unknown-extension',
     extensions: [{ type: 0xff10, data }],
   })

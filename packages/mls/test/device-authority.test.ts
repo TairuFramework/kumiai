@@ -1,4 +1,3 @@
-import { createIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import type { GroupAnchor } from '../src/anchor.js'
@@ -18,6 +17,7 @@ import {
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity, identityForGroup } from './fixtures/device.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 
@@ -59,7 +59,11 @@ async function enactDeviceHistoryThenAuthorLeaves(): Promise<{ live: GroupHandle
       value: 'admin',
     },
   })
-  const roleGrant = await commitLedgerEntries({ group: creatorGroup, tokens: [roleToken] })
+  const roleGrant = await commitLedgerEntries({
+    identity: identityForGroup(creatorGroup),
+    group: creatorGroup,
+    tokens: [roleToken],
+  })
   creatorGroup = roleGrant.newGroup
   publishTokens(tokens, creatorGroup)
   await deviceGroup.processMessage({
@@ -82,7 +86,11 @@ async function enactDeviceHistoryThenAuthorLeaves(): Promise<{ live: GroupHandle
 
   const dLeaf = creatorGroup.findMemberLeafIndex(managerIdentity.id)
   if (dLeaf === undefined) throw new Error('test setup: D has no leaf to remove')
-  const leave = await removeMember({ group: creatorGroup, leafIndex: dLeaf })
+  const leave = await removeMember({
+    identity: identityForGroup(creatorGroup),
+    group: creatorGroup,
+    leafIndex: dLeaf,
+  })
   creatorGroup = leave.newGroup
 
   return { live: creatorGroup }
@@ -90,10 +98,7 @@ async function enactDeviceHistoryThenAuthorLeaves(): Promise<{ live: GroupHandle
 
 describe('GroupHandle device registry', () => {
   test('currentDenySet is empty on a fresh group', async () => {
-    const creator = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'key',
-    })
+    const creator = await createFixtureIdentity({})
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,

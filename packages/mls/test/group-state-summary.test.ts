@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { expect, test, vi } from 'vitest'
 
 import * as codec from '../src/engine/codec.js'
@@ -17,11 +16,12 @@ import {
 } from '../src/group-state.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { encodeEngine, engineCheckpoint, engineState } from './fixtures/engine.js'
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -49,6 +49,7 @@ async function twoMemberGroup(groupID: string) {
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,

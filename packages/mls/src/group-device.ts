@@ -1,4 +1,4 @@
-import { normalizeDID, type SigningIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
 import { parseMLSCredentialIdentity } from './credential.js'
@@ -12,6 +12,7 @@ import { devicePackageIdentity } from './engine/device.js'
 import { assertKeyPackageCiphersuite, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
+import { type AuthorityIdentity, assertGroupAuthority } from './identity.js'
 import { signLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE } from './registry.js'
 import type { YieldOptions } from './types.js'
@@ -25,7 +26,7 @@ export type DeviceWriteResult = {
 
 type GroupSigner = YieldOptions & {
   group: GroupHandle
-  identity: SigningIdentity
+  identity: AuthorityIdentity
 }
 
 export type RegisterDeviceParams = GroupSigner & {
@@ -39,6 +40,7 @@ export async function registerDevice({
   identity,
   ...params
 }: RegisterDeviceParams): Promise<DeviceWriteResult> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
@@ -56,6 +58,7 @@ export async function registerDevice({
       },
     })
     const result = await commitWithEntries({
+      identity,
       controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
@@ -90,6 +93,7 @@ export async function labelDevice({
   identity,
   ...params
 }: LabelDeviceParams): Promise<DeviceWriteResult> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
@@ -103,6 +107,7 @@ export async function labelDevice({
       },
     })
     const result = await commitWithEntries({
+      identity,
       controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
@@ -140,6 +145,7 @@ export async function addDevice({
   identity,
   ...params
 }: AddDeviceParams): Promise<DeviceWriteResult & { welcomeMessage: Uint8Array }> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     assertKeyPackageCiphersuite(params.keyPackage)
@@ -168,6 +174,7 @@ export async function addDevice({
     })
     const addProposal = engineAddProposal(params.keyPackage)
     const result = await commitWithEntries({
+      identity,
       controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
@@ -207,6 +214,7 @@ export async function revokeDevice({
   identity,
   ...params
 }: RevokeDeviceParams): Promise<DeviceWriteResult> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
@@ -223,6 +231,7 @@ export async function revokeDevice({
     const proposals: Array<EngineProposal> =
       leafIndex === undefined ? [] : [removeProposal(leafIndex)]
     const result = await commitWithEntries({
+      identity,
       controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,
@@ -257,6 +266,7 @@ export async function announceControllerBeacon({
   identity,
   ...params
 }: AnnounceControllerBeaconParams): Promise<DeviceWriteResult> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...params, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const token = await signLedgerEntry({
@@ -270,6 +280,7 @@ export async function announceControllerBeacon({
       },
     })
     const result = await commitWithEntries({
+      identity,
       controllerHeadCache: operationOptions.controllerHeadCache,
       yield: params.yield,
       group,

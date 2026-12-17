@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import { decryptFramed } from '../src/frame.js'
@@ -13,12 +12,13 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 
 const utf8 = new TextEncoder()
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -50,6 +50,7 @@ async function twoMemberGroup(groupID: string) {
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -96,7 +97,11 @@ describe('decryptFramed', () => {
   test('rejects a frame from another epoch', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('frame-epoch')
 
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: 1,
+    })
     const message = await removed.newGroup.encrypt({ plaintext: utf8.encode('epoch two') })
 
     await expect(decryptFramed(bobGroup, { message })).rejects.toThrow()

@@ -234,10 +234,12 @@ export type {
 export { registryAt } from './group-handle.js'
 export type {
   AttestTreeTimeParams,
+  CommitSelfRemovalsParams,
   ControllerLogDeltaParams,
   PreservationClockParams,
   PublishControllerLogParams,
   RemovalEvidenceParams,
+  RemoveLapsedLeavesParams,
   RenewLeafParams,
   SurvivorTargetsParams,
 } from './group-lifecycle.js'
@@ -329,6 +331,7 @@ export {
   HUB_EPOCH_KEY_LABEL,
   type HubEpochKeyPair,
 } from './hub-epoch-key.js'
+export type { AuthorityIdentity, LeafKeyPair, MLSIdentity } from './identity.js'
 export type { SignLedgerEntryParams, VerifyLedgerEntryParams } from './ledger.js'
 export {
   type LedgerEntry,
