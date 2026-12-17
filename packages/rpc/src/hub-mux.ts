@@ -14,6 +14,7 @@ import type {
   LogHub,
   MailboxHub,
 } from '@kumiai/hub-tunnel'
+import { raceSignal } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 import { createRuntime, type Now } from '@sozai/runtime'
 
@@ -170,7 +171,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
   let started = false
   let disposed = false
   let disposePromise: Promise<void> | undefined
-  let publishSuspended = false
+  const publishing = new AbortController()
+  const suspendPublishing = (): void => {
+    if (!publishing.signal.aborted)
+      publishing.abort(new PeerDisposedError('mux: publish after dispose'))
+  }
 
   const sleeping = new Set<() => void>()
 
@@ -496,12 +501,15 @@ export function createHubMux(params: HubMuxParams): HubMux {
 
   const bus: HubMux['bus'] = {
     publish: async ({ topicID, payload, node }) => {
-      if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
+      if (publishing.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(topicID)
       assertFrameFits(payload)
       const publication = { topicID, payload, ...(node == null ? {} : { node }) }
       params.assertPublishing?.(publication)
-      await hub.publish({ senderDID: localDID, ...publication })
+      await raceSignal(
+        Promise.resolve(hub.publish({ senderDID: localDID, ...publication })),
+        publishing.signal,
+      )
     },
     subscribe: ({ topicID, onMessage }) =>
       onInbound({ topicID, listener: (message, ack) => onMessage(message.payload, ack) }),
@@ -510,11 +518,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const mailbox: HubMux['mailbox'] = {
     ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish: async (publishParams) => {
-      if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
+      if (publishing.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(publishParams.topicID)
       assertFrameFits(publishParams.payload)
       params.assertPublishing?.(publishParams)
-      return await hub.publish(publishParams)
+      return await raceSignal(Promise.resolve(hub.publish(publishParams)), publishing.signal)
     },
     subscribe: ({ subscriberDID: _subscriberDID, topicID }) => {
       retain(topicID)
@@ -577,7 +585,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const assertPublishing = params.assertPublishing
 
   const publish = async (params: MuxPublishParams): Promise<{ sequenceID: string }> => {
-    if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
+    if (publishing.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
     if (params.transition?.rotation == null || params.transition.delegation == null)
       assertSubscribable(params.topicID)
     assertFrameFits(params.payload)
@@ -631,13 +639,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
     rearmRefusedTopics,
     fetchTopic,
     onInbound,
-    suspendPublishing: (): void => {
-      publishSuspended = true
-    },
+    suspendPublishing,
     dispose: () => {
       if (disposePromise != null) return disposePromise
       disposed = true
-      publishSuspended = true
+      suspendPublishing()
       disposePromise = (async () => {
         for (const state of subscriptions.values()) if (state.kind === 'asking') state.abort.abort()
         for (const wake of [...sleeping]) wake()

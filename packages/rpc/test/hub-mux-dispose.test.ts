@@ -1,7 +1,8 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
+import { PeerDisposedError } from '../src/errors.js'
 import { createHubMux } from '../src/hub-mux.js'
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms))
@@ -129,4 +130,37 @@ test('disposal cancels the receive subscription before closing its parked iterat
   } finally {
     closed.resolve()
   }
+})
+
+test('suspendPublishing rejects ephemeral publishes still parked in the hub', async () => {
+  const base = new FakeHub()
+  const reached: Array<string> = []
+  const mux = createHubMux({
+    localDID: 'bob',
+    hub: {
+      subscribe: (request) => base.subscribe(request),
+      unsubscribe: (request) => base.unsubscribe(request),
+      publish: ({ topicID }) => {
+        reached.push(topicID)
+        return new Promise(() => {})
+      },
+      fetchTopic: (request) => base.fetchTopic(request),
+      receive: (request) => base.receive(request),
+    },
+  })
+  mux.start()
+  const broadcast = mux.bus
+    .publish({ topicID: 'topic:bus', payload: new Uint8Array([1]) })
+    .catch((error: unknown) => error)
+  const directed = mux.mailbox
+    .publish({ senderDID: 'bob', topicID: 'topic:inbox', payload: new Uint8Array([2]) })
+    .catch((error: unknown) => error)
+  await vi.waitFor(() => expect(reached).toEqual(['topic:bus', 'topic:inbox']))
+
+  mux.suspendPublishing()
+  const pending = new Promise<void>((resolve) => setImmediate(resolve)).then(() => 'pending')
+
+  expect(await Promise.race([broadcast, pending])).toBeInstanceOf(PeerDisposedError)
+  expect(await Promise.race([directed, pending])).toBeInstanceOf(PeerDisposedError)
+  await mux.dispose()
 })
