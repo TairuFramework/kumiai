@@ -1,7 +1,8 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
+import { PeerDisposedError } from '../src/errors.js'
 import { createHubMux } from '../src/hub-mux.js'
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms))
@@ -129,4 +130,58 @@ test('disposal cancels the receive subscription before closing its parked iterat
   } finally {
     closed.resolve()
   }
+})
+
+test('suspendPublishing rejects hub calls still parked in the hub', async () => {
+  const base = new FakeHub()
+  const reached: Array<string> = []
+  const mux = createHubMux({
+    localDID: 'bob',
+    hub: {
+      subscribe: (request) => base.subscribe(request),
+      unsubscribe: (request) => base.unsubscribe(request),
+      publish: ({ topicID }) => {
+        reached.push(topicID)
+        return new Promise(() => {})
+      },
+      fetchTopic: ({ topicID }) => {
+        reached.push(topicID)
+        return new Promise(() => {})
+      },
+      receive: (request) => base.receive(request),
+    },
+  })
+  mux.start()
+  const parked = {
+    broadcast: mux.bus.publish({ topicID: 'topic:bus', payload: new Uint8Array([1]) }),
+    directed: mux.mailbox.publish({
+      senderDID: 'bob',
+      topicID: 'topic:inbox',
+      payload: new Uint8Array([2]),
+    }),
+    log: mux.publish({
+      topicID: 'topic:log',
+      payload: new Uint8Array([3]),
+      retain: 'log',
+      publishID: 'p1',
+    }),
+    fetch: mux.fetchTopic({ topicID: 'topic:fetch' }),
+  }
+  const outcomes = Object.fromEntries(
+    Object.entries(parked).map(([name, call]) => [name, call.catch((error: unknown) => error)]),
+  )
+  await vi.waitFor(() =>
+    expect(reached).toEqual(['topic:bus', 'topic:inbox', 'topic:log', 'topic:fetch']),
+  )
+
+  mux.suspendPublishing()
+  const pending = new Promise<void>((resolve) => setImmediate(resolve)).then(() => 'pending')
+
+  for (const name of Object.keys(parked)) {
+    expect([name, await Promise.race([outcomes[name], pending])]).toEqual([
+      name,
+      expect.any(PeerDisposedError),
+    ])
+  }
+  await mux.dispose()
 })
