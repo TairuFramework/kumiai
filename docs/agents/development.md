@@ -22,6 +22,10 @@ nobody. Raising the band is a group act: every package takes that bump, in one r
 - **Contract suites** - `rpc-conformance`, `hub-conformance`. Both run against every implementation
   AND every double; changing a port means running them against both sides, not just the real one.
 
+`pnpm test` runs type checks and unit tests for every package except `tests/integration`.
+`pnpm run test:integration` runs the integration suite. CI runs it in its own step, after the unit
+tests.
+
 Releases use pnpm's own release management (11.13+), not Changesets. Record intents as you work with
 `pnpm change` - markdown files in `.changeset/`, the Changesets format. At release time
 `pnpm version -r` consumes them: it bumps versions, propagates to dependents, writes each package's
