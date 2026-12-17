@@ -200,6 +200,9 @@ export function createRecovery(params: RecoveryParams): Recovery {
     recoveryBlock() == null &&
     !state.anchorRecoveryPending &&
     !state.bootstrapHealRequested &&
+    !state.unresolvedRecoveryPublication &&
+    state.pendingRecoveryClear == null &&
+    state.awaitingBootstrap == null &&
     state.floor.covered
   const settleFresh = (): void => {
     if (queuedFresh?.heal) state.healRequested = false
