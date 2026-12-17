@@ -1,0 +1,504 @@
+import type { ProtocolDefinition } from '@enkaku/protocol'
+import type { ChainNodeStatus } from '@kumiai/hub-protocol'
+import type { LogHub } from '@kumiai/hub-tunnel'
+import { toB64U } from '@sozai/codec'
+import type { Runtime } from '@sozai/runtime'
+
+import { createAdoptionCoordinator } from './adoption.js'
+import type { AnchorSlotQueue } from './anchor-slot.js'
+import { createAnchoredCommitLane } from './anchored-commit.js'
+import { createAnchoredLifecycle } from './anchored-lifecycle.js'
+import { createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
+import { createAnchoredCommitWalker } from './anchored-walk.js'
+import type { AppLane } from './app-lane.js'
+import { type AppliedCommit, digestAppliedCommit } from './classify.js'
+import { decodeCommitFrame } from './commit-frame.js'
+import { asLogPosition } from './cursor.js'
+import { HubActivationError } from './errors.js'
+import {
+  decodeHandshakeFrame,
+  encodeHandshakeFrame,
+  HANDSHAKE_KIND,
+  HANDSHAKE_VERSION,
+} from './handshake.js'
+import { notifyHost } from './host-notice.js'
+import { createRegistrationCoordinator, type HubGroupIdentity } from './hub-activation.js'
+import type { HubMux } from './hub-mux.js'
+import { createHubProofManager } from './hub-proof.js'
+import { createCommitEntryResolvers } from './ledger-entries.js'
+import { createInstalledNodeWatcher } from './node-status.js'
+import type { AnchorRotation } from './peer-anchor-rotation.js'
+import type { AppDelivery } from './peer-app-delivery.js'
+import type { CommitLane } from './peer-commit-lane.js'
+import type { PeerLane } from './peer-lane.js'
+import type { OwedIntent } from './peer-owed-intent.js'
+import type { Recovery } from './peer-recovery.js'
+import type { RecoveryRecord } from './peer-recovery-record.js'
+import type { PeerRendezvous } from './peer-rendezvous.js'
+import type { PeerState } from './peer-state.js'
+import type { GroupPeerMLSParams, GroupPeerParams } from './peer-types.js'
+import { encodeRecoveryConfirmRequest } from './recovery.js'
+import { waitForRecoveryConfirmation } from './recovery-confirmation.js'
+import type { RecoveryJournal } from './recovery-journal.js'
+import { mergeOwedIntent } from './recovery-journal.js'
+import { decodeOwedIntent } from './recovery-record.js'
+import { inboxTopic, protocolTopic } from './topic.js'
+import { createTopicBindings } from './topic-bindings.js'
+
+export type AnchoredHost = Pick<
+  GroupPeerParams<Record<string, ProtocolDefinition>>,
+  'crypto' | 'protocols' | 'appCursorStore'
+> &
+  (
+    | Pick<
+        GroupPeerMLSParams,
+        | 'mls'
+        | 'recoveryJournal'
+        | 'adoptionObligations'
+        | 'appOutbox'
+        | 'registrationStore'
+        | 'controllerSigner'
+        | 'onSecurityNotice'
+        | 'onError'
+      >
+    | {
+        mls?: undefined
+        recoveryJournal?: undefined
+        adoptionObligations?: undefined
+        appOutbox?: undefined
+        registrationStore?: undefined
+        controllerSigner?: undefined
+        onSecurityNotice?: undefined
+        onError?: undefined
+      }
+  )
+
+export type AnchoredParams = {
+  state: PeerState
+  host: AnchoredHost
+  hub: LogHub
+  mux: HubMux
+  lane: PeerLane
+  slots: AnchorSlotQueue | undefined
+  owed: OwedIntent
+  handshakes: PeerRendezvous
+  anchorRotation: AnchorRotation
+  commitLane: CommitLane
+  recoveryRecord: RecoveryRecord
+  recovery: Recovery
+  appDelivery: AppDelivery
+  appLane: AppLane
+  appliedByEpoch: Map<number, AppliedCommit & { confirmationEpoch?: number }>
+  abort: AbortController
+  platformRuntime: Runtime
+  logSource: string
+  localDID: string
+  monotonicNow: () => number
+  recoveryTimeoutMs: number
+  recoveryDeadlineMs: number
+  installedStatus: () => Promise<ChainNodeStatus>
+  installControlListeners: (topics: { commitTopicID: string; rendezvousTopicID: string }) => void
+  replayJournal: () => Promise<boolean>
+  rebuildEpoch: () => Promise<void>
+}
+
+export type Anchored = {
+  composeAnchored: (group: HubGroupIdentity) => Promise<void>
+}
+
+export function createAnchored(params: AnchoredParams): Anchored {
+  const {
+    state,
+    host,
+    hub,
+    mux,
+    lane,
+    slots,
+    owed,
+    handshakes,
+    anchorRotation,
+    commitLane,
+    recoveryRecord,
+    recovery,
+    appDelivery,
+    appLane,
+    appliedByEpoch,
+    abort,
+    platformRuntime,
+    logSource,
+    localDID,
+    monotonicNow,
+    recoveryTimeoutMs,
+    recoveryDeadlineMs,
+    installedStatus,
+    installControlListeners,
+    replayJournal,
+    rebuildEpoch,
+  } = params
+  const { crypto, mls, recoveryJournal, appCursorStore, protocols } = host
+
+  const composeAnchored = async (group: HubGroupIdentity): Promise<void> => {
+    if (
+      mls == null ||
+      commitLane.journal == null ||
+      slots == null ||
+      host.adoptionObligations == null ||
+      host.appOutbox == null ||
+      recoveryJournal == null
+    )
+      throw new HubActivationError({
+        phase: 'configuration',
+        cause: 'Anchored peers require durable MLS stores and adoption obligations',
+      })
+    const port = mls
+    const commitJournal = commitLane.journal
+    const slotQueue = slots
+    const obligations = host.adoptionObligations
+    const recoveryRecords: RecoveryJournal = {
+      get: () => recoveryJournal.get(),
+      put: (record) => recoveryJournal.put(record),
+      markPublished: (record) => recoveryJournal.markPublished(record),
+      markAbandoned: (record) => recoveryJournal.markAbandoned(record),
+      clear: (publishID) => recoveryJournal.clear(publishID),
+      abandoned: () => recoveryJournal.abandoned(),
+      forgetAbandonedBefore: (record) => recoveryJournal.forgetAbandonedBefore(record),
+      getIntent: () => owed.readIntentBytes(),
+      putIntent: (bytes) => owed.updateIntent(recoveryJournal, () => decodeOwedIntent(bytes)),
+      clearIntent: () => owed.updateIntent(recoveryJournal, () => null),
+    }
+    state.commitTopicID = group.commitTopicID
+    state.rendezvousTopicID = group.rendezvousTopicID
+    const manager = createHubProofManager({
+      identity: group,
+      crypto,
+      hub,
+      slots: slotQueue,
+      localDID,
+      now: platformRuntime.now,
+      signal: abort.signal,
+      exportRecoverySecret: async () => port.exportRecoverySecret(),
+    })
+    state.proofs = manager
+    const admission = createRegistrationCoordinator({
+      identity: group,
+      mls: port,
+      crypto,
+      chain: () => hub.chain,
+      store: host.registrationStore,
+      signal: abort.signal,
+    })
+    const topicBindings = createTopicBindings({
+      source: logSource,
+      identity: group,
+      hub,
+      proofs: manager,
+      localDID,
+      installedStatus,
+      onRefusal: () => state.watcher?.trigger(),
+      loadTrustedCursor: async (key) => (await appCursorStore?.load(key)) ?? null,
+      onRollback: (position) =>
+        notifyHost(host.onSecurityNotice, {
+          groupID: group.commitTopicID,
+          kind: 'rollbackSuspected',
+          ...position,
+        }),
+      signal: abort.signal,
+    })
+    state.bindings = topicBindings
+    const prepare = async () => {
+      await topicBindings.prepare({ tag: group.commitTag, historical: true })
+      await topicBindings.prepare({ tag: group.rendezvousTag, historical: true })
+      const status = await installedStatus()
+      if (status.state !== 'live') return
+      for (const name of Object.keys(protocols))
+        await topicBindings.prepare({
+          tag: protocolTopic({
+            secret: state.anchor.secret,
+            epoch: state.anchor.epoch,
+            protocol: name,
+          }),
+          historical: false,
+        })
+      await topicBindings.prepare({
+        tag: inboxTopic({
+          secret: state.anchor.secret,
+          epoch: state.anchor.epoch,
+          memberDID: localDID,
+        }),
+        historical: false,
+      })
+    }
+    const incoming = createAnchoredCommitWalker({
+      source: logSource,
+      identity: group,
+      mux,
+      mls: port,
+      outbox: host.appOutbox,
+      proofs: manager,
+      bindings: topicBindings,
+      watcher: {
+        replace: (position) => state.watcher?.replace(position),
+        trigger: () => state.watcher?.trigger(),
+        check: installedStatus,
+        dispose: () => state.watcher?.dispose(),
+        drained: async () => {
+          await state.watcher?.drained()
+        },
+      },
+      drain: () => appLane.deliver(),
+      apply: async (message) => {
+        const frame = decodeHandshakeFrame(message.payload)
+        if (frame.version !== HANDSHAKE_VERSION || frame.kind !== HANDSHAKE_KIND.commit)
+          throw new Error('Invalid anchored commit frame')
+        const commitFrame = decodeCommitFrame(frame.payload)
+        const position = asLogPosition(message.sequenceID)
+        const digest = digestAppliedCommit(commitFrame.commit)
+        const header = await port.readCommitHeader(commitFrame.commit)
+        const epochBefore = await port.readEpoch()
+        const resolvers = createCommitEntryResolvers({
+          sealedEntries: commitFrame.sealedEntries,
+          openEntries: crypto.openEntries,
+        })
+        const result = await anchorRotation.advanceHandle({
+          port,
+          identity: {
+            epochAfter: (header?.epoch ?? epochBefore) + 1,
+            forced: header?.external === true,
+            advance: digest,
+          },
+          floorPosition: position,
+          ratchet: async () => {
+            const applied = await port.processCommit({
+              commit: commitFrame.commit,
+              ...(message.transition == null
+                ? {}
+                : { transition: { ...message.transition, topicID: message.topicID } }),
+              context: { senderDID: message.senderDID, ...resolvers },
+            })
+            if (header?.external) {
+              if (applied.advanced)
+                handshakes.recordCommitOutcome(position, {
+                  kind: 'applied',
+                  commitDigest: digest,
+                  ...(await port.confirmationKey({ position, commitDigest: digest })),
+                })
+              else
+                handshakes.recordCommitOutcome(position, {
+                  kind: 'refused',
+                  commitDigest: digest,
+                  reason: applied.refusal ?? 'invalid',
+                })
+            }
+            return applied
+          },
+        })
+        if (result.advanced) appliedByEpoch.set(epochBefore, { sequenceID: position, digest })
+        return result
+      },
+      afterAdvance: prepare,
+      onError: (error) => notifyHost(host.onError, { error, trigger: 'adoptedRotation' }),
+      signal: abort.signal,
+    })
+    state.walker = incoming
+    state.refreshCommitReplay = async () => {
+      await manager.proveInstalled()
+    }
+    const activateRuntime = async () => {
+      if (state.commitUnsubscribe == null)
+        installControlListeners({
+          commitTopicID: group.commitTopicID,
+          rendezvousTopicID: group.rendezvousTopicID,
+        })
+      await appDelivery.restorePending()
+      await rebuildEpoch()
+    }
+    const active = createAnchoredLifecycle({
+      identity: group,
+      hub,
+      registration: {
+        drained: admission.drained,
+        verify: async () => {
+          const result = await admission.verify()
+          await hub.subscribe({
+            subscriberDID: localDID,
+            topicID: group.rendezvousTopicID,
+            requireBound: group.chainID,
+          })
+          if (state.rendezvousUnsubscribe == null)
+            state.rendezvousUnsubscribe = mux.onInbound({
+              topicID: group.rendezvousTopicID,
+              listener: handshakes.onRendezvousMessage,
+              options: { requireBound: group.chainID },
+            })
+          return result
+        },
+      },
+      proofs: manager,
+      slots: slotQueue,
+      coordinator: () => {
+        const next = createAdoptionCoordinator({
+          groupID: group.commitTopicID,
+          genesisKey: { alg: 'Ed25519', bytes: group.anchor.genesisKey },
+          obligations,
+          journal: commitJournal,
+          mls: port,
+          chain: () => hub.chain,
+          runInLane: lane.runSerial,
+          replayJournal: async () => {
+            await replayJournal()
+          },
+          catchUp: async () => {
+            await incoming.walk()
+            return incoming.isStranded() ? 'stranded' : 'complete'
+          },
+          readProved: async () => (await slotQueue.load())?.proved ?? null,
+          signer: host.controllerSigner,
+          onSecurityNotice: host.onSecurityNotice,
+          onError: host.onError,
+          signal: abort.signal,
+        })
+        state.coordinator = next
+        return next
+      },
+      watcher: () => {
+        const next = createInstalledNodeWatcher({
+          identity: group,
+          chain: () => hub.chain,
+          onStatus: (status) => {
+            if (status.state === 'superseded') state.lifecycle?.catchUp(status)
+            if (status.state === 'dead')
+              void state.lifecycle?.check({ trigger: 'adoptedRotation' }).catch(() => {})
+          },
+          onError: (error) => notifyHost(host.onError, { error, trigger: 'timer' }),
+          signal: abort.signal,
+        })
+        state.watcher = next
+        return next
+      },
+      runInLane: lane.runSerial,
+      replayJournal: async () => {
+        await replayJournal()
+      },
+      prepare,
+      activate: activateRuntime,
+      onSecurityNotice: host.onSecurityNotice,
+      onError: host.onError,
+      signal: abort.signal,
+    })
+    state.lifecycle = active
+    state.recoveryFlow = createAnchoredRecoveryFlow({
+      runInLane: lane.runSerial,
+      mls: port,
+      journal: recoveryRecords,
+      walker: incoming,
+      proofs: manager,
+      mux,
+      commitTopicID: group.commitTopicID,
+      signal: abort.signal,
+      publish: async (record) => ({
+        position: (await (await recoveryRecord.recoveryPublish(record, group.commitTopicID))())
+          .sequenceID,
+      }),
+      confirm: async ({ record, pending, key }) => {
+        const verified = await port.verifyRecoveryRequest(record.attempt.request)
+        if (verified == null || record.position == null)
+          throw new Error('Invalid recovery confirmation request')
+        const position = record.position
+        const outcome = await waitForRecoveryConfirmation({
+          monotonicNow,
+          port,
+          pending,
+          groupID: verified.groupID,
+          requestID: record.attempt.requestID,
+          position: record.position,
+          commitDigest: toB64U(record.identity),
+          key,
+          deadline: monotonicNow() + recoveryDeadlineMs,
+          timeoutMs: recoveryTimeoutMs,
+          waiters: handshakes.confirmationWaiters,
+          send: () =>
+            mux.publish({
+              topicID: group.rendezvousTopicID,
+              payload: encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+                payload: encodeRecoveryConfirmRequest({
+                  requestID: record.attempt.requestID,
+                  request: record.attempt.request,
+                  position,
+                  commitDigest: toB64U(record.identity),
+                }),
+              }),
+            }),
+        })
+        state.recoveryConfirmation = outcome
+        return outcome
+      },
+      reconcileIntent: async (record) => {
+        await owed.updateIntent(recoveryJournal, (current) =>
+          mergeOwedIntent({
+            current,
+            awaiting: {
+              publishID: record.publishID,
+              attemptID: record.attempt.requestID,
+              trigger: 'automatic',
+              entries: state.inFlightEntries ?? current?.inFlight ?? [],
+            },
+          }),
+        )
+      },
+      adopt: async (pending) => {
+        await anchorRotation.advanceHandle({
+          port,
+          ratchet: () => pending.onAccepted(),
+          identity: {
+            epochAfter: pending.epoch,
+            forced: true,
+            recovery: true,
+            advance: digestAppliedCommit(pending.commit),
+          },
+        })
+        state.stranded = false
+        state.anchorRecoveryPending = false
+      },
+      prepare,
+      checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),
+      buildRuntime: activateRuntime,
+      requestFresh: async () => {
+        state.recoveryFreshRequested = true
+        state.healRequested = true
+        if (state.activeRecovery == null) recovery.retryRecovery()
+      },
+      requestKeyExpired: (record) =>
+        state.recoveryRequestKey?.requestID === record.attempt.requestID &&
+        monotonicNow() >= state.recoveryRequestKey.expiresAt,
+    })
+    state.anchoredCommit = createAnchoredCommitLane({
+      onLost: (entry) => {
+        state.lostCommit =
+          entry.kind === 'ledger'
+            ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
+            : { kind: entry.kind, journal: entry.journal }
+      },
+      identity: group,
+      localDID,
+      hub,
+      mls: port,
+      journal: commitJournal,
+      obligations,
+      proofs: manager,
+      installedStatus,
+      prepareAfterAdvance: async () => {
+        await incoming.replace()
+        await prepare()
+      },
+      checkInLane: (request) => {
+        if (state.coordinator == null)
+          throw new HubActivationError({ phase: 'proof', cause: 'Missing adoption coordinator' })
+        return state.coordinator.checkInLane(request)
+      },
+      signal: abort.signal,
+    })
+  }
+
+  return { composeAnchored }
+}
