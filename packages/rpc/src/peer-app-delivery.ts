@@ -11,7 +11,6 @@ import {
 import { createAppOutboxAcceptance } from './app-outbox.js'
 import type { PendingAppFrame } from './crypto.js'
 import { asLogPosition } from './cursor.js'
-import { PeerDisposedError } from './errors.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import { notifyHost } from './host-notice.js'
 import type { HubMux } from './hub-mux.js'
@@ -315,7 +314,6 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             },
             seal: async (entry) => {
               while (true) {
-                if (state.disposed) throw new PeerDisposedError('Peer is disposed')
                 const at = state.anchor
                 const floor = state.floor
                 const frame = await sealForSegment({
@@ -333,7 +331,9 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
                 )
                   continue
                 if (snapshot.epoch !== epoch)
-                  throw new Error('Application floor differs from the sealing epoch')
+                  throw new Error(
+                    `Application floor epoch ${snapshot.epoch} differs from the sealing epoch ${epoch}`,
+                  )
                 if (state.sealError != null) throw state.sealError
                 if (!admission.admissible || admission.epoch !== epoch) {
                   throw new Error('Application admission snapshot moved')
