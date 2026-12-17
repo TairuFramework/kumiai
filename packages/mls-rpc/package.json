@@ -45,6 +45,7 @@
     "@noble/hashes": "catalog:",
     "@sozai/async": "catalog:",
     "@sozai/bytes": "catalog:",
+    "@sozai/cache": "catalog:",
     "@sozai/codec": "catalog:",
     "@sozai/event": "catalog:",
     "@sozai/log": "catalog:",

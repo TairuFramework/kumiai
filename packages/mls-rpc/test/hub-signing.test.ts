@@ -154,6 +154,33 @@ test("proof and delegation signatures verify under the handle's epoch key", asyn
   ).toEqual({ kind: 'delegation', ...delegation, parent: node })
 })
 
+test('repeated proofs reuse the signature without sharing bytes', async () => {
+  const { member } = await rotationFixture()
+  const handle = member.handle
+  const key = await readHubEpochKey(handle)
+  const proof = {
+    handle,
+    audience: 'https://hub.example',
+    requesterDID: member.identity.id,
+    chainID,
+    issuedAt: 123,
+  }
+  const first = await signHubProofForHandle(proof)
+  const expected = {
+    statement: first.signed.statement.slice(),
+    signature: first.signed.signature.slice(),
+  }
+  first.signed.statement.fill(0)
+  first.signed.signature.fill(0)
+  const repeated = await signHubProofForHandle(proof)
+  expect(repeated.signed).toEqual(expected)
+  const later = await signHubProofForHandle({ ...proof, issuedAt: 124 })
+  expect(later.signed.signature).not.toEqual(expected.signature)
+  expect(
+    verifyHubStatement({ signed: later.signed, publicKey: key.publicKey, kind: 'proof' }),
+  ).toMatchObject({ issuedAt: 124 })
+})
+
 test('proof signing ignores an injected rotation kind and fields', async () => {
   const { member } = await rotationFixture()
   const handle = member.handle
