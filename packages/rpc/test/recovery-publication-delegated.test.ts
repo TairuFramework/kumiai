@@ -302,6 +302,164 @@ test('three refusals end the attempt with backoff', async () => {
   expect(s.requests).toHaveLength(4)
 })
 
+type DelegatedPeers = Awaited<ReturnType<typeof delegatedPeers>>
+
+const startedCount = (s: DelegatedPeers) =>
+  s.events.filter((event) => event.phase === 'started').length
+
+const refuseThree = async (s: DelegatedPeers) => {
+  s.lookups.push(liveParent(), liveParent(), liveParent())
+  s.publications.push(
+    error('HUB_HEAD_MISMATCH'),
+    error('HUB_SUPERSEDED'),
+    error('HUB_HEAD_MISMATCH'),
+  )
+  await s.alice.peer.recover()
+  s.setReply(false)
+  expect(s.requests).toHaveLength(3)
+}
+
+const catchUp = async (
+  s: DelegatedPeers,
+  { epoch, expectedHead }: { epoch: number; expectedHead: string | null } = {
+    epoch: 1,
+    expectedHead: null,
+  },
+) => {
+  const { sequenceID } = await publishCommit({
+    hubAnchor: s.hubAnchor,
+    hub: s.hub,
+    senderDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x93),
+    epoch,
+    expectedHead,
+  })
+  await s.alice.peer.resync()
+  expect(s.alice.mls.epoch()).toBe(epoch + 1)
+  return sequenceID
+}
+
+test('a queued fresh request is dropped when ordinary commits catch the peer up', async () => {
+  const s = await delegatedPeers()
+  await refuseThree(s)
+  await catchUp(s)
+  expect(s.requests).toHaveLength(3)
+  const started = s.events.filter((event) => event.phase === 'started').length
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(s.requests).toHaveLength(3)
+  expect(s.events.filter((event) => event.phase === 'started')).toHaveLength(started)
+})
+
+test('a queued fresh request still runs when the peer has not caught up', async () => {
+  const s = await delegatedPeers()
+  await refuseThree(s)
+  const started = s.events.filter((event) => event.phase === 'started').length
+  await vi.advanceTimersByTimeAsync(1000)
+  await drainUntil({
+    done: () => s.requests.length === 4,
+    description: 'the queued fresh request runs',
+  })
+  expect(s.events.filter((event) => event.phase === 'started')).toHaveLength(started + 1)
+})
+
+const waitForFresh = async (s: DelegatedPeers) => {
+  s.lookups.push(liveParent())
+  s.publications.push(error('HUB_RATE_LIMITED'))
+  await expect(s.finish()).rejects.toThrow()
+  s.setReply(false)
+  s.publications.push(error('HUB_HEAD_MISMATCH'))
+  await vi.advanceTimersByTimeAsync(1000)
+  await drainUntil({
+    done: () =>
+      s.events.some((event) => event.phase === 'failed' && event.reason === 'unconfirmed'),
+    description: 'the automatic attempt queues a fresh request',
+  })
+  expect(s.requests).toHaveLength(1)
+}
+
+test('a fresh request queued with its own heal is dropped once the peer catches up', async () => {
+  const s = await delegatedPeers()
+  await waitForFresh(s)
+  const started = startedCount(s)
+  const head = await catchUp(s)
+  await catchUp(s, { epoch: 2, expectedHead: head })
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(s.requests).toHaveLength(1)
+  expect(startedCount(s)).toBe(started)
+})
+
+test('a fresh request queued with its own heal still runs when the peer has not caught up', async () => {
+  const s = await delegatedPeers()
+  await waitForFresh(s)
+  const started = startedCount(s)
+  await s.alice.peer.resync()
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(startedCount(s)).toBeGreaterThan(started)
+})
+
+test('an explicit recover still runs while a caught-up fresh request is queued', async () => {
+  const s = await delegatedPeers()
+  await refuseThree(s)
+  await catchUp(s)
+  const started = startedCount(s)
+  await s.finish().catch(() => {})
+  expect(startedCount(s)).toBe(started + 1)
+})
+
+test('a heal requested by a lifted block still runs after the peer catches up', async () => {
+  const s = await delegatedPeers()
+  await refuseThree(s)
+  const get = vi.spyOn(s.alice.recoveryJournal, 'get').mockResolvedValue({
+    publishID: 'malformed',
+    identity: new Uint8Array(32),
+    content: new Uint8Array([99]),
+    position: null,
+    fingerprint: null,
+    abandoned: false,
+  })
+  await s.alice.peer.replay()
+  await catchUp(s)
+  get.mockResolvedValue(null)
+  const started = startedCount(s)
+  await s.alice.peer.replay()
+  await drainUntil({
+    done: () => startedCount(s) > started,
+    description: 'the lifted block heal runs',
+  })
+})
+
+test('an unresolved recovery publication keeps a caught-up fresh request', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent())
+  s.publications.push(error('HUB_RATE_LIMITED'))
+  await expect(s.finish()).rejects.toThrow()
+  s.setReply(false)
+  await publishCommit({
+    hubAnchor: s.hubAnchor,
+    hub: s.hub,
+    senderDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x93),
+    epoch: 1,
+  })
+  s.publications.push(error('HUB_HEAD_MISMATCH'))
+  const requestsPublished = () =>
+    vi
+      .mocked(s.hub.publish)
+      .mock.calls.filter(
+        ([params]) =>
+          params.senderDID === 'alice' &&
+          decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.recoveryRequest,
+      ).length
+  const before = requestsPublished()
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(s.alice.mls.epoch()).toBe(2)
+  await drainUntil({
+    done: () => requestsPublished() > before,
+    description: 'the fresh request runs',
+  })
+})
+
 test('a parent that is not live starts a fresh request without publishing', async () => {
   const s = await delegatedPeers()
   s.lookups.push(

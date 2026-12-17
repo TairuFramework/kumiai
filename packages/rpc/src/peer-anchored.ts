@@ -463,11 +463,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       prepare,
       checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),
       buildRuntime: activateRuntime,
-      requestFresh: async () => {
-        state.recoveryFreshRequested = true
-        state.healRequested = true
-        if (state.activeRecovery == null) recovery.retryRecovery()
-      },
+      requestFresh: async () => recovery.queueFresh(),
       requestKeyExpired: (record) =>
         state.recoveryRequestKey?.requestID === record.attempt.requestID &&
         monotonicNow() >= state.recoveryRequestKey.expiresAt,
