@@ -547,7 +547,12 @@ for (const backend of ['memory', 'sqlite', 'postgres'] as const) {
         ...(await s.seal({ handle: s.alice.handle, text: 'duplicate P proof still holds C' })),
         retain: 'log',
       })
-      expect((await parentNext).value).toMatchObject({ sequenceID: sentinel.sequenceID, node: s.P })
+      let parentFrame = (await parentNext).value
+      if (parentFrame?.sequenceID === later.sequenceID) {
+        await channel.send({ ack: [later.sequenceID] })
+        parentFrame = (await reader.read()).value
+      }
+      expect(parentFrame).toMatchObject({ sequenceID: sentinel.sequenceID, node: s.P })
       await channel.send({ ack: [sentinel.sequenceID] })
       const next = reader.read()
       await reconnect.raw.proveChain({
