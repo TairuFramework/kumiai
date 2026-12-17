@@ -8,6 +8,7 @@ import {
   type GroupExtension,
   type GroupHandle,
   MissingLedgerEntriesError,
+  readHubAnchorKeys,
   readMessageEpoch,
   type VerifiedLedgerEntry,
   type YieldOptions,
@@ -89,10 +90,17 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       .map((entry) => entry.verified)
       .filter((verified) => !verified.entry.type.startsWith(CONTROL_TYPE_PREFIX))
 
+  if (readHubAnchorKeys(handle.anchor) != null && params.transition == null)
+    return refused(undefined, 'transition')
+
   const header = await handle.readCommitHeader(commit, { yield: params.yield })
   if (header == null || readMessageEpoch(commit) !== before) return refused()
   const committerDID = header.committerDID
-  if (committerDID != null && normalizeDID(committerDID) === normalizeDID(ownDID)) {
+  if (
+    header.committerLeafIndex != null
+      ? header.committerLeafIndex === handle.ownLeafIndex
+      : committerDID != null && normalizeDID(committerDID) === normalizeDID(ownDID)
+  ) {
     return refused(committerDID)
   }
 

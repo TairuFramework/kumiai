@@ -10,6 +10,7 @@ describe('hubProtocol', () => {
   test('defines the pub/sub + bootstrap procedures', () => {
     expect(Object.keys(hubProtocol).sort()).toEqual(
       [
+        'hub/v1/info',
         'hub/v1/chain/register',
         'hub/v1/chain/bind',
         'hub/v1/chain/prove',
@@ -203,4 +204,20 @@ test('exports the shared payload and KeyPackage upload caps', () => {
     MAX_KEY_PACKAGES_PER_UPLOAD:
       hubProtocol['hub/v1/keypackage/upload'].param.properties.keyPackages.maxItems,
   })
+})
+
+test('hub info validates an empty request and a nonempty identity response', () => {
+  const param = createValidator(hubProtocol['hub/v1/info'].param)
+  const result = createValidator(hubProtocol['hub/v1/info'].result)
+  expect(param({}).issues).toBeUndefined()
+  expect(param({ storeID: 'caller-chosen' }).issues).toBeDefined()
+  expect(result({ storeID: 'store' }).issues).toBeUndefined()
+  for (const invalid of [
+    {},
+    { storeID: '' },
+    { storeID: null },
+    { storeID: 'store', extra: true },
+  ]) {
+    expect(result(invalid).issues).toBeDefined()
+  }
 })

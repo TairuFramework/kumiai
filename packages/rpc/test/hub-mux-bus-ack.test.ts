@@ -9,6 +9,7 @@ describe('the bus view relays its ack', () => {
   test('a bus subscriber can ack the frame it was handed', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     let release: (() => void) | undefined
     mux.bus.subscribe({

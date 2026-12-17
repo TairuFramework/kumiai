@@ -146,6 +146,7 @@ describe('durable storage stall', () => {
     const notices = vi.fn()
     const resumed = vi.fn()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ topicID: requested, after }: { topicID: string; after?: string }) {
@@ -200,6 +201,7 @@ describe('durable storage stall', () => {
     expect(resumed).toHaveBeenCalledTimes(4)
 
     const withoutStalled = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ topicID: requested, after }: { topicID: string; after?: string }) {
@@ -263,6 +265,7 @@ describe('durable storage stall', () => {
       throw new Error('cursor unavailable')
     })
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {
@@ -293,7 +296,9 @@ describe('durable storage stall', () => {
     expect(stalled).toHaveBeenCalledTimes(1)
     reader.setEpoch(2)
     await lane.deliver()
-    await vi.waitFor(() => expect(save).toHaveBeenCalledWith({ topicID, position }))
+    await vi.waitFor(() =>
+      expect(save).toHaveBeenCalledWith({ source: 'loopback:test', topicID, position }),
+    )
     await vi.waitFor(() => expect(lane.pendingRecords()).toHaveLength(0))
     expect(resumed).toHaveBeenCalledExactlyOnceWith({
       groupID: 'group',
@@ -317,6 +322,7 @@ describe('durable storage stall', () => {
       throw new Error('cursor unavailable')
     })
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {
@@ -356,7 +362,7 @@ describe('durable storage stall', () => {
     await lane.deliver()
     expect(stalled).toHaveBeenCalledTimes(1)
     await expect(lane.dropFrame(topicID, position)).rejects.toThrow('cursor unavailable')
-    expect(save).toHaveBeenCalledWith({ topicID, position })
+    expect(save).toHaveBeenCalledWith({ source: 'loopback:test', topicID, position })
     expect(resumed).toHaveBeenCalledExactlyOnceWith({
       groupID: 'group',
       protocol: 'chat',
@@ -385,6 +391,7 @@ describe('durable storage stall', () => {
       }
     })
     lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         fetchTopic,
@@ -450,6 +457,7 @@ describe('durable storage stall', () => {
       }
     })
     lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         fetchTopic,
@@ -506,6 +514,7 @@ describe('durable storage stall', () => {
     const stalled = vi.fn()
     const resumed = vi.fn()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {
@@ -558,6 +567,7 @@ describe('durable storage stall', () => {
       throw new Error('resume observer failed')
     })
     lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {
@@ -612,6 +622,7 @@ describe('durable storage stall', () => {
     const stalled = vi.fn()
     const resumed = vi.fn()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {
@@ -659,6 +670,7 @@ describe('durable storage stall', () => {
     const resumed = vi.fn()
     const cursor = createMemoryAppCursorStore()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {
@@ -732,6 +744,7 @@ describe('durable storage stall', () => {
     const stalled = vi.fn()
     const resumed = vi.fn()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {
@@ -780,6 +793,7 @@ describe('durable storage stall', () => {
     const stalled = vi.fn()
     const resumed = vi.fn()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic() {
@@ -831,6 +845,7 @@ describe('durable storage stall', () => {
     const stalled = vi.fn()
     const resumed = vi.fn()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic() {

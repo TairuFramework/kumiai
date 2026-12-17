@@ -1,30 +1,33 @@
-import type { Anchor, AnchorSlot, AnchorStore } from '@kumiai/rpc'
+import type { ConformanceAnchorSlot } from '@kumiai/rpc-conformance'
+import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
 
-export type MemoryAnchorStore = AnchorStore & {
-  stored: () => Anchor | null
-  saves: () => number
-  captures: () => number
-}
+type Anchor = ConformanceAnchorSlot['anchor']
+export type MemoryAnchorStore = ReturnType<typeof createMemoryAnchorStore>
+export type MemoryAnchorStoreOptions = { anchor?: Anchor | null }
 
-export type MemoryAnchorStoreOptions = {
-  anchor?: Anchor | null
-}
-
-export function createMemoryAnchorStore(options: MemoryAnchorStoreOptions = {}): MemoryAnchorStore {
-  let slot: AnchorSlot | null = options.anchor == null ? null : { anchor: options.anchor }
+export function createMemoryAnchorStore(options: MemoryAnchorStoreOptions = {}) {
+  const fixture = createMemoryPeerStoresFixture()
+  const store = fixture.stores.anchorStore
+  let anchor = options.anchor == null ? null : structuredClone(options.anchor)
   let saves = 0
   let captures = 0
-
+  if (anchor != null) void store.save({ anchor, proved: null })
   return {
-    async load() {
-      return slot
+    load: () => store.load(),
+    reopen: async () => (await fixture.reopen()).anchorStore,
+    save: async (next: ConformanceAnchorSlot) => {
+      if (
+        anchor == null ||
+        anchor.epoch !== next.anchor.epoch ||
+        anchor.secret.length !== next.anchor.secret.length ||
+        anchor.secret.some((byte, index) => byte !== next.anchor.secret[index])
+      )
+        captures++
+      await store.save(next)
+      anchor = structuredClone(next.anchor)
+      saves++
     },
-    async save(next: AnchorSlot) {
-      if (next.anchor !== slot?.anchor) captures += 1
-      saves += 1
-      slot = next
-    },
-    stored: () => slot?.anchor ?? null,
+    stored: () => (anchor == null ? null : structuredClone(anchor)),
     saves: () => saves,
     captures: () => captures,
   }

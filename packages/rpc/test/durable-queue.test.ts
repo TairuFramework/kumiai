@@ -44,6 +44,7 @@ function fixture(
   const cursor = createMemoryAppCursorStore()
   const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }
   const lane = createAppLane({
+    logSource: 'loopback:test',
     mux: {
       retainTopic() {},
       async fetchTopic({ after }: { after?: string }) {
@@ -172,6 +173,7 @@ describe('durable delivery queue', () => {
     const seen = vi.fn()
     const complete = vi.fn(async () => {})
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ topicID: requested }: { topicID: string }) {

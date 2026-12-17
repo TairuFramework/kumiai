@@ -43,6 +43,36 @@ depend on both.
 - `MLSEncryptor({ registry, groupID, peerDID, role })` - the `@kumiai/hub-tunnel` `Encryptor` for
   one peer of a group, over an `MLSEncryptorRegistry` (see below).
 
+## Hub-anchored creation
+
+The package root exports `createHubAnchoredGroup` and `CreateHubAnchoredGroupParams`.
+
+```ts
+type CreateHubAnchoredGroupParams = Omit<CreateGroupParams, 'hub'> & {
+  controllerSigner: ControllerSigner
+  registrationStore: RegistrationStore
+  persist(result: CreateGroupResult): Promise<void>
+}
+
+function createHubAnchoredGroup(
+  params: CreateHubAnchoredGroupParams,
+): Promise<CreateGroupResult>
+```
+
+`CreateGroupParams` and `CreateGroupResult` come from `@kumiai/mls`; `ControllerSigner` and
+`RegistrationStore` from `@kumiai/rpc`. The creator durably stores the signed public genesis and
+erases temporary signing secrets before calling `persist(result)`.
+
+- `persist` must resolve only after the group and credentials are durable. Registry hosts can
+  seed the registry and await the outer transaction commit.
+- After an uncertain `persist`, inspect durable storage first. Never create a second group or
+  clear the registration record until the outcome is known.
+
+Run the result through ordinary `createGroupPeer`, passing the same registration store on the
+creator. Startup registers genesis, proves the installed epoch and binds lanes; no host
+register/prove sequence or activation flag is needed. Peer requirements, controller custody and
+limits are in the [peer README](../rpc/README.md#hub-anchored-peers).
+
 ## Hub chain signing
 
 Both `createGroupCrypto` and `createRegistryGroupCrypto` implement `hubEpochKey`, `signHubProof` and `signHubDelegation` under handle access.
@@ -249,7 +279,8 @@ with 0.10 peers. See the `@kumiai/rpc` README for the delivery and retention bou
 `GroupMLS.processCommit` is handed a `resolveLedgerEntries` scoped to **one** commit's frame - the
 signed ledger-entry bodies ride that frame and nowhere else. But `GroupHandle` takes its resolver
 once, in `GroupOptions`, and offers no way to change it afterwards. So the indirection has to be
-installed when the group is _built_:
+installed when the group is _built_. Registry-backed hosts pass the same slot to both
+`createRegistryHandleAccess({ entrySlot, ... })` and `createGroupMLS({ entrySlot, ... })`:
 
 ```ts
 import {
@@ -312,8 +343,10 @@ if (result.applied) {
 }
 ```
 
-It refuses non-Commit bytes, a frame at another epoch, and this member's own authenticated commit
-before any resolver or mutation runs. `applied` means the handle took the commit's state; `advanced`
+It refuses non-Commit bytes, a frame at another epoch, and this handle's own authenticated leaf
+commit before any resolver or mutation runs. Self-commit uses the optional
+`committerLeafIndex` from `GroupHandle.readCommitHeader`, falling back to the DID without it, so
+another leaf of the same DID passes normal validation. `applied` means the handle took the commit's state. `advanced`
 means the epoch moved. A commit removing this member is applied without advancing. The result
 carries both rosters, the ledger length before, the committer, and the verified non-`kumiai.*`
 entries the commit appended, repeats kept. `MissingLedgerEntriesError`, resolver faults and store

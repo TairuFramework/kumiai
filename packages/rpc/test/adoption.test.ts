@@ -9,7 +9,7 @@ import { NodeUnknownError } from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubChainInfo } from '@kumiai/hub-tunnel'
 import { testAdoptionObligationsConformance } from '@kumiai/rpc-conformance'
 import { fromB64U, toB64U } from '@sozai/codec'
-import { expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 
 import type { HubController } from '../src/index.js'
 import {
@@ -23,6 +23,8 @@ import {
 import { adoptionGenesis } from './fixtures/adoption-genesis.js'
 import { createAdoptionStore as store } from './fixtures/adoption-store.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
+
+afterEach(() => vi.useRealTimers())
 
 const key = (n: number): ControllerKey => ({
   alg: 'Ed25519',
@@ -990,3 +992,30 @@ test('validates duplicate publish IDs again after authenticated catch-up', async
   )
   expect(await list()).toEqual([record])
 })
+
+test.each([1, 4])(
+  'unknown unrelated obligations retry with a known proof at epoch %s',
+  async (epoch) => {
+    vi.useFakeTimers()
+    const f = fixture()
+    await f.storage.port.put(record)
+    f.setStatuses([{ nodeID: sibling, state: 'live', adoptedChild: null, head: null }])
+    f.setProved({ audience, chainID, nodeID: sibling, epoch })
+    const coordinator = f.create()
+    expect(await coordinator.reconcile({ trigger: 'startup' })).toEqual({
+      state: 'ready',
+      pending: 1,
+    })
+    await coordinator.drained()
+    expect(await f.storage.port.list()).toEqual([record])
+    expect(f.notices.some((notice) => notice.kind === 'rollbackSuspected')).toBe(false)
+    const before = f.trace.length
+    await vi.advanceTimersByTimeAsync(60000)
+    await coordinator.drained()
+    expect(f.trace.length).toBeGreaterThan(before)
+    expect(await f.storage.port.list()).toEqual([record])
+    expect(f.notices.some((notice) => notice.kind === 'rollbackSuspected')).toBe(false)
+    coordinator.dispose()
+    await coordinator.drained()
+  },
+)

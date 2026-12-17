@@ -138,6 +138,7 @@ describe('GroupHandle.readCommitHeader — member commit', () => {
     const header = await bobGroup.readCommitHeader(commitMessage)
     expect(header).not.toBeNull()
     expect(header?.committerDID).toBe(alice.id)
+    expect(header).toHaveProperty('committerLeafIndex', aliceAfterBob.ownLeafIndex)
     expect(header?.epoch).toBe(bobGroup.epoch)
     expect(header?.external).toBeUndefined()
     expect(bobGroup.findMemberLeafIndex(alice.id)).toBeDefined()

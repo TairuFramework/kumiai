@@ -28,8 +28,8 @@ import {
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import type {
+  AdoptionObligations,
   Anchor,
-  AnchorSlot,
   AnchorStore,
   AppCursorStore,
   AppOutbox,
@@ -42,11 +42,12 @@ import type {
   PendingCommit,
   ReceiveLaneEnded,
   RecoveryEvent,
+  RegistrationStore,
 } from '@kumiai/rpc'
 import { createGroupPeer } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import type { MemoryRecoveryJournal } from '@kumiai/rpc-testing'
-import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
+import { createMemoryPeerStoresFixture, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
@@ -62,35 +63,45 @@ export const chat = {
 
 export type Protocols = { chat: typeof chat }
 
-export type MemoryAnchorStore = AnchorStore & { stored: () => Anchor | null }
+export type MemoryAnchorStore = AnchorStore & {
+  stored: () => Anchor | null
+  reopen(): Promise<AnchorStore>
+}
 
 export function createMemoryAnchorStore(): MemoryAnchorStore {
-  let slot: AnchorSlot | null = null
+  const fixture = createMemoryPeerStoresFixture()
+  const store = fixture.stores.anchorStore
+  let anchor: Anchor | null = null
   return {
-    load: async () => slot,
-    save: async (next: AnchorSlot) => {
-      slot = next
+    load: () => store.load(),
+    save: async (next) => {
+      await store.save(next)
+      anchor = structuredClone(next.anchor)
     },
-    stored: () => slot?.anchor ?? null,
+    stored: () => structuredClone(anchor),
+    reopen: async () => (await fixture.reopen()).anchorStore,
   }
 }
 
 export type MemoryAppCursorStore = AppCursorStore & {
   stored: (topicID: string) => string | null
+  reopen(): Promise<AppCursorStore>
+  rejectNext(params: { landed: boolean }): void
 }
 
 export function createMemoryAppCursorStore(): MemoryAppCursorStore {
+  const fixture = createMemoryPeerStoresFixture()
+  const store = fixture.stores.appCursorStore
   const positions = new Map<string, string>()
   return {
-    load: async (topicID: string) => positions.get(topicID) ?? null,
-    save: async ({ topicID, position }) => {
-      const held = positions.get(topicID)
-      if (held != null && position < held) {
-        throw new Error(`app cursor for ${topicID} may not move back from ${held} to ${position}`)
-      }
-      positions.set(topicID, position)
+    load: (key) => store.load(key),
+    save: async (params) => {
+      await store.save(params)
+      positions.set(params.topicID, params.position)
     },
     stored: (topicID) => positions.get(topicID) ?? null,
+    reopen: async () => (await fixture.reopen()).appCursorStore,
+    rejectNext: fixture.rejectCursor,
   }
 }
 
@@ -168,6 +179,9 @@ export type Member = {
 }
 
 export type MakeMemberParams = {
+  logSource?: string
+  registrationStore?: RegistrationStore
+  adoptionObligations?: AdoptionObligations
   hub: WireHub
   identity: OwnIdentity
   group: GroupHandle
@@ -233,6 +247,9 @@ export function makeMember(params: MakeMemberParams): Member {
   const connection = hub.connect(identity)
   const appOutbox = restartOf?.appOutbox ?? createMemoryAppOutbox()
   const peer = createGroupPeer<Protocols>({
+    logSource: params.logSource ?? 'loopback:test',
+    registrationStore: params.registrationStore,
+    adoptionObligations: params.adoptionObligations,
     appOutboxLimit: 128,
     onRecovery: params.onRecovery,
     onReceiveEnded: params.onReceiveEnded,

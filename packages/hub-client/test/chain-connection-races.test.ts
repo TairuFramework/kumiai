@@ -38,6 +38,7 @@ for (const disposed of [false, true]) {
     let pace = true
     const adapter = createHubLike({
       runtime: createRuntime(),
+      hubStoreID: await store.storeID(),
       localDID: randomIdentity().id,
       authenticatedHub: {
         identity: randomIdentity(),
@@ -77,8 +78,17 @@ for (const disposed of [false, true]) {
         await expect.poll(() => connections.length).toBe(3)
         await adapter.retryNow()
       }
+      let drained = false
+      let released = false
+      const draining = adapter.connectionGate?.drained().then(() => {
+        expect(released).toBe(true)
+        drained = true
+      })
+      released = true
       grant.resolve()
       await rejected
+      await draining
+      expect(drained).toBe(true)
       expect(infos).toBe(0)
     } finally {
       grant.resolve()

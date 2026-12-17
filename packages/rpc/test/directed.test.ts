@@ -3,12 +3,19 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ProcedureHandlers } from '@enkaku/server'
 import { encodeFrame } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
+import { defer } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { decodeAppAAD } from '../src/app-aad.js'
 import type { GroupUnwrapResult } from '../src/crypto.js'
-import { createDirectedClient, createInboxAcceptor, createInboxPath } from '../src/directed.js'
+import {
+  createDirectedClient,
+  createInboxAcceptor,
+  createInboxPath,
+  createUnroutedTagResponder,
+  type OpenedInbound,
+} from '../src/directed.js'
 import { encodeDirectedPayload } from '../src/directed-tag.js'
 import { createHubMux, type HubMux } from '../src/hub-mux.js'
 import { inboxTopic } from '../src/topic.js'
@@ -63,6 +70,7 @@ type MemberParams = {
 function member({ hub, localDID, handlers, unwrap, onWrapAAD }: MemberParams) {
   const crypto = createFakeCrypto({ localDID })
   const mux = createHubMux({ hub, localDID })
+  mux.start()
   const topicID = inboxTopic({ secret: SECRET, epoch: EPOCH, memberDID: localDID })
   const acceptor = createInboxAcceptor({
     mux,
@@ -97,6 +105,7 @@ type CallerParams = {
 function caller({ hub, localDID, memberDID, sessionID, onWrapAAD }: CallerParams) {
   const crypto = createFakeCrypto({ localDID })
   const mux = createHubMux({ hub, localDID })
+  mux.start()
   const receiveTopicID = inboxTopic({ secret: SECRET, epoch: EPOCH, memberDID: localDID })
   const created = createDirectedClient<Protocol>({
     mux,
@@ -537,6 +546,7 @@ describe('directed RPC security', () => {
     const calls: Array<number> = []
     const bobCrypto = createFakeCrypto({ localDID: 'bob' })
     const bobMux = createHubMux({ hub, localDID: 'bob' })
+    bobMux.start()
 
     let seen = 0
     const delayedUnwrap: GroupUnwrap = async (bytes) => {
@@ -584,4 +594,140 @@ describe('directed RPC security', () => {
     await bobAcceptor.dispose()
     await bobMux.dispose()
   })
+})
+
+test('directed requests and delayed acceptor replies forward the complete sealed frame', async () => {
+  const mux = createHubMux({ hub: new FakeHub(), localDID: 'alice' })
+  mux.start()
+  const published: Array<{ topicID: string; payload: Uint8Array; node?: string }> = []
+  const publish = mux.mailbox.publish
+  mux.mailbox.publish = async (frame) => {
+    published.push(frame)
+    return { sequenceID: '1' }
+  }
+  const crypto = createFakeCrypto({ localDID: 'alice' })
+  const sealed = { topicID: 'final:inbox', payload: new Uint8Array([7]), node: 'parent' }
+  const recipients: Array<string> = []
+  const client = createDirectedClient<Protocol>({
+    mux,
+    localDID: 'alice',
+    memberDID: 'bob',
+    sendTopicID: 'old:inbox',
+    receiveTopicID: 'alice:inbox',
+    inbound: () => () => {},
+    wrap: crypto.wrap,
+    protocol: 'rpc',
+    seal: async ({ recipientDID }) => {
+      recipients.push(recipientDID)
+      return sealed
+    },
+  })
+  let deliver: ((message: OpenedInbound) => void) | undefined
+  const { promise: handlerEntered, resolve: entered } = defer<void>()
+  const { promise: delayed, resolve: release } = defer<void>()
+  const acceptor = createInboxAcceptor({
+    mux,
+    localDID: 'alice',
+    selfInboxTopic: 'alice:inbox',
+    inbound: (listener) => {
+      deliver = listener
+      return () => {}
+    },
+    resolveSendTopic: () => 'old:reply',
+    protocol,
+    protocolName: 'rpc',
+    handlers: {
+      'rpc/double': async () => {
+        entered?.()
+        await delayed
+        return {}
+      },
+      'rpc/echo': async () => ({ count: 0 }),
+    },
+    wrap: crypto.wrap,
+    seal: async ({ recipientDID }) => {
+      recipients.push(recipientDID)
+      return { ...sealed, node: 'child' }
+    },
+  })
+  try {
+    const request = client.client.request('rpc/double', {
+      param: {},
+      signal: AbortSignal.timeout(10_000),
+    })
+    void request.catch(() => {})
+    await vi.waitFor(() => expect(published[0]).toMatchObject(sealed))
+    deliver?.({
+      sequenceID: '1',
+      senderDID: 'bob',
+      topicID: 'alice:inbox',
+      protocol: 'rpc',
+      payload: encodeFrame({
+        v: 1,
+        sessionID: 'test',
+        seq: 0,
+        kind: 'message',
+        body: {
+          header: { typ: 'JWT', alg: 'none' },
+          payload: { typ: 'request', rid: 'r1', prc: 'rpc/double', prm: {} },
+        },
+      }),
+    })
+    await handlerEntered
+    expect(published).toHaveLength(1)
+    release?.()
+    await vi.waitFor(() => expect(published[1]).toMatchObject({ ...sealed, node: 'child' }))
+    expect(recipients).toEqual(['bob', 'bob'])
+  } finally {
+    release?.()
+    await client.dispose()
+    await acceptor.dispose()
+    mux.mailbox.publish = publish
+    await mux.dispose()
+  }
+})
+
+test('unrouted replies preserve sealing nodes after asynchronous preparation', async () => {
+  const mux = createHubMux({ hub: new FakeHub(), localDID: 'alice' })
+  mux.start()
+  const sealed = { topicID: 'final:bob', payload: new Uint8Array([1]), node: 'parent' }
+  let deliver: ((message: OpenedInbound) => void) | undefined
+  let sent: unknown
+  mux.mailbox.publish = async (frame) => {
+    sent = frame
+    return { sequenceID: '1' }
+  }
+  const responder = createUnroutedTagResponder({
+    mux,
+    localDID: 'alice',
+    inbound: (listener) => {
+      deliver = listener
+      return () => {}
+    },
+    isRegistered: () => false,
+    sealReply: async (recipientDID) => {
+      expect(recipientDID).toBe('bob')
+      await Promise.resolve()
+      return sealed
+    },
+  })
+  try {
+    deliver?.({
+      sequenceID: '1',
+      topicID: 'alice:inbox',
+      senderDID: 'bob',
+      protocol: 'missing',
+      payload: encodeFrame({
+        v: 1,
+        seq: 0,
+        sessionID: 'test',
+        kind: 'message',
+        body: { header: {}, payload: { typ: 'request', rid: 'r1', prc: 'double', prm: {} } },
+      }),
+    })
+    await vi.waitFor(() => expect(sent).toEqual({ senderDID: 'alice', ...sealed }))
+  } finally {
+    responder.dispose()
+    await mux.dispose()
+  }
 })

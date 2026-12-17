@@ -83,7 +83,7 @@ export function createReapingStore(params: {
     storeLastResortKeyPackage: (input) => base.storeLastResortKeyPackage(input),
     fetchLastResortKeyPackage: (input) => base.fetchLastResortKeyPackage(input),
     occupancy: base.occupancy?.bind(base),
-    storeID: base.storeID?.bind(base),
+    storeID: base.storeID.bind(base),
     purgeSubscriptions:
       purgeSubscriptions == null
         ? undefined

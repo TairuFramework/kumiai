@@ -15,6 +15,81 @@ import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 const flush = () => new Promise((r) => setTimeout(r, 10))
 
 describe('createHubMux', () => {
+  test('disposal before startup never opens the receive lane', async () => {
+    const base = new FakeHub()
+    let receiveCalls = 0
+    const mux = createHubMux({
+      localDID: 'bob',
+      hub: {
+        subscribe: (request) => base.subscribe(request),
+        publish: (request) => base.publish(request),
+        fetchTopic: (request) => base.fetchTopic(request),
+        receive: (request) => {
+          receiveCalls++
+          return base.receive(request)
+        },
+      },
+    })
+    await mux.dispose()
+    mux.start()
+    expect(receiveCalls).toBe(0)
+  })
+
+  test('registrations before startup are served by one receive pump', async () => {
+    const base = new FakeHub()
+    const hubCalls: Array<string> = []
+    const mux = createHubMux({
+      localDID: 'bob',
+      hub: {
+        subscribe: (request) => {
+          hubCalls.push('subscribe')
+          return base.subscribe(request)
+        },
+        publish: (request) => base.publish(request),
+        fetchTopic: (request) => base.fetchTopic(request),
+        receive: (request) => {
+          hubCalls.push('receive')
+          return base.receive(request)
+        },
+      },
+    })
+    const delivered = new Promise<StoredMessage>((resolve) => {
+      mux.onInbound({
+        topicID: 'topic:deferred',
+        listener: (message, ack) => {
+          ack()
+          resolve(message)
+        },
+      })
+    })
+    mux.retainTopic('topic:retained')
+    try {
+      expect(hubCalls).toEqual([])
+      mux.start()
+      mux.start()
+      await base.publish({
+        senderDID: 'alice',
+        topicID: 'topic:deferred',
+        payload: fromUTF('early listener'),
+      })
+      expect((await delivered).payload).toEqual(fromUTF('early listener'))
+      expect(hubCalls).toEqual(['receive', 'subscribe', 'subscribe'])
+    } finally {
+      await mux.dispose()
+    }
+  })
+
+  test('mailbox view preserves store identity', async () => {
+    const hub = new DurableFakeHub()
+    const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
+    try {
+      expect(await mux.mailbox.info?.()).toEqual(await hub.info())
+    } finally {
+      mux.dispose()
+    }
+  })
+
   test('forwards node without selecting one', async () => {
     const base = new FakeHub()
     let published: HubPublishParams | undefined
@@ -33,6 +108,7 @@ describe('createHubMux', () => {
       },
     }
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     mux.retainTopic('topic:chain')
     mux.retainTopic('topic:plain')
     const transition = {
@@ -121,6 +197,7 @@ describe('createHubMux', () => {
       },
     }
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     let seen: StoredMessage | undefined
     let listenerAck: (() => void) | undefined
     mux.onInbound({
@@ -173,7 +250,9 @@ describe('createHubMux', () => {
       fetchTopic: (params) => hub.fetchTopic(params),
     }
     const mux = createHubMux({ hub: anchoredHub, localDID: 'bob' })
+    mux.start()
     const plain = createHubMux({ hub, localDID: 'carol' })
+    plain.start()
     try {
       expect(mux.chain).toBe(chain)
       expect(plain.chain).toBeUndefined()
@@ -186,6 +265,7 @@ describe('createHubMux', () => {
   test('bus.subscribe receives payloads published to the topic (one real subscribe)', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     const got: Array<string> = []
     const unsub = mux.bus.subscribe({
       topicID: 'topic:x',
@@ -205,6 +285,7 @@ describe('createHubMux', () => {
   test('the last listener leaving does not unsubscribe', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     const a = mux.bus.subscribe({ topicID: 'topic:y', onMessage: () => {} })
     const b = mux.onInbound({ topicID: 'topic:y', listener: () => {} })
     expect(hub.subscriberCount('topic:y')).toBe(1)
@@ -217,6 +298,7 @@ describe('createHubMux', () => {
   test('retainTopic subscribes with no listener and passes its options to the hub', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     mux.retainTopic('topic:r', { retention: 4321 })
     expect(hub.subscriberCount('topic:r')).toBe(1)
     expect(hub.requestedRetention('topic:r')).toBe(4321)
@@ -226,6 +308,7 @@ describe('createHubMux', () => {
   test('onInbound fires before sinks receive, exposing senderDID', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     const order: Array<string> = []
     const senders: Array<string> = []
     mux.onInbound({
@@ -252,7 +335,9 @@ describe('createHubMux', () => {
   test('hubLike.publish forwards the provided senderDID', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     const other = createHubMux({ hub, localDID: 'carol' })
+    other.start()
     let seen: StoredMessage | undefined
     other.onInbound({
       topicID: 'topic:p',
@@ -271,6 +356,7 @@ describe('createHubMux', () => {
   test('dispose stops the drain and leaves the subscriptions standing', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     const got: Array<string> = []
     mux.bus.subscribe({ topicID: 'topic:q', onMessage: (bytes) => got.push(toUTF(bytes)) })
     expect(hub.subscriberCount('topic:q')).toBe(1)
@@ -287,6 +373,7 @@ describe('createHubMux', () => {
   test('a sink created inside an onInbound listener receives the triggering message (lazy-accept race)', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     const got: Array<string> = []
     let started = false
     mux.onInbound({
@@ -306,4 +393,47 @@ describe('createHubMux', () => {
     expect(got).toEqual(['first'])
     await mux.dispose()
   })
+})
+
+test('all publication views check the gate at dispatch and preserve supplied nodes', async () => {
+  const base = new FakeHub()
+  const sent: Array<HubPublishParams> = []
+  const hub: LogHub = {
+    subscribe: (params) => base.subscribe(params),
+    receive: (params) => base.receive(params),
+    fetchTopic: (params) => base.fetchTopic(params),
+    publish: async (params) => {
+      sent.push(params)
+      return { sequenceID: '1' }
+    },
+  }
+  let gated = false
+  const checked: Array<string | undefined> = []
+  const mux = createHubMux({
+    hub,
+    localDID: 'alice',
+    assertPublishing: (publication) => {
+      checked.push(publication.node)
+      if (gated) throw new Error('gated')
+    },
+  })
+  mux.start()
+  const frame = { topicID: 'app', payload: new Uint8Array([1]), node: 'parent' }
+  try {
+    await mux.bus.publish(frame)
+    await mux.mailbox.publish({ senderDID: 'alice', ...frame })
+    await mux.publish({ ...frame, retain: 'log' })
+    expect(sent.map((publication) => publication.node)).toEqual(['parent', 'parent', 'parent'])
+    gated = true
+    await expect(mux.bus.publish(frame)).rejects.toThrow('gated')
+    await expect(mux.mailbox.publish({ senderDID: 'alice', ...frame })).rejects.toThrow('gated')
+    await expect(mux.publish({ ...frame, retain: 'log' })).rejects.toThrow('gated')
+    expect(sent).toHaveLength(3)
+    gated = false
+    await mux.publish({ topicID: 'commit', payload: new Uint8Array([2]) })
+    await mux.publish({ topicID: 'recovery', payload: new Uint8Array([3]) })
+    expect(checked.slice(-2)).toEqual([undefined, undefined])
+  } finally {
+    await mux.dispose()
+  }
 })

@@ -192,6 +192,7 @@ function recoveryPeer(params: {
 }) {
   const { hub, identity, access, mls, onRecovery } = params
   return createGroupPeer<Protocols>({
+    logSource: 'loopback:test',
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,
     hub: hub.connect(identity),

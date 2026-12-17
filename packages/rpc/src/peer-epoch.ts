@@ -40,9 +40,18 @@ type ProtocolRuntime = {
   directed: Map<string, { client: Client<ProtocolDefinition>; dispose: () => Promise<void> }>
 }
 
-export type SegmentFrame = { topicID: string; payload: Uint8Array }
+export type SegmentFrame = { topicID: string; payload: Uint8Array; node?: string }
+
+export type MemberLaneContext = {
+  resolve(tag: string): string
+  prepare(tag: string): Promise<void>
+  sealingState(): Promise<{ nodeID: string; epoch: number; handle: object }>
+  assertPublishing(): void
+  waitForPublishing?(): Promise<void> | undefined
+}
 
 export type EpochRuntimeParams<Protocols extends Record<string, ProtocolDefinition>> = {
+  member?: MemberLaneContext
   boundary: HostBoundary
   mux: HubMux
   crypto: GroupCrypto
@@ -171,18 +180,19 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
   }
 
   const segmentBoundTransport = ({ name, topicID, inbound }: SegmentBoundTransportParams) => {
-    const sealedOn = new WeakMap<Uint8Array, string>()
+    const sealedOn = new WeakMap<Uint8Array, SegmentFrame>()
     return createBroadcastTransport({
       topicID,
       bus: {
         publish: async ({ topicID: builtFor, payload }) => {
-          await mux.bus.publish({ topicID: sealedOn.get(payload) ?? builtFor, payload })
+          params.member?.assertPublishing()
+          await mux.bus.publish(sealedOn.get(payload) ?? { topicID: builtFor, payload })
         },
         subscribe: ({ topicID: _listenOn, onMessage }) => inbound(onMessage),
       },
       wrap: async (bytes) => {
         const sealed = await sealForSegment({ name, bytes })
-        sealedOn.set(sealed.payload, sealed.topicID)
+        sealedOn.set(sealed.payload, sealed)
         return sealed.payload
       },
       unwrap: (payload) => openedFrames.get(payload) ?? payload,
@@ -193,73 +203,92 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     const next = new Map<string, ProtocolRuntime>()
     const nextInboxPaths = new Map<string, InboundPath>()
     const nextAppPaths = new Map<string, AppInboundPath>()
-    const selfInbox = inboxTopic({
-      secret: anchor().secret,
-      epoch: anchor().epoch,
-      memberDID: localDID,
-    })
-    inboxLane = {
-      topicID: selfInbox,
-      path: reusePath(inboxPaths, nextInboxPaths, selfInbox, () =>
-        createInboxPath({
-          mux,
-          topicID: selfInbox,
-          ingress,
-          unwrap: (b) =>
-            crypto.unwrap({
-              bytes: b,
-              expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
-            }),
-          retainOnFailure,
-          hold: deliveryHold,
-        }),
-      ),
-    }
-    unroutedTagResponder = createUnroutedTagResponder({
-      mux,
-      localDID,
-      inbound: inboxLane.path,
-      isRegistered: (name) => Object.hasOwn(protocols, name),
-      sealReply: sealDirectedReply,
-    })
-    for (const [name, protocol] of Object.entries(protocols)) {
-      const topicID = protocolTopic({
+    const constructed: Array<{ dispose: () => Promise<void> }> = []
+    let nextUnrouted: { dispose: () => void } | undefined
+    try {
+      const selfTag = inboxTopic({
         secret: anchor().secret,
         epoch: anchor().epoch,
-        protocol: name,
+        memberDID: normalizeDID(localDID),
       })
-      mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
-      const inbound = reusePath(appPaths, nextAppPaths, topicID, () =>
-        createInboundPath(name, topicID),
-      )
-      const client = new BroadcastClient({
-        transport: segmentBoundTransport({ name, topicID, inbound }),
-        ...(params.runtime != null ? { runtime: params.runtime } : {}),
-      })
-      const { events, requestHandlers } = adaptBusHandlers({
-        protocol,
-        handlers: handlers[name] as Record<string, unknown>,
-        suppress,
-      })
-      const busServer = createBroadcastResponder({
-        transport: segmentBoundTransport({ name, topicID, inbound }),
-        from: localDID,
-        requestHandlers,
-        events,
-      })
-      const acceptor = createInboxAcceptor<ProtocolDefinition>({
+      await params.member?.prepare(selfTag)
+      if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
+      const selfInbox = params.member?.resolve(selfTag) ?? selfTag
+      const nextInboxLane = {
+        topicID: selfInbox,
+        path: reusePath(inboxPaths, nextInboxPaths, selfInbox, () =>
+          createInboxPath({
+            mux,
+            topicID: selfInbox,
+            ingress,
+            unwrap: (b) =>
+              crypto.unwrap({
+                bytes: b,
+                expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
+              }),
+            retainOnFailure,
+            hold: deliveryHold,
+          }),
+        ),
+      }
+      nextUnrouted = createUnroutedTagResponder({
         mux,
         localDID,
-        selfInboxTopic: selfInbox,
-        inbound: inboxLane.path,
-        resolveSendTopic: (senderDID) =>
-          inboxTopic({ secret: anchor().secret, epoch: anchor().epoch, memberDID: senderDID }),
-        protocol: protocol as ProtocolDefinition,
-        protocolName: name,
-        handlers: handlers[name] as unknown as ProcedureHandlers<ProtocolDefinition>,
-        wrap: crypto.wrap,
+        inbound: nextInboxLane.path,
+        isRegistered: (name) => Object.hasOwn(protocols, name),
+        sealReply: sealDirectedReply,
       })
-      next.set(name, { client, busServer, acceptor, directed: new Map() })
+      for (const [name, protocol] of Object.entries(protocols)) {
+        const tag = protocolTopic({
+          secret: anchor().secret,
+          epoch: anchor().epoch,
+          protocol: name,
+        })
+        await params.member?.prepare(tag)
+        if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
+        const topicID = params.member?.resolve(tag) ?? tag
+        mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
+        const inbound = reusePath(appPaths, nextAppPaths, topicID, () =>
+          createInboundPath(name, topicID),
+        )
+        const client = new BroadcastClient({
+          transport: segmentBoundTransport({ name, topicID, inbound }),
+          ...(params.runtime != null ? { runtime: params.runtime } : {}),
+        })
+        constructed.push(client)
+        const { events, requestHandlers } = adaptBusHandlers({
+          protocol,
+          handlers: handlers[name] as Record<string, unknown>,
+          suppress,
+        })
+        const busServer = createBroadcastResponder({
+          transport: segmentBoundTransport({ name, topicID, inbound }),
+          from: localDID,
+          requestHandlers,
+          events,
+        })
+        constructed.push(busServer)
+        const acceptor = createInboxAcceptor<ProtocolDefinition>({
+          mux,
+          localDID,
+          selfInboxTopic: selfInbox,
+          inbound: nextInboxLane.path,
+          resolveSendTopic: (senderDID) => resolveInbox(senderDID),
+          protocol: protocol as ProtocolDefinition,
+          protocolName: name,
+          handlers: handlers[name] as unknown as ProcedureHandlers<ProtocolDefinition>,
+          wrap: crypto.wrap,
+          ...(params.member == null ? {} : { seal: sealDirected }),
+        })
+        constructed.push(acceptor)
+        next.set(name, { client, busServer, acceptor, directed: new Map() })
+      }
+      inboxLane = nextInboxLane
+      unroutedTagResponder = nextUnrouted
+    } catch (error) {
+      nextUnrouted?.dispose()
+      await Promise.allSettled(constructed.map((resource) => resource.dispose()))
+      throw error
     }
     runtimes = next
     inboxPaths = nextInboxPaths
@@ -285,47 +314,108 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     }
   }
 
-  const sealForSegment = async ({
-    name,
-    bytes,
-    intent = 'ephemeral',
-  }: SealForSegmentParams): Promise<SegmentFrame> => {
+  const resolveInbox = (recipientDID: string): string => {
+    const tag = inboxTopic({
+      secret: anchor().secret,
+      epoch: anchor().epoch,
+      memberDID: normalizeDID(recipientDID),
+    })
+    return params.member?.resolve(tag) ?? tag
+  }
+
+  const publicationReady = (): Promise<void> | undefined => {
+    const waiting = params.member?.waitForPublishing?.()
+    if (waiting == null) {
+      params.member?.assertPublishing()
+      return
+    }
+    return waiting.then(() => {
+      const recheck = params.member?.waitForPublishing?.()
+      if (recheck == null) {
+        params.member?.assertPublishing()
+        return
+      }
+      return recheck.then(() => params.member?.assertPublishing())
+    })
+  }
+
+  const seal = async (options: {
+    tag: (at: Anchor) => string
+    bytes: Uint8Array
+    intent: 'ephemeral' | 'log'
+  }): Promise<SegmentFrame> => {
     while (true) {
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refused = sealError()
       if (refused != null) throw refused
+      params.member?.assertPublishing()
       const barrier = sealBarrier()
       if (barrier != null) {
         await barrier
         continue
       }
       const at = anchor()
-      const topicID = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name })
-      const payload = await crypto.wrap({ bytes, aad: encodeAppAAD({ topicID, intent }) })
+      const captured = await params.member?.sealingState()
+      const tag = options.tag(at)
+      await params.member?.prepare(tag)
+      const afterPreparation = publicationReady()
+      if (afterPreparation != null) await afterPreparation
+      const topicID = params.member?.resolve(tag) ?? tag
+      const payload = await crypto.wrap({
+        bytes: options.bytes,
+        aad: encodeAppAAD({ topicID, intent: options.intent }),
+      })
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refusedAfter = sealError()
       if (refusedAfter != null) throw refusedAfter
-      if (anchor() === at && sealBarrier() == null) {
+      const afterWrap = publicationReady()
+      if (afterWrap != null) await afterWrap
+      const current = await params.member?.sealingState()
+      if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
+      const finalError = sealError()
+      if (finalError != null) throw finalError
+      if (
+        anchor() === at &&
+        sealBarrier() == null &&
+        captured?.handle === current?.handle &&
+        captured?.epoch === current?.epoch &&
+        captured?.nodeID === current?.nodeID
+      ) {
+        params.member?.assertPublishing()
         assertFrameFits(payload)
-        return { topicID, payload }
+        return { topicID, payload, ...(captured == null ? {} : { node: captured.nodeID }) }
       }
     }
   }
 
-  const sealDirectedReply = async (
-    recipientDID: string,
-    tagged: Uint8Array,
-  ): Promise<SegmentFrame> => {
-    while (true) {
-      const at = anchor()
-      const topicID = inboxTopic({ secret: at.secret, epoch: at.epoch, memberDID: recipientDID })
-      const payload = await crypto.wrap({
-        bytes: tagged,
-        aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
-      })
-      if (anchor() === at) return { topicID, payload }
-    }
-  }
+  const sealForSegment = ({
+    name,
+    bytes,
+    intent = 'ephemeral',
+  }: SealForSegmentParams): Promise<SegmentFrame> =>
+    seal({
+      tag: (at) => protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name }),
+      bytes,
+      intent,
+    })
+
+  const sealDirected = (options: {
+    recipientDID: string
+    bytes: Uint8Array
+  }): Promise<SegmentFrame> =>
+    seal({
+      tag: (at) =>
+        inboxTopic({
+          secret: at.secret,
+          epoch: at.epoch,
+          memberDID: normalizeDID(options.recipientDID),
+        }),
+      bytes: options.bytes,
+      intent: 'ephemeral',
+    })
+
+  const sealDirectedReply = (recipientDID: string, bytes: Uint8Array): Promise<SegmentFrame> =>
+    sealDirected({ recipientDID, bytes })
 
   const surfaceFor = (name: string): InternalSurface => {
     const runtime = runtimes.get(name)
@@ -336,12 +426,13 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         const protocol = protocols[name]
         if (protocol === undefined) throw new Error(`Unknown protocol: ${name}`)
         if (retentionOf({ protocol, procedureName: prc }) === 'log') {
-          const { topicID, payload } = await sealForSegment({
+          const frame = await sealForSegment({
             name,
             bytes: encodeEventFrame({ prc, data }),
             intent: 'log',
           })
-          await mux.publish({ topicID, payload, retain: 'log' })
+          params.member?.assertPublishing()
+          await mux.publish({ ...frame, retain: 'log' })
           return
         }
         await runtime.client.dispatch({ prc, data })
@@ -364,6 +455,13 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         }),
       to: async (memberDID) => {
         const member = normalizeDID(memberDID)
+        const tag = inboxTopic({
+          secret: anchor().secret,
+          epoch: anchor().epoch,
+          memberDID: member,
+        })
+        await params.member?.prepare(tag)
+        params.member?.assertPublishing()
         const cached = runtime.directed.get(member)
         if (cached != null) return cached.client
         const lane = inboxLane
@@ -372,14 +470,11 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
           mux,
           localDID,
           memberDID: member,
-          sendTopicID: inboxTopic({
-            secret: anchor().secret,
-            epoch: anchor().epoch,
-            memberDID: member,
-          }),
+          sendTopicID: params.member?.resolve(tag) ?? tag,
           receiveTopicID: lane.topicID,
           inbound: lane.path,
           wrap: crypto.wrap,
+          ...(params.member == null ? {} : { seal: sealDirected }),
           protocol: name,
           ...(params.runtime != null ? { runtime: params.runtime } : {}),
         })

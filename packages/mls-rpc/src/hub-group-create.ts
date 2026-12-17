@@ -1,0 +1,88 @@
+import {
+  assertHubPublicKey,
+  deriveChainID,
+  deriveRendezvousKeyPair,
+  encodeSignedHubStatement,
+  type HubKeyPair,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import {
+  type CreateGroupParams,
+  type CreateGroupResult,
+  createGroup,
+  deriveHubEpochKey,
+  type HubEpochKeyPair,
+} from '@kumiai/mls'
+import {
+  type ControllerSigner,
+  commitTopic,
+  type RegistrationStore,
+  rendezvousTopic,
+} from '@kumiai/rpc'
+import { createRuntime, type Runtime } from '@sozai/runtime'
+
+export type CreateHubAnchoredGroupParams = Omit<CreateGroupParams, 'hub'> & {
+  controllerSigner: ControllerSigner
+  registrationStore: RegistrationStore
+  persist(result: CreateGroupResult): Promise<void>
+}
+
+export function createHubAnchoredGroupCreator(
+  runtime: Runtime,
+): (params: CreateHubAnchoredGroupParams) => Promise<CreateGroupResult> {
+  return async ({ controllerSigner, registrationStore, persist, ...params }) => {
+    const seed = new Uint8Array(32)
+    let genesis: HubKeyPair | undefined
+    let epoch: HubEpochKeyPair | undefined
+    let recoverySecret: Uint8Array | undefined
+    let rendezvous: HubKeyPair | undefined
+    let result: CreateGroupResult
+    try {
+      runtime.getRandomValues(seed)
+      genesis = hubKeyPairFromSeed(seed)
+      seed.fill(0)
+      const controller = await controllerSigner.controllerKey({
+        genesisKey: { alg: 'Ed25519', bytes: genesis.publicKey.slice() },
+      })
+      if (controller.alg !== 'Ed25519') throw new TypeError('Unsupported hub controller algorithm')
+      assertHubPublicKey(controller.bytes)
+      const initialControllerKey = controller.bytes.slice()
+      result = await createGroup({
+        ...params,
+        hub: { genesisKey: genesis.publicKey, initialControllerKey },
+      })
+      epoch = await deriveHubEpochKey({ handle: result.group })
+      recoverySecret = await result.group.deriveRecoverySecret()
+      rendezvous = deriveRendezvousKeyPair(recoverySecret)
+      const signed = signHubStatement({
+        secretKey: genesis.secretKey,
+        statement: {
+          kind: 'genesis',
+          chainID: deriveChainID(genesis.publicKey),
+          rootEpoch: epoch.epoch,
+          rootKey: epoch.publicKey,
+          rendezvousKey: rendezvous.publicKey,
+          initialControllerKey,
+          commitTag: commitTopic(recoverySecret),
+          rendezvousTag: rendezvousTopic(recoverySecret),
+        },
+      })
+      await registrationStore.put(encodeSignedHubStatement(signed))
+    } finally {
+      seed.fill(0)
+      genesis?.secretKey.fill(0)
+      epoch?.secretKey.fill(0)
+      recoverySecret?.fill(0)
+      rendezvous?.secretKey.fill(0)
+    }
+    await persist(result)
+    return result
+  }
+}
+
+export async function createHubAnchoredGroup(
+  params: CreateHubAnchoredGroupParams,
+): Promise<CreateGroupResult> {
+  return createHubAnchoredGroupCreator(createRuntime())(params)
+}

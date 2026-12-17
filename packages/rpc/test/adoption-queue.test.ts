@@ -1,17 +1,24 @@
-import { expect, test } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 
 import { adoptionChain } from './fixtures/adoption-chain.js'
 import { deferred } from './fixtures/single-connection-host.js'
+
+const releases: Array<() => void> = []
+afterEach(() => {
+  for (const release of releases.splice(0)) release()
+})
 
 test.each(['gone', 'sequence', 'key'] as const)(
   'a check aborts an open request whose %s changed, refreshes it if owed and starts the next duty',
   async (change) => {
     const { f } = await adoptionChain(2)
     const entered = deferred<void>()
+    const release = deferred<null>()
+    releases.push(() => release.resolve(null))
     f.sign(async (request) => {
       if (request.publishID === 'p0' && f.requests.length === 1) {
         entered.resolve()
-        return new Promise(() => {})
+        return release.promise
       }
       return null
     })
@@ -28,7 +35,15 @@ test.each(['gone', 'sequence', 'key'] as const)(
     if (change === 'key') f.handover()
     await c.reconcile({ trigger: 'reconnect' })
     expect(first.signal?.aborted).toBe(true)
-    await c.drained()
+    let drainedSettled = false
+    const drainage = c.drained().then(() => {
+      drainedSettled = true
+    })
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve()
+    expect(drainedSettled).toBe(false)
+    release.resolve(null)
+    await drainage
+    expect(drainedSettled).toBe(true)
     expect(f.requests.map((request) => request.publishID)).toEqual(
       change === 'gone' ? ['p0', 'p1'] : ['p0', 'p0', 'p1'],
     )
@@ -181,6 +196,7 @@ test('a lifecycle trigger cannot open a second request while an unchanged duty i
   const { f } = await adoptionChain(2)
   const entered = deferred<void>()
   const release = deferred<null>()
+  releases.push(() => release.resolve(null))
   f.sign(async (request) => {
     if (request.publishID === 'p0') {
       entered.resolve()
@@ -204,9 +220,11 @@ test('a durable loss aborts its open signer even when the rest of the check fail
   const first = records[0]
   if (first == null) throw new Error('Missing duty')
   const entered = deferred<void>()
+  const release = deferred<null>()
+  releases.push(() => release.resolve(null))
   f.sign(async () => {
     entered.resolve()
-    return new Promise(() => {})
+    return release.promise
   })
   const c = f.create()
   await c.reconcile({ trigger: 'startup' })
@@ -231,6 +249,8 @@ test('a durable loss aborts its open signer even when the rest of the check fail
   await expect(c.reconcile({ trigger: 'reconnect' })).rejects.toThrow('later lookup unavailable')
   expect(await f.storage.port.list()).toHaveLength(1)
   expect(request.signal?.aborted).toBe(true)
+  release.resolve(null)
+  await c.drained()
 })
 
 test('catch-up discards earlier missing-child classifications before any deferred clear', async () => {

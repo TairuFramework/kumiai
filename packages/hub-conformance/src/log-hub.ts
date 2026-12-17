@@ -24,6 +24,8 @@ export type ConformancePublishParams = {
 }
 
 export type ConformanceMailboxHubSubscribeParams = {
+  ownerSignal?: AbortSignal
+  requireBound?: string
   subscriberDID: string
   topicID: string
   retention?: number
@@ -31,6 +33,7 @@ export type ConformanceMailboxHubSubscribeParams = {
 }
 
 export type ConformanceMailboxHubUnsubscribeParams = {
+  ownerSignal?: AbortSignal
   subscriberDID: string
   topicID: string
 }
@@ -41,6 +44,12 @@ export type ConformanceMailboxHubReceiveParams = {
 }
 
 export type ConformanceMailboxHub = {
+  connectionGate?: {
+    expectedStoreID: string
+    ready(): Promise<void>
+    drained(): Promise<void>
+  }
+  info?: () => Promise<{ storeID: string }>
   subscribe: (params: ConformanceMailboxHubSubscribeParams) => Promise<void> | void
   unsubscribe?: (params: ConformanceMailboxHubUnsubscribeParams) => Promise<void> | void
   receive: (params: ConformanceMailboxHubReceiveParams) => ConformanceReceiveSubscription
@@ -48,6 +57,7 @@ export type ConformanceMailboxHub = {
 }
 
 export type ConformanceFetchTopicParams = {
+  requireBound?: string
   node?: string
   subscriberDID: string
   topicID: string
@@ -75,6 +85,8 @@ export type MailboxHubConformanceParams<Hub extends ConformanceMailboxHub> = {
   maxDepth: number
   label: string
   unsupportedChain?: true
+  supportsInfo: boolean
+  expectedStoreID?: (hub: Hub) => Promise<string>
 }
 
 const ALICE = 'did:key:alice'
@@ -136,6 +148,47 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   const { createHub, maxRetention, maxDepth, label } = params
 
   describe(`${label}: MailboxHub conformance`, () => {
+    test('already-aborted owners reject before proof evaluation or membership effects', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      const owner = new AbortController()
+      const error = new Error('owner disposed')
+      owner.abort(error)
+      let calls = 0
+      for (const proof of [
+        undefined,
+        async () => {
+          calls++
+          return 'proof'
+        },
+      ]) {
+        await expect(
+          Promise.resolve().then(() =>
+            hub.subscribe({ subscriberDID: BOB, topicID: TOPIC, ownerSignal: owner.signal, proof }),
+          ),
+        ).rejects.toBe(error)
+      }
+      expect(calls).toBe(0)
+      const toBob = hub.receive({ subscriberDID: BOB })
+      await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
+      expect(await drain({ subscription: toBob, limit: 1, timeoutMs: 50 })).toEqual([])
+    })
+
+    test('shared and wire hub views preserve store identity', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      if (!params.supportsInfo) {
+        expect(hub.info).toBeUndefined()
+        return
+      }
+      expect(hub.info).toEqual(expect.any(Function))
+      if (hub.info == null) throw new Error('Missing store identity capability')
+      const original = await hub.info()
+      if (params.expectedStoreID != null) {
+        expect(original.storeID).toBe(await params.expectedStoreID(hub))
+      }
+      expect(original.storeID).toEqual(expect.any(String))
+      expect(original.storeID.length).toBeGreaterThan(0)
+      expect(await hub.info()).toEqual(original)
+    })
     test('unsupported node publish refuses without proof', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
       await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
@@ -392,6 +445,19 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         }),
       ).rejects.toBe(error)
       expect(await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).toEqual(before)
+    })
+
+    test('bound read guards fail before proof hooks or storage effects', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      const requireBound = 'C'.repeat(43)
+      await expect(
+        hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, requireBound }),
+      ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+      await expect(
+        Promise.resolve().then(() =>
+          hub.subscribe({ subscriberDID: BOB, topicID: TOPIC, requireBound }),
+        ),
+      ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
     })
 
     test('fetch propagates a rejecting proof factory', async () => {
@@ -673,10 +739,12 @@ export type MailboxAckConformanceParamsRedeliverParams<Hub extends ConformanceMa
   subscriberDID: string
 }
 
-export type MailboxAckConformanceParams<Hub extends ConformanceMailboxHub> =
-  MailboxHubConformanceParams<Hub> & {
-    redeliver: (params: MailboxAckConformanceParamsRedeliverParams<Hub>) => void | Promise<void>
-  }
+export type MailboxAckConformanceParams<Hub extends ConformanceMailboxHub> = Omit<
+  MailboxHubConformanceParams<Hub>,
+  'supportsInfo' | 'expectedStoreID'
+> & {
+  redeliver: (params: MailboxAckConformanceParamsRedeliverParams<Hub>) => void | Promise<void>
+}
 
 export type AckConformanceParams<Hub extends ConformanceLogHub> = MailboxAckConformanceParams<Hub>
 
@@ -707,7 +775,7 @@ export function testMailboxAckConformance<Hub extends ConformanceMailboxHub>(
 }
 
 export function testLogAckConformance<Hub extends ConformanceLogHub>(
-  params: MailboxHubConformanceParams<Hub>,
+  params: Omit<MailboxHubConformanceParams<Hub>, 'supportsInfo' | 'expectedStoreID'>,
 ): void {
   const { createHub, maxRetention, maxDepth, label } = params
 

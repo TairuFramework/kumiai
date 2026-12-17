@@ -85,6 +85,7 @@ describe('retained pushes precede later group opens', () => {
       onAdvance: crypto.setEpoch,
     })
     const peer = createGroupPeer({
+      logSource: 'loopback:test',
       hub,
       crypto,
       mls,

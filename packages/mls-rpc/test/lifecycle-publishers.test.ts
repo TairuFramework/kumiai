@@ -518,6 +518,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
     const hub = new FakeHub()
     const commitJournal = createMemoryCommitJournal()
     const peer = createGroupPeer({
+      logSource: 'loopback:test',
       hub,
       crypto: createGroupCrypto({ access: f.access }),
       mls: createGroupMLS({

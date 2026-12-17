@@ -20,6 +20,7 @@ export type GroupCryptoUnwrapParams = {
 }
 
 export type GroupCrypto = {
+  hubAnchor(): Promise<HubAnchorKeys | null>
   hubEpochKey(): Promise<HubEpochKey>
   signHubProof(params: GroupCryptoSignHubProofParams): Promise<HubEpochSignature>
   signHubDelegation(params: GroupCryptoSignHubDelegationParams): Promise<HubEpochSignature>

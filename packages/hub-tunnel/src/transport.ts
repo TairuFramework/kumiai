@@ -55,11 +55,14 @@ export type HubPublishParams = MailboxPublishParams & {
 }
 
 export type HubSubscribeOptions = {
+  ownerSignal?: AbortSignal
+  requireBound?: string
   retention?: number
   proof?: HubProofFactory
 }
 
 export type HubFetchTopicParams = {
+  requireBound?: string
   node?: string
   subscriberDID: string
   topicID: string
@@ -83,6 +86,7 @@ export type HubBaseSubscribeParams = {
 } & HubSubscribeOptions
 
 export type HubBaseUnsubscribeParams = {
+  ownerSignal?: AbortSignal
   subscriberDID: string
   topicID: string
 }
@@ -91,7 +95,15 @@ export type HubBaseReceiveParams = {
   subscriberDID: string
 } & HubReceiveOptions
 
+export type HubConnectionGate = {
+  expectedStoreID: string
+  ready(): Promise<void>
+  drained(): Promise<void>
+}
+
 export type HubBase = {
+  connectionGate?: HubConnectionGate
+  info?: () => Promise<{ storeID: string }>
   subscribe: (params: HubBaseSubscribeParams) => Promise<void> | void
   unsubscribe?: (params: HubBaseUnsubscribeParams) => Promise<void> | void
   receive: (params: HubBaseReceiveParams) => HubReceiveSubscription

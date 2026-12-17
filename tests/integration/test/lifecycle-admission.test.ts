@@ -113,6 +113,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
     return sealed
   })
   const peer = createGroupPeer<Protocols>({
+    logSource: 'loopback:test',
     hub: hub.connect(identity),
     crypto,
     mls,

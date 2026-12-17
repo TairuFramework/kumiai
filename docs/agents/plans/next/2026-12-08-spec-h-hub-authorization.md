@@ -4,14 +4,22 @@ Date: 2026-12-07. Base: kumiai main at `58b22e94` (PR #137). Code claims below w
 that commit, unless marked "(recon)". A "(recon)" claim comes from an earlier survey and was not
 re-read. Paths are relative to the kumiai root, and line numbers may have drifted since then.
 
-Status, 2026-12-12: slice 1 shipped in PR #141. Hub enforcement slices 2a and 2b have shipped.
-The approved amendment below replaces their read policy with cumulative exact-node possession,
-declared sealing nodes, retained pending rows and permanent per-node removal maxima. It requires
-fresh hub stores and a coordinated 0.14 release. This document records the approved contract;
-it does not activate bound peers. Slices 3 and 4 remain. Slice 3 must complete the cursor and
-sibling-status prerequisites before activation; slice 4 owns the future wake gate.
+Status, 2026-12-15: slices 1 (PR #141), 2a and 2b shipped. Slice 3 PR 5 (activation) is
+implemented on `feat/spec-h-activation`; final acceptance and integration are open, so this plan
+stays in `next/`. Requires fresh hub, anchor and cursor stores and the coordinated 0.14 release;
+no legacy migration or controller reset/reopen. Slice 4 owns wake, discovery and default policy.
 Read `docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for slice 1 details and differences from this design.
 Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for requirements handed to later slices.
+
+## Activation contract
+
+The [peer README](../../../../packages/rpc/README.md#hub-anchored-peers) holds the host contract,
+and the [slice 3 plan](2026-12-09-spec-h-slice-3-peer-integration.md) its decisions. In short:
+`createHubAnchoredGroup` creates, ordinary `createGroupPeer` activates, each installed epoch is
+proved and saved before bound use, approval calls `peer.reconcileAdoptions()`, and recovery
+confirms before durable adoption. The hub permits one receive connection per DID; concurrent
+same-DID devices follow the
+[per-connection receive PR](2026-12-15-hub-per-connection-receive.md).
 
 ## Intent and why
 
@@ -58,12 +66,12 @@ old and dead nodes; removal grants no access to an unproved child.
 
 ## Constraints
 
-**User rulings (fixed).**
+**Fixed constraints.**
 
 - Trust model: epoch-key proofs. The rejected models are hub-tracked rosters and host-only policy.
 - One device may host several DIDs that must stay unlinkable. The design must not add DID-to-group
   or DID-to-DID links visible to the hub. The user accepted one documented exception, the stored
-  DID-to-group record (ruling 1, section 9).
+  DID-to-group record described in section 9.
 - Ships before kumiai 0.14. Breaking changes are allowed in the band.
 
 **From the code.**
@@ -129,15 +137,15 @@ old and dead nodes; removal grants no access to an unproved child.
 - **Epoch-key chains (chosen).** Membership is possession of the epoch secret, which is MLS's own
   membership boundary. Within it, this design picks a chain **tree** over a single linear chain.
   A linear chain is final on log acceptance. It would let any refused commit (constraint 7) strand
-  every member. The tree keeps refused branches isolated until the group adopts one. The user
-  accepted the tree reading (ruling 2).
+  every member. The tree keeps refused branches isolated until the group adopts one.
+  Adoption supersedes the parent and isolates competing branches.
 
 ## The design
 
 ### Keys and statements
 
 - **Signature scheme.** Ed25519 everywhere, and every statement carries an algorithm byte. A
-  post-quantum scheme is gated on the existing perf probe (ruling 8).
+  post-quantum scheme is gated on the existing perf probe.
 - **Epoch key `K_n`.** For chain node `n` at MLS epoch `e`, this is an Ed25519 pair seeded by
   `MLS-Exporter("kumiai/hub-epoch-key/v1", "", 32)` (RFC 9420 §8.5). `createGroupCrypto.exportSecret`
   refuses the label, as it refuses the entry-seal label (`packages/mls-rpc/src/crypto.ts:131-134`).
@@ -146,7 +154,7 @@ old and dead nodes; removal grants no access to an unproved child.
   (RFC 9420 §13 and the MLS Extension Types registry, §17.3). Welcome and external joiners learn it
   from GroupInfo. The creator deletes the private half once the hub acknowledges registration.
   `G` cannot come from the exporter, because the anchor feeds the key schedule.
-- **Controller key `C`** (ruling 9). An Ed25519 pair held by the group's controller devices. `C` is
+- **Controller key `C`**. An Ed25519 pair held by the group's controller devices. `C` is
   a dedicated key, never the `did:kokuin` signing key, so `C` itself names no DID. The controller
   derives `C` per group from its own secret and `G_pub`. A controller with many groups therefore
   shows the hub unrelated keys. Section 9 covers what the submitting DID reveals. How controller
@@ -154,7 +162,7 @@ old and dead nodes; removal grants no access to an unproved child.
   - **Initial controller key `C_0`.** Its public half goes in a second new anchor field,
     `hubInitialController`, next to the existing `controller` DID (`packages/mls/src/anchor.ts:22`).
     Like `hubGenesis`, it never changes (constraint 16).
-  - **Current controller key** (ruling 11). Held in MLS group state, in a new GroupContext extension
+  - **Current controller key**. Held in MLS group state, in a new GroupContext extension
     `0xf104` (the hub-controller extension), changed only by a commit carrying a
     GroupContextExtensions proposal (RFC 9420 §12.1.7). Its data is the whole handover chain: an
     ordered list of signed handover statements, the first signed by `C_0` and each later one signed
@@ -169,7 +177,7 @@ old and dead nodes; removal grants no access to an unproved child.
     including removal or rewriting of earlier entries. Only the committer may change the extension,
     never through a separate proposal. In an uncontrolled group the committer must be an admin. In
     a controlled group every member leaf counts as admin, because controlled groups have no admin
-    registry. The current controller key's signature is the authority (user ruling, 2026-12-08). Every member checks
+    registry. The current controller key's signature is the authority. Every member checks
     this in the mandatory lifecycle gate on receive, for controlled and uncontrolled groups, and a
     commit that otherwise only enacts device entries gets no exemption. Every leaf advertises the
     extension type in its capabilities, whether it was created, added or joined externally, so the
@@ -249,7 +257,7 @@ which deny group use. Old app topics stay bound, and access to them follows the 
 section 5, never topic age. Retirement of old topics for writes stays client policy, as today.
 
 Inbox topics use the member tier. Any member can derive and open any inbox (constraint 4), so
-owner-only would protect metadata only and add a DID-to-inbox record (ruling 4).
+owner-only would protect metadata only and add a DID-to-inbox record.
 
 ### 3. Rotation, adoption and forks
 
@@ -300,9 +308,9 @@ count toward adoption.
 
 **Adoption.** Child `c` of `p` is adopted in one of two ways.
 
-- **Witness** (ruling 2). One DID proves at `c`, provided that DID already held a proof at `p` and is
+- **Witness**. One DID proves at `c`, provided that DID already held a proof at `p` and is
   not `c`'s committer.
-- **Controller** (ruling 9). A controller adoption statement for `(p, c)` verifies under the chain's
+- **Controller**. A controller adoption statement for `(p, c)` verifies under the chain's
   `C`. It needs no witness.
 
 On adoption, `p` is superseded. Its unadopted children die.
@@ -329,7 +337,7 @@ Any authenticated DID may submit a controller statement through `chain/control`.
 carries its own authority, so any member can relay it for the controller.
 
 **Preconditions.** A controller adoption of `(p, c)` needs `p` live. If a sibling already
-superseded `p`, it fails with `superseded`. The controller cannot undo that (ruling 10).
+superseded `p`, it fails with `superseded`. The controller cannot undo that.
 
 **Durable adoption obligation.** When the committer's peer finds that a commit needs controller
 adoption, it writes an obligation record `(groupID, publishID, child node, signer)` before
@@ -353,7 +361,7 @@ survive that clear.
 reordered statement fails with `controllerStale`. `chain/info` returns the current value, so a
 device that loses a race refetches and re-signs. Adopting an already-adopted child is a no-op success.
 
-**Controller handover** (ruling 11). The hub learns `C_0` only from the genesis statement, which
+**Controller handover**. The hub learns `C_0` only from the genesis statement, which
 `G` signs and `chainID` pins. A handover is an MLS commit that appends one handover statement to the
 hub-controller extension, never an anchor change (constraint 16). Members apply the append rule
 above, so the new key is part of MLS consensus.
@@ -375,7 +383,7 @@ where the rotation's digest must match the handover the commit appended. A misma
 the hub, and by members.
 
 **What `C` can do.** `C` can adopt any child of a live node, and hand itself over. It cannot
-reopen a superseded node (ruling 10), and it cannot read or forge MLS content. A lost `C` leaves
+reopen a superseded node, and it cannot read or forge MLS content. A lost `C` leaves
 only witness adoption. A leaked `C` lets its holder pick which child of a live node wins: that group then recovers by creating a new group. Removing a device that
 holds `C` must carry a handover to a fresh `C` in the same commit, appended to the hub-controller
 extension. Otherwise the removed device keeps controller authority, in MLS state and at the hub.
@@ -444,7 +452,7 @@ so proof success cannot establish branch health. The peer checks its installed n
 status on delivery/refusal/lifecycle triggers and periodically while holding a non-root anchored
 handle, including while idle. Only dead installed status establishes lockout: the peer stops
 publication, notifies the host and replaces the group (new anchor, new `G`, new namespace).
-Slice 3 specifies the status schedule and sibling identity checks before activation. This holds for controlled groups too (rulings 3 and 10). A controller adoption
+Slice 3 specifies the status schedule and sibling identity checks before activation. This holds for controlled groups too. A controller adoption
 can win the race only if the controller signs before the insider's sybil proves.
 
 ### 4. Welcome, external commits and recovery rejoin
@@ -482,20 +490,17 @@ rejoiner's `iss`, and the node record keeps the delegation, so the chain stays v
 genesis. After confirmation gates installed-child adoption, the rejoiner proves at `c` and saves
 the proof durably before relying on it. That proof lets it publish but does not adopt `c` at the
 hub, because the rejoiner is its committer. No speculative recovery proof is introduced; the
-detailed recovery-ordering amendments keep their separate pending approval in slice 3.
+approved slice 3 recovery ordering confirms before durable adoption and installed proof/save.
 
-**Recovery durability.** Today recovery publishes its commit (`packages/rpc/src/peer.ts:2024`) and
-records `pendingRecovery` only in memory (`peer.ts:2039`). Spec H depends on the separate
-recovery-durability work, which adds a `RecoveryJournal` record. That record is durable before
-`mux.publish`, a retry reuses its `publishID` and `expectedHead`, and restart reconciles it. Spec H
-adds fields to it:
+**Recovery durability.** Every MLS peer requires a `RecoveryJournal`. Its opaque signed attempt
+is durable before publication. Replay reuses its `publishID`, `expectedHead` and signed bytes.
+Restart reconciles it before commit reads. The record includes:
 
 - the delegation;
 - the signed rotation, byte for byte, so replay matches step 1 of the check order;
 - the rotation transcript: chainID, parent node, child public key.
 
-A `HeadMismatch` retry builds a new attempt and needs a fresh delegation. Spec H cannot ship its
-recovery path before that port lands.
+A `HeadMismatch` retry builds a new attempt and needs a fresh delegation.
 
 `PendingRecovery` gains the target public key beside `confirmationKey`, and `signRotation` for the
 `J`-signed rotation. Its speculative handle comes from `joinGroupExternal`
@@ -682,7 +687,7 @@ work counts need validation on each backend; no latency or numerical held-storag
 - **Discovery.** Subscribe, fetch and deliver on `T` are allowed only when `T == discoveryTopic(iss)`
   (`packages/rpc/src/topic.ts:57-62`). A publish to a topic some owner has subscribed as its discovery
   topic gets per-sender and per-target quotas on top of the existing limits
-  (`packages/hub-server/src/handlers.ts:137-138`). Quotas, not invitation tokens (ruling 6).
+  (`packages/hub-server/src/handlers.ts:137-138`). Quotas, not invitation tokens.
 - **Key packages.** Authority is unchanged. Fetch keeps its requester and target quotas plus the
   last-resort fallback (`handlers.ts:792`). Move the in-memory counters into the store, so a restart
   does not reset them.
@@ -701,8 +706,7 @@ work counts need validation on each backend; no latency or numerical held-storag
   on a wake. Otherwise later child traffic will not wake the device. Slice 4 tests must cover
   exact H membership, rendezvous exemption and trailing-send revalidation.
 - **Unbound topics** (hub-tunnel host topics, Kubun join lanes) are denied unless the host hook
-  allows them. The discovery owner rule is built in. Kubun's join lane is allowed through its hook
-  (ruling 5).
+  allows them. The discovery owner rule is built in. Kubun's join lane is allowed through its hook.
 
 ### 7. Admission ordering
 
@@ -723,8 +727,7 @@ absence. A Welcome child gains no unproved parent history. Prove every installed
 `proved: {audience, chainID, nodeID, epoch}` durably before relying on it or clearing the associated
 journal. This field records rollback evidence, not hub selection. No candidate or speculative
 recovery proof is introduced. Confirmation gates installed-child adoption/proof under the recovery
-lifecycle; detailed recovery-ordering amendments and guarded binding reads retain their separate
-pending approval in slice 3.
+lifecycle.
 
 Activation also requires source-qualified app/commit cursors for all groups, additional audience,
 chain and node isolation for anchored groups, and immediate page switching on handle advance.
@@ -738,7 +741,7 @@ complete requirements, silent-adoption watcher lifecycle and test matrix.
 New hub-store tables:
 
 - chains: genesis pub, `R` pub, `C_0` pub, current `C` pub, `controllerSeq`, tombstone
-- handover index: the adopted handover statements per chain, an index only (ruling 11)
+- handover index: the adopted handover statements per chain, an index only
 - nodes: parent, epoch, key, `acceptedSeq`, committer DID, rotation statement, delegation, state
 - spent delegation nonces
 - pending held frames per (DID, chain)
@@ -785,8 +788,8 @@ security event.
   topics are explicitly grouped by chain, and proofs are recorded per (DID, chain). This design turns
   inference into a stored DID-to-group record. That covers every DID that proves, not only
   subscribers: a publisher, a committer and a recovery requester are all recorded. That breaks the
-  unlinkability requirement for DID-to-group links. The user accepted it as a documented exception
-  (ruling 1). Per-group pseudonymous transport DIDs, a follow-on spec, are the fix. Until then, a
+  unlinkability requirement for DID-to-group links. This is a documented exception.
+  Per-group pseudonymous transport DIDs, a follow-on spec, are the fix. Until then, a
   hub operator can list the groups each DID belongs to.
 - **What it does not add.** It adds no DID-to-DID link. Proofs carry no device, controller or
   installation value, and the whole group shares each epoch key.
@@ -801,7 +804,7 @@ security event.
   ever proved. It sees whether the group has a controller key, and when the controller acts.
 - **Controller submitter.** The hub sees which DID submits each controller statement. In the
   lone-witness case that is usually the committer, so the hub can infer that DID controls the group.
-  A relay by another member hides it. The link stays inside that group's record (ruling 1).
+  A relay by another member hides it. The link stays inside that group's record.
 - **Network** (recon). IP and timing correlate DIDs on one device, even with separate dialers.
 - **Wake.** The hub sees endpoint and keys per DID (`handlers.ts:924-931`). A shared endpoint links
   DIDs directly.
@@ -813,7 +816,7 @@ security event.
 
 | Package | Change |
 | --- | --- |
-| hub-chain (new) | Chain, node and bound-topic IDs; rendezvous and controller key derivations; public-key checks; the seven statement codecs; the signed-statement container and its digest; strict Ed25519 sign and verify. Depends only on `@noble/*` and `@sozai/*`. The hub side and the MLS side both import it and never depend on each other (ruling 12) |
+| hub-chain (new) | Chain, node and bound-topic IDs; rendezvous and controller key derivations; public-key checks; the seven statement codecs; the signed-statement container and its digest; strict Ed25519 sign and verify. Depends only on `@noble/*` and `@sozai/*`. The hub side and the MLS side both import it and never depend on each other |
 | mls | Immutable `hubGenesis` and `hubInitialController` anchor fields and decoder, `G` at creation, epoch-key derivation, reserved label; hub-controller extension `0xf104` with its append rule in commit policy, join-time verification and a handover commit option |
 | mls-rpc | Label refusal in both crypto paths; signing proofs, delegations and controller statements; `PendingCommit.signRotation`; `PendingRecovery` target key and `signRotation` |
 | rpc | `boundTopic` for four lanes; register, bind, prove; `signRotation` before `slot.put`; `staleEpoch` retry; delegation in recovery, with `RecoveryJournal` fields; lone-witness controller adoption with a durable obligation record; host notices; caller-node forwarding now, sealing-node capture, qualified cursors and status-based sibling effects before activation |
@@ -843,13 +846,12 @@ no suite case still runs both suites.
    The approved exact-node possession amendment replaces the read contract with cumulative H, declared-node
    member inserts, any-live binding, exact/union metadata, permanent removal maxima and retained pending
    scans with revision expectations. Channel-wide credit and frame-free live-head requests remain.
-   Hub-conformance covers real stores and doubles. Deployment requires fresh stores; peer activation
-   remains in slice 3.
-3. **Peer integration.** Bound topic IDs, register, bind, prove, signed rotation in the journal,
+   Hub-conformance covers real stores and doubles. Deployment requires fresh stores.
+3. **Peer integration (implemented on `feat/spec-h-activation`; final acceptance open).** Bound topic IDs, register, bind, prove, signed rotation in the journal,
    recovery delegation, lone-witness controller adoption. Activation also requires sealing-node capture,
    source-qualified app/commit cursors for every group, node filters/page switching for anchored groups,
-   and authenticated sibling/status effects with continuous silent-adoption checks. Guarded binding
-   reads, recovery-ordering amendments and unresolved vanished-binding evidence remain separately pending.
+   and authenticated sibling/status effects with continuous silent-adoption checks. Vanished-binding
+   detection uses bounded known-success evidence; no durable inbox receipt is promised.
    Integration tests cover:
    - removal on every lane
    - two-member removal adopted by the controller
@@ -865,17 +867,14 @@ no suite case still runs both suites.
 
 Kubun relay wiring follows in Kubun.
 
-## Rulings
-
-The user ruled on 2026-12-07. These are fixed for the planner. Rulings 11 and 12 were added the
-same day, after plan review.
+## Chain and controller contracts
 
 1. **DID-to-group record.** Accepted as a documented exception (section 9). Per-group pseudonymous
    transport DIDs become a follow-on spec. They will need a new sender check in the directed lane
    (`packages/rpc/src/directed.ts:135`) and new per-DID dialers.
 2. **Tree reading of the chain.** Accepted. A branch is adopted when one DID proves at it, provided
-   that DID held a proof at the parent and is not the committer (section 3). Ruling 9 adds a second
-   adoption path.
+   that DID held a proof at the parent and is not the committer (section 3). A controller signature
+   supplies the second adoption path.
 3. **Malicious insider lockout.** Detect, notify the host, and recover by creating a new group. No
    reset key is reserved.
 4. **Inbox access.** Any proved member may subscribe to and read any inbox topic.
@@ -891,14 +890,13 @@ same day, after plan review.
    the perf probe.
 9. **Controller-signed adoption.** The group controller key, bound at genesis, can sign an adoption
    that supersedes the parent. The anchor holds only the initial key `C_0`; the current key lives in
-   MLS group state (ruling 11, constraint 16). It resolves the lone-witness case, where no non-committer can prove.
+   MLS group state. The anchor remains immutable. It resolves the lone-witness case, where no non-committer can prove.
    Groups without a controller are a stopgap, isolated in one branch (section 3).
-10. **No controller reopen or reset.** Ruling 10 removed the reopen statement that ruling 9's first
-    draft added. A reset strands members who already advanced past the reopened node, because MLS
-    state cannot roll back: `applyCommit` refuses a commit not framed at the current epoch
+10. **No controller reopen or reset.** Reopening or resetting a node strands members who
+    have already advanced past it, because MLS state cannot roll back: `applyCommit` refuses a commit not framed at the current epoch
     (`packages/mls-rpc/src/apply-commit.ts:74-75`), acceptance replaces the stored state with the new
     epoch (`packages/mls-rpc/src/commit-builders.ts:121-123`), and the state store keeps one state
-    per group (`packages/mls-rpc/src/group-state-store.ts:44-48`). Insider lockout follows ruling 3.
+    per group (`packages/mls-rpc/src/group-state-store.ts:44-48`). Insider lockout requires host notification and a new group.
 11. **The current controller key lives in MLS group state.** A GroupContext extension holds the
     handover chain, changed only by a commit, rooted at the anchor's immutable `C_0`; an absent
     extension means `C_0`. Each handover is bound to the rotation that carries it, and the hub swaps

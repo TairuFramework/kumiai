@@ -3,6 +3,7 @@ import type { GroupHandle } from '@kumiai/mls'
 import type { HandleAccess } from './access.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { GroupStatePrecondition } from './group-state-scopes.js'
+import type { LedgerEntrySlot } from './mls.js'
 
 export type AdoptHandleParams<TScope> = {
   handle: GroupHandle
@@ -14,6 +15,7 @@ export type RegistryHandleAccessParams<TScope> = {
   groupID: string
   scope: TScope
   initialEpoch: number
+  entrySlot?: LedgerEntrySlot
   adoptHandle?: (params: AdoptHandleParams<TScope>) => Promise<void>
   precondition?: (next: GroupHandle) => GroupStatePrecondition<TScope> | undefined
 }
@@ -38,6 +40,7 @@ export function createRegistryHandleAccess<TScope>(
           return { result, updated }
         },
         scope,
+        options: { entrySlot: params.entrySlot },
       }),
     replace: async ({ next, guard }) => {
       const precondition = params.precondition?.(next)

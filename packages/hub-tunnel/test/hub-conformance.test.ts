@@ -62,6 +62,7 @@ const MAX_RETENTION = 30 * 24 * 60 * 60
 const MAX_DEPTH = 6
 
 testMailboxHubConformance({
+  supportsInfo: true,
   label: 'hub-tunnel FakeHub',
   unsupportedChain: true,
   createHub: (options) => new FakeHub(options),
@@ -75,6 +76,7 @@ afterEach(() => {
 })
 
 testMailboxHubConformance({
+  supportsInfo: true,
   label: 'shared hub-tunnel FakeHub',
   unsupportedChain: true,
   createHub: (options) => {

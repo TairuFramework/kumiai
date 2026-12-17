@@ -3,29 +3,25 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
-import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
+import type { HubProtocol, PublishParams, StoredMessage } from '@kumiai/hub-protocol'
+import { RateLimitedError } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import type { GroupMLS, GroupMLSProcessCommitParams } from '@kumiai/rpc'
+import { raceSignal } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 
-export function mapCommitTopic({
+export function observeCommitTraffic({
   adapter,
   realMLS,
-  localTopic,
   boundTopic,
   deliverCommit = () => true,
 }: {
   adapter: LogHub
   realMLS: GroupMLS
-  localTopic: string
   boundTopic: string
   deliverCommit?: (message: StoredMessage) => boolean
 }) {
-  const outbound = (topicID: string) => (topicID === localTopic ? boundTopic : topicID)
-  const inbound = (message: StoredMessage): StoredMessage => {
-    return message.topicID === boundTopic ? { ...message, topicID: localTopic } : message
-  }
   const live: Array<StoredMessage> = []
   const fetched: Array<StoredMessage> = []
   const published: Array<{ sequenceID: string }> = []
@@ -34,16 +30,20 @@ export function mapCommitTopic({
   const errors: Array<unknown> = []
   const processed: Array<GroupMLSProcessCommitParams> = []
   const hub: LogHub = {
+    info: adapter.info?.bind(adapter),
+    get connectionGate() {
+      return adapter.connectionGate
+    },
     events: adapter.events,
     chain: adapter.chain,
-    subscribe: (params) => adapter.subscribe({ ...params, topicID: outbound(params.topicID) }),
+    subscribe: (params) => adapter.subscribe(params),
     unsubscribe: (params) => {
-      return adapter.unsubscribe?.({ ...params, topicID: outbound(params.topicID) })
+      return adapter.unsubscribe?.(params)
     },
     publish: async (params) => {
       if (params.transition?.delegation != null) delegatedAttempts.push(params)
       try {
-        const result = await adapter.publish({ ...params, topicID: outbound(params.topicID) })
+        const result = await adapter.publish(params)
         published.push(result)
         if (params.transition?.delegation != null) delegatedPublications.push({ params, ...result })
         return result
@@ -53,17 +53,13 @@ export function mapCommitTopic({
       }
     },
     fetchTopic: async (params) => {
-      const result = await adapter.fetchTopic({
-        ...params,
-        topicID: outbound(params.topicID),
-        ...(params.topicID === localTopic ? { bound: true } : {}),
-      })
+      const result = await adapter.fetchTopic(params)
       fetched.push(...result.messages.filter((message) => message.topicID === boundTopic))
       return {
         ...result,
-        messages: result.messages
-          .filter((message) => message.topicID !== boundTopic || deliverCommit(message))
-          .map(inbound),
+        messages: result.messages.filter(
+          (message) => message.topicID !== boundTopic || deliverCommit(message),
+        ),
       }
     },
     receive: (params) => {
@@ -74,7 +70,7 @@ export function mapCommitTopic({
         async *[Symbol.asyncIterator]() {
           for await (const message of subscription) {
             if (message.topicID === boundTopic) live.push(message)
-            if (message.topicID !== boundTopic || deliverCommit(message)) yield inbound(message)
+            if (message.topicID !== boundTopic || deliverCommit(message)) yield message
           }
         },
       }
@@ -84,12 +80,7 @@ export function mapCommitTopic({
     ...realMLS,
     processCommit: async (params) => {
       processed.push(params)
-      return realMLS.processCommit({
-        ...params,
-        ...(params.transition == null
-          ? {}
-          : { transition: { ...params.transition, topicID: outbound(params.transition.topicID) } }),
-      })
+      return realMLS.processCommit(params)
     },
   }
   return {
@@ -115,26 +106,41 @@ export function wireFixture(
   initialNow = Math.floor(Date.now() / 1000),
 ) {
   let now = initialNow
-  const identity = randomIdentity()
+  let identity = randomIdentity()
   const first: WireTransport = new DirectTransports()
   const transports = [first]
-  const store = createMemoryStore()
-  const hub = createHub({
-    identity,
-    signReply: true,
-    replay: { now: () => Date.now() },
-    monotonicNow: () => Date.now(),
-    store,
-    transport: first.server,
-    purge: false,
-    now: () => now,
-  })
+  let store = createMemoryStore()
+  const publicationAttempts: Array<PublishParams> = []
+  const limitedTopics = new Set<string>()
+  const makeHub = (transport: WireTransport['server']) =>
+    createHub({
+      identity,
+      signReply: true,
+      replay: { now: () => Date.now() },
+      monotonicNow: () => Date.now(),
+      store: {
+        ...store,
+        publish: async (request) => {
+          publicationAttempts.push(request)
+          if (limitedTopics.delete(request.topicID)) throw new RateLimitedError()
+          return store.publish(request)
+        },
+      },
+      transport,
+      purge: false,
+      rateLimits: {
+        perDID: { rate: 10000, burst: 10000 },
+        perTopic: { rate: 10000, burst: 10000 },
+      },
+      now: () => now,
+    })
+  let hub = makeHub(first.server)
   let firstUsed = false
   cleanup.push(async () => {
     await hub.server.dispose()
     await Promise.all(transports.map((transport) => transport.dispose()))
   })
-  const connect = (memberIdentity: OwnIdentity) => {
+  const connect = (memberIdentity: OwnIdentity, expectation?: { hubStoreID: string }) => {
     let current = first
     const clients: Array<Client<HubProtocol>> = []
     const newClient = () => {
@@ -152,14 +158,21 @@ export function wireFixture(
       clients.push(client)
       return client
     }
+    let offline: PromiseWithResolvers<void> | undefined
     const raw = new HubClient({ client: newClient() })
     const adapter = createHubLike({
+      ...expectation,
       localDID: memberIdentity.id,
       runtime: createRuntime(),
       authenticatedHub: {
         identity: memberIdentity,
         getHubDID: () => identity.id,
-        createTransport: () => {
+        createTransport: async (signal) => {
+          if (offline != null) {
+            const gate = offline
+            await raceSignal(gate.promise, signal)
+          }
+          signal.throwIfAborted()
           current = new DirectTransports()
           transports.push(current)
           hub.server.handle(current.server)
@@ -175,12 +188,40 @@ export function wireFixture(
       await adapter.dispose()
       await Promise.all(clients.map((client) => client.dispose()))
     })
-    return { raw, adapter, disconnect: () => current.dispose() }
+    return {
+      raw,
+      adapter,
+      disconnect: () => current.dispose(),
+      goOffline: async () => {
+        offline ??= Promise.withResolvers<void>()
+        await current.dispose()
+      },
+      goOnline: async () => {
+        offline?.resolve()
+        offline = undefined
+        await adapter.retryNow()
+      },
+    }
   }
   return {
-    store,
-    identity,
+    get store() {
+      return store
+    },
+    get identity() {
+      return identity
+    },
+    replaceServer: async () => {
+      await hub.dispose()
+      await Promise.all(transports.map((transport) => transport.dispose()))
+      identity = randomIdentity()
+      store = createMemoryStore()
+      const replacement: WireTransport = new DirectTransports()
+      transports.push(replacement)
+      hub = makeHub(replacement.server)
+    },
     connect,
+    publicationAttempts,
+    rateLimitNextPublication: (topicID: string) => limitedTopics.add(topicID),
     now: () => now,
     advance: () => {
       now += 301
@@ -192,6 +233,8 @@ export type Connection = {
   raw: HubClient
   adapter: ReconnectingDeviceHub
   disconnect: () => Promise<void>
+  goOffline: () => Promise<void>
+  goOnline: () => Promise<void>
 }
 
 export type Wire = {

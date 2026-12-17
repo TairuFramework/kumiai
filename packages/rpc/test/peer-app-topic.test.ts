@@ -63,6 +63,7 @@ function makeRoomPeer({
   const anchorStore = createMemoryAnchorStore()
   const appCursorStore = createMemoryAppCursorStore()
   const peer = createGroupPeer<Protocols>({
+    logSource: 'loopback:test',
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,
     hub,

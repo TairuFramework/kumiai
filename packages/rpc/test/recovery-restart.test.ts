@@ -322,6 +322,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
   test('restart adoption clears a stranded cursor before a second restart', async () => {
     const { s, record } = await crashAfterAdoption()
     await s.alice.appOutbox.putCommitCursor({
+      source: 'loopback:test',
       position: null,
       epoch: record.attempt.epoch,
       stranded: true,
@@ -329,6 +330,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const { restartedAlice, strands } = await restartAlice(s)
     await restartedAlice.peer.replay()
     expect(await restartedAlice.appOutbox.getCommitCursor()).toEqual({
+      source: 'loopback:test',
       position: record.position,
       epoch: record.attempt.epoch,
     })
@@ -414,7 +416,12 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       const journal = createMemoryRecoveryJournal({ record })
       await journal.markAbandoned({ publishID: record.publishID, position: published.sequenceID })
       if (strandedCursor) {
-        await s.alice.appOutbox.putCommitCursor({ position: null, epoch: 1, stranded: true })
+        await s.alice.appOutbox.putCommitCursor({
+          source: 'loopback:test',
+          position: null,
+          epoch: 1,
+          stranded: true,
+        })
       }
       expect((await s.alice.mls.readCommitHeader(record.attempt.commit))?.epoch).toBeGreaterThan(
         s.alice.mls.epoch(),
@@ -432,11 +439,19 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const position = frames(s)[0]?.sequenceID
     if (position == null) throw new Error('Missing abandoned position')
     await journal.markAbandoned({ publishID: record.publishID, position })
-    await s.alice.appOutbox.putCommitCursor({ position: null, epoch: 1, stranded: true })
+    await s.alice.appOutbox.putCommitCursor({
+      source: 'loopback:test',
+      position: null,
+      epoch: 2,
+    })
     s.alice.mls.adopt(s.alice.mls.buildCommit([]))
     const { restartedAlice, events, strands } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
-    expect(await restartedAlice.appOutbox.getCommitCursor()).toEqual({ position, epoch: 2 })
+    expect(await restartedAlice.appOutbox.getCommitCursor()).toEqual({
+      source: 'loopback:test',
+      position,
+      epoch: 2,
+    })
     expect(events.filter((value) => value.phase === 'started')).toEqual([])
     expect(strands).toEqual([])
   })
@@ -795,7 +810,11 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       await journal.markAbandoned({ publishID, position })
     }
     const cursor = '000000000041'
-    await s.alice.appOutbox.putCommitCursor({ position: cursor, epoch: s.alice.mls.epoch() })
+    await s.alice.appOutbox.putCommitCursor({
+      source: 'loopback:test',
+      position: cursor,
+      epoch: s.alice.mls.epoch(),
+    })
     const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
     expect(await journal.abandoned()).toEqual([])
@@ -811,6 +830,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     expect(await journal.abandoned()).toEqual([identity])
     await restartedAlice.peer.dispose()
     await restartedAlice.appOutbox.putCommitCursor({
+      source: 'loopback:test',
       position: identity.position,
       epoch: restartedAlice.mls.epoch(),
     })
@@ -978,7 +998,11 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     await s.bob.peer.commit({ build: buildLedgerCommit({ member: s.bob, tokens: [] }) })
     const position = s.hub.published.findLast((frame) => frame.topicID === s.topicID)?.sequenceID
     if (position == null || record == null) throw new Error('Missing later cursor')
-    await s.alice.appOutbox.putCommitCursor({ epoch: record.attempt.epoch, position })
+    await s.alice.appOutbox.putCommitCursor({
+      source: 'loopback:test',
+      epoch: record.attempt.epoch,
+      position,
+    })
     const { restartedAlice, strands } = await restartAlice(s, {
       mls: s.alice.mls.restart({ lineage: 'other' }),
     })

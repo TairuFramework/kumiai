@@ -1,4 +1,8 @@
-import { RetentionExceededError, type StoredMessage } from '@kumiai/hub-protocol'
+import {
+  RetentionExceededError,
+  type StoredMessage,
+  TopicNotBoundError,
+} from '@kumiai/hub-protocol'
 import { EventEmitter } from '@sozai/event'
 
 import type {
@@ -39,6 +43,7 @@ export type DeliverParams = {
 }
 
 export class FakeHub {
+  #storeID = crypto.randomUUID()
   #sequence = 0
   #subscribers = new Map<string, Set<Subscriber>>()
   #topics = new Map<string, Set<string>>()
@@ -49,6 +54,10 @@ export class FakeHub {
   #heldForSwap: Array<{ recipient: string; message: FakeHubMessage }> = []
   #events = new EventEmitter<{ status: MailboxHubEvent }>()
   #maxRetention: number
+
+  async info(): Promise<{ storeID: string }> {
+    return { storeID: this.#storeID }
+  }
 
   constructor(options: FakeHubOptions = {}) {
     this.#maxRetention = options.maxRetention ?? DEFAULT_MAX_RETENTION
@@ -71,6 +80,9 @@ export class FakeHub {
   }
 
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    options.ownerSignal?.throwIfAborted()
+    if (options.requireBound !== undefined)
+      throw new TopicNotBoundError('Topic is not bound to the expected chain')
     if (options.proof != null) {
       return options.proof().then(() => {
         throw new Error('This double does not support chain proofs')

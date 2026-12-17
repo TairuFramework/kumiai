@@ -45,6 +45,7 @@ describe('peer drain over the wire hub', () => {
     }
     const chat = { 'chat/changed': { type: 'event', data: { type: 'object' } } } as const
     const peer = createGroupPeer({
+      logSource: 'loopback:test',
       hub: {
         publish: (params) => connection.publish(params),
         subscribe: ({ subscriberDID: did, topicID: topic, ...options }) =>

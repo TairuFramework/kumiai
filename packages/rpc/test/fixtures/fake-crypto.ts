@@ -23,6 +23,7 @@ import {
 import { decodeMemoryCommit } from './memory-group-mls.js'
 
 export type FakeCryptoOptions = {
+  hubEpochSeed?: (epoch: number) => Uint8Array
   hubAnchor?: HubAnchorKeys | null
   epoch?: number
   secret?: Uint8Array
@@ -371,9 +372,11 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     epoch: () => epoch,
     signRotation: ({ childEpoch, transcript }) =>
       signFakeRotation({ epoch, childEpoch, hubAnchor, transcript, base: secret }),
+    hubAnchor: async () => structuredClone(hubAnchor),
     hubEpochKey: async () => {
       const key = hubKeyPairFromSeed(
-        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+        options.hubEpochSeed?.(epoch) ??
+          fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
       )
       try {
         return { epoch, publicKey: key.publicKey }
@@ -384,7 +387,8 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     signHubProof: async ({ audience, requesterDID, chainID, issuedAt }) => {
       assertFakeSigningChain(hubAnchor, chainID)
       const key = hubKeyPairFromSeed(
-        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+        options.hubEpochSeed?.(epoch) ??
+          fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
       )
       try {
         const node = deriveNodeID({ chainID, publicKey: key.publicKey })
@@ -400,7 +404,8 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     signHubDelegation: async ({ chainID, delegateKey, requesterDID, notAfter, nonce }) => {
       assertFakeSigningChain(hubAnchor, chainID)
       const key = hubKeyPairFromSeed(
-        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+        options.hubEpochSeed?.(epoch) ??
+          fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
       )
       try {
         const node = deriveNodeID({ chainID, publicKey: key.publicKey })

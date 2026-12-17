@@ -38,6 +38,7 @@
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@sozai/bytes": "catalog:",
+    "@sozai/cache": "catalog:",
     "@sozai/codec": "catalog:"
   },
   "devDependencies": {

@@ -10,6 +10,7 @@ import { TimeoutInterruption } from '@sozai/async'
 import { createRuntime as createClockRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { createBufferedPeerHubView } from '../src/buffered-peer-hub-view.js'
 import { createHubLike, type ReconnectingDeviceHub } from '../src/hub-like.js'
 import { createPeerScopedHubView } from '../src/peer-scoped-hub-view.js'
 import { createSenderScopedHubView, publishWithin } from '../src/sender-scoped-hub-view.js'
@@ -322,4 +323,49 @@ describe('createSenderScopedHubView', () => {
     ).resolves.toEqual({ sequenceID: '1' })
     expect(vi.getTimerCount()).toBe(0)
   })
+})
+
+test('mailbox scoped views preserve checked identity metadata on eventless hubs', async () => {
+  const gate = Object.freeze({
+    expectedStoreID: 'store',
+    ready: vi.fn(async () => {}),
+    drained: vi.fn(async () => {}),
+  })
+  const hub: MailboxHub = {
+    connectionGate: gate,
+    info: vi.fn(async () => ({ storeID: 'store' })),
+    publish: vi.fn(async () => ({ sequenceID: '1' })),
+    subscribe: vi.fn(),
+    receive: vi.fn(),
+  }
+  const peerDID = randomIdentity().id
+  const buffered = createBufferedPeerHubView({
+    hub,
+    peerDID,
+    hubStoreID: 'store',
+    monotonicNow: () => 0,
+    groupID: 'group',
+    epochs: {
+      inspectEpoch: () => undefined,
+      currentEpoch: () => null,
+      onEpochChanged: () => () => {},
+    },
+  })
+  for (const view of [
+    createPeerScopedHubView({ hub, peerDID }),
+    createSenderScopedHubView({ hub, peerDID }),
+    buffered,
+  ]) {
+    expect(view.connectionGate).toBe(gate)
+    expect(await view.info?.()).toEqual({ storeID: 'store' })
+    expect('chain' in view).toBe(false)
+    expect('fetchTopic' in view).toBe(false)
+    expect(view.events).toBeUndefined()
+  }
+  expect(() => createSenderScopedHubView({ hub, peerDID, hubStoreID: 'other' })).toThrow(
+    'expectation',
+  )
+  expect(hub.receive).not.toHaveBeenCalled()
+  expect(hub.subscribe).not.toHaveBeenCalled()
+  buffered.dispose()
 })

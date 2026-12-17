@@ -3,6 +3,7 @@ import { createRuntime, type Now } from '@sozai/runtime'
 
 import type { AppOutboxAcceptance, AppOutboxEntry } from './app-outbox.js'
 import type { LogPosition } from './cursor.js'
+import type { SegmentFrame } from './peer-epoch.js'
 
 export type EpochFloor = { epoch: number; position: LogPosition | null; covered: boolean }
 export type AppOutboxCleared = { reason: 'removed'; seqs: Array<number> }
@@ -17,9 +18,10 @@ export function checkedFetchResult(result: HubFetchTopicResult): CoveredFetchRes
 
 type Publication = { epoch: number; floor: LogPosition | null; acknowledged: number }
 type Delivered = Pick<AppOutboxEntry, 'protocol' | 'prc' | 'data'> & { epoch: number; at: number }
-type LogFrame = { topicID: string; payload: Uint8Array }
+type LogFrame = SegmentFrame
 type SealedLogFrame = LogFrame & { floor: EpochFloor }
 export type LogDeliveryParams = {
+  assertPublishing?: (frame: SegmentFrame) => void
   monotonicNow?: Now
   queue: AppOutboxAcceptance
   ready: () => Promise<void>
@@ -38,7 +40,16 @@ export type LogDeliveryParams = {
   deliveredLimit: number
 }
 
-export function createLogDelivery(params: LogDeliveryParams) {
+export type LogDelivery = {
+  trigger: () => void
+  beginWalk: () => number
+  certify: (epoch: number, started: number) => void
+  rejoined: (anchorEpoch: number) => void
+  removed: () => void
+  close: () => void
+}
+
+export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
   const monotonicNow = params.monotonicNow ?? createRuntime().monotonicNow
   const publications = new Map<number, Publication>()
   const proven = new Set<number>()
@@ -115,6 +126,7 @@ export function createLogDelivery(params: LogDeliveryParams) {
       const { protocol, prc, data } = next
       const frame = await params.seal({ protocol, prc, data, seq: -1, lastAttempt: null })
       if (closed || params.held()) return
+      params.assertPublishing?.(frame)
       const submission = params.publish(frame)
       if (submission == null) return
       await submission
@@ -170,6 +182,7 @@ export function createLogDelivery(params: LogDeliveryParams) {
         immediate = true
         break
       }
+      params.assertPublishing?.(frame)
       const submission = params.publish(frame)
       if (submission == null) return
       await submission

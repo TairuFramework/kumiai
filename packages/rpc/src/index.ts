@@ -30,7 +30,12 @@ export type {
 } from './adoption-types.js'
 export type { Anchor, AnchorSlot, AnchorStore } from './anchor.js'
 export { type AppAAD, decodeAppAAD, encodeAppAAD } from './app-aad.js'
-export type { AppCursorStore, AppCursorStoreSaveParams, AppWindowPruned } from './app-cursor.js'
+export type {
+  AppCursorKey,
+  AppCursorStore,
+  AppCursorStoreSaveParams,
+  AppWindowPruned,
+} from './app-cursor.js'
 export type { AppDeliveryResumed, AppDeliveryStalled } from './app-lane.js'
 export {
   type AppOutbox,
@@ -151,6 +156,8 @@ export {
   AppEntryTooLargeError,
   AppOutboxFullError,
   CommitBuildHooksError,
+  HubActivationError,
+  type HubActivationErrorParams,
   PeerDisposedError,
   PeerRemovedError,
   SendNotAdmissibleError,
@@ -184,6 +191,7 @@ export type { AppOutboxCleared, EpochFloor } from './log-delivery.js'
 export {
   createGroupPeer,
   type GroupPeer,
+  type GroupPeerAdoptionMethods,
   type GroupPeerMLSParams,
   type GroupPeerParams,
   type ProtocolSurface,
@@ -264,6 +272,7 @@ export {
   type RecoveryReport,
   type RecoveryScheduler,
 } from './recovery-scheduler.js'
+export type { RegistrationStore } from './registration.js'
 export type { DetectLeafAdmissionParams, DetectRosterChangeParams } from './roster.js'
 export { detectLeafAdmission, detectRosterChange } from './roster.js'
 export type { InboxTopicParams, ProtocolTopicParams } from './topic.js'

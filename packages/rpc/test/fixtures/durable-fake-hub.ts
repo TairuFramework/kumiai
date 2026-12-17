@@ -3,6 +3,7 @@ import {
   NotSubscribedError,
   RetentionExceededError,
   type StoredMessage,
+  TopicNotBoundError,
 } from '@kumiai/hub-protocol'
 import type {
   HubBaseReceiveParams,
@@ -26,6 +27,7 @@ function formatSequenceID(counter: number): string {
 }
 
 export class DurableFakeHub implements LogHub {
+  #storeID = crypto.randomUUID()
   #seq = 0
   #log: Array<StoredMessage> = []
   #heads = new Map<string, string>()
@@ -45,7 +47,14 @@ export class DurableFakeHub implements LogHub {
     this.#maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   }
 
+  async info(): Promise<{ storeID: string }> {
+    return { storeID: this.#storeID }
+  }
+
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    options.ownerSignal?.throwIfAborted()
+    if (options.requireBound !== undefined)
+      throw new TopicNotBoundError('Topic is not bound to the expected chain')
     if (options.proof != null) {
       return options.proof().then(() => {
         throw new Error('This double does not support chain proofs')
@@ -120,6 +129,8 @@ export class DurableFakeHub implements LogHub {
   }
 
   async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
+    if (params.requireBound !== undefined)
+      throw new TopicNotBoundError('Topic is not bound to the expected chain')
     if (params.proof != null) await params.proof()
     if (
       params.node !== undefined ||

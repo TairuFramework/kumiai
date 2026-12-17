@@ -226,6 +226,7 @@ export type ConformanceMLSMember = {
 }
 
 export type ConformanceCommit = {
+  transition?: ConformanceGroupMLSProcessCommitParams['transition']
   commit: Uint8Array
   context: ConformanceCommitContext
 }
@@ -457,7 +458,26 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             throw new Error('No pending recovery')
           expect((await lagging.hubController())?.index).toBe(0)
           expect(
-            await responder.processCommit({ commit: pending.commit, context: {} }),
+            await responder.processCommit({
+              commit: pending.commit,
+              context: { senderDID: memberAt(group.members, 1).did },
+              transition: {
+                topicID: 'A'.repeat(43),
+                rotation: encodeSignedHubStatement(
+                  (
+                    await pending.signRotation({
+                      chainID: deriveChainID(genesisKey),
+                      committerDID: memberAt(group.members, 1).did,
+                      commitTopic: 'A'.repeat(43),
+                      expectedHead: null,
+                      publishID: 'recovery-controller',
+                    })
+                  ).signed,
+                ),
+                handover: null,
+                delegation: pending.delegated?.delegation ?? null,
+              },
+            }),
           ).toMatchObject({ advanced: true })
           await pending.onAccepted()
           expect(await lagging.readEpoch()).toBe(await responder.readEpoch())
@@ -784,9 +804,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         'sender',
         'topic',
         'missing sender',
+        'missing transition',
         'delegated requester alias',
       ] as const) {
-        test(`${binding === 'matching' ? 'regression guard: ' : ''}an anchored commit checks its ${binding} binding`, async (t) => {
+        test(`${binding === 'matching' ? 'regression guard: ' : ''}an anchored commit checks its ${binding} binding`, async () => {
           const group = await createGroup({
             size: 1,
             id: `anchored-transition-${binding}`,
@@ -802,10 +823,8 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
               anchored: true,
               ...(binding === 'delegated requester alias' ? { delegated: true } : {}),
             })
-            if (built.transition == null) {
-              t.skip('The harness has no real rotation signer')
-              return
-            }
+            expect(built.transition).toBeDefined()
+            if (built.transition == null) throw new Error('Missing transition')
             const context = { ...built.context }
             const transition = { ...built.transition }
             if (binding === 'sender') context.senderDID = member.did
@@ -814,7 +833,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const result = await member.mls.processCommit({
               commit: built.commit,
               context,
-              transition,
+              ...(binding === 'missing transition' ? {} : { transition }),
             })
             if (binding === 'matching' || binding === 'delegated requester alias') {
               expect(result).toMatchObject({ advanced: true, epochAfter: before + 1 })

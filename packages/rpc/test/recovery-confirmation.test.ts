@@ -89,6 +89,71 @@ describe('recovery ordering', { concurrent: false }, () => {
       expect(key).toEqual(new Uint8Array(32))
     },
   )
+
+  test.each(['settle', 'deadline'] as const)(
+    'a confirmation received before the %s timer wins even when opening it is slow',
+    async (timer) => {
+      const options = { members: ['alice', 'bob'], groupID: 'slow-open' }
+      const alice = createMemoryGroupMLS({ ...options, localDID: 'alice' })
+      const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
+      const requestID = 'slow-open-ask'
+      const request = await bob.createRecoveryRequest({ purpose: 'rejoin', requestID })
+      const pending = await bob.applyRecovery({
+        sealed: await alice.sealGroupInfo(request),
+        requestID,
+      })
+      if (pending == null || 'renewalRequired' in pending) throw new Error('No pending recovery')
+      const position = 'position'
+      const commitDigest = 'digest'
+      const key = await pending.confirmationKey({ position, commitDigest })
+      const tag = confirmationTag(key, requestID)
+      const binding = { groupID: 'slow-open', requestID, position, commitDigest }
+      const refused = await alice.sealRecoveryVerdict({
+        request,
+        verdict: { ...binding, verdict: 'refused', reason: 'floor' },
+      })
+      const confirmed = await alice.sealRecoveryVerdict({
+        request,
+        verdict: { ...binding, verdict: 'confirmed', epoch: pending.epoch, tag },
+      })
+      const opened = Promise.withResolvers<void>()
+      vi.useFakeTimers()
+      const waiters = new Map<
+        string,
+        { receive: (sealed: Uint8Array) => void; dispose: () => void }
+      >()
+      const outcome = waitForRecoveryConfirmation({
+        port: {
+          ...bob,
+          openRecoveryVerdict: async (params) => {
+            if (params.sealed === confirmed) await opened.promise
+            return bob.openRecoveryVerdict(params)
+          },
+        },
+        pending,
+        groupID: 'slow-open',
+        requestID,
+        position,
+        commitDigest,
+        key,
+        monotonicNow: () => 0,
+        deadline: 1000,
+        timeoutMs: 100,
+        send: async () => {},
+        waiters,
+      })
+      if (timer === 'settle') {
+        waiters.get(requestID)?.receive(refused)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      waiters.get(requestID)?.receive(confirmed)
+      await vi.advanceTimersByTimeAsync(timer === 'settle' ? 100 : 1000)
+      opened.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await outcome).toEqual({ kind: 'confirmed', position, epoch: pending.epoch })
+      expect(waiters.size).toBe(0)
+    },
+  )
 })
 
 test('injected clock expires cached secrets without advancing global time', () => {

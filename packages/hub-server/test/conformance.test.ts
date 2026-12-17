@@ -1,5 +1,5 @@
 import { testHubChainConformance, testHubStoreConformance } from '@kumiai/hub-conformance'
-import { afterEach, beforeEach, describe, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { createMemoryStore } from '../src/memoryStore.js'
 import { createReapingStore } from './helpers/reaping-store.js'
@@ -67,4 +67,14 @@ describe('strict store without chain support', () => {
     },
     setTime: (milliseconds) => vi.setSystemTime(milliseconds),
   })
+})
+
+test('store identity lasts for exactly one log lifetime', async () => {
+  const store = createMemoryStore()
+  const originalID = await store.storeID()
+  expect(originalID).toEqual(expect.stringMatching(/^[\x21-\x7e]+$/))
+  expect(await store.storeID()).toBe(originalID)
+  expect(await createReapingStore({ store }).storeID()).toBe(originalID)
+  const freshMemory = createMemoryStore()
+  expect(await freshMemory.storeID()).not.toBe(originalID)
 })

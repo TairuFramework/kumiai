@@ -6,7 +6,7 @@ import { fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import type { Anchor } from './anchor.js'
 import { decodeAppAAD, encodeAppAAD } from './app-aad.js'
-import type { AppCursorStore, AppWindowPruned } from './app-cursor.js'
+import type { AppCursorKey, AppCursorStore, AppWindowPruned } from './app-cursor.js'
 import {
   type GroupCrypto,
   type GroupUnwrapResult,
@@ -51,16 +51,37 @@ function frameID(topicID: string, bytes: Uint8Array): string {
   return toB64U(sha256(input))
 }
 
-type AppCursor = { topicID: string; position: LogPosition | null; fetched: LogPosition | null }
+type AppCursor = {
+  key: AppCursorKey
+  topicID: string
+  position: LogPosition | null
+  fetched: LogPosition | null
+  pending: LogPosition | null
+  reload: boolean
+}
 
 type ReportPrunedWindowParams = {
   name: string
-  topicID: string
-  cursor: LogPosition
+  key: AppCursorKey
+  cursor: string
   oldest: string | null
 }
 
+function appCursorKeyID(key: AppCursorKey): string {
+  return JSON.stringify([
+    key.source,
+    key.topicID,
+    key.authority?.audience,
+    key.authority?.chainID,
+    key.authority?.nodeID,
+  ])
+}
+
 export type AppLaneParams = {
+  logSource: string
+  cursorKey?: (topicID: string) => Promise<AppCursorKey>
+  prepare?: (params: { name: string; anchor: Anchor }) => Promise<'bound' | 'empty'>
+  guardRestored?: (records: Array<PendingAppFrame>) => Promise<void>
   mux: HubMux
   crypto: GroupCrypto
   localDID: string
@@ -122,6 +143,7 @@ function takeAppFrame({ frames, incoming, durable }: TakeAppFrameParams): void {
 
 export function createAppLane(params: AppLaneParams): AppLane {
   const {
+    logSource,
     mux,
     crypto,
     localDID,
@@ -230,10 +252,11 @@ export function createAppLane(params: AppLaneParams): AppLane {
   >()
 
   let cursors = new Map<string, AppCursor>()
+  const coverage = new Map<string, { frames: Array<AppFrame>; cursor: AppCursor }>()
 
   let staged = new Map<string, Array<{ topicID: string; frame: AppFrame }>>()
 
-  let retained = new Set<string>()
+  const retained = new Set<string>()
 
   let tail: Promise<void> = Promise.resolve()
   const runAppLane = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -255,13 +278,14 @@ export function createAppLane(params: AppLaneParams): AppLane {
   }
 
   const reportPrunedWindow = async (report: ReportPrunedWindowParams): Promise<void> => {
-    const { name, topicID, cursor, oldest } = report
+    const { name, key, cursor, oldest } = report
+    const keyID = appCursorKeyID(key)
     const group = groupID()
     if (onAppWindowPruned == null || group == null) return
-    let positions = reportedPruned.get(topicID)
+    let positions = reportedPruned.get(keyID)
     if (positions == null) {
       positions = new Set()
-      reportedPruned.set(topicID, positions)
+      reportedPruned.set(keyID, positions)
     }
     if (positions.has(cursor)) return
     positions.add(cursor)
@@ -270,30 +294,82 @@ export function createAppLane(params: AppLaneParams): AppLane {
     } catch {}
   }
 
+  const reconcileCursor = async ({
+    cursor,
+    frames,
+  }: {
+    cursor: AppCursor
+    frames: Array<AppFrame>
+  }): Promise<void> => {
+    if (cursor.reload || cursor.pending != null) {
+      const stored = (await appCursorStore?.load(cursor.key)) ?? null
+      cursor.position = stored == null ? null : asLogPosition(stored)
+      if (cursor.reload) {
+        cursor.fetched = null
+        cursor.reload = false
+      }
+      if (cursor.pending != null) {
+        if (cursor.position == null || cursor.position < cursor.pending) {
+          await appCursorStore?.save({ ...cursor.key, position: cursor.pending })
+          cursor.position = cursor.pending
+        }
+        cursor.pending = null
+        while (
+          frames[0]?.sealed.state === 'done' &&
+          cursor.position != null &&
+          frames[0].position <= cursor.position
+        )
+          frames.shift()
+      }
+    }
+  }
+
   const laneFor = async (name: string): Promise<{ frames: Array<AppFrame>; cursor: AppCursor }> => {
-    let frames = segment.get(name)
-    if (frames == null) {
-      frames = []
-      segment.set(name, frames)
+    const at = anchor()
+    const tag = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name })
+    const key = structuredClone(
+      (await params.cursorKey?.(tag)) ?? { source: logSource, topicID: tag },
+    )
+    if (key.source !== logSource) throw new Error('App cursor source differs')
+    const keyID = appCursorKeyID(key)
+    let lane = coverage.get(keyID)
+    if (lane == null) {
+      const stored = (await appCursorStore?.load(key)) ?? null
+      lane = {
+        frames: [],
+        cursor: {
+          key,
+          topicID: key.topicID,
+          position: stored != null ? asLogPosition(stored) : null,
+          fetched: null,
+          pending: null,
+          reload: false,
+        },
+      }
+      coverage.set(keyID, lane)
     }
-    let cursor = cursors.get(name)
-    if (cursor == null) {
-      const at = anchor()
-      const topicID = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name })
-      const stored = (await appCursorStore?.load(topicID)) ?? null
-      cursor = { topicID, position: stored != null ? asLogPosition(stored) : null, fetched: null }
-      cursors.set(name, cursor)
-    }
+    const { frames, cursor } = lane
+    await reconcileCursor(lane)
+    segment.set(name, frames)
+    cursors.set(name, cursor)
     return { frames, cursor }
   }
 
   const loadSegment = async (): Promise<void> => {
     const loadOne = async (name: string): Promise<void> => {
+      if ((await params.prepare?.({ name, anchor: anchor() })) === 'empty') {
+        segment.delete(name)
+        cursors.delete(name)
+        return
+      }
       const { frames, cursor } = await laneFor(name)
       const topicID = cursor.topicID
       if (!retained.has(topicID)) {
         retained.add(topicID)
-        mux.retainTopic(topicID, { retention: retentionSeconds })
+        mux.retainTopic(topicID, {
+          retention: retentionSeconds,
+          ...(cursor.key.authority == null ? {} : { requireBound: cursor.key.authority.chainID }),
+        })
       }
 
       for (const push of staged.get(name) ?? []) {
@@ -308,10 +384,22 @@ export function createAppLane(params: AppLaneParams): AppLane {
           topicID,
           ...(after != null ? { after } : {}),
           limit: APP_FETCH_LIMIT,
+          ...(cursor.key.authority == null
+            ? {}
+            : {
+                requireBound: cursor.key.authority.chainID,
+                node: cursor.key.authority.nodeID,
+                bound: true,
+              }),
         })
         assertForwardPage(after, result.messages)
-        if (after != null && result.gap)
-          await reportPrunedWindow({ name, topicID, cursor: after, oldest: result.oldest })
+        if (result.gap && (after != null || cursor.key.authority != null))
+          await reportPrunedWindow({
+            name,
+            key: cursor.key,
+            cursor: after ?? '',
+            oldest: result.oldest,
+          })
         for (const message of result.messages) {
           const position = asLogPosition(message.sequenceID)
           const restored = pendingRecords.find(
@@ -347,16 +435,20 @@ export function createAppLane(params: AppLaneParams): AppLane {
   const advanceCursor = async (name: string, frames: Array<AppFrame>): Promise<void> => {
     const cursor = cursors.get(name)
     if (cursor == null) return
+    await reconcileCursor({ cursor, frames })
     let passed = 0
     let position: LogPosition | null = null
     while (passed < frames.length && (frames[passed] as AppFrame).sealed.state === 'done') {
       position = (frames[passed] as AppFrame).position
       passed += 1
     }
+    if (position != null && (cursor.position == null || position > cursor.position)) {
+      cursor.pending = position
+      await appCursorStore?.save({ ...cursor.key, position })
+      cursor.position = position
+      cursor.pending = null
+    }
     if (passed > 0) frames.splice(0, passed)
-    if (position == null || position === cursor.position) return
-    cursor.position = position
-    await appCursorStore?.save({ topicID: cursor.topicID, position })
   }
 
   const orderedRecords = (name: string): Array<PendingAppFrame> =>
@@ -377,6 +469,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
 
   const finishRecord = async (record: PendingAppFrame): Promise<void> => {
     if (disposed) return
+    await params.guardRestored?.([record])
     await crypto.pending?.complete(record.frame.id)
     if (disposed) return
     await runAppLane(async () => {
@@ -398,6 +491,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
 
   const deliverRecord = async (record: PendingAppFrame): Promise<void> => {
     if (disposed) return
+    await params.guardRestored?.([record])
     if (protocols[record.frame.protocol] == null) return
     let message: { payload?: { typ?: string; prc?: unknown; data?: unknown } } | undefined
     try {
@@ -538,6 +632,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
   }
 
   const drain = async (): Promise<void> => {
+    await params.guardRestored?.(pendingRecords)
     await loadSegment()
     for (const [name, frames] of segment) {
       const events = appEventHandlers.get(name)
@@ -649,6 +744,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
             record.frame.position === position,
         )
         if (unknown != null) {
+          await params.guardRestored?.([unknown])
           await crypto.pending.complete(unknown.frame.id)
           pendingRecords.splice(pendingRecords.indexOf(unknown), 1)
           resumeUnknown(unknown)
@@ -686,6 +782,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     pendingRecords: () => [...pendingRecords],
     restore: async (records): Promise<void> => {
       await runAppLane(async () => {
+        await params.guardRestored?.(records)
         for (const record of records) {
           reportUnknown(record)
           if (!pendingRecords.some((item) => item.frame.id === record.frame.id)) {
@@ -708,10 +805,10 @@ export function createAppLane(params: AppLaneParams): AppLane {
       const cleared = [...blockingFrames.values()]
       blockingFrames.clear()
       if (!disposed) for (const event of cleared) notifyAppHost(onAppDeliveryResumed, event)
+      for (const { cursor } of coverage.values()) cursor.reload = true
       segment = new Map()
       cursors = new Map()
       staged = new Map()
-      retained = new Set()
     },
   }
 }

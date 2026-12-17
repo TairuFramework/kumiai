@@ -1,8 +1,20 @@
-import { deriveChainID, deriveNodeID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import {
+  deriveChainID,
+  deriveNodeID,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import { HeadMismatchError } from '@kumiai/hub-protocol'
-import type { HubChainCapability } from '@kumiai/hub-tunnel'
+import type { HubChainCapability, HubChainInfo, LogHub } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
+import { vi } from 'vitest'
 
+import type { AnchorSlot } from '../../src/anchor.js'
+import { createAnchorSlotQueue } from '../../src/anchor-slot.js'
+import { createAnchoredCommitLane } from '../../src/anchored-commit.js'
+import type { PendingCommit } from '../../src/commit.js'
+import { createHubProofManager } from '../../src/hub-proof.js'
 import {
   type AdoptionRecord,
   createAdoptionCoordinator,
@@ -10,7 +22,9 @@ import {
 } from '../../src/index.js'
 import { adoptionGenesis } from './adoption-genesis.js'
 import { createAdoptionStore } from './adoption-store.js'
+import { createFakeCrypto } from './fake-crypto.js'
 import { createMemoryCommitJournal } from './journal.js'
+import { createMemoryGroupMLS } from './memory-group-mls.js'
 import { deferred } from './single-connection-host.js'
 
 type PublishParams = {
@@ -224,5 +238,226 @@ export function createWriteAheadHarness() {
           journal: (await journal.get()) !== null,
         })
       }),
+  }
+}
+
+export function createAnchoredCommitHarness() {
+  const key = (n: number) => hubKeyPairFromSeed(new Uint8Array(32).fill(n))
+  const genesis = key(1)
+  const parentKey = key(2)
+  const childKey = key(4)
+  const controller = key(5)
+  const chainID = deriveChainID(genesis.publicKey)
+  const parent = deriveNodeID({ chainID, publicKey: parentKey.publicKey })
+  const child = deriveNodeID({ chainID, publicKey: childKey.publicKey })
+  const localDID = 'did:key:z6MkiTBz1yKj9FZgJcJu3HNYEXv5p7Q7FYbVwnWDqDTP1QnP'
+  const identity = {
+    anchor: { genesisKey: genesis.publicKey, initialControllerKey: controller.publicKey },
+    chainID: toB64U(chainID),
+    commitTag: 'commit-tag',
+    commitTopicID: toB64U(new Uint8Array(32).fill(6)),
+    rendezvousTag: 'r-tag',
+    rendezvousTopicID: 'r-topic',
+  }
+  const order: Array<string> = []
+  const parentInfo: ChainNodeStatus = {
+    nodeID: toB64U(parent),
+    state: 'live',
+    adoptedChild: null,
+    head: 'parent-head',
+  }
+  const cachedInfo: ChainNodeStatus = { ...parentInfo, head: 'cached-head' }
+  const childInfo: ChainNodeStatus = {
+    nodeID: toB64U(child),
+    state: 'live',
+    adoptedChild: null,
+    head: 'child-head',
+  }
+  const info: HubChainInfo = {
+    genesis: adoptionGenesis(),
+    controllerKey: controller.publicKey,
+    controllerIndex: 0,
+    controllerSeq: 0,
+    handovers: [],
+    nodes: [parentInfo],
+  }
+  const journal = createMemoryCommitJournal()
+  const storage = createAdoptionStore()
+  const obligations = {
+    put: vi.fn(async (record: AdoptionRecord) => {
+      order.push('obligation.put')
+      await storage.port.put(record)
+    }),
+    list: () => storage.port.list(),
+    clear: vi.fn((publishID: string) => storage.port.clear(publishID)),
+  }
+  const mls = createMemoryGroupMLS()
+  mls.hubController = async () => ({
+    key: controller.publicKey,
+    index: 0,
+    history: [controller.publicKey],
+  })
+  let installedEpoch = 0
+  mls.readEpoch = async () => installedEpoch
+  mls.rosterEntries = async () => [{ did: localDID, leafIndex: 0, longForm: localDID }]
+  const hub: LogHub = {
+    publish: vi.fn(),
+    fetchTopic: vi.fn(async () => ({
+      messages: [],
+      head: 'live-head',
+      oldest: null,
+      gap: false,
+    })),
+    subscribe: vi.fn(),
+    unsubscribe: vi.fn(),
+    receive: vi.fn(),
+    chain: {
+      audience: localDID,
+      register: vi.fn(),
+      bind: vi.fn(),
+      control: vi.fn(),
+      prove: vi.fn(),
+      info: vi.fn(async () => {
+        order.push('parentInfo')
+        return info
+      }),
+    },
+  }
+  let durable: AnchorSlot = { anchor: { secret: new Uint8Array([8]), epoch: 0 }, proved: null }
+  const slotStore = {
+    load: async () => structuredClone(durable),
+    save: vi.fn(async (slot: AnchorSlot) => {
+      order.push('slot.save')
+      durable = structuredClone(slot)
+    }),
+  }
+  const crypto = createFakeCrypto({ hubAnchor: identity.anchor })
+  crypto.epoch = () => installedEpoch
+  crypto.hubEpochKey = vi.fn(async () => ({
+    epoch: installedEpoch,
+    publicKey: installedEpoch === 0 ? parentKey.publicKey : childKey.publicKey,
+  }))
+  crypto.signHubProof = async (request) => {
+    const signing = installedEpoch === 0 ? parentKey : childKey
+    const node = deriveNodeID({ chainID, publicKey: signing.publicKey })
+    return {
+      epoch: installedEpoch,
+      node,
+      signed: signHubStatement({
+        secretKey: signing.secretKey,
+        statement: { ...request, kind: 'proof', node },
+      }),
+    }
+  }
+  if (hub.chain == null) throw new Error('Missing fixture chain')
+  const prove = vi.fn(async () => {
+    order.push('prove')
+    return { node: toB64U(installedEpoch === 0 ? parent : child), live: true, adoptedChild: null }
+  })
+  hub.chain.prove = prove
+  const proofs = createHubProofManager({
+    identity,
+    crypto,
+    hub,
+    slots: createAnchorSlotQueue({ store: slotStore }),
+    localDID,
+    now: () => 100000,
+    signal: new AbortController().signal,
+    exportRecoverySecret: async () => new Uint8Array(32),
+  })
+  const installedStatus = vi.fn(async () => {
+    order.push('installedStatus')
+    return installedEpoch === 0 ? cachedInfo : childInfo
+  })
+  const prepareAfterAdvance = vi.fn(async () => {
+    order.push('prepare')
+  })
+  const checkInLane = vi.fn(async () => {
+    order.push('checkInLane')
+    return { state: 'ready' as const, pending: 0 }
+  })
+  const pending: PendingCommit = {
+    commit: new Uint8Array([1]),
+    journal: new Uint8Array([2]),
+    bodies: [],
+    tokens: [],
+    kind: 'remove',
+    hubWitness: { needsController: true },
+    onDiscarded: vi.fn(),
+    onAccepted: vi.fn(),
+    signRotation: vi.fn(async (transcript) => {
+      order.push('signRotation')
+      return {
+        parent,
+        child,
+        childKey: childKey.publicKey,
+        epoch: 1,
+        handover: null,
+        signed: signHubStatement({
+          secretKey: parentKey.secretKey,
+          statement: {
+            ...transcript,
+            kind: 'rotation',
+            parent,
+            epoch: 1,
+            childKey: childKey.publicKey,
+            handover: null,
+          },
+        }),
+      }
+    }),
+  }
+  const lane = createAnchoredCommitLane({
+    identity,
+    localDID,
+    hub,
+    mls,
+    journal,
+    obligations,
+    proofs,
+    installedStatus,
+    checkInLane,
+    prepareAfterAdvance,
+    signal: new AbortController().signal,
+  })
+  const entry: JournalEntry = {
+    commit: pending.commit,
+    journal: pending.journal,
+    bodies: [],
+    tokens: [],
+    kind: pending.kind,
+    epoch: 0,
+    publishID: 'publish',
+    expectedHead: 'parent-head',
+    transition: { rotation: new Uint8Array([3]), handover: null, delegation: null },
+  }
+  return {
+    lane,
+    pending,
+    order,
+    parentInfo,
+    obligations,
+    journal,
+    storage,
+    cachedInfo,
+    childInfo,
+    entry,
+    proofs,
+    prove,
+    slotStore,
+    crypto,
+    installChild: () => {
+      installedEpoch = 1
+    },
+    mls,
+    installedStatus,
+    prepareAfterAdvance,
+    checkInLane,
+    info,
+    hub,
+    identity,
+    child,
+    controller,
+    parentKey,
   }
 }

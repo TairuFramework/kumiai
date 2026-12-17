@@ -73,6 +73,7 @@ export type {
   SaveOpenedGroupStateParams,
   StoredGroupState,
 } from './group-state-store.js'
+export { type CreateHubAnchoredGroupParams, createHubAnchoredGroup } from './hub-group-create.js'
 export type {
   CreateRotationSignerParams,
   RotationSigner,

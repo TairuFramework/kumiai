@@ -1,7 +1,7 @@
 import { type Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import { type HubProtocol, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
-import { createKeyedQueue } from '@sozai/async'
+import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import { asHubError, isPermanentSubscribeFailure } from './hub-errors.js'
@@ -25,18 +25,24 @@ export type TopicSubscriptionsParams = {
   pacer: RequestPacer
   signal: AbortSignal
   getClient: () => Client<HubProtocol> | null
+  getConnection: () => number
   isDisposed: () => boolean
   logger?: Logger
 }
 
+type Retain = { options: HubSubscribeOptions; held: boolean; detach: () => void }
+
 export class TopicSubscriptions {
+  #work = new Set<Promise<unknown>>()
   #pacer: RequestPacer
   #signal: AbortSignal
   #getClient: () => Client<HubProtocol> | null
+  #getConnection: () => number
   #isDisposed: () => boolean
   #logger?: Logger
   #activeTopics = new Map<string, number>()
-  #topicOptions = new Map<string, HubSubscribeOptions | undefined>()
+  #legacyRecovery = new Map<string, HubSubscribeOptions>()
+  #retains = new Map<string, Array<Retain>>()
   #pendingRemovals = new Map<
     string,
     { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
@@ -49,8 +55,38 @@ export class TopicSubscriptions {
     this.#pacer = params.pacer
     this.#signal = params.signal
     this.#getClient = params.getClient
+    this.#getConnection = params.getConnection
     this.#isDisposed = params.isDisposed
     this.#logger = params.logger
+    this.resubscribe = this.#tracked(this.resubscribe.bind(this))
+    this.subscribe = this.#tracked(this.subscribe.bind(this))
+    this.remove = this.#tracked(this.remove.bind(this))
+  }
+
+  #tracked<Args extends Array<unknown>, Result>(
+    operation: (...args: Args) => Promise<Result>,
+  ): (...args: Args) => Promise<Result> {
+    return (...args) => {
+      const task = operation(...args)
+      this.#work.add(task)
+      void task.finally(() => this.#work.delete(task)).catch(() => {})
+      return task
+    }
+  }
+
+  async drained(): Promise<void> {
+    while (this.#work.size > 0) await Promise.allSettled([...this.#work])
+  }
+
+  #assertCurrent(client: Client<HubProtocol>, connection: number): void {
+    if (
+      this.#isDisposed() ||
+      this.#signal.aborted ||
+      this.#getClient() !== client ||
+      this.#getConnection() !== connection
+    ) {
+      throw new Error('hub-like connection replaced during subscribe')
+    }
   }
 
   topics(): Array<string> {
@@ -63,18 +99,29 @@ export class TopicSubscriptions {
 
   forget(topicID: string): void {
     this.#activeTopics.delete(topicID)
-    this.#topicOptions.delete(topicID)
+    this.#legacyRecovery.delete(topicID)
+    for (const record of this.#retains.get(topicID) ?? []) record.detach()
+    this.#retains.delete(topicID)
   }
 
   resubscribe(topicID: string, onAttempt?: (topicID: string) => void): Promise<void> {
+    if (this.#getClient() == null && !this.#isDisposed()) return Promise.resolve()
+    const client = this.#topicClient()
+    const connection = this.#getConnection()
     return this.#topicOperations.run(topicID, () =>
       pacedRequest({
         pacer: this.#pacer,
         signal: this.#signal,
         request: async () => {
+          this.#assertCurrent(client, connection)
           if (this.#activeTopics.has(topicID)) {
             onAttempt?.(topicID)
-            await this.#subscribeTopic(topicID, this.#topicOptions.get(topicID))
+            await this.#subscribeTopic({
+              client,
+              connection,
+              topicID,
+              options: this.#options(topicID),
+            })
           }
         },
       }),
@@ -82,44 +129,61 @@ export class TopicSubscriptions {
   }
 
   async subscribe(topicID: string, options?: HubSubscribeOptions): Promise<boolean> {
+    const client = this.#topicClient()
+    const connection = this.#getConnection()
+    options?.ownerSignal?.throwIfAborted()
+    let record: Retain | undefined
     this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
     try {
-      this.#pendingRemovals.delete(topicID)
       await this.#topicOperations.run(topicID, async () => {
-        const previousOptions = this.#topicOptions.get(topicID)
-        const retainedOptions = this.#retainOptions(topicID, options)
-        try {
-          await pacedRequest({
-            pacer: this.#pacer,
-            signal: this.#signal,
-            request: async () => {
-              if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
-                await this.#subscribeTopic(topicID, retainedOptions)
-              }
-            },
-          })
-        } catch (error) {
-          if (
-            (isSubscriptionProofFailure(error) ||
-              (error instanceof RequestError && isPermanentSubscribeFailure(asHubError(error)))) &&
-            this.#topicOptions.get(topicID) === retainedOptions
-          ) {
-            this.#topicOptions.set(topicID, previousOptions)
-          }
-          throw error
-        }
+        record = this.#addRetain(topicID, options)
+        this.#pendingRemovals.delete(topicID)
+        await pacedRequest({
+          pacer: this.#pacer,
+          signal: this.#signal,
+          request: async () => {
+            this.#assertCurrent(client, connection)
+            if (options?.ownerSignal?.aborted) return
+            if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
+              await this.#subscribeTopic({
+                client,
+                connection,
+                topicID,
+                options: this.#options(topicID),
+              })
+            }
+          },
+        })
       })
-      this.retain(topicID, options)
+      this.#assertCurrent(client, connection)
+      if (record != null && this.#retains.get(topicID)?.includes(record)) {
+        record.held = true
+        this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
+      }
       return true
     } catch (error) {
+      if (
+        isSubscriptionProofFailure(error) ||
+        error instanceof RequestError ||
+        error instanceof ServerAuthenticationError ||
+        error instanceof TopicNotBoundError ||
+        options?.ownerSignal?.aborted
+      ) {
+        if (record != null) this.#dropRetain(topicID, record)
+      }
+      if (options?.ownerSignal?.aborted) throw options.ownerSignal.reason
       if (isSubscriptionProofFailure(error)) throw error.error
+      if (error instanceof TopicNotBoundError) throw error
       const hubError = asHubError(error)
       if (error instanceof ServerAuthenticationError) {
-        this.#armTopic(topicID)
+        if (options?.ownerSignal == null) {
+          this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
+          this.#armTopic(topicID)
+        }
         throw error
       }
       if (!(error instanceof RequestError)) {
-        this.#armTopic(topicID)
+        if (record != null && this.#retains.get(topicID)?.includes(record)) this.#armTopic(topicID)
         this.#logger?.debug('hub-like subscribe deferred to the next connection', {
           topicID,
           error,
@@ -127,7 +191,10 @@ export class TopicSubscriptions {
         return false
       }
       if (!isPermanentSubscribeFailure(hubError)) {
-        this.#armTopic(topicID)
+        if (options?.ownerSignal == null) {
+          this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
+          this.#armTopic(topicID)
+        }
       }
       throw hubError
     } finally {
@@ -136,44 +203,68 @@ export class TopicSubscriptions {
         this.#subscribingTopics.set(topicID, subscribing)
       } else {
         this.#subscribingTopics.delete(topicID)
-        if (!this.#activeTopics.has(topicID)) this.#topicOptions.delete(topicID)
       }
     }
   }
 
-  release(topicID: string): boolean {
-    const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
-    if (remaining > 0) {
+  release(topicID: string, ownerSignal?: AbortSignal): boolean {
+    const records = this.#retains.get(topicID)
+    const record =
+      records?.find((entry) => entry.held && entry.options.ownerSignal === ownerSignal) ??
+      records?.find((entry) => entry.options.ownerSignal === ownerSignal)
+    if (ownerSignal != null && record == null) return false
+    if (ownerSignal == null) this.#legacyRecovery.delete(topicID)
+    for (const deferred of records?.filter(
+      (entry) => entry !== record && !entry.held && entry.options.ownerSignal === ownerSignal,
+    ) ?? []) {
+      this.#dropRetain(topicID, deferred)
+    }
+    if (record == null) {
+      const consumed = records?.find((entry) => entry.held)
+      if (consumed != null) consumed.held = false
+      const remaining = Math.max(0, (this.#activeTopics.get(topicID) ?? 0) - 1)
+      this.#activeTopics.set(topicID, remaining)
+    }
+    if (record != null) this.#dropRetain(topicID, record)
+    const remaining = this.#activeTopics.get(topicID) ?? 0
+    if (remaining > 0 || (records?.length ?? 0) > 0 || this.#legacyRecovery.has(topicID)) {
       this.#activeTopics.set(topicID, remaining)
       return false
     }
     this.#activeTopics.delete(topicID)
+    this.#legacyRecovery.delete(topicID)
     if (this.#subscribingTopics.has(topicID)) return false
-    this.#topicOptions.delete(topicID)
+    for (const record of this.#retains.get(topicID) ?? []) record.detach()
+    this.#retains.delete(topicID)
     this.#pendingRemovals.set(topicID, { generation: this.#topicGenerations.get(topicID) })
     return true
   }
 
   remove(topicID: string): Promise<void> {
+    if (this.#getClient() == null && !this.#isDisposed()) return Promise.resolve()
+    const client = this.#topicClient()
+    const connection = this.#getConnection()
     return this.#topicOperations.run(topicID, async () => {
       if (!(await this.#acquire()) || this.#isDisposed()) return
       if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) return
       const removal = this.#pendingRemovals.get(topicID)
       if (removal == null) return
-      let client = this.#topicClient()
+      this.#assertCurrent(client, connection)
       if (removal.failedClient === client) throw removal.error
       this.#pendingRemovals.delete(topicID)
       try {
         if (removal.generation == null) {
           const { generation } = await client.request('hub/v1/subscribe', { param: { topicID } })
+          this.#assertCurrent(client, connection)
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
           if (!(await this.#acquire())) return
-          client = this.#topicClient()
+          this.#assertCurrent(client, connection)
         }
         await client.request('hub/v1/unsubscribe', {
           param: { topicID, expectedGeneration: removal.generation },
         })
+        this.#assertCurrent(client, connection)
         if (
           !this.#pendingRemovals.has(topicID) &&
           this.#topicGenerations.get(topicID) === removal.generation
@@ -208,21 +299,68 @@ export class TopicSubscriptions {
   }
 
   retain(topicID: string, options?: HubSubscribeOptions): void {
-    this.#retainOptions(topicID, options)
+    const record = this.#addRetain(topicID, options)
     this.#pendingRemovals.delete(topicID)
+    if (!this.#retains.get(topicID)?.includes(record)) return
+    record.held = true
     this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
   }
 
-  #retainOptions(topicID: string, options?: HubSubscribeOptions): HubSubscribeOptions | undefined {
-    const previous = this.#topicOptions.get(topicID)
-    const retained = previous?.proof == null ? options : { ...options, proof: previous.proof }
-    this.#topicOptions.set(topicID, retained)
-    return retained
+  #options(topicID: string): HubSubscribeOptions | undefined {
+    return this.#retains.get(topicID)?.at(-1)?.options ?? this.#legacyRecovery.get(topicID)
+  }
+
+  #addRetain(topicID: string, options?: HubSubscribeOptions): Retain {
+    options?.ownerSignal?.throwIfAborted()
+    const previous = this.#options(topicID)
+    if (
+      previous?.requireBound != null &&
+      options?.requireBound != null &&
+      previous.requireBound !== options.requireBound
+    ) {
+      throw new TopicNotBoundError('Conflicting expected chain for retained topic')
+    }
+    const retained = {
+      ...options,
+      ...(previous?.requireBound == null ? {} : { requireBound: previous.requireBound }),
+    }
+    const record: Retain = {
+      options: retained,
+      held: false,
+      detach: onAbort(retained.ownerSignal, () => this.#dropRetain(topicID, record)),
+    }
+    const records = this.#retains.get(topicID) ?? []
+    records.push(record)
+    this.#retains.set(topicID, records)
+    return record
+  }
+
+  #dropRetain(topicID: string, record: Retain): void {
+    const records = this.#retains.get(topicID)
+    const index = records?.indexOf(record) ?? -1
+    if (records == null || index === -1) return
+    records.splice(index, 1)
+    record.detach()
+    if (record.held) {
+      const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
+      if (remaining > 0) this.#activeTopics.set(topicID, remaining)
+      else if (records.length > 0) this.#activeTopics.set(topicID, 0)
+      else this.#activeTopics.delete(topicID)
+    }
+    if (records.length === 0) {
+      this.#retains.delete(topicID)
+      this.#activeTopics.delete(topicID)
+    }
+    if (this.#legacyRecovery.has(topicID)) this.#armTopic(topicID)
   }
 
   clear(): void {
     this.#activeTopics.clear()
-    this.#topicOptions.clear()
+    for (const records of this.#retains.values()) {
+      for (const record of records) record.detach()
+    }
+    this.#retains.clear()
+    this.#legacyRecovery.clear()
     this.#pendingRemovals.clear()
     this.#topicGenerations.clear()
   }
@@ -251,8 +389,18 @@ export class TopicSubscriptions {
     return client
   }
 
-  async #subscribeTopic(topicID: string, options?: HubSubscribeOptions): Promise<void> {
-    const client = this.#topicClient()
+  async #subscribeTopic({
+    client,
+    connection,
+    topicID,
+    options,
+  }: {
+    client: Client<HubProtocol>
+    connection: number
+    topicID: string
+    options?: HubSubscribeOptions
+  }): Promise<void> {
+    this.#assertCurrent(client, connection)
     const before = this.#pendingRemovals.get(topicID)
     let proof: string | undefined
     try {
@@ -260,15 +408,18 @@ export class TopicSubscriptions {
     } catch (error) {
       throw { type: PROOF_FAILURE, error } satisfies SubscriptionProofFailure
     }
-    if (this.#getClient() !== client)
-      throw new Error('hub-like connection replaced during subscribe')
+    this.#assertCurrent(client, connection)
     const { generation } = await client.request('hub/v1/subscribe', {
-      param: { topicID, retention: options?.retention, ...(proof != null ? { proof } : {}) },
+      param: {
+        topicID,
+        requireBound: options?.requireBound,
+        retention: options?.retention,
+        ...(proof != null ? { proof } : {}),
+      },
     })
+    this.#assertCurrent(client, connection)
     this.#topicGenerations.set(topicID, generation)
     const removal = this.#pendingRemovals.get(topicID)
     if (removal != null && removal !== before) removal.generation = generation
-    if (this.#getClient() !== client)
-      throw new Error('hub-like connection replaced during subscribe')
   }
 }

@@ -37,6 +37,7 @@ describe('control lane lifecycle', () => {
       onAdvance: (e) => crypto.setEpoch(e),
     })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
       hub,
@@ -97,6 +98,7 @@ describe('control lane lifecycle', () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({ recoverySecret })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
       hub,
@@ -128,6 +130,7 @@ describe('control lane lifecycle', () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({ recoverySecret })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
       hub,
@@ -168,6 +171,7 @@ describe('control lane lifecycle', () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({ recoverySecret })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
       hub,
@@ -215,6 +219,7 @@ describe('control lane lifecycle', () => {
       onAdvance: (e) => crypto.setEpoch(e),
     })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
       hub,
@@ -264,6 +269,7 @@ describe('control lane lifecycle', () => {
     const recoverySecret = new Uint8Array(32).fill(0x33)
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto,
       localDID: 'alice',
@@ -281,6 +287,7 @@ describe('control lane lifecycle', () => {
     const hub = new FakeHub()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto,
       localDID: 'alice',
@@ -383,6 +390,7 @@ describe('control lane lifecycle', () => {
     const hub = new FakeHub()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto,
       localDID: 'alice',

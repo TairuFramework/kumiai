@@ -174,9 +174,12 @@ Give each peer a separate `shared.createView()` and external tunnels `shared.hub
 The wrapper handles local fan-out, topic filtering, acknowledgement ownership and consumer teardown.
 
 
-For each retained topic, the first supplied proof factory remains authoritative.
-Later proof-less subscriptions retain that factory. Conflicting factories keep the first, in both the adapter and RPC mux.
-A later subscriber can supply a factory when earlier subscribers supplied none.
+Each subscribe creates a local retain with its proof options and optional `ownerSignal`.
+Subscribe and reconnect use the most recent live retain's proof factory. Aborting an owner signal
+releases its retains locally, without a wire unsubscribe; topics with no live owner stop
+resubscribing. Unsignalled retains last for the adapter lifetime. `unsubscribe` takes the same
+optional `ownerSignal`. Without one it releases an unsignalled retain or decrements the aggregate
+count, keeping signalled registrations. Conflicting chain guards are rejected.
 
 ## Recovering from access denial
 
@@ -273,19 +276,26 @@ without selecting the receive channel. The server must enable `signReply` separa
 
 ## Delivery and storage limits
 
-Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
-trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
-no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
-mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
-passing the sealing epoch can lose a message even on one device. A future-node frame already
-transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
-No mailbox drain barrier is supplied.
+See the [hub server README](../hub-server/README.md#delivery-and-storage-limits).
 
-Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
-Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
-subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
-SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
-under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
-can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
-There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
-inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+## Store identity
+
+`HubClient.info()` calls authenticated `hub/v1/info` and validates `{ storeID: string }`. It needs
+an authenticated caller and consumes the per-DID rate limit. Hub and mailbox views may expose
+`info()`; shared views forward it.
+
+Pass an immutable `hubStoreID` expectation to check connections. On each new connection the
+adapter verifies `hub/v1/info` before receiving, acknowledging, replaying subscriptions or
+dispatching requests and proof factories. Work prepared for a replaced connection never
+authorises its replacement. Construction works offline.
+
+- `connectionGate.ready()` opens and checks the current connection. `connectionGate.drained()`
+  waits for started identity, pacing, proof and replay work.
+- A mismatch raises `HubStoreChangedError` and closes the adapter permanently. Use a new adapter
+  for a different store.
+- Shared and scoped views, including mailbox-only views, share the underlying `info` and
+  `connectionGate`. An omitted view `hubStoreID` inherits it. An explicit one must match, or the
+  view rejects before topic use.
+
+Hosts choose and persist the expectation as described in
+[host source ownership](../rpc/README.md#host-source-ownership-and-handoff).

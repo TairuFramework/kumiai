@@ -1817,7 +1817,12 @@ export class GroupHandle {
   async readCommitHeader(
     commit: Uint8Array,
     opts: YieldOptions = {},
-  ): Promise<{ epoch: bigint; committerDID?: string; external?: boolean } | null> {
+  ): Promise<{
+    epoch: bigint
+    committerDID?: string
+    committerLeafIndex?: number
+    external?: boolean
+  } | null> {
     return mutexFor(this).run(async () => {
       return await authenticatedCommitHeader({
         tokens: this.tokenLookup(),

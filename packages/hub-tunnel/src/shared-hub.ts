@@ -11,12 +11,13 @@ import type {
 
 export type SharedHubParams<Hub extends MailboxHub = MailboxHub> = {
   hub: Hub
+  hubStoreID?: string
   inboxCapacity?: number
 }
 
 export type SharedHub<Hub extends MailboxHub = MailboxHub> = {
   hub: Hub
-  createView: () => Hub
+  createView: (params?: { hubStoreID?: string }) => Hub
   dispose: () => void
 }
 
@@ -49,10 +50,17 @@ export function createSharedHub(params: SharedHubParams): SharedHub
 export function createSharedHub({
   hub,
   inboxCapacity = 1024,
+  hubStoreID,
 }: SharedHubParams<MailboxHub | LogHub>): SharedHub<MailboxHub | LogHub> {
   if (!Number.isSafeInteger(inboxCapacity) || inboxCapacity < 1) {
     throw new Error('Shared hub inbox capacity must be a positive integer')
   }
+  const assertExpectation = (expected = hubStoreID): void => {
+    if (expected != null && hub.connectionGate?.expectedStoreID !== expected) {
+      throw new Error('Shared hub store expectation conflicts with the connection gate')
+    }
+  }
+  assertExpectation()
   const lanes = new Map<string, Lane>()
   const consumers = new Map<Sink, Lane>()
   let disposed = false
@@ -246,6 +254,8 @@ export function createSharedHub({
   }
 
   const shared: MailboxHub | LogHub = {
+    connectionGate: hub.connectionGate,
+    ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     subscribe: (subscription) => hub.subscribe(subscription),
     ...(hub.unsubscribe == null ? {} : { unsubscribe: hub.unsubscribe.bind(hub) }),
     publish: (publication: HubPublishParams) => hub.publish(publication),
@@ -256,7 +266,8 @@ export function createSharedHub({
     events: hub.events,
     receive: (subscription) => receive({ subscription }),
   }
-  const createView = (): MailboxHub | LogHub => {
+  const createView = (params?: { hubStoreID?: string }): MailboxHub | LogHub => {
+    assertExpectation(params?.hubStoreID)
     type Topic = { held: boolean; pending: Set<symbol> }
     const topics = new Map<string, Map<string, Topic>>()
     return {

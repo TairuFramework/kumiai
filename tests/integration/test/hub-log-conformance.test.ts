@@ -23,7 +23,10 @@ afterEach(async () => {
   await Promise.all(wireDisposals.splice(0).map((dispose) => dispose()))
 })
 
-type WireLogHub = ConformanceLogHub & { redeliver: (subscriberDID: string) => void }
+type WireLogHub = ConformanceLogHub & {
+  redeliver: (subscriberDID: string) => void
+  backingStoreID: () => Promise<string>
+}
 
 function createWireLogHub(options: { maxRetention: number; maxDepth: number }): WireLogHub {
   const store = createMemoryStore({
@@ -104,7 +107,9 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
   })
   const shared = createSharedHub({
     hub: {
+      info: async () => await client('did:key:info').info(),
       subscribe: async ({ subscriberDID: did, topicID: label, ...subscription }) => {
+        subscription.ownerSignal?.throwIfAborted()
         const proof = await subscription.proof?.()
         await request(client(did).subscribe({ ...subscription, topicID: topic(label), proof }))
       },
@@ -172,6 +177,7 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
   const active = new Map<ConformanceReceiveSubscription, string>()
   return {
     ...shared.hub,
+    backingStoreID: () => store.storeID(),
     receive: (params) => {
       let subscription: ConformanceReceiveSubscription | undefined
       return {
@@ -199,7 +205,9 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
 }
 
 testLogHubConformance({
+  supportsInfo: true,
   label: 'HubClient over hub-server wire',
+  expectedStoreID: (hub) => hub.backingStoreID(),
   createHub: createWireLogHub,
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,

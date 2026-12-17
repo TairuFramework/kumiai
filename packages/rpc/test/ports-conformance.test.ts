@@ -1,22 +1,34 @@
 import { createIdentity } from '@kokuin/token'
-import { encodeSignedHubStatement, hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import {
+  decodeSignedHubStatement,
+  deriveChainID,
+  deriveNodeID,
+  digestSignedHubStatement,
+  encodeSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
 import {
   type ConformanceAppOutbox,
   type ConformanceCryptoMember,
   type ConformanceMLSGroup,
   type ConformanceMLSMember,
   testAnchorStoreConformance,
+  testAppCursorStoreConformance,
   testAppOutboxConformance,
   testCommitJournalConformance,
   testGroupCryptoConformance,
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
+  testRegistrationStoreConformance,
 } from '@kumiai/rpc-conformance'
+import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
 import { toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
 import type { AppOutbox } from '../src/app-outbox.js'
 import {
+  type CommitTransition,
   type GroupCrypto,
   type GroupMLS,
   type HubAnchorKeys,
@@ -24,7 +36,8 @@ import {
   type PendingAppFrame,
 } from '../src/crypto.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
-import { createFakeCrypto, signFakeRotation } from './fixtures/fake-crypto.js'
+import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { createFakeCrypto, fakeEpochSecret, signFakeRotation } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
   createMemoryGroupMLS,
@@ -417,6 +430,73 @@ testGroupMLSConformance({
     let committerEpoch = 0
     let addCount = 0
 
+    const transitionAt = ({
+      epoch,
+      handover = null,
+      delegated = false,
+    }: {
+      epoch: number
+      handover?: Uint8Array | null
+      delegated?: boolean
+    }): CommitTransition | undefined => {
+      if (hub == null) return undefined
+      const chainID = deriveChainID(hub.genesisKey)
+      const parentKey = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: 'kumiai/hub-epoch-key/v1', length: 32 }),
+      )
+      const childKey = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch: epoch + 1, label: 'kumiai/hub-epoch-key/v1', length: 32 }),
+      )
+      const delegate = hubKeyPairFromSeed(new Uint8Array(32).fill(24))
+      try {
+        const parent = deriveNodeID({ chainID, publicKey: parentKey.publicKey })
+        return {
+          topicID: 'A'.repeat(43),
+          rotation: encodeSignedHubStatement(
+            signHubStatement({
+              secretKey: delegated ? delegate.secretKey : parentKey.secretKey,
+              statement: {
+                kind: 'rotation',
+                chainID,
+                parent,
+                epoch: epoch + 1,
+                childKey: childKey.publicKey,
+                committerDID: COMMITTER_DID,
+                commitTopic: 'A'.repeat(43),
+                expectedHead: null,
+                publishID: 'memory-conformance',
+                handover:
+                  handover == null
+                    ? null
+                    : digestSignedHubStatement(decodeSignedHubStatement(handover)),
+              },
+            }),
+          ),
+          handover,
+          delegation: delegated
+            ? encodeSignedHubStatement(
+                signHubStatement({
+                  secretKey: parentKey.secretKey,
+                  statement: {
+                    kind: 'delegation',
+                    chainID,
+                    parent,
+                    delegateKey: delegate.publicKey,
+                    requesterDID: COMMITTER_DID,
+                    notAfter: Math.floor(Date.now() / 1000) + 60,
+                    nonce: new Uint8Array(32).fill(25),
+                  },
+                }),
+              )
+            : null,
+        }
+      } finally {
+        parentKey.secretKey.fill(0)
+        childKey.secretKey.fill(0)
+        delegate.secretKey.fill(0)
+      }
+    }
+
     const seed = encodeMemoryCommit({
       epoch: committerEpoch,
       committerDID: COMMITTER_DID,
@@ -427,6 +507,7 @@ testGroupMLSConformance({
     for (const member of members) {
       await member.mls.processCommit({
         commit: seed,
+        transition: transitionAt({ epoch: 0 }),
         context: {
           senderDID: COMMITTER_DID,
           resolveLedgerEntries: async () => ledgerTokens,
@@ -441,7 +522,14 @@ testGroupMLSConformance({
         options: { hubHandover: toB64U(encodeSignedHubStatement(handover)) },
       })
       committerEpoch += 1
-      return { commit, context: { senderDID: COMMITTER_DID } }
+      return {
+        commit,
+        context: { senderDID: COMMITTER_DID },
+        transition: transitionAt({
+          epoch: committerEpoch - 1,
+          handover: encodeSignedHubStatement(handover),
+        }),
+      }
     }
 
     return {
@@ -483,6 +571,7 @@ testGroupMLSConformance({
         })
         committerEpoch += 1
         return {
+          transition: transitionAt({ epoch: committerEpoch - 1, delegated: options?.delegated }),
           hubWitness: hub == null ? null : { needsController: true },
           commit,
           context: { senderDID: COMMITTER_DID },
@@ -520,4 +609,47 @@ testAnchorStoreConformance({
 testCommitJournalConformance({
   label: 'createMemoryCommitJournal',
   createJournal: createMemoryCommitJournal,
+})
+
+testRegistrationStoreConformance({
+  label: 'memory peer registration store',
+  createFixture: async () => {
+    const fixture = createMemoryPeerStoresFixture()
+    return {
+      store: fixture.stores.registrationStore,
+      reopen: async () => (await fixture.reopen()).registrationStore,
+      rejectNext: fixture.rejectRegistration,
+    }
+  },
+})
+
+testAppCursorStoreConformance({
+  label: 'memory peer app cursor store',
+  createFixture: async () => {
+    const fixture = createMemoryPeerStoresFixture()
+    return {
+      store: fixture.stores.appCursorStore,
+      reopen: async () => (await fixture.reopen()).appCursorStore,
+      rejectNext: fixture.rejectCursor,
+    }
+  },
+})
+
+testAppCursorStoreConformance({
+  label: 'peer fixture app cursor store',
+  createFixture: async () => {
+    const store = createMemoryAppCursorStore()
+    return { store, reopen: store.reopen, rejectNext: store.rejectNext }
+  },
+})
+
+testAnchorStoreConformance({
+  label: 'memory peer anchor store',
+  createStore: () => {
+    const fixture = createMemoryPeerStoresFixture()
+    return {
+      ...fixture.stores.anchorStore,
+      reopen: async () => (await fixture.reopen()).anchorStore,
+    }
+  },
 })

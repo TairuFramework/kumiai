@@ -369,3 +369,25 @@ A newly proved child with no outgoing commit has a null normal commit head.
 Its acceptance position is a fallback only for explicit-parent info and frame-free `liveHead`.
 Authorised removals can leave a page below `head`. Permanent topic/node removal maxima determine `gap`.
 Hidden epochs and mailbox cleanup create no log gap. Trust explicit `gap` for bound-topic retention decisions.
+
+## Store info
+
+Authenticated `hub/v1/info` takes `{}` and returns `{ storeID: string }`. It needs an
+authenticated caller, consumes the per-DID rate limit, and is separate from unauthenticated HTTP
+DID/protocol discovery.
+
+## Guarded reads
+
+`requireBound?: string` on fetch and subscribe names the expected chain ID (43 base64url
+characters). An absent or other-chain binding returns `HUB_TOPIC_NOT_BOUND`
+(`TopicNotBoundError`, retry kind `conditional`), disclosing no owner, kind or frames. A guard
+failure consumes the bound-read DID budget once, before inline proofs, host hooks, frame reads or
+subscription writes. Stores recheck within their read snapshot or subscription transaction. Fetch
+refreshes and retained subscriptions keep the guard. Omitting `requireBound` keeps existing
+behaviour.
+
+A matching guard discloses only that the topic belongs to the chain; it grants no possession.
+Exact node proofs, subscription requirements, explicit gaps and rendezvous limits still apply.
+Rendezvous proofs permit rendezvous reads and commit live-head lookup, not member or commit frame
+reads or subscriptions. `expectedBinding`, read expectations and subscription `chain` remain
+independent checks. `bound: true` remains a pacing hint.

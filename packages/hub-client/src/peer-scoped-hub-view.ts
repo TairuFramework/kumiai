@@ -5,11 +5,19 @@ import type { HubReceiveSubscription, MailboxHub, MailboxPublishParams } from '@
 export type PeerScopedHubViewParams = {
   hub: MailboxHub
   peerDID: string
+  hubStoreID?: string
 }
 
-export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParams): MailboxHub & {
+export function createPeerScopedHubView({
+  hub,
+  peerDID,
+  hubStoreID,
+}: PeerScopedHubViewParams): MailboxHub & {
   isAcknowledged(sequenceID: string): boolean
 } {
+  if (hubStoreID != null && hub.connectionGate?.expectedStoreID !== hubStoreID) {
+    throw new Error('Hub view store expectation conflicts with the connection gate')
+  }
   const armed = new Set<string>()
   const acknowledged = new Set<string>()
   const maxAcknowledged = 4096
@@ -22,8 +30,15 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
   const scopedDID = normalizeDID(peerDID)
 
   const view: MailboxHub = {
+    connectionGate: hub.connectionGate,
+    ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish: (params: MailboxPublishParams) => hub.publish(params),
     subscribe: async ({ subscriberDID, topicID, ...options }): Promise<void> => {
+      options.ownerSignal?.throwIfAborted()
+      if (options.ownerSignal != null) {
+        await hub.subscribe({ subscriberDID, topicID, ...options })
+        return
+      }
       if (armed.has(topicID)) {
         return
       }
@@ -35,7 +50,9 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
         throw error
       }
     },
-    unsubscribe: (): void => {},
+    unsubscribe: (params) => {
+      if (params.ownerSignal != null) return hub.unsubscribe?.(params)
+    },
     receive: ({ subscriberDID, ...options }): HubReceiveSubscription => {
       const inner = hub.receive({ subscriberDID, ...options })
       const innerIterator = inner[Symbol.asyncIterator]()

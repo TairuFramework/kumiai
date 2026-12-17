@@ -27,45 +27,26 @@ half through two ports:
 `@kumiai/mls-rpc` implements both over a live `@kumiai/mls` handle. `@kumiai/rpc-conformance` is the
 contract every implementation and every double must pass.
 
-**Taking these ports means running that suite against your implementation.** A host that uses
-`@kumiai/mls-rpc` gets both ports right by construction and inherits its conformance run. A host
-that writes its own does not, and one method makes that most expensive: `exportSecret` is the member
-of either port whose MOST CONSEQUENTIAL failure mode is silent. Derive its bytes from anything a
-removed member keeps and nothing breaks - the group works, removals remove, the health monitor is
-quiet - while an evicted member can still name and read the app topic, which derives from it.
-`sealEntries`/`openEntries` rest on the same per-epoch removal boundary and fail the same way: a
-hand-rolled seal keyed off anything but the epoch secret round-trips, throws nothing, and lets a
-removed member open the ledger-entry blobs of commits enacted after its removal.
+**A host writing its own ports must run that suite against them.** `exportSecret` and
+`sealEntries`/`openEntries` fail silently: keyed off anything but the epoch secret, they still
+work while a removed member keeps reading the app topic and later ledger-entry blobs.
 
-Four constraints a port implementation is most likely to get wrong, all of which the suite pins:
-- **`epoch()` is a hint; decisions use the epoch a result reports.** A host's published epoch can
-  lag its handle or, after a rolled-back transaction, run ahead of it. So every port result that
-  acted on the handle carries the epoch it acted at, read under the host's handle lock:
-  `exportSecret` returns `{ secret, epoch }`, `sealEntries` returns `{ sealed, epoch }`, `unwrap`
-  returns `epoch`, `processCommit` returns `{ advanced, epochBefore, epochAfter }`, and
-  `GroupMLS.readEpoch()` answers when no operation runs. The suite's epoch clauses set the hint one
-  behind and one ahead and expect the same answers.
-- **`unwrap` throwing is ordinary control flow**, not an error: it is how a retained frame says "not
-  my epoch". A readable frame at another epoch must throw `FrameEpochError { frameEpoch,
-  handleEpoch }` before anything is decrypted. The lane retains a frame only on that error's
-  "ahead" answer; any other refusal marks it dead.
-- **`readCommitHeader` returning `null` means "these bytes are not a Commit at all"** - never "a
-  Commit I could not read". The lane files `null` as poison and steps over it, so a port answering
-  `null` for every commit framed away from its own epoch makes a peer that fell behind read the
-  group's entire future as garbage, walk to the end of the log, and report itself fully reconciled at
-  a dead epoch.
-- **`processCommit` returns `advanced: false` for anything it cannot apply, and throws only for a
-  Commit it may yet apply**: one whose named ledger entries will not resolve from the Commit's own
-  frame (a `MissingLedgerEntriesError`), or a fault that says nothing about the Commit, such as a
-  resolver or store failure. A commit at another epoch, including one the handle moved past while
-  entries resolved, is `advanced: false` with the handle's epoch. A fault makes the lane re-read
-  the frame, so a port that throws on a commit it was never in a position to apply wedges the lane
-  there forever - a late joiner would wedge on its own add-commit, the first frame it reads.
+Constraints the suite pins:
+- **`epoch()` is a hint; decisions use the epoch a result reports**, read under the host's handle
+  lock: `exportSecret` returns `{ secret, epoch }`, `sealEntries` `{ sealed, epoch }`, `unwrap`
+  `epoch`, `processCommit` `{ advanced, epochBefore, epochAfter }`. `GroupMLS.readEpoch()` answers
+  when no operation runs.
+- **A readable frame at another epoch must make `unwrap` throw `FrameEpochError { frameEpoch,
+  handleEpoch }`** before decrypting. The lane retains a frame only when it is ahead; any other
+  refusal marks it dead.
+- **`readCommitHeader` returns `null` only for bytes that are not a Commit at all**, never for a
+  Commit it cannot read. The lane steps over `null` as poison.
+- **`processCommit` returns `advanced: false` for anything it cannot apply** (including another
+  epoch), and throws only for a Commit it may yet apply: `MissingLedgerEntriesError`, or a
+  resolver or store fault. A throw makes the lane re-read the frame, so a wrong throw wedges it.
 
-`sealEntries`/`openEntries` are deliberately not `wrap`/`unwrap`. The entry blob is opened from
-inside the apply of the commit that carries it, and a ratchet-backed open mutates the handle, which
-is unsound there however it is scheduled. Derived-key sealing makes opening pure, so the question of
-when it is safe to open stops existing rather than being managed.
+`sealEntries`/`openEntries` are not `wrap`/`unwrap`: opening runs inside the apply of the commit
+that carries it, so it must not mutate the handle.
 
 ## The app lane: logged events
 
@@ -132,52 +113,30 @@ const chat = defineGroupProtocol({
 })
 ```
 
-Only `event` procedures may. `defineGroupProtocol` throws for a `retain` on anything else, and the
-type rejects it too, so an erased type cannot slip one past. Correlation traffic
-(`request`/`stream`/`channel`) is always ephemeral, and retaining it would be unsafe: a re-pulled
-request re-fires its responder, and the rid/timeout/quorum machinery has no meaning outside its
-original round.
-
-Retention is the _protocol's_ word, never the frame's. A retained frame naming an ephemeral
-procedure was published `retain: 'log'` by a member whose dispatch would not do that, and the drain
-drops it.
+Only `event` procedures may: `defineGroupProtocol` and its type reject `retain` elsewhere.
+`request`/`stream`/`channel` traffic is always ephemeral. Retention is the protocol's word, never
+the frame's: the drain drops a retained frame naming an ephemeral procedure.
 
 ### The anchor
 
-App-lane topics are derived from an **anchor** - a secret and the epoch it was exported at - that
-sits at the last commit which changed the roster, not at the live epoch. Both constraints meet only
-there: a Remove must move it, because an evicted member keeps every topic ID it derived; an Add must
-move it too, because MLS ratchets forward and a member added at epoch E cannot export any earlier
-epoch's secret. `max(last add, last remove)` is the only epoch that is both after every removal and
-holdable by every current member, and every member reaches it by applying the same commit, so they
-agree natively. A rejoin rotates it as well, on the applied commit's own external flag - a rejoining
-member's effective join is its rejoin epoch, and nothing a roster diff can see moves. So does a
-stale-leaf replacement (a Remove and an Add of the same DID in one commit): the DID set is unchanged,
-so the peer reads it from `RosterEntry.admission` - an admission present after the commit and absent
-before it is an Add.
+App-lane topics derive from an **anchor** - a secret and its export epoch - at the last commit
+that changed the roster (`max(last add, last remove)`), not the live epoch. A rejoin (the commit's
+external flag) and a stale-leaf replacement (a new `RosterEntry.admission` for the same DID) also
+move it.
 
 `GroupPeer.anchorEpoch()` exposes where it sits.
 
 ### The returning-member drain
 
-A peer that was away pulls each app topic's retained segment and delivers it through the _same_
-handlers the live bus server is built from, so a drained frame and a pushed one reach the host by the
-same door. Its own frames are not delivered - the live fan-out never echoes a publisher its own
-broadcast, and a drain that did would make a returning member the only one to see its own messages
-arrive.
+A returning peer pulls each app topic's retained segment and delivers it through the live
+handlers. Its own frames are not delivered.
 
-The rule that makes the durable cursor safe: **a cursor may only pass a frame that is DELIVERED or
-DEAD.** A frame sealed below the handle's epoch is dead (MLS ratchets forward - those bytes are
-ciphertext forever), as is one that claims this epoch and will not open, as are bytes that are not a
-sealed frame at all. A frame sealed _ahead_ of the walk is neither: it opens once the walk gets
-there, so the cursor stops behind it and the frame stays buffered. That distinction is what
-`GroupCrypto.frameEpoch` exists for - `unwrap` throwing says "not my epoch" and cannot say which.
+**A cursor may only pass a frame that is delivered or dead.** Dead means sealed below the handle's
+epoch, unopenable at this epoch, or not a sealed frame. A frame sealed ahead of the walk stays
+buffered with the cursor behind it; `GroupCrypto.frameEpoch` tells the two apart.
 
-When the hub's retention floor has passed the position a peer had read to, the frames between them
-aged out unread and the optional `onAppWindowPruned` callback says so. It is a notice, not an error:
-the frames that survived are delivered either way. It over-reports (a peer whose own cursor frame has
-aged out cannot prove nothing was published between it and the floor) and never stays quiet about a
-real gap.
+`onAppWindowPruned` notices frames that aged out unread past the hub's retention floor. It may
+over-report, never under-report, and surviving frames are delivered either way.
 
 ## Hub chain ports
 
@@ -222,18 +181,15 @@ Commit replay republishes the journalled transition bytes unchanged.
 
 ## What a host must supply for the commit lane
 
-`mls`, `journal`, `anchorStore`, `appCursorStore` and `adoptJournalled` arrive **together or not at
-all** - the params type is a union, so a host cannot wire a subset. Each missing piece is a silent
-failure:
+`mls`, `journal`, `anchorStore`, `appCursorStore` and `adoptJournalled` arrive together or not at
+all (the params type is a union). All must be durable; neither the anchor nor the cursor can be
+re-derived.
 
-|                                                                                         | Without it                                                                                                                                                                            |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `journal` - durable single slot, written before every publish, cleared on both outcomes | every commit whose process died in the acceptance window is silently lost                                                                                                             |
-| `anchorStore` - one slot, overwritten on every rotation, read once at construction      | the peer re-seeds the anchor at its live epoch on the next restart and silently partitions from its own group, deriving topics no member that stayed up is on                         |
-| `appCursorStore` - a read position per topic, written as each drain finishes            | the peer re-reads its app history from the hub's oldest retained frame every restart, re-delivers what it already delivered, and has nowhere to notice the retention floor passing it |
-
-Neither the anchor nor the cursor can be re-derived. The anchor sits at an epoch the live handle then
-runs past, and MLS ratchets forward, so a rebooted handle can never re-export it.
+| Store | Contract |
+| --- | --- |
+| `journal` | Single slot, written before every publish, cleared on both outcomes |
+| `anchorStore` | One slot, overwritten on every rotation, read once at construction |
+| `appCursorStore` | A read position per cursor key, written as each drain finishes |
 
 MLS peers require the per-group `recoveryJournal: RecoveryJournal` peer parameter.
 It stores opaque recovery content and owed re-enact intent, commit identities, publication positions,
@@ -246,14 +202,11 @@ Hosts must pass `testRecoveryJournalConformance` from `@kumiai/rpc-conformance`.
 
 `adoptJournalled` is the restart half of a pending commit's `onAccepted`, and must be idempotent: the
 peer cannot tell an entry whose `onAccepted` already ran from one whose process died before it, so a
-Welcome goes out again - at-least-once, by design.
+Welcome goes out again - at-least-once, by design. Replay skips `adoptJournalled` when the installed
+epoch is past the journal's framing epoch (unanchored) or the installed child matches (anchored).
 
-The hub is asked to retain both the commit log and the app log for **28 days** by default. Two days
-below the reference hub ceiling, deliberately, so an upward override has somewhere to go: a hub
-refuses a retention above its ceiling rather than clamping it, and a default sitting exactly on the
-ceiling would make every upward override an outright refusal - leaving the peer not a subscriber of
-its own commit topic. The two windows are aligned so there is no span in which a returning member can
-rebuild its membership but not its messages.
+The peer requests **28 days** of retention for both the commit and app logs by default, two days
+below the reference hub ceiling. A hub refuses retention above its ceiling rather than clamping.
 
 ## Host notices for commit strands and recovery
 
@@ -294,9 +247,10 @@ replacement. For groups without a hub anchor, superseded and refused confirmatio
 one-fresh-publication session limit.
 
 Automatic healing and calls to `recover()` share one in-flight attempt. Joiners get its result or
-error; they do not start another attempt. Owed `reenact` entries are kept until the first
-`recover()`, `commit()` or `replay()` that drains them. A direct `recover()` can therefore return
-entries stashed by an earlier automatic heal. Each entry is handed out once.
+error. They do not start another attempt. Owed `reenact` entries stay owed until the applied MLS
+ledger holds them. `recover()`, `commit()` and `replay()` hand each out at most once per peer
+instance, so a direct `recover()` can return entries from an earlier automatic heal. After a
+restart the same entries can come back: re-enact them idempotently.
 
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
@@ -358,39 +312,183 @@ An accepted attempt without a matching local adoption fingerprint is abandoned a
 A refused attempt keeps the owed-entry intent and is retried with a fresh request and delegation
 against the parent's current head.
 
-In a hub-anchored group the host must record a chain or rendezvous proof at the hub before recovery
-runs. Without one the hub reports a null parent head, so once the parent has commits each publication
-is refused and recovery only retries with backoff.
+In a hub-anchored group the peer establishes installed epoch or rendezvous authority before
+recovery. Rendezvous-only authority reads the delegated parent head through chain information.
+It does not authorise ordinary commit-topic fetches.
 
 Delegations live for 600 seconds on the responder's clock.
 The hub accepts `now <= notAfter <= now + 900` seconds.
 This allows a responder clock up to 300 seconds ahead, or 600 seconds behind minus delivery time.
 Larger skew causes refusal and is not repaired by retrying.
 
-## Controller adoption
+## Hub-anchored peers
 
-`createAdoptionCoordinator` reconciles durable adoption duties against authenticated MLS controller history and the hub.
-It is standalone. The host wires it into the peer lane and gates bound publication on `state() === 'ready'`.
+Create the group with `createHubAnchoredGroup` from `@kumiai/mls-rpc`
+([creation contract](../mls-rpc/README.md#hub-anchored-creation)), then run it with ordinary
+`createGroupPeer(params)`. Activation follows the immutable `hubAnchor()`, including
+controllerless anchors.
 
-- `AdoptionObligations` - durable insert-or-identical records, isolated nested bytes, scoped idempotent clears. `list()` returns rows as stored and rejects when a row cannot be decoded. Report undecodable rows with `AdoptionProtocolError`. A malformed record blocks the group and identifies its publishID when it is a string. `clear(publishID)` is called only when the duty is settled or lost; the host drops any prompt or relay it still holds for that publishID.
+Anchored peers require at runtime the MLS port, durable `adoptionObligations` and authenticated
+`hub.chain` (optional in the shared parameter type). Only the creator needs `registrationStore`:
+startup registers its exact signed genesis and clears the record only after acknowledgement.
+Other peers verify genesis through chain information. A crashed, unregistered creator that lost
+its record gets `HUB_NODE_UNKNOWN` - genesis cannot be reconstructed.
+
+Before opening member publication the peer verifies genesis and controller history, proves the
+installed epoch, saves `AnchorSlot.proved` and binds its topics with `deriveBoundTopicID`
+(all four lanes and historical anchors). Each node drains under its own cursor coverage before
+the peer advances. A saved proof whose node or chain is missing blocks with
+`RollbackSuspectedError`, retains journals and reports `rollbackSuspected`.
+
+Every peer starts mux receive only after anchor configuration and store-identity checks pass.
+An anchored crypto-only configuration rejects through `ready` before any hub call. Disposal
+before startup never opens receive. A supplied `hubStoreID` requires an adapter with matching
+`info` and `connectionGate`.
+
+### Controller custody and host approval
+
+- The host owns controller secrets for the group lifetime, including previous keys with pending
+  handover duties. Kumiai sees public keys and signatures only.
+- `controllerKey({ genesisKey })` persists the secret before returning and returns the same key
+  after restart.
+- Both signer methods route by algorithm-tagged `genesisKey`, never the MLS group ID.
+- `signController({ groupID, publishID, genesisKey, controllerKey, statement, signal })` returns
+  a signature, or `null` promptly when approval is needed. Never hold the request open for a person.
+- After approval, call `peer.reconcileAdoptions(): Promise<AdoptionResult>` (`{ state, pending }`,
+  added by `GroupPeerAdoptionMethods`) for fresh evidence and statement bytes. An external
+  controller may instead verify its own group copy and submit the statement. Unanchored peers
+  return `{ state: 'ready', pending: 0 }`. Foreground operations never wait for approval.
+
+`onSecurityNotice` reports forks, dead installed branches, controller/epoch-key mismatch, rollback
+suspicion and pending adoption. Notices are observational, carry no genesis key and may repeat
+after restart. Their `groupID`, like the signer's, is the final commit topic ID: route through a
+local `chainID` map. Background lifecycle failures reach `onError({ error, trigger })`.
+
+### Lifecycle checks and replay
+
+- Installed-node status is checked on startup, reconnect, off-node commit delivery and
+  stale/superseded refusal. Non-root handles also check after 2, 4, 8 and 16 seconds, then
+  doubling from one minute to one hour, then hourly while live or superseded. Root handles need
+  no periodic check. `drained()` waits for started checks.
+- Only authenticated `dead` status establishes branch loss. A failed lookup decides nothing.
+  `superseded` schedules single-flight catch-up without a notice. A healthy result never lifts a
+  security block.
+- An unknown installed node closes ordinary publication, retried on the same schedule.
+  Rendezvous authority still permits exact journal repair and recovery.
+- Delegated recovery publication and its replay use rendezvous proof. Other commit publications
+  use installed epoch proof.
+- Stale-epoch journal replay gets at most three catch-up/prove rounds, then a typed failure that
+  retains the journal and duty. Ambiguous outcomes never clear a journal. Terminal invalid or
+  security refusals keep evidence for host repair.
+
+Commits from another leaf of the same DID pass normal validation. Only this handle's own leaf is
+refused as a self-commit. The hub binds one receive connection per DID: same-DID devices must be
+online one at a time, and a new connection evicts the previous one. Mailbox rows and
+acknowledgements stay per DID.
+
+### Delivery and deployment limits
+
+- Mailbox delivery is live completion or expiry. Advancing past an unopened frame's epoch can
+  lose it. Future-epoch frames stay unacknowledged for redelivery on reconnect. There is no drain
+  barrier, and proof cannot restore expired frames, erased keys or acknowledged rows.
+- Held recipient rows have no hard row/byte quota. See the
+  [hub server limits](../hub-server/README.md#delivery-and-storage-limits) for retention defaults.
+- Deploy with fresh hub, anchor and cursor stores. There is no legacy migration, anchor retrofit,
+  anchored source migration or controller reset/reopen. Authenticated insider lockout requires a
+  new group.
+- Unanchored groups keep their wire bytes, topics, AAD, undelegated recovery and gap handling,
+  and do no chain work. Source-qualified cursors and deferred receive startup apply to all peers.
+
+## Controller adoption coordinator
+
+`createAdoptionCoordinator` reconciles durable adoption duties against authenticated MLS controller
+history and the hub. Ordinary anchored peers wire it in. A standalone host must run it in the
+peer's lane and gate bound publication on `state() === 'ready'`.
+
+- `AdoptionObligations` - durable insert-or-identical records, isolated nested bytes, scoped idempotent clears. `list()` returns rows as stored and rejects an undecodable row, reported with `AdoptionProtocolError`; a malformed record blocks the group. `clear(publishID)` runs only when the duty is settled or lost: drop any prompt or relay still held for it.
 - `ControllerSigner` - persists keys before returning, retains every controller key and repeats genesis-key lookups across restart and concurrent calls.
-- `signController` - signs the requested bytes and key, or returns null promptly. One open request delays other duties in the group. After null, its `signal` no longer reports anything. A later request with the same publishID replaces the earlier request.
-- `chain()` - returns a stable capability object for as long as the connection's capability is the same. Missing capability blocks publication.
-- `runInLane`, journal, replay, catch-up and proof callbacks - share the peer's serial operation. Save proved child position before clearing the journal.
+- `signController` - signs the requested bytes and key, or returns null promptly. One open request delays the group's other duties. After null, its `signal` reports nothing. A later request with the same publishID replaces it.
+- `chain()` - returns a stable capability object while the connection's capability is unchanged. Missing capability blocks publication.
+- `runInLane`, journal, replay, catch-up and proof callbacks - share the peer's serial operation. Save the proved child position before clearing the journal.
 
-Startup, reconnect and adoptedRotation checks can recover security blocks. Ordinary transient failures retain retry, including without duties.
-Signer faults report failed without blocking publication. A lifecycle trigger, hostRequest or changed statement or key permits another request.
-After approval following null, call `reconcile({ trigger: 'hostRequest' })` to check normally and request fresh statement bytes.
-Requests during a signing pass or open request coalesce into one further pass. Disposal drops that pass.
-A transient hostRequest failure restores the preceding state, rejects to the caller and keeps retry armed.
-Before any successful initial check, it leaves publication blocked until a retry succeeds. It never lifts a security block.
-A check that finds a changed statement or key aborts the open request and queues one replacement after it closes.
-Each observed change permits at most one replacement. A changing hub cannot cause an automatic signing loop.
-Malformed control replies block and reach onError even when the following recheck fails, with that failure as the cause.
-`AdoptionSignerError` identifies unusable signer results through the public entry point.
+Behaviour:
 
-For a malformed stored record, repair or remove the row in the host's own storage, then restart or run a lifecycle check (startup, reconnect or adoptedRotation).
-Kumiai never calls clear for a malformed row. Store decoding errors cannot reliably be separated from other protocol failures, so recovery uses the same lifecycle triggers as other security blocks; hostRequest cannot reopen the group.
-Removing the row means this device never asks for that adoption again. Unless something else adopts the child, the parent epoch stays live on the hub, including for a member the rotation removed.
-Notices run outside the lane. Dispose the coordinator and await `drained()` before transferring its stores. Checks resolve disposed after disposal.
-Hosts and doubles run the adoption-obligations and controller-signer suites from `@kumiai/rpc-conformance`.
+- Startup, reconnect and adoptedRotation checks can lift security blocks. `hostRequest` never does.
+- Transient failures keep retry armed, with or without duties. Until a first check succeeds, publication stays blocked.
+- Signer faults report failed without blocking publication.
+- After approval following null, call `peer.reconcileAdoptions()`, or standalone `reconcile({ trigger: 'hostRequest' })`. Requests during a pass coalesce into one further pass. A transient `hostRequest` failure restores the preceding state and rejects to the caller.
+- A changed statement or key aborts the open request and queues at most one replacement, so a changing hub cannot cause a signing loop.
+- Malformed control replies block and reach `onError`. `AdoptionSignerError` identifies unusable signer results.
+
+For a malformed stored record, repair or remove the row in host storage, then restart or run a
+lifecycle check. Kumiai never clears a malformed row. Removing it means this device never asks for
+that adoption again: unless something else adopts the child, the parent epoch stays live on the
+hub, including for a member the rotation removed. Dispose and await `drained()` before
+transferring the stores. Hosts and doubles run the adoption-obligations and controller-signer
+suites from `@kumiai/rpc-conformance`.
+
+## Durable peer stores and log sources
+
+Stores start fresh: never reuse old topic-only cursor rows.
+
+| Store or key | Contract |
+| --- | --- |
+| `RegistrationStore` (per group, creator only) | `get(): Promise<Uint8Array \| null>`, `put(signedGenesis)`, `clear()`. `put` is insert-or-identical: conflicting bytes reject. A rejected write may have landed, so reload before deciding. `clear` is atomic and idempotent. |
+| `AnchorSlot` | `{ anchor, proved: ProvedPosition \| null, pending? }`, proof `{ audience, chainID, nodeID, epoch }`. Save the whole merged slot. Unanchored peers save `proved: null`. |
+| `AppCursorKey` | `{ source, topicID, authority?: { audience, chainID, nodeID } }`. `AppCursorStore.load(key)` and atomic `save({ ...key, position })`. Every field is part of the namespace. Required for MLS peers. |
+| `CommitCursor` | `{ source, position: string \| null, epoch, stranded?: true, authority? }` |
+
+Unanchored keys omit `authority`; anchored keys require it. Stores own copies of bytes and arrays.
+
+`proved` is rollback evidence only. It never selects a fetch node or advances a cursor, and only a
+successful proof of the installed handle replaces it. The hub records a proof before the peer
+saves it: a crash in between costs a fresh proof, and rollback detection covers the last saved proof.
+
+An anchored commit cursor seeds a fetch only when source, audience, chain, installed node and
+epoch all match. A mismatch is never a fallback. `stranded: true` stays blocking, and only
+confirmed recovery clears it. A same-chain cursor ahead of the installed state whose node is
+unknown raises rollback suspicion and is left untouched.
+
+Every peer needs a `logSource`: a stable, non-empty string of at most 128 printable ASCII
+characters, compared by exact equality - `hub:<storeID>` or `loopback:<id>`. An invalid source
+throws `HubActivationError` in the `configuration` phase before side effects (other phases:
+`registration`, `genesis`, `proof`, `binding`; the cause is kept). `hubStoreID` is optional.
+
+Isolate peer cursor and pending stores by authenticated audience and source, holding only records
+from this peer's guarded reads. Imported cursors, public unwrap results and external opens use
+separate stores. Inbox ingress creates no durable receipt. Vanished-binding detection covers
+only touched topics with surviving trusted records.
+
+## Host source ownership and handoff
+
+- Persist each group's store-to-log association before peer construction and before the first
+  source-dependent journal write. For a hub, call authenticated `HubClient.info()` and persist
+  `logSource: "hub:<storeID>"` with `hubStoreID: storeID`. For loopback, take the ID from the
+  durable log owner. Endpoint URLs, server DIDs and absent cursors never establish ownership.
+- On restart use the saved association, even when a journal exists without a cursor or the hub
+  was reset while stopped. A fresh `info()` never overwrites it. Resolve uncertain metadata
+  writes by inspecting storage before construction or journal writes.
+- Construct adapters and peers offline from saved expectations. Pass the same `hubStoreID` to the
+  adapter and its views. Omitting it leaves store-change detection to the host. Keep the live
+  log, source and expectation immutable.
+- An unanchored source switch: settle and durably clear the `CommitJournal` against the original
+  log, `dispose()` and `drained()`, then remove the recovery record and abandoned positions while
+  keeping owed-entry intent. Disposal alone does not clear a journal. If the original log is
+  unavailable, reset or uncleared, keep the journal and ownership and block replacement. The new
+  source starts with empty pending stores and no copied coverage. Anchored source reassignment is
+  unsupported.
+- One peer owns a group. Keep its stores and the shared hub adapter open until `dispose()` and
+  `drained()` complete. A replacement peer may then reuse the adapter.
+- Restart the hub whenever its database is replaced or recreated. Store IDs give equality and
+  linkability only: a cloned or restored ID does not certify unchanged data.
+
+## Anchored recovery
+
+- The peer stores the signed attempt before publishing, and confirms over the bound rendezvous
+  topic before durable adoption. Unconfirmed or refused candidates never install or prove.
+- After installed-child proof is saved, the peer calls `rearmTopic(commitTopicID)`, retrying hub
+  and local proof-factory refusals. Broader reauthorisation remains a host action.
+- `PendingRecovery.judgeVerdict` may run repeatedly for one candidate over at least 120 seconds.
+  Re-read the state it needs; do not rely on state captured in `applyRecovery`.
+- Clearing the recovery record must be idempotent. A rejected save or clear may have landed.
+- Hosts supply the durable recovery journal, MLS adoption and `GroupMLS.exportRecoverySecret`.

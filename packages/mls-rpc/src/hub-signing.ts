@@ -1,9 +1,12 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import { normalizeDID } from '@kokuin/token'
 import {
   deriveChainID,
   deriveNodeID,
   digestSignedHubStatement,
+  encodeHubStatement,
   type HubKeyPair,
+  type HubStatement,
   type SignedHubStatement,
   signHubStatement,
 } from '@kumiai/hub-chain'
@@ -26,7 +29,28 @@ import type {
   RotationTranscript,
   SignedRotation,
 } from '@kumiai/rpc'
-import { equalBytes } from '@sozai/bytes'
+import { concatBytes, equalBytes } from '@sozai/bytes'
+import { LRUCache } from '@sozai/cache'
+import { toB64U } from '@sozai/codec'
+
+const SIGNED_HUB_PROOFS = new LRUCache<string, SignedHubStatement>({ maxEntries: 256 })
+
+async function signHubProofStatement(params: {
+  handle: GroupHandle
+  statement: HubStatement
+  secretKey: Uint8Array
+}): Promise<SignedHubStatement> {
+  const crypto = params.handle.crypto ?? nobleCrypto
+  const input = concatBytes([params.secretKey, encodeHubStatement(params.statement)])
+  const id = toB64U(await crypto.blake3({ input, dkLen: 32 }))
+  input.fill(0)
+  let signed = SIGNED_HUB_PROOFS.get(id)
+  if (signed == null) {
+    signed = signHubStatement({ statement: params.statement, secretKey: params.secretKey })
+    SIGNED_HUB_PROOFS.set(id, signed)
+  }
+  return { statement: signed.statement.slice(), signature: signed.signature.slice() }
+}
 
 export async function readHubEpochKey(handle: GroupHandle): Promise<HubEpochKey> {
   const key = await deriveHubEpochKey({ handle })
@@ -58,7 +82,8 @@ export async function signHubProofForHandle({
   const key = await deriveHubEpochKey({ handle })
   try {
     const node = deriveNodeID({ chainID, publicKey: key.publicKey })
-    const signed = signHubStatement({
+    const signed = await signHubProofStatement({
+      handle,
       secretKey: key.secretKey,
       statement: {
         kind: 'proof',

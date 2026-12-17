@@ -11,6 +11,7 @@ describe('the open-once path acks what it opens', () => {
   test('an opened frame is acked', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     const opened: Array<Uint8Array> = []
 
     const path = createOpenOncePath<Uint8Array>({
@@ -38,6 +39,7 @@ describe('the open-once path acks what it opens', () => {
   test('a permanently unopenable frame is acked', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     const path = createOpenOncePath<Uint8Array>({
       mux,
@@ -65,6 +67,7 @@ describe('the open-once path acks what it opens', () => {
   test('a frame from an epoch already left is acked', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     const path = createOpenOncePath<Uint8Array>({
       mux,
@@ -89,6 +92,7 @@ describe('the open-once path acks what it opens', () => {
   test('a frame from an epoch not yet reached is retained, not acked', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     const path = createOpenOncePath<Uint8Array>({
       mux,
@@ -119,6 +123,7 @@ describe('the open-once path holds opened frames across a delivery hold', () => 
   test('a frame landing while delivery is held reaches the listeners attached at release', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     const hold = new DeliveryHold()
     const before: Array<Uint8Array> = []
     const after: Array<Uint8Array> = []
@@ -155,6 +160,7 @@ describe('the open-once path holds opened frames across a delivery hold', () => 
   test('a frame opening when delivery is held goes to the listeners attached at release', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     const hold = new DeliveryHold()
     const before: Array<Uint8Array> = []
     const after: Array<Uint8Array> = []
@@ -198,6 +204,7 @@ describe('the open-once path holds opened frames across a delivery hold', () => 
   test('a nested hold delivers only once the outer hold is released', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     const hold = new DeliveryHold()
     const opened: Array<Uint8Array> = []
 

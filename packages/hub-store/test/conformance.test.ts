@@ -7,6 +7,7 @@ import {
   testLogHubConformance,
 } from '@kumiai/hub-conformance'
 import type { HubStore, StoredMessage } from '@kumiai/hub-protocol'
+import { TopicNotBoundError } from '@kumiai/hub-protocol'
 import { afterEach, beforeEach, describe, vi } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore, type HubStoreOptions } from '../src/index.js'
@@ -74,7 +75,11 @@ function logHubOver(store: HubStore): ConformanceLogHub {
   }
 
   return {
+    info: async () => ({ storeID: await store.storeID() }),
     subscribe: async ({ subscriberDID, topicID, ...options }) => {
+      options.ownerSignal?.throwIfAborted()
+      if (options.requireBound !== undefined)
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (options.proof != null) {
         await options.proof()
         throw new Error('Store adapter does not support chain proofs')
@@ -99,6 +104,8 @@ function logHubOver(store: HubStore): ConformanceLogHub {
     },
     fetchTopic: (fetchParams) => {
       return chain(async () => {
+        if (fetchParams.requireBound !== undefined)
+          throw new TopicNotBoundError('Topic is not bound to the expected chain')
         if (fetchParams.proof != null) await fetchParams.proof()
         if (
           fetchParams.node !== undefined ||
@@ -145,6 +152,7 @@ describe.each(backends())('$name', (backend) => {
   })
 
   testLogHubConformance({
+    supportsInfo: true,
     label: backend.name,
     unsupportedChain: true,
     createHub: async (limits) => logHubOver(await storeFor(backend, limits)),

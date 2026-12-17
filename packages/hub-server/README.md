@@ -340,3 +340,10 @@ under proof without re-subscription until payload expiry; memory has no reaper. 
 can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
 There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
 inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+
+## Store identity
+
+Each server start reads and caches `storeID()` once and serves it on authenticated `hub/v1/info`.
+Restart the hub whenever its database is replaced or recreated, so old connections and queued
+work are dropped. Continuously connected replacement is unsupported. Hosts persist the
+expectation per [host source ownership](../rpc/README.md#host-source-ownership-and-handoff).

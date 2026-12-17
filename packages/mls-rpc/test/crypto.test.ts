@@ -15,6 +15,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto, ENTRY_SEAL_LABEL } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
+import { localAnchorPeer } from './fixtures/activation.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
@@ -393,4 +394,36 @@ describe('createGroupCrypto', () => {
       }
     })
   })
+})
+
+test('both crypto paths report isolated local hub anchors', async () => {
+  for (const anchored of [false, true]) {
+    const f = await localAnchorPeer({ anchored, registry: false })
+    const calls = [
+      vi.spyOn(f.hub, 'info'),
+      vi.spyOn(f.hub, 'subscribe'),
+      vi.spyOn(f.hub, 'unsubscribe'),
+      vi.spyOn(f.hub, 'publish'),
+      vi.spyOn(f.hub, 'fetchTopic'),
+      vi.spyOn(f.hub, 'receive'),
+    ]
+    try {
+      expect(await f.crypto.hubAnchor()).toEqual(await f.mls.hubAnchor())
+      const keys = await f.crypto.hubAnchor()
+      if (keys == null) expect(anchored).toBe(false)
+      else {
+        expect((await f.stores.anchorStore.load())?.proved).toMatchObject({ epoch: 0 })
+        expect(await f.stores.registrationStore.get()).toBeNull()
+        keys.genesisKey.fill(0)
+        keys.initialControllerKey?.fill(0)
+        expect(await f.crypto.hubAnchor()).toEqual(f.anchor)
+        expect(await f.mls.hubAnchor()).toEqual(f.anchor)
+      }
+      expect(calls.reduce((total, call) => total + call.mock.calls.length, 0)).toBe(0)
+      await f.hub.info?.()
+      expect(calls[0]).toHaveBeenCalledOnce()
+    } finally {
+      await f.dispose()
+    }
+  }
 })

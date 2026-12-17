@@ -4,11 +4,13 @@ import { describe, expect, test } from 'vitest'
 import { encodeAppAAD } from '../src/app-aad.js'
 import type { AppWindowPruned } from '../src/app-cursor.js'
 import { createAppLane } from '../src/app-lane.js'
+import { createGroupPeer } from '../src/peer.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
+import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { makeMLSPeer } from './fixtures/peer.js'
+import { chat, makeMLSPeer } from './fixtures/peer.js'
 
 const flush = (ms = 50) => new Promise((r) => setTimeout(r, ms))
 
@@ -358,6 +360,7 @@ describe('the app-lane drain reads from a durable position and reports what aged
       },
     }
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: mux as never,
       crypto: { pending: null, frameEpoch: () => null } as never,
       localDID: 'bob',
@@ -441,4 +444,48 @@ describe('the app-lane drain reads from a durable position and reports what aged
     await alice.peer.dispose()
     await bob.peer.dispose()
   })
+})
+
+test('log source validation precedes peer side effects', async () => {
+  const topicCalls: Array<string> = []
+  const hub = new DurableFakeHub()
+  const subscribe = hub.subscribe.bind(hub)
+  hub.subscribe = async (params) => {
+    topicCalls.push(params.topicID)
+    return subscribe(params)
+  }
+  const make = (logSource: string) =>
+    createGroupPeer({
+      logSource,
+      hub,
+      crypto: createFakeCrypto({ localDID: 'bob' }),
+      localDID: 'bob',
+      protocols: { chat },
+      handlers: {
+        chat: { 'chat/changed': () => {}, 'chat/posted': () => {}, 'chat/echo': () => ({}) },
+      },
+    })
+  for (const source of ['', 'x'.repeat(129), '\n', '\u007f', 'é']) {
+    expect(() => make(source)).toThrow(/logSource/)
+    expect(topicCalls).toEqual([])
+  }
+  for (const source of [' ', 'x'.repeat(128)]) {
+    const peer = make(source)
+    await peer.dispose()
+    await peer.drained()
+  }
+})
+
+test('anchored cursor fixtures require authority', async () => {
+  const store = createMemoryAppCursorStore({ anchored: true })
+  const key = { source: 'hub:store', topicID: 'topic' }
+  await expect(store.load(key)).rejects.toThrow(/authority/)
+  await expect(store.save({ ...key, position: '0001' })).rejects.toThrow(/authority/)
+  const exact = { ...key, authority: { audience: 'hub', chainID: 'chain', nodeID: 'node' } }
+  await store.save({ ...exact, position: '0001' })
+  expect(await store.load(exact)).toBe('0001')
+  const reopened = await store.reopen()
+  await expect(reopened.load(key)).rejects.toThrow(/authority/)
+  await expect(reopened.save({ ...key, position: '0002' })).rejects.toThrow(/authority/)
+  expect(await reopened.load(exact)).toBe('0001')
 })

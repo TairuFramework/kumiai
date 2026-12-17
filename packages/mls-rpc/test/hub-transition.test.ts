@@ -18,11 +18,13 @@ import {
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { createRegistryHandleAccess } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type { CommitTransition } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
+import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
 import { createRotationSigner } from '../src/hub-signing.js'
 import {
@@ -30,7 +32,8 @@ import {
   readCommitTransitionParent,
   verifyCommitTransition,
 } from '../src/hub-transition.js'
-import { createLedgerEntrySlot } from '../src/mls.js'
+import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
+import { createRegistryMember } from './fixtures/registry-world.js'
 
 const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
 const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(2)).publicKey
@@ -147,6 +150,8 @@ async function fixture(withHandover = false, selfRemoval = false) {
     expect(bob.handle.epoch).toBe(before)
   }
   return {
+    commit: authored.commitMessage,
+    token,
     parent,
     bob,
     statement,
@@ -273,11 +278,17 @@ for (const variant of ['matching', 'other parent', 'requester alias'] as const) 
   )
 }
 
-test('regression guard: without transition metadata or sender the commit applies as before', async () => {
+test('anchored commits require transition before processing or persistence', async () => {
   const f = await fixture()
   delete f.context.senderDID
   f.transition.rotation = new Uint8Array([0])
-  expect(await f.apply(true, false)).toMatchObject({ advanced: true })
+  const process = vi.spyOn(f.bob.handle, 'processMessage')
+  const stateBefore = serializeGroupState(f.bob.handle)
+  expect(await f.apply(true, false)).toMatchObject({ advanced: false, refusal: 'transition' })
+  expect(f.persist).not.toHaveBeenCalled()
+  expect(f.bob.handle.epoch).toBe(f.parent.epoch)
+  expect(serializeGroupState(f.bob.handle)).toEqual(stateBefore)
+  expect(process).not.toHaveBeenCalled()
 })
 
 for (const field of ['parent', 'epoch', 'childKey', 'chainID', 'handover'] as const) {
@@ -386,3 +397,87 @@ test('regression guard: a DID-shaped commit topic is rejected by statement encod
     'Invalid topic ID',
   )
 })
+
+for (const path of ['ordinary', 'registry'] as const) {
+  test.each([false, true])(
+    'anchored commits require transition before processing or persistence',
+    async (selfRemoval) => {
+      const f = await fixture(false, selfRemoval)
+      const groupID = f.bob.handle.groupID
+      const host =
+        path === 'registry'
+          ? await createRegistryMember({ groupID, did: f.bob.identity.id, handle: f.bob.handle })
+          : undefined
+      try {
+        const access =
+          host == null
+            ? simpleHandleAccess({
+                handle: () => f.bob.handle,
+                adopt: () => {},
+                persist: f.persist,
+              })
+            : createRegistryHandleAccess({
+                registry: host.registry,
+                groupID,
+                scope: host.world.scopes.base,
+                initialEpoch: Number(f.bob.handle.epoch),
+              })
+        const mls = createGroupMLS({ access, identity: f.bob.identity, entrySlot: f.bob.slot })
+        const stateBefore = await access.read(serializeGroupState)
+        const savesBefore = host?.store.count('save')
+        const process = (transition?: CommitTransition) =>
+          mls.processCommit({
+            commit: f.commit,
+            context: { ...f.context, resolveLedgerEntries: async () => [f.token] },
+            ...(transition == null ? {} : { transition }),
+          })
+        expect(await process()).toMatchObject({ advanced: false, refusal: 'transition' })
+        const correct = f.transition.rotation.slice()
+        for (const field of ['parent', 'childKey', 'chainID'] as const) {
+          if (selfRemoval && field === 'childKey') continue
+          await f.resign({
+            ...f.statement,
+            [field]: field === 'childKey' ? controller.publicKey : new Uint8Array(32).fill(19),
+          })
+          expect(await process(f.transition)).toMatchObject({
+            advanced: false,
+            refusal: 'transition',
+          })
+        }
+        f.transition.rotation = encodeSignedHubStatement(
+          signHubStatement({ secretKey: controller.secretKey, statement: f.statement }),
+        )
+        expect(await process(f.transition)).toMatchObject({
+          advanced: false,
+          refusal: 'transition',
+        })
+        f.transition.rotation = correct
+        expect(
+          await process({ ...f.transition, handover: encodeSignedHubStatement(f.handover) }),
+        ).toMatchObject({ advanced: false, refusal: 'transition' })
+        f.context.senderDID = f.bob.identity.id
+        expect(await process(f.transition)).toMatchObject({
+          advanced: false,
+          refusal: 'transition',
+        })
+        f.context.senderDID = f.committer.id
+        expect(await process({ ...f.transition, topicID: 'A'.repeat(43) })).toMatchObject({
+          advanced: false,
+          refusal: 'transition',
+        })
+        delete f.context.senderDID
+        expect(await process(f.transition)).toMatchObject({
+          advanced: false,
+          refusal: 'transition',
+        })
+        expect(await access.read(serializeGroupState)).toEqual(stateBefore)
+        expect(f.persist).not.toHaveBeenCalled()
+        if (host != null) expect(host.store.count('save')).toBe(savesBefore)
+        f.context.senderDID = f.committer.id
+        expect(await process(f.transition)).toMatchObject({ advanced: !selfRemoval })
+      } finally {
+        await host?.registry.dispose()
+      }
+    },
+  )
+}

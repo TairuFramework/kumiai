@@ -49,6 +49,7 @@ export type PublishResult = {
 }
 
 export type SubscribeParams = {
+  requireBound?: string
   chain?: TopicBinding
   subscriberDID: string
   topicID: string
@@ -63,6 +64,7 @@ export type ViewExpectation = {
 export type BoundRead = { chainID: string; node?: string; expect: ViewExpectation }
 
 export type FetchTopicParams = {
+  requireBound?: string
   expectedBinding?: TopicBinding | null
   read?: BoundRead
   liveHead?: { chainID: string; node: string; expect: ViewExpectation }
@@ -168,7 +170,7 @@ export type HubStore = {
   recordRendezvousProof(params: ChainProofParams): Promise<void>
   getProof(params: ChainProofParams): Promise<ChainProofRecord | null>
   occupancy?(): Promise<Array<OccupancyRow>>
-  storeID?(): Promise<string>
+  storeID(): Promise<string>
   events: EventEmitter<HubStoreEvents>
   publish(params: PublishParams): Promise<PublishResult>
   fetchPending(params: FetchPendingParams): Promise<FetchResult>

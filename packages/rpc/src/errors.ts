@@ -34,3 +34,24 @@ export class SendNotAdmissibleError extends Error {
     return this.#reason
   }
 }
+
+export type HubActivationErrorParams = {
+  phase: 'configuration' | 'registration' | 'genesis' | 'proof' | 'binding'
+  cause: unknown
+}
+
+export class HubActivationError extends Error {
+  override name = 'HubActivationError'
+  #phase: HubActivationErrorParams['phase']
+
+  constructor(params: HubActivationErrorParams) {
+    super(`Hub activation failed during ${params.phase}: ${String(params.cause)}`, {
+      cause: params.cause,
+    })
+    this.#phase = params.phase
+  }
+
+  get phase(): HubActivationErrorParams['phase'] {
+    return this.#phase
+  }
+}

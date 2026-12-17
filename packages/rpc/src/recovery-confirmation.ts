@@ -140,7 +140,10 @@ export function waitForRecoveryConfirmation(
     const finishWithBest = (): void => {
       finish(best ?? { kind: 'unconfirmed', advisory: [...advisory.values()] })
     }
-    const end = setTimeout(finishWithBest, Math.max(0, deadline - monotonicNow()))
+    const finishAfterReceived = (): void => {
+      void opening.then(finishWithBest)
+    }
+    const end = setTimeout(finishAfterReceived, Math.max(0, deadline - monotonicNow()))
     const repeat = setInterval(ask, timeoutMs)
     waiters.set(requestID, {
       dispose: () => finish({ kind: 'disposed' }),
@@ -182,7 +185,7 @@ export function waitForRecoveryConfirmation(
             if (settle == null) {
               clearInterval(repeat)
               settle = setTimeout(
-                finishWithBest,
+                finishAfterReceived,
                 Math.min(timeoutMs, Math.max(0, deadline - monotonicNow())),
               )
               ask()

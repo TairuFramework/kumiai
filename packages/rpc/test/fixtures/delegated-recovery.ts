@@ -4,7 +4,10 @@ import {
   deriveBoundTopicID,
   deriveChainID,
   deriveNodeID,
+  deriveRendezvousKeyPair,
+  encodeSignedHubStatement,
   hubKeyPairFromSeed,
+  signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import { hubErrorFromCode } from '@kumiai/hub-protocol'
@@ -13,13 +16,15 @@ import type {
   HubChainInfo,
   HubChainInfoParams,
   HubPublishParams,
+  LogHub,
 } from '@kumiai/hub-tunnel'
 import {
   controlRecoveryClock,
+  createMemoryPeerStores,
   createMemoryRecoveryJournal,
   drainUntil,
-  FakeHub,
 } from '@kumiai/rpc-testing'
+import { toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 import { expect, onTestFinished, vi } from 'vitest'
 
@@ -36,7 +41,9 @@ import {
 import { confirmationTag } from '../../src/recovery-confirmation.js'
 import type { RecoveryRecord } from '../../src/recovery-journal.js'
 import { encodeOwedIntent, openRecoveryRecord } from '../../src/recovery-record.js'
-import { commitTopic } from '../../src/topic.js'
+import { commitTopic, rendezvousTopic } from '../../src/topic.js'
+import { createAdoptionStore } from './adoption-store.js'
+import { ScriptedRecoveryHub } from './anchored-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fake-crypto.js'
 import { createMemoryGroupMLS, sealMemoryRecoveryVerdict } from './memory-group-mls.js'
 import { createMemoryAppOutbox } from './outbox.js'
@@ -103,11 +110,44 @@ export async function delegatedPeers(
   } = typeof options === 'boolean' ? { withChain: options, anchored: withAnchor } : options
   controlRecoveryClock(5)
   const script = scriptedChain()
-  const hub = Object.assign(new FakeHub(), withChain ? { chain: script.chain } : {})
   const recoverySecret = new Uint8Array(32).fill(0x93)
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const hubAnchor = anchored ? { genesisKey: genesis.publicKey, initialControllerKey: null } : null
   const chainID = deriveChainID(genesis.publicKey)
+  const hub = new ScriptedRecoveryHub(genesis.publicKey)
+  const authenticChain = hub.chain
+  const signedGenesis = encodeSignedHubStatement(
+    signHubStatement({
+      secretKey: genesis.secretKey,
+      statement: {
+        kind: 'genesis',
+        chainID,
+        rootEpoch: 1,
+        rootKey: (await createFakeCrypto({ epoch: 1, hubAnchor }).hubEpochKey()).publicKey,
+        rendezvousKey: deriveRendezvousKeyPair(recoverySecret).publicKey,
+        initialControllerKey: null,
+        commitTag: commitTopic(recoverySecret),
+        rendezvousTag: rendezvousTopic(recoverySecret),
+      },
+    }),
+  )
+  let parentLookup = false
+  let childLookup = false
+  if (anchored && withChain)
+    hub.chain = {
+      ...authenticChain,
+      info: async (params) => {
+        if (!parentLookup && !childLookup) return authenticChain.info(params)
+        parentLookup = false
+        childLookup = false
+        const scripted = await script.chain.info(params)
+        return { ...scripted, genesis: signedGenesis }
+      },
+    }
+  else if (!withChain) {
+    const unsupported: LogHub = hub
+    delete unsupported.chain
+  }
   const topic = deriveBoundTopicID({ chainID, tag: commitTopic(recoverySecret) })
   const delegateKeys: Array<Uint8Array> = []
   const candidateDiscards: Array<{ requestID: string; discard: () => void }> = []
@@ -115,7 +155,7 @@ export async function delegatedPeers(
   const requests: Array<string> = []
   const events: Array<RecoveryEvent> = []
   let candidate: PendingRecovery | null = null
-  const make = (localDID: string) => {
+  const make = async (localDID: string) => {
     const crypto = createFakeCrypto({ epoch: 1, localDID, hubAnchor })
     const mls = createMemoryGroupMLS({
       epoch: 1,
@@ -146,6 +186,7 @@ export async function delegatedPeers(
       mls.applyRecovery = async (params) => {
         const pending = await apply(params)
         if (pending != null && !('renewalRequired' in pending)) {
+          parentLookup = anchored && withChain
           candidate = pending
           const discard = vi.fn(pending.onDiscarded)
           pending.onDiscarded = discard
@@ -164,11 +205,16 @@ export async function delegatedPeers(
         lastAttempt: null,
       })
     }
+    const activationStores = createMemoryPeerStores()
+    const obligations = createAdoptionStore().port
+    if (localDID === 'bob' && anchored) await activationStores.registrationStore.put(signedGenesis)
     const peer = makeMLSPeer({
-      hub,
+      hub: hub.connection(localDID),
       localDID,
       recoverySecret,
       options: {
+        adoptionObligations: obligations,
+        registrationStore: activationStores.registrationStore,
         appOutbox,
         onRecovery: (event) => {
           events.push(event)
@@ -185,10 +231,11 @@ export async function delegatedPeers(
     onTestFinished(() => peer.peer.dispose())
     return peer
   }
-  const bob = make('bob')
-  await bob.peer.resync()
+  const bob = await make('bob')
+  if (withChain || !anchored) await bob.peer.resync()
   await bob.peer.dispose()
-  let alice = make('alice')
+  let alice = await make('alice')
+  if (withChain || !anchored) await alice.peer.resync()
   const publish = hub.publish.bind(hub)
   const published: Array<HubPublishParams> = []
   const verdicts: Array<'superseded' | 'confirmed' | 'refused'> = []
@@ -199,7 +246,20 @@ export async function delegatedPeers(
   let refuseReads = false
   const fetch = hub.fetchTopic.bind(hub)
   vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
-    if (refuseReads && [topic, commitTopic(recoverySecret)].includes(params.topicID)) {
+    if (
+      refuseReads &&
+      [topic, commitTopic(recoverySecret)].includes(params.topicID) &&
+      (params.node == null ||
+        params.node ===
+          toB64U(
+            deriveNodeID({
+              chainID,
+              publicKey: hubKeyPairFromSeed(
+                fakeEpochSecret({ epoch: 1, label: 'kumiai/hub-epoch-key/v1' }),
+              ).publicKey,
+            }),
+          ))
+    ) {
       refusedReads.push(params.topicID)
       script.calls.push({ refusedRead: params.topicID })
       throw hubErrorFromCode({ code: 'HUB_PROOF_REQUIRED', message: 'Chain proof required' })
@@ -252,22 +312,33 @@ export async function delegatedPeers(
     })
     if (candidate?.delegated == null) throw new Error('Missing candidate delegation')
     expect(rotation.childKey).toEqual(candidate.delegated.childKey)
+    const { proof: _, ...wire } = params
     const known = replayBytes.get(rotation.publishID)
-    if (known != null) expect(params).toEqual(known)
-    else replayBytes.set(rotation.publishID, structuredClone(params))
+    if (known != null) expect(wire).toEqual(known)
+    else replayBytes.set(rotation.publishID, structuredClone(wire))
   }
   vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
     if (
-      params.topicID === topic ||
+      (params.topicID === topic && params.transition?.delegation != null) ||
       (anchored &&
         params.senderDID === 'alice' &&
         decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.commit)
     ) {
       validatePublication(params)
       beforePublish?.()
-      published.push(params)
-      script.calls.push({ publication: params })
-      const result = await script.publish()
+      const { proof: _, ...wire } = params
+      published.push(wire)
+      script.calls.push({ publication: wire })
+      let result: { sequenceID: string }
+      try {
+        result = await script.publish()
+        await hub.authorizePublication(params)
+      } catch (error) {
+        childLookup =
+          error instanceof Error && 'code' in error && error.code === 'HUB_INVALID_STATEMENT'
+        throw error
+      }
+      hub.acceptScriptedTransition(params, result.sequenceID)
       if (params.publishID == null) throw new Error('Missing publication ID')
       const position = accepted.get(params.publishID)
       if (position != null) expect(result.sequenceID).toBe(position)
@@ -354,6 +425,7 @@ export async function delegatedPeers(
   return {
     ...script,
     events,
+    hubAnchor,
     accepted,
     get candidate() {
       return candidate
@@ -378,7 +450,7 @@ export async function delegatedPeers(
       alice.recoveryJournal.revive()
       restartRecord = alice.recoveryJournal.record()
       alice = makeMLSPeer({
-        hub,
+        hub: hub.connection('alice'),
         localDID: 'alice',
         recoverySecret,
         options: {

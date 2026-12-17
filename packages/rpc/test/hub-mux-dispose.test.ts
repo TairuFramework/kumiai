@@ -49,6 +49,7 @@ describe('createHubMux dispose', () => {
     const neverSettles = new Promise<void>(() => {})
     const { hub, returnCalls } = controllableReceiveHub(neverSettles)
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
 
     let settled = false
     const disposal = mux.dispose().then(() => {
@@ -64,6 +65,7 @@ describe('createHubMux dispose', () => {
   test('concurrent callers share one disposal', async () => {
     const { hub, returnCalls } = controllableReceiveHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
 
     const first = mux.dispose()
     const second = mux.dispose()
@@ -77,6 +79,7 @@ describe('createHubMux dispose', () => {
     const error = new Error('drain close failed')
     const { hub } = controllableReceiveHub(Promise.resolve(), error)
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
 
     const first = mux.dispose()
     const second = mux.dispose()
@@ -85,4 +88,45 @@ describe('createHubMux dispose', () => {
     await expect(first).rejects.toBe(error)
     await expect(second).rejects.toBe(error)
   })
+})
+
+test('disposal cancels the receive subscription before closing its parked iterator', async () => {
+  const base = new FakeHub()
+  const closed = Promise.withResolvers<void>()
+  const nextSettled = Promise.withResolvers<void>()
+  const calls: Array<string> = []
+  const mux = createHubMux({
+    localDID: 'bob',
+    hub: {
+      subscribe: (request) => base.subscribe(request),
+      publish: (request) => base.publish(request),
+      fetchTopic: (request) => base.fetchTopic(request),
+      receive: () => ({
+        return: () => {
+          calls.push('subscription.return')
+          closed.resolve()
+        },
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            await closed.promise
+            nextSettled.resolve()
+            return { done: true, value: undefined }
+          },
+          return: async () => {
+            calls.push('iterator.return')
+            await closed.promise
+            return { done: true, value: undefined }
+          },
+        }),
+      }),
+    },
+  })
+  mux.start()
+  try {
+    await mux.dispose()
+    expect(calls).toEqual(['subscription.return', 'iterator.return'])
+    await nextSettled.promise
+  } finally {
+    closed.resolve()
+  }
 })

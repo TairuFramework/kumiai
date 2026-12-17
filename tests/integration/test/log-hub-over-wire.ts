@@ -88,7 +88,9 @@ export type WireHub = {
 
 const crypto = createNapiCrypto()
 
-export function createWireHub(options: { retentionSeconds?: number } = {}): WireHub {
+export function createWireHub(
+  options: { retentionSeconds?: number; authenticated?: boolean } = {},
+): WireHub {
   const store = createMemoryStore({
     retention: { max: options.retentionSeconds ?? 30 * 24 * 60 * 60 },
   })
@@ -101,6 +103,15 @@ export function createWireHub(options: { retentionSeconds?: number } = {}): Wire
     store,
     transport: firstTransports.server,
     purge: false,
+    signReply: options.authenticated === true,
+    ...(options.authenticated
+      ? {
+          rateLimits: {
+            perDID: { rate: 10000, burst: 10000 },
+            perTopic: { rate: 10000, burst: 10000 },
+          },
+        }
+      : {}),
   })
   let firstUsed = false
   const subscriptions: Array<HubReceiveSubscription> = []
@@ -124,9 +135,32 @@ export function createWireHub(options: { retentionSeconds?: number } = {}): Wire
     })
 
     return {
-      subscribe: async ({ topicID, retention, proof }) => {
+      info: async () => await client.info(),
+      chain: options.authenticated
+        ? {
+            audience: hubIdentity.id,
+            register: ({ genesisKey, genesis }) =>
+              request(
+                client.registerChain({ genesisKey: toB64(genesisKey), genesis: toB64(genesis) }),
+              ),
+            prove: ({ proof }) => request(client.proveChain({ proof: toB64(proof) })),
+            bind: (params) => request(client.bindChain(params)),
+            control: ({ statement }) =>
+              request(client.controlChain({ statement: toB64(statement) })),
+            info: async (params) => {
+              const result = await request(client.chainInfo(params))
+              return {
+                ...result,
+                genesis: fromB64(result.genesis),
+                controllerKey: result.controllerKey == null ? null : fromB64(result.controllerKey),
+                handovers: result.handovers.map((handover) => fromB64(handover)),
+              }
+            },
+          }
+        : undefined,
+      subscribe: async ({ topicID, retention, proof, requireBound }) => {
         const signedProof = await proof?.()
-        await request(client.subscribe({ topicID, retention, proof: signedProof }))
+        await request(client.subscribe({ topicID, retention, proof: signedProof, requireBound }))
       },
       unsubscribe: async ({ subscriberDID: _subscriberDID, topicID }) => {
         await client.unsubscribe({ topicID })
@@ -161,6 +195,7 @@ export function createWireHub(options: { retentionSeconds?: number } = {}): Wire
             after: params.after,
             limit: params.limit,
             liveHead: params.liveHead,
+            requireBound: params.requireBound,
             proof,
           }),
         )

@@ -41,6 +41,7 @@ export {
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
+  TopicNotBoundError,
   WakeNotSupportedError,
 } from './errors.js'
 export type { HubProtocol } from './protocol.js'

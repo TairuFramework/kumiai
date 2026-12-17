@@ -1,6 +1,7 @@
 import {
   type GroupHandle,
   HUB_EPOCH_KEY_LABEL,
+  readHubAnchorKeys,
   readMessageAAD,
   readMessageEpoch,
 } from '@kumiai/mls'
@@ -142,6 +143,7 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
   if (entryLabel === HUB_EPOCH_KEY_LABEL) assertExportLabel(entryLabel)
 
   return {
+    hubAnchor: () => access.read((handle) => readHubAnchorKeys(handle.anchor)),
     hubEpochKey: () => access.read(readHubEpochKey),
     signHubProof: ({ audience, requesterDID, chainID, issuedAt }) =>
       access.read((handle) =>

@@ -57,11 +57,13 @@ export class RegistryMutations<TScope> {
   }
 
   async withHandleReplacing<T>({
+    options,
     groupID,
     fn,
     scope,
   }: WithHandleReplacingParams<T, TScope>): Promise<T> {
     return this.durableMutation({
+      options,
       groupID,
       scope: scope ?? this.#params.core.scopes.base,
       fn: async ({ handle: working, persist }) => {

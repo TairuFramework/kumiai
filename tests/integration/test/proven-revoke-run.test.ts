@@ -1,6 +1,13 @@
 import type { SignedEvent } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
-import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
+import {
+  deriveChainID,
+  deriveRendezvousKeyPair,
+  encodeSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
 import {
   type ControllerBinding,
   commitInvite,
@@ -12,7 +19,7 @@ import {
 } from '@kumiai/mls'
 import * as adapter from '@kumiai/mls-rpc'
 import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '@kumiai/mls-rpc'
-import { commitTopic, type PendingCommit, type SignedRotation } from '@kumiai/rpc'
+import { commitTopic, type PendingCommit, rendezvousTopic, type SignedRotation } from '@kumiai/rpc'
 import { testCommitJournalConformance } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -22,6 +29,7 @@ import {
   type Member,
   makeMember,
 } from './app-lane-e2e.js'
+import { createActivationPeerStores } from './fixtures/activation-host.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
@@ -119,9 +127,63 @@ async function setup(anchored = false) {
     chain: [fixture.inception],
     subject: subject,
   })
-  const hub = createWireHub()
-  const member = makeMember({ hub, identity, group, entrySlot })
-  const other = makeMember({ hub, identity: carol, group: joined.group, entrySlot: carolSlot })
+  const hub = createWireHub({ authenticated: anchored })
+  const stores = createActivationPeerStores()
+  const otherStores = createActivationPeerStores()
+  const metadata = anchored ? hub.connect(identity) : undefined
+  const info = await metadata?.info?.()
+  await metadata?.disconnect()
+  const logSource = info == null ? 'loopback:proven-revoke' : `hub:${info.storeID}`
+  if (anchored) {
+    const recoverySecret = await createGroupMLS({
+      access: simpleHandleAccess({ handle: () => group, adopt: () => {} }),
+      identity,
+      entrySlot,
+    }).exportRecoverySecret()
+    const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(7))
+    const root = await adapter.readHubEpochKey(group)
+    await stores.source({ groupID: group.groupID, anchored, requested: { logSource } })
+    await otherStores.source({ groupID: group.groupID, anchored, requested: { logSource } })
+    await stores.registrationStore.put(
+      encodeSignedHubStatement(
+        signHubStatement({
+          secretKey: genesis.secretKey,
+          statement: {
+            kind: 'genesis',
+            chainID: deriveChainID(genesis.publicKey),
+            rootEpoch: root.epoch,
+            rootKey: root.publicKey,
+            initialControllerKey: null,
+            rendezvousKey: deriveRendezvousKeyPair(recoverySecret).publicKey,
+            commitTag: commitTopic(recoverySecret),
+            rendezvousTag: rendezvousTopic(recoverySecret),
+          },
+        }),
+      ),
+    )
+  }
+  const member = makeMember({
+    hub,
+    identity,
+    group,
+    entrySlot,
+    ...(anchored
+      ? {
+          logSource,
+          registrationStore: stores.registrationStore,
+          adoptionObligations: stores.adoptionObligations,
+        }
+      : {}),
+  })
+  if (anchored) await member.peer.resync()
+  const other = makeMember({
+    hub,
+    identity: carol,
+    group: joined.group,
+    entrySlot: carolSlot,
+    ...(anchored ? { logSource, adoptionObligations: otherStores.adoptionObligations } : {}),
+  })
+  if (anchored) await other.peer.resync()
   return { hub, member, other, mls: member.mls, subject, log: [fixture.inception, revoke] }
 }
 

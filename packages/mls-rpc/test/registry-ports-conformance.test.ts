@@ -343,13 +343,13 @@ testGroupMLSConformance({
         })
         return {
           ...pending,
-          ...(options?.anchored === true && {
+          ...(hub != null && {
             transition: await createConformanceTransition({
               parent,
               pending,
               committerDID: group.real.committer.identity.id,
-              ...(options.topicID == null ? {} : { topicID: options.topicID }),
-              ...(options.delegated === true
+              ...(options?.topicID == null ? {} : { topicID: options?.topicID }),
+              ...(options?.delegated === true
                 ? { delegatedRequesterDID: committerIdentity?.longForm }
                 : {}),
             }),

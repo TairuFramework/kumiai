@@ -62,6 +62,7 @@ import {
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
+  TopicNotBoundError,
 } from '@kumiai/hub-protocol'
 import { equalBytes } from '@sozai/bytes'
 import { EventEmitter } from '@sozai/event'
@@ -1317,6 +1318,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         .select(['chain_id', 'kind'])
         .where('topic_id', '=', topicID)
         .executeTakeFirst()
+      if (fetchParams.requireBound !== undefined && binding?.chain_id !== fetchParams.requireBound)
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (
         fetchParams.expectedBinding !== undefined &&
         (binding?.chain_id !== fetchParams.expectedBinding?.chainID ||
@@ -1739,6 +1742,15 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return await withStoreTransaction(db, async (trx) => {
       if (subscribeParams.chain != null) await lockChain(trx, subscribeParams.chain.chainID)
       await fenceTopics(trx, [topicID])
+      if (subscribeParams.requireBound !== undefined) {
+        const binding = await trx
+          .selectFrom('hub_chain_bindings')
+          .select('chain_id')
+          .where('topic_id', '=', topicID)
+          .executeTakeFirst()
+        if (binding?.chain_id !== subscribeParams.requireBound)
+          throw new TopicNotBoundError('Topic is not bound to the expected chain')
+      }
       await assertBinding({ trx, topicID, input: subscribeParams.chain })
       const row = await trx
         .updateTable('hub_subscription_sequence')

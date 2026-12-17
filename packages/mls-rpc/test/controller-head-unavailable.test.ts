@@ -192,6 +192,7 @@ test.each([
   const appOutbox = createMemoryAppOutbox()
   const processed = Promise.withResolvers<unknown>()
   const peer = createGroupPeer({
+    logSource: 'loopback:test',
     hub,
     crypto,
     mls: {

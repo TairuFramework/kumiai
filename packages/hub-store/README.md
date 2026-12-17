@@ -143,22 +143,7 @@ PostgreSQL; database races, restart, bounded-work and query-plan tests add backe
 
 ## Delivery and storage limits
 
-Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
-trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
-no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
-mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
-passing the sealing epoch can lose a message even on one device. A future-node frame already
-transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
-No mailbox drain barrier is supplied.
-
-Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
-Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
-subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
-SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
-under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
-can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
-There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
-inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+See the [hub server README](../hub-server/README.md#delivery-and-storage-limits).
 
 ## Hot-path benchmark
 
@@ -210,3 +195,10 @@ Each case uses 1000 ms measurement, 250 ms warm-up and at least 20 iterations.
 | Postgres | Eight concurrent publishes, eight chains | 81.0940 / 100.27 / 16008 | 28.5938 / 285.27 / 24 |
 | Postgres | Warm scoped fetch, one frame | N/A | 5.0626 / 210.04 / 5 |
 | Postgres | Warm receive pump, one frame | N/A | 2.2001 / 492.32 / 3 |
+
+## Store identity
+
+`storeID()` is required. The SQL identity lives in `hub_meta` and survives reopen. A memory store
+gets a new ID per construction. IDs give equality and linkability only: a cloned or restored ID
+does not certify unchanged data. Anchored deployments need fresh stores; there is no old-schema
+migration. See [host source ownership](../rpc/README.md#host-source-ownership-and-handoff).

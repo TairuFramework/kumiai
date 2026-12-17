@@ -7,9 +7,10 @@ export function hubWithAckOverride(
   ackOverride: (subscription: HubReceiveSubscription, sequenceID: string) => void | Promise<void>,
 ): LogHub {
   return {
+    info: () => instance.info(),
     subscribe: ({ subscriberDID, topicID, ...options }) =>
       instance.subscribe({ subscriberDID, topicID, ...options }),
-    unsubscribe: ({ subscriberDID, topicID }) => instance.unsubscribe({ subscriberDID, topicID }),
+    unsubscribe: (params) => instance.unsubscribe(params),
     publish: (params) => instance.publish(params),
     fetchTopic: (params) => instance.fetchTopic(params),
     receive: ({ subscriberDID }) => {

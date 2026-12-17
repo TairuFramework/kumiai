@@ -55,6 +55,7 @@ export {
   type HubChainProveResult,
   type HubChainRegisterParams,
   type HubChainRegisterResult,
+  type HubConnectionGate,
   type HubFetchTopicParams,
   type HubFetchTopicResult,
   type HubProofFactory,

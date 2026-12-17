@@ -34,6 +34,7 @@ describe('a subscribe the hub refuses', () => {
       subscribe({ subscriberDID, topicID: topic, ...options })
     }
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     mux.retainTopic(topicID)
 
     const fetch = mux.fetchTopic({ topicID })
@@ -63,6 +64,7 @@ describe('a subscribe the hub refuses', () => {
       throw new AuthorizationDeniedError('policy says no')
     }
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     mux.retainTopic(topicID)
 
     const fetch = mux.fetchTopic({ topicID })
@@ -80,6 +82,7 @@ describe('a subscribe the hub refuses', () => {
       onSubscribeFailed: (failure) => failures.push(failure),
       subscribeRetryDelaysMs: FAST_RETRIES,
     })
+    mux.start()
 
     mux.retainTopic('topic:refused', { retention: 101 })
     await flush()
@@ -115,6 +118,7 @@ describe('a subscribe the hub refuses', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
       onSubscribeFailed: () => {},
     })
+    mux.start()
 
     mux.retainTopic('topic:again', { retention: 101 })
     await flush()
@@ -143,6 +147,7 @@ describe('a subscribe the hub refuses', () => {
       onSubscribeFailed: (failure) => failures.push(failure),
       subscribeRetryDelaysMs: FAST_RETRIES,
     })
+    mux.start()
 
     hub.failSubscribeOnce('topic:flaky', 2)
     mux.retainTopic('topic:flaky', { retention: 60 })
@@ -166,6 +171,7 @@ describe('a subscribe the hub refuses', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
       onSubscribeFailed: () => {},
     })
+    mux.start()
 
     mux.retainTopic('topic:settled', { retention: 101 })
     await flush()
@@ -183,6 +189,7 @@ describe('a subscribe the hub refuses', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
       onSubscribeFailed: () => {},
     })
+    mux.start()
 
     mux.retainTopic('topic:downgrade', { retention: 101 })
     await flush()
@@ -212,6 +219,7 @@ describe('a subscribe the hub refuses', () => {
       onSubscribeFailed: (failure) => failures.push(failure),
       subscribeRetryDelaysMs: [1, 1],
     })
+    mux.start()
 
     hub.failSubscribeOnce('topic:dead', 99)
     mux.retainTopic('topic:dead', { retention: 60 })
@@ -230,6 +238,7 @@ describe('a subscribe the hub refuses', () => {
     try {
       const hub = new FakeHub()
       const mux = createHubMux({ hub, localDID: 'bob', subscribeRetryDelaysMs: [30_000] })
+      mux.start()
 
       hub.failSubscribeOnce('topic:slow', 99)
       mux.retainTopic('topic:slow', { retention: 60 })
@@ -257,6 +266,7 @@ describe('a subscribe the hub refuses', () => {
       onSubscribeFailed: (failure) => failures.push(failure),
       subscribeRetryDelaysMs: FAST_RETRIES,
     })
+    mux.start()
 
     hub.refuseSubscribeWith('topic:authz', new AuthorizationDeniedError('policy says no'))
     mux.retainTopic('topic:authz', { retention: 50 })
@@ -278,6 +288,7 @@ describe('a subscribe the hub refuses', () => {
       onSubscribeFailed: (failure) => failures.push(failure),
       subscribeRetryDelaysMs: FAST_RETRIES,
     })
+    mux.start()
 
     const nameOnly = new Error('policy says no')
     nameOnly.name = 'AuthorizationDeniedError'
@@ -300,6 +311,7 @@ describe('rearming a latched refusal', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
       onSubscribeFailed: () => {},
     })
+    mux.start()
 
     hub.refuseSubscribeWith('topic:authz', new AuthorizationDeniedError('not yet a member'))
     mux.retainTopic('topic:authz', { retention: 50 })
@@ -333,6 +345,7 @@ describe('rearming a latched refusal', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
       onSubscribeFailed: () => {},
     })
+    mux.start()
 
     mux.retainTopic('topic:still', { retention: 101 })
     await flush()
@@ -349,6 +362,7 @@ describe('rearming a latched refusal', () => {
   test('rearm is a no-op on a held topic, an unknown topic, and a topic nothing retains', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.retainTopic('topic:held', { retention: 50 })
     await flush()
@@ -372,6 +386,7 @@ describe('rearming a latched refusal', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
       onSubscribeFailed: () => {},
     })
+    mux.start()
 
     hub.refuseSubscribeWith('topic:a', new AuthorizationDeniedError('no'))
     hub.refuseSubscribeWith('topic:b', new AuthorizationDeniedError('no'))
@@ -396,6 +411,7 @@ describe('rearming a latched refusal', () => {
   test('rearm after dispose is a no-op', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     hub.refuseSubscribeWith('topic:z', new AuthorizationDeniedError('no'))
     mux.retainTopic('topic:z', { retention: 50 })
     await flush()
@@ -421,6 +437,7 @@ describe('a peer whose app-topic subscribe is refused', () => {
     const failures: Array<SubscribeFailure> = []
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto,
       localDID: 'bob',
@@ -458,6 +475,7 @@ describe('the retention defaults', () => {
 
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     mux.retainTopic('topic:default', { retention: DEFAULT_COMMIT_LOG_RETENTION_SECONDS })
     mux.retainTopic('topic:over', { retention: DEFAULT_COMMIT_LOG_RETENTION_SECONDS + 86_400 })
     await flush()
@@ -516,6 +534,7 @@ describe('a subscribe failure with no handler wired', () => {
       const refusing = new FakeHub({ maxRetention: 100 })
 
       const bare = createHubMux({ hub: refusing, localDID: 'bob' })
+      bare.start()
       bare.retainTopic('topic:x', { retention: 101 })
       await flush()
       expect(refusing.subscriberCount('topic:x')).toBe(0)
@@ -529,6 +548,7 @@ describe('a subscribe failure with no handler wired', () => {
         localDID: 'carol',
         onSubscribeFailed: (failure) => failures.push(failure),
       })
+      wired.start()
       wired.retainTopic('topic:x', { retention: 101 })
       await flush()
       expect(failures).toHaveLength(1)
@@ -556,6 +576,7 @@ test('a local subscription signer failure is attempted exactly once', async () =
     subscribeRetryDelaysMs: FAST_RETRIES,
     onSubscribeFailed: (failure) => failures.push(failure),
   })
+  mux.start()
   try {
     mux.retainTopic('signed', {
       proof: async () => {
@@ -583,6 +604,7 @@ test('a later proof factory upgrades a retained mux topic and keeps the first fa
     proofs.push(await proof?.())
   }
   const mux = createHubMux({ hub, localDID: 'bob' })
+  mux.start()
   try {
     mux.retainTopic('signed')
     await flush()
@@ -592,6 +614,43 @@ test('a later proof factory upgrades a retained mux topic and keeps the first fa
     mux.retainTopic('signed', { proof: async () => 'second' })
     await flush()
     expect(proofs).toEqual([undefined, 'first'])
+  } finally {
+    await mux.dispose()
+  }
+})
+
+test('targeted rearm retries a local factory refusal with the retained factory', async () => {
+  const hub = new FakeHub()
+  const signerError = new Error('installed proof is not armed')
+  const hubError = new AuthorizationDeniedError('hub still refuses')
+  const factory = vi.fn(async (): Promise<string> => {
+    throw signerError
+  })
+  const replacement = vi.fn(async (): Promise<string> => {
+    throw new Error('wrong factory')
+  })
+  hub.subscribe = async ({ proof }) => {
+    await proof?.()
+    throw hubError
+  }
+  const failures: Array<SubscribeFailure> = []
+  const mux = createHubMux({
+    hub,
+    localDID: 'bob',
+    onSubscribeFailed: (failure) => failures.push(failure),
+  })
+  mux.start()
+  try {
+    mux.retainTopic('signed', { proof: factory })
+    await expect.poll(() => failures.length).toBe(1)
+    mux.retainTopic('signed', { proof: replacement })
+    mux.rearmRefusedTopics()
+    expect(factory).toHaveBeenCalledTimes(1)
+    mux.rearmTopic('signed')
+    await expect.poll(() => failures.length).toBe(2)
+    expect(factory).toHaveBeenCalledTimes(2)
+    expect(replacement).not.toHaveBeenCalled()
+    await expect(mux.fetchTopic({ topicID: 'signed' })).rejects.toBe(signerError)
   } finally {
     await mux.dispose()
   }

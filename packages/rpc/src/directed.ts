@@ -26,6 +26,7 @@ import {
 } from './directed-tag.js'
 import type { HubMux } from './hub-mux.js'
 import { createOpenOncePath, type DeliveryHold } from './open-once.js'
+import type { SegmentFrame } from './peer-epoch.js'
 
 export type OpenedInbound = {
   sequenceID: string
@@ -84,6 +85,7 @@ export type DirectedClientParams = {
   sendTopicID: string
   receiveTopicID: string
   inbound: InboundPath
+  seal?: (params: { recipientDID: string; bytes: Uint8Array }) => Promise<SegmentFrame>
   wrap: GroupCrypto['wrap']
   runtime?: Runtime
   protocol: string
@@ -104,14 +106,17 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   const hub: MailboxHub = {
     async publish(publishParams) {
       const tagged = encodeDirectedPayload(protocol, publishParams.payload)
-      return mux.mailbox.publish({
-        senderDID: publishParams.senderDID,
-        topicID: publishParams.topicID,
-        payload: await wrap({
-          bytes: tagged,
-          aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
-        }),
-      })
+      const sealed =
+        params.seal == null
+          ? {
+              topicID: publishParams.topicID,
+              payload: await wrap({
+                bytes: tagged,
+                aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
+              }),
+            }
+          : await params.seal({ recipientDID: memberDID, bytes: tagged })
+      return mux.mailbox.publish({ senderDID: publishParams.senderDID, ...sealed })
     },
     subscribe() {},
     unsubscribe() {},
@@ -203,6 +208,7 @@ export type InboxAcceptorParams<Protocol extends ProtocolDefinition> = {
   protocol: Protocol
   protocolName: string
   handlers: ProcedureHandlers<Protocol>
+  seal?: (params: { recipientDID: string; bytes: Uint8Array }) => Promise<SegmentFrame>
   wrap: GroupCrypto['wrap']
 }
 
@@ -264,15 +270,17 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
     const sessionHub: MailboxHub = {
       async publish(publishParams) {
         const tagged = encodeDirectedPayload(protocolName, publishParams.payload)
-        const sealed = await wrap({
-          bytes: tagged,
-          aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
-        })
-        return mux.mailbox.publish({
-          senderDID: publishParams.senderDID,
-          topicID: publishParams.topicID,
-          payload: sealed,
-        })
+        const sealed =
+          params.seal == null
+            ? {
+                topicID: publishParams.topicID,
+                payload: await wrap({
+                  bytes: tagged,
+                  aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
+                }),
+              }
+            : await params.seal({ recipientDID: senderDID, bytes: tagged })
+        return mux.mailbox.publish({ senderDID: publishParams.senderDID, ...sealed })
       },
       subscribe() {},
       unsubscribe() {},
@@ -397,10 +405,7 @@ export type UnroutedTagResponderParams = {
   localDID: string
   inbound: InboundPath
   isRegistered: (protocol: string) => boolean
-  sealReply: (
-    recipientDID: string,
-    taggedPayload: Uint8Array,
-  ) => Promise<{ topicID: string; payload: Uint8Array }>
+  sealReply: (recipientDID: string, taggedPayload: Uint8Array) => Promise<SegmentFrame>
 }
 
 export function createUnroutedTagResponder(params: UnroutedTagResponderParams): {
@@ -437,8 +442,8 @@ export function createUnroutedTagResponder(params: UnroutedTagResponderParams): 
           body: { header: {}, payload: errorPayload },
         })
         const tagged = encodeDirectedPayload(protocol, nack)
-        const { topicID, payload: sealed } = await sealReply(senderDID, tagged)
-        await mux.mailbox.publish({ senderDID: localDID, topicID, payload: sealed })
+        const sealed = await sealReply(senderDID, tagged)
+        await mux.mailbox.publish({ senderDID: localDID, ...sealed })
       })
       .catch(() => {})
   })

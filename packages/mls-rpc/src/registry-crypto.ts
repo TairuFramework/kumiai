@@ -1,4 +1,4 @@
-import { decryptFramed, readMessageAAD, readMessageEpoch } from '@kumiai/mls'
+import { decryptFramed, readHubAnchorKeys, readMessageAAD, readMessageEpoch } from '@kumiai/mls'
 import {
   AppFrameStorageError,
   FrameEpochError,
@@ -233,6 +233,8 @@ export function createRegistryGroupCrypto<TScope>(
 
   return {
     epoch,
+    hubAnchor: () =>
+      registry.readHandle({ groupID, fn: (handle) => readHubAnchorKeys(handle.anchor) }),
     hubEpochKey: () => registry.readHandle({ groupID, fn: readHubEpochKey }),
     signHubProof: ({ audience, requesterDID, chainID, issuedAt }) =>
       registry.readHandle({

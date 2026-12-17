@@ -20,6 +20,7 @@ import { createRuntime, type Now } from '@sozai/runtime'
 import { asDeliveryPosition, type DeliveryPosition } from './cursor.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
+import { InstalledProofUnavailableError } from './proof-readiness.js'
 
 export type SubscribeFailure = {
   topicID: string
@@ -63,6 +64,7 @@ export type HubMuxParams = {
   onSubscribeFailed?: (failure: SubscribeFailure) => void
   onReceiveEnded?: (ended: ReceiveLaneEnded) => void
   subscribeRetryDelaysMs?: ReadonlyArray<number>
+  assertPublishing?: (publication: MuxPublishParams) => void
   ackTTLMs?: number
 }
 
@@ -80,6 +82,7 @@ export type MuxPublishParams = {
 }
 
 export type MuxFetchTopicParams = {
+  requireBound?: string
   node?: string
   topicID: string
   after?: string
@@ -96,9 +99,16 @@ export type OnInboundParams = {
 }
 
 export type HubMux = {
+  start: () => void
   chain: HubChainCapability | undefined
-  readonly bus: BroadcastBus
-  readonly mailbox: MailboxHub
+  bus: Omit<BroadcastBus, 'publish'> & {
+    publish: (params: Pick<MuxPublishParams, 'topicID' | 'payload' | 'node'>) => Promise<void>
+  }
+  mailbox: Omit<MailboxHub, 'publish'> & {
+    publish: (
+      params: Parameters<MailboxHub['publish']>[0] & { node?: string },
+    ) => ReturnType<MailboxHub['publish']>
+  }
   publish: (params: MuxPublishParams) => Promise<{ sequenceID: string }>
   retainTopic: (topicID: string, options?: HubSubscribeOptions) => void
   rearmTopic: (topicID: string) => void
@@ -125,7 +135,7 @@ type PendingAck = {
 }
 
 type TopicSubscription =
-  | { kind: 'asking'; ready: Promise<void> }
+  | { kind: 'asking'; ready: Promise<void>; abort: AbortController }
   | { kind: 'held' }
   | {
       kind: 'refused'
@@ -157,6 +167,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const subscriptions = new Map<string, TopicSubscription>()
   const topicOptions = new Map<string, HubSubscribeOptions | undefined>()
   const sinks = new Set<Sink>()
+  let started = false
   let disposed = false
   let disposePromise: Promise<void> | undefined
   let publishSuspended = false
@@ -185,12 +196,16 @@ export function createHubMux(params: HubMuxParams): HubMux {
     topicID: string
     options: HubSubscribeOptions | undefined
     attempt: number
+    signal: AbortSignal
+    rearmed: boolean
   }
 
   const attemptSubscribe = async ({
     topicID,
     options,
     attempt,
+    signal,
+    rearmed,
   }: AttemptSubscribeParams): Promise<void> => {
     let proofFailed = false
     const proof = options?.proof
@@ -212,11 +227,16 @@ export function createHubMux(params: HubMuxParams): HubMux {
               },
             }),
       })
-      if (disposed) return
+      if (disposed || signal.aborted) return
       subscriptions.set(topicID, { kind: 'held' })
       return
     } catch (error) {
-      if (disposed) return
+      if (disposed || signal.aborted) return
+      if (rearmed && error instanceof InstalledProofUnavailableError) {
+        await error.wait(signal).catch(() => {})
+        if (disposed || signal.aborted) return
+        return attemptSubscribe({ topicID, options, attempt, signal, rearmed })
+      }
       const permanent = proofFailed || isPermanentSubscribeFailure(error)
       const delay = retryDelaysMs[attempt]
       if (permanent || delay === undefined) {
@@ -231,30 +251,45 @@ export function createHubMux(params: HubMuxParams): HubMux {
         return
       }
       await sleep(delay)
-      if (disposed) return
-      await attemptSubscribe({ topicID, options, attempt: attempt + 1 })
+      if (disposed || signal.aborted) return
+      await attemptSubscribe({ topicID, options, attempt: attempt + 1, signal, rearmed })
     }
   }
 
-  const startSubscribe = (topicID: string, options: HubSubscribeOptions | undefined): void => {
+  const startSubscribe = ({
+    topicID,
+    options,
+    rearmed = false,
+  }: {
+    topicID: string
+    options: HubSubscribeOptions | undefined
+    rearmed?: boolean
+  }): void => {
+    const previous = subscriptions.get(topicID)
+    if (previous?.kind === 'asking') previous.abort.abort()
+    const abort = new AbortController()
     let settle: () => void = () => {}
     const ready = new Promise<void>((resolve) => {
       settle = resolve
     })
-    subscriptions.set(topicID, { kind: 'asking', ready })
-    void attemptSubscribe({ topicID, options, attempt: 0 }).finally(settle)
+    subscriptions.set(topicID, { kind: 'asking', ready, abort })
+    void attemptSubscribe({ topicID, options, attempt: 0, signal: abort.signal, rearmed }).finally(
+      settle,
+    )
   }
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
+    if (disposed) return
     refcount.set(topicID, (refcount.get(topicID) ?? 0) + 1)
     const previous = topicOptions.get(topicID)
     const upgraded = previous?.proof == null && options?.proof != null
     const retainedOptions =
       previous?.proof == null ? options : { ...options, proof: previous.proof }
     topicOptions.set(topicID, retainedOptions)
+    if (!started) return
     const state = subscriptions.get(topicID)
     if (state == null) {
-      startSubscribe(topicID, retainedOptions)
+      startSubscribe({ topicID, options: retainedOptions })
       return
     }
     if (state.kind !== 'refused') {
@@ -262,7 +297,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
         const retained = retainedOptions
         const ready = state.kind === 'asking' ? state.ready : Promise.resolve()
         void ready.then(() => {
-          if (!disposed) startSubscribe(topicID, retained)
+          if (!disposed) startSubscribe({ topicID, options: retained })
         })
       }
       return
@@ -273,7 +308,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     ) {
       return
     }
-    startSubscribe(topicID, retainedOptions)
+    startSubscribe({ topicID, options: retainedOptions })
   }
 
   const rearmTopic = (topicID: string): void => {
@@ -283,7 +318,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const { options } = state
     subscriptions.delete(topicID)
     if ((refcount.get(topicID) ?? 0) > 0) {
-      startSubscribe(topicID, options)
+      startSubscribe({ topicID, options, rearmed: true })
     }
   }
 
@@ -305,8 +340,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const current = refcount.get(topicID) ?? 0
     if (current <= 0) return
     const next = current - 1
-    if (next === 0) refcount.delete(topicID)
-    else refcount.set(topicID, next)
+    if (next === 0) {
+      refcount.delete(topicID)
+      const state = subscriptions.get(topicID)
+      if (state?.kind === 'asking') {
+        state.abort.abort()
+        subscriptions.delete(topicID)
+      }
+    } else refcount.set(topicID, next)
   }
 
   const onInbound = ({ topicID, listener, options }: OnInboundParams): (() => void) => {
@@ -344,14 +385,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
   }
 
-  const subscription = hub.receive({ subscriberDID: localDID })
-  const iterator = subscription[Symbol.asyncIterator]()
+  let subscription: HubReceiveSubscription | undefined
+  let iterator: AsyncIterator<StoredMessage> | undefined
 
   const pending = new Map<string, PendingAck>()
 
   const ackUpstream = (position: DeliveryPosition): void => {
     try {
-      void Promise.resolve(subscription.ack?.(position)).catch(() => {})
+      void Promise.resolve(subscription?.ack?.(position)).catch(() => {})
     } catch {}
   }
 
@@ -387,11 +428,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
       onReceiveEnded?.(ended)
     } catch {}
   }
-  void (async () => {
+  const receive = async (activeIterator: AsyncIterator<StoredMessage>): Promise<void> => {
     while (true) {
       let result: IteratorResult<StoredMessage>
       try {
-        result = await iterator.next()
+        result = await activeIterator.next()
       } catch (error) {
         reportEnded({ error })
         return
@@ -441,24 +482,38 @@ export function createHubMux(params: HubMuxParams): HubMux {
         } catch {}
       }
     }
-  })()
+  }
 
-  const bus: BroadcastBus = {
-    publish: async ({ topicID, payload }) => {
+  const start = (): void => {
+    if (disposed || started) return
+    started = true
+    subscription = hub.receive({ subscriberDID: localDID })
+    iterator = subscription[Symbol.asyncIterator]()
+    void receive(iterator)
+    for (const topicID of refcount.keys())
+      startSubscribe({ topicID, options: topicOptions.get(topicID) })
+  }
+
+  const bus: HubMux['bus'] = {
+    publish: async ({ topicID, payload, node }) => {
       if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(topicID)
       assertFrameFits(payload)
-      await hub.publish({ senderDID: localDID, topicID, payload })
+      const publication = { topicID, payload, ...(node == null ? {} : { node }) }
+      params.assertPublishing?.(publication)
+      await hub.publish({ senderDID: localDID, ...publication })
     },
     subscribe: ({ topicID, onMessage }) =>
       onInbound({ topicID, listener: (message, ack) => onMessage(message.payload, ack) }),
   }
 
-  const mailbox: MailboxHub = {
+  const mailbox: HubMux['mailbox'] = {
+    ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish: async (publishParams) => {
       if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(publishParams.topicID)
       assertFrameFits(publishParams.payload)
+      params.assertPublishing?.(publishParams)
       return await hub.publish(publishParams)
     },
     subscribe: ({ subscriberDID: _subscriberDID, topicID }) => {
@@ -519,10 +574,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
     },
   }
 
+  const assertPublishing = params.assertPublishing
+
   const publish = async (params: MuxPublishParams): Promise<{ sequenceID: string }> => {
     if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
-    assertSubscribable(params.topicID)
+    if (params.transition?.rotation == null || params.transition.delegation == null)
+      assertSubscribable(params.topicID)
     assertFrameFits(params.payload)
+    assertPublishing?.(params)
     return await Promise.resolve(
       hub.publish({
         senderDID: localDID,
@@ -547,6 +606,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
         subscriberDID: localDID,
         topicID: params.topicID,
         ...(params.node != null ? { node: params.node } : {}),
+        ...(params.requireBound != null ? { requireBound: params.requireBound } : {}),
         ...(params.after != null ? { after: params.after } : {}),
         ...(params.limit != null ? { limit: params.limit } : {}),
         ...(params.proof != null ? { proof: params.proof } : {}),
@@ -557,6 +617,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   return {
+    start,
     get chain() {
       return hub.chain
     },
@@ -578,6 +639,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       disposed = true
       publishSuspended = true
       disposePromise = (async () => {
+        for (const state of subscriptions.values()) if (state.kind === 'asking') state.abort.abort()
         for (const wake of [...sleeping]) wake()
         pending.clear()
         for (const sink of [...sinks]) {
@@ -586,7 +648,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
         }
         refcount.clear()
         listeners.clear()
-        const closed = iterator.return?.()
+        subscription?.return?.()
+        const closed = iterator?.return?.()
         if (closed != null) void Promise.resolve(closed).catch(() => {})
       })()
       return disposePromise

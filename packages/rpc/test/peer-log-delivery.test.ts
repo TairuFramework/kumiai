@@ -3,7 +3,8 @@ import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import type { AppOutboxCleared } from '../src/log-delivery.js'
+import { createAppOutboxAcceptance } from '../src/app-outbox.js'
+import { type AppOutboxCleared, createLogDelivery } from '../src/log-delivery.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic, protocolTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
@@ -1426,4 +1427,55 @@ describe('recovery ordering', { concurrent: false }, () => {
       }
     },
   )
+})
+
+test('outbox preserves the sealed node and rechecks publication after durable put', async () => {
+  const outbox = createMemoryAppOutbox()
+  const queue = createAppOutboxAcceptance({
+    outbox,
+    limit: 10,
+    admission: () => ({ admissible: true, epoch: 1 }),
+  })
+  await queue.ready()
+  await queue.accept({ protocol: 'room', prc: 'posted', data: new Uint8Array([1]) })
+  const sent: Array<unknown> = []
+  let gated = false
+  const checked = vi.fn(() => {
+    if (gated) throw new Error('gated')
+  })
+  const floor = { epoch: 1, position: null, covered: true }
+  const frame = { topicID: 'final:room', payload: new Uint8Array([2]), node: 'parent', floor }
+  const delivery = createLogDelivery({
+    queue,
+    ready: async () => {},
+    floor: () => floor,
+    held: () => false,
+    probe: async () => ({ head: null, oldest: null, messages: [], gap: false }),
+    pull: async () => {},
+    heal: async () => {},
+    seal: async () => frame,
+    put: async () => {
+      if (checked.mock.calls.length === 0) gated = true
+    },
+    assertPublishing: checked,
+    publish: async (sealed) => {
+      sent.push(sealed)
+    },
+    remove: async () => {},
+    clear: async () => {},
+    cleared: () => {},
+    deliveredWindowMs: 1000,
+    deliveredLimit: 10,
+  })
+  try {
+    delivery.trigger()
+    await vi.waitFor(() => expect(checked).toHaveBeenCalledOnce())
+    expect(sent).toEqual([])
+    expect(queue.entries()).toHaveLength(1)
+    gated = false
+    await vi.waitFor(() => expect(sent).toEqual([frame]), { timeout: 2000 })
+  } finally {
+    delivery.close()
+    queue.close()
+  }
 })

@@ -1,8 +1,15 @@
 import { setTimeout as nativeDelay } from 'node:timers/promises'
-import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import {
+  deriveChainID,
+  deriveRendezvousKeyPair,
+  encodeSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
 import { hubErrorFromCode } from '@kumiai/hub-protocol'
 import {
   controlRecoveryClock,
+  createMemoryPeerStores,
   createMemoryRecoveryJournal,
   drainUntil,
   FakeHub,
@@ -14,15 +21,19 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent } from '../src/peer.js'
 import { RecoveryConsistencyError } from '../src/recovery-publication.js'
 import { RecoveryRecordError } from '../src/recovery-record.js'
+import { commitTopic, rendezvousTopic } from '../src/topic.js'
+import { createAdoptionStore } from './fixtures/adoption-store.js'
+import { ScriptedRecoveryHub } from './fixtures/anchored-hub.js'
 import { publishCommit } from './fixtures/commits.js'
-import { chainInfo, delegatedPeers, scriptedChain } from './fixtures/delegated-recovery.js'
+import { chainInfo, delegatedPeers } from './fixtures/delegated-recovery.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer } from './fixtures/peer.js'
 
 async function blockedPeer(source: 'record' | 'intent' | 'consistency', anchored = true) {
   controlRecoveryClock()
-  const hub = Object.assign(new FakeHub(), { chain: scriptedChain().chain })
+  const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
+  const hub = anchored ? new ScriptedRecoveryHub(genesis.publicKey) : new FakeHub()
   const recoverySecret = new Uint8Array(32).fill(0x93)
   const journal = createMemoryRecoveryJournal()
   let blocked = true
@@ -65,11 +76,32 @@ async function blockedPeer(source: 'record' | 'intent' | 'consistency', anchored
     members: ['alice', 'bob'],
     onAdvance: (epoch) => crypto.setEpoch(epoch),
   })
+  const stores = createMemoryPeerStores()
+  if (anchored)
+    await stores.registrationStore.put(
+      encodeSignedHubStatement(
+        signHubStatement({
+          secretKey: genesis.secretKey,
+          statement: {
+            kind: 'genesis',
+            chainID: deriveChainID(genesis.publicKey),
+            rootEpoch: 1,
+            rootKey: (await crypto.hubEpochKey()).publicKey,
+            rendezvousKey: deriveRendezvousKeyPair(recoverySecret).publicKey,
+            initialControllerKey: null,
+            commitTag: commitTopic(recoverySecret),
+            rendezvousTag: rendezvousTopic(recoverySecret),
+          },
+        }),
+      ),
+    )
   const alice = makeMLSPeer({
-    hub,
+    hub: hub instanceof ScriptedRecoveryHub ? hub.connection('alice') : hub,
     localDID: 'alice',
     recoverySecret,
     options: {
+      adoptionObligations: createAdoptionStore().port,
+      registrationStore: stores.registrationStore,
       recoveryJournal: journal,
       crypto,
       mls,
@@ -89,8 +121,22 @@ async function blockedPeer(source: 'record' | 'intent' | 'consistency', anchored
   })
   await alice.peer.replay()
   const requestHeal = async () => {
-    await publishCommit({ hub, senderDID: 'bob', recoverySecret, epoch: 5 })
-    await alice.peer.resync()
+    if (!anchored) {
+      await publishCommit({ hub, senderDID: 'bob', recoverySecret, epoch: 5 })
+      await alice.peer.resync()
+      return
+    }
+    let settled = false
+    void alice.peer
+      .recover()
+      .catch(() => {})
+      .finally(() => {
+        settled = true
+      })
+    await drainUntil({
+      done: () => settled || asked.mock.calls.length > 0,
+      description: 'requested recovery reaches block or request',
+    })
   }
   return {
     alice,
@@ -292,66 +338,84 @@ test.each([true, false])(
   },
 )
 
-test.each(['confirmed', 'silent'] as const)(
-  'replay during %s confirmation leaves the live attempt in control of its intent',
-  async (verdict) => {
-    const s = await delegatedPeers()
-    await s.alice.peer.replay()
-    s.lookups.push(({ nodes = [] }) =>
-      chainInfo(nodes.map((nodeID) => ({ nodeID, state: 'live', adoptedChild: null, head: null }))),
-    )
-    s.publications.push('0010')
-    if (verdict === 'confirmed') s.verdicts.push('confirmed')
-    const publish = s.hub.publish.bind(s.hub)
-    const reads = vi.spyOn(s.alice.recoveryJournal, 'getIntent')
-    let replayed = false
-    s.hub.publish = async (params) => {
-      if (
-        !replayed &&
-        params.senderDID === 'alice' &&
-        decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.recoveryConfirmRequest
-      ) {
-        replayed = true
-        reads.mockResolvedValue(new Uint8Array([99]))
-        await s.alice.peer.replay()
-      }
-      return publish(params)
-    }
-    if (verdict === 'confirmed') {
-      await expect(s.finish()).resolves.toMatchObject({ advanced: true })
-      expect(s.alice.mls.epoch()).toBe(2)
-      await s.alice.peer.replay()
-      await s.alice.peer.resync()
-    } else {
-      await publishCommit({
-        hub: s.hub,
-        senderDID: 'bob',
-        recoverySecret: new Uint8Array(32).fill(0x93),
-        epoch: 5,
-      })
-      await s.alice.peer.resync()
-      await drainUntil({ done: () => replayed, description: 'confirmation replay' })
-      await drainUntil({
-        done: async () => {
-          await vi.advanceTimersByTimeAsync(10)
-          return s.events.some(
-            (event) => event.phase === 'failed' && event.reason === 'unconfirmed',
-          )
-        },
-        description: 'unconfirmed attempt settles',
-      })
-      const attempts = s.events.filter((event) => event.phase === 'started').length
-      await vi.advanceTimersByTimeAsync(1000)
-      await drainUntil({
-        done: () => s.events.filter((event) => event.phase === 'started').length > attempts,
-        description: 'scheduled retry starts',
-        timeoutMs: 2000,
-      })
-    }
-    expect(replayed).toBe(true)
-    expect(reads).not.toHaveBeenCalled()
+test.each([
+  {
+    verdict: 'confirmed',
+    name: 'replay during confirmed confirmation leaves the live attempt in control of its intent',
   },
-)
+  {
+    verdict: 'silent',
+    name: 'replay during silent confirmation leaves the live attempt in control of its intent',
+  },
+] as const)('$name', async ({ verdict }) => {
+  const s = await delegatedPeers()
+  await s.alice.peer.replay()
+  s.lookups.push(({ nodes = [] }) =>
+    chainInfo(nodes.map((nodeID) => ({ nodeID, state: 'live', adoptedChild: null, head: null }))),
+  )
+  s.publications.push('0010')
+  if (verdict === 'confirmed') s.verdicts.push('confirmed')
+  const publish = s.hub.publish.bind(s.hub)
+  const reads = vi.spyOn(s.alice.recoveryJournal, 'getIntent')
+  let replayed = false
+  s.hub.publish = async (params) => {
+    if (
+      !replayed &&
+      params.senderDID === 'alice' &&
+      decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.recoveryConfirmRequest
+    ) {
+      replayed = true
+      reads.mockResolvedValue(new Uint8Array([99]))
+      await s.alice.peer.replay()
+    }
+    return publish(params)
+  }
+  if (verdict === 'confirmed') {
+    await expect(s.finish()).resolves.toMatchObject({ advanced: true })
+    expect(s.alice.mls.epoch()).toBe(2)
+    await s.alice.peer.replay()
+    await s.alice.peer.resync()
+  } else {
+    const settling = expect(s.alice.peer.recover()).resolves.toMatchObject({ advanced: false })
+    await drainUntil({ done: () => replayed, description: 'confirmation replay' })
+    await drainUntil({
+      done: async () => {
+        await vi.advanceTimersByTimeAsync(10)
+        return s.events.some((event) => event.phase === 'failed' && event.reason === 'unconfirmed')
+      },
+      description: 'unconfirmed attempt settles',
+    })
+    await settling
+    const attempts = s.events.filter((event) => event.phase === 'started').length
+    await vi.advanceTimersByTimeAsync(1000)
+    await drainUntil({
+      done: () => s.events.filter((event) => event.phase === 'started').length > attempts,
+      description: 'scheduled retry starts',
+      timeoutMs: 2000,
+    })
+  }
+  expect(replayed).toBe(true)
+  expect(reads).not.toHaveBeenCalled()
+})
+
+test('unbound future commits cannot start anchored recovery or read intent', async () => {
+  const s = await delegatedPeers()
+  await s.alice.peer.replay()
+  const reads = vi.spyOn(s.alice.recoveryJournal, 'getIntent')
+  const cursor = await s.alice.appOutbox.getCommitCursor()
+  await publishCommit({
+    hub: s.hub,
+    senderDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x93),
+    epoch: 5,
+  })
+  await s.alice.peer.resync()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(s.requests).toEqual([])
+  expect(s.events.filter((event) => event.phase === 'started')).toEqual([])
+  expect(await s.alice.appOutbox.getCommitCursor()).toEqual(cursor)
+  expect(reads).not.toHaveBeenCalled()
+})
 
 test('a confirmed candidate discarded by a block is not adopted', async () => {
   const s = await delegatedPeers()

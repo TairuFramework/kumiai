@@ -551,6 +551,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
                 prepare: async () => ({ ledgerEntries: [f.token], options }),
               })
       const peer = createGroupPeer({
+        logSource: 'loopback:test',
         hub,
         crypto: createGroupCrypto({ access: f.access }),
         mls: f.mls,

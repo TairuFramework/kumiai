@@ -158,6 +158,11 @@ function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): Conf
   })
 
   return {
+    info: async () => {
+      const info = deviceFor('did:key:alice').info
+      if (info == null) throw new Error('Hub info is unsupported')
+      return await info()
+    },
     subscribe: ({ subscriberDID: alias, topicID, ...options }) =>
       chain(() =>
         Promise.resolve(
@@ -201,6 +206,7 @@ function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): Conf
           node: params.node,
           liveHead: params.liveHead,
           bound: params.bound,
+          requireBound: params.requireBound,
           ...(params.after != null ? { after: params.after } : {}),
           ...(params.limit != null ? { limit: params.limit } : {}),
         })
@@ -210,6 +216,7 @@ function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): Conf
 }
 
 testLogHubConformance({
+  supportsInfo: true,
   createHub: hubLikeOverRelay,
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
@@ -246,6 +253,7 @@ describe('hub-like over a relay', () => {
 })
 
 testLogHubConformance({
+  supportsInfo: true,
   createHub: (limits) => hubLikeOverRelay({ ...limits, authenticated: true }),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,

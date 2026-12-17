@@ -468,7 +468,7 @@ export async function authenticatedCommitHeader({
   })
   if (leafIndex == null) return { epoch }
   const committerDID = didOfLeaf(leafIndex)
-  return committerDID == null ? { epoch } : { epoch, committerDID }
+  return committerDID == null ? { epoch } : { epoch, committerDID, committerLeafIndex: leafIndex }
 }
 
 type RunFrameParams = {

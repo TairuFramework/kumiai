@@ -22,6 +22,7 @@ type MakePeerParams = {
 
 function makePeer({ hub, localDID, handlers = {}, crypto }: MakePeerParams) {
   return createGroupPeer<Protocols>({
+    logSource: 'loopback:test',
     hub,
     crypto: crypto ?? createFakeCrypto({ epoch: 1, localDID }),
     localDID,

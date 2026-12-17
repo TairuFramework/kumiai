@@ -768,6 +768,7 @@ describe('the commit loop converges, serializes and journals', () => {
   test('a peer with no MLS port has no group to commit to, and says so', async () => {
     const hub = new FakeHub()
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto: createFakeCrypto({ epoch: 1, localDID: 'bob' }),
       localDID: 'bob',
@@ -785,6 +786,7 @@ describe('the commit loop converges, serializes and journals', () => {
     const wire = (): void => {
       // @ts-expect-error an MLS port arrives with its journal, or it does not arrive
       createGroupPeer<Protocols>({
+        logSource: 'loopback:test',
         appOutbox: createMemoryAppOutbox(),
         appOutboxLimit: 128,
         hub,

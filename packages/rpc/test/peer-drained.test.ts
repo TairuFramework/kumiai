@@ -338,6 +338,7 @@ describe('peer host drain', { concurrent: false }, () => {
         return unwrap(...args)
       }
       const bob = createGroupPeer({
+        logSource: 'loopback:test',
         hub,
         crypto,
         localDID: 'bob',
@@ -355,6 +356,7 @@ describe('peer host drain', { concurrent: false }, () => {
         },
       })
       const alice = createGroupPeer({
+        logSource: 'loopback:test',
         hub,
         crypto: createFakeCrypto({ epoch: 1, localDID: 'alice' }),
         localDID: 'alice',
@@ -655,4 +657,37 @@ describe('peer host drain', { concurrent: false }, () => {
     await expect(member.peer.dispose()).rejects.toBe(error)
     await expect(member.peer.drained()).resolves.toBeUndefined()
   })
+})
+
+test('a durable journal write that lands before its rejection survives disposal and drain', async () => {
+  const hub = new FakeHub()
+  const journal = createMemoryCommitJournal()
+  const release = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const put = journal.put
+  journal.put = async (entry) => {
+    await put(entry)
+    entered.resolve()
+    await release.promise
+    throw new Error('durable write acknowledgement lost')
+  }
+  const member = makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(32),
+    options: { journal },
+  })
+  const operation = member.peer.commit({
+    build: buildLedgerCommit({ member, tokens: ['retained'] }),
+  })
+  const observed = operation.catch(() => {})
+  await entered.promise
+  expect(journal.slot()).not.toBeNull()
+  await member.peer.dispose()
+  const drain = await pausedDrain(member.peer)
+  release.resolve()
+  await observed
+  await drain.promise
+  expect(journal.slot()).not.toBeNull()
+  expect(hub.published).toEqual([])
 })

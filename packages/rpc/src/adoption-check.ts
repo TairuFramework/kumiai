@@ -93,7 +93,10 @@ export async function checkAdoption({
   }
   const unknown = async (position: { nodeID: string; epoch: number }) => {
     const proved = await proof()
-    if (proved != null && position.epoch >= proved.epoch) rollback(position)
+    if (proved == null) return
+    if (proved.nodeID === position.nodeID) rollback(position)
+    const info = await lookup([proved.nodeID])
+    if (requestedNodes(info, [proved.nodeID]).get(proved.nodeID)?.state === null) rollback(position)
   }
   const lookup = async (nodes?: Array<string>): Promise<HubChainInfo> => {
     fresh()
@@ -134,7 +137,15 @@ export async function checkAdoption({
     )
       mismatch(info, local)
   }
-  const evidence = (record: AdoptionRecord, info: HubChainInfo, local: HubController | null) => {
+  const evidence = ({
+    record,
+    info,
+    local,
+  }: {
+    record: AdoptionRecord
+    info: HubChainInfo
+    local: HubController | null
+  }) => {
     compare(info, local)
     if (record.signerKey === null) {
       if (local !== null) mismatch(info, local)
@@ -245,6 +256,13 @@ export async function checkAdoption({
   }
   const clears: Array<string> = []
   const cleared = new Set<string>()
+  const clear = async (record: AdoptionRecord) => {
+    fresh()
+    await params.obligations.clear(record.publishID)
+    fresh()
+    cleared.add(record.publishID)
+    observeRecords(records.filter((value) => !cleared.has(value.publishID)))
+  }
   const owed: Array<AdoptionCandidate> = []
   let unresolved = false
   const defer = (record: AdoptionRecord) => {
@@ -274,7 +292,12 @@ export async function checkAdoption({
       defer(record)
       continue
     }
-    if (local != null && info.controllerIndex > local.index && rounds < 3) {
+    local = structuredClone(await params.mls.hubController())
+    fresh()
+    if (
+      info.controllerIndex > group.controllerIndex ||
+      (local != null && info.controllerIndex > local.index && rounds < 3)
+    ) {
       if ((await align(info)) === 'stranded') {
         return { state: 'stranded', pending: records.length, owed: [], records, unresolved: false }
       }
@@ -284,6 +307,7 @@ export async function checkAdoption({
       index = -1
       continue
     }
+    compare(info, local)
     const nodes = requestedNodes(info, ids)
     const parent = nodes.get(record.parentNodeID)
     const child = nodes.get(record.childNodeID)
@@ -292,11 +316,7 @@ export async function checkAdoption({
       parent.state === 'dead' ||
       (parent.state === 'superseded' && parent.adoptedChild !== record.childNodeID)
     ) {
-      fresh()
-      await params.obligations.clear(record.publishID)
-      fresh()
-      cleared.add(record.publishID)
-      observeRecords(records.filter((value) => !cleared.has(value.publishID)))
+      await clear(record)
       if (parent.state === 'superseded')
         notice({
           ...context,
@@ -316,7 +336,7 @@ export async function checkAdoption({
       continue
     }
     if (parent.state === 'superseded') {
-      evidence(record, info, local)
+      evidence({ record, info, local })
       clears.push(record.publishID)
       continue
     }
@@ -333,15 +353,43 @@ export async function checkAdoption({
         const provedInfo = await lookup([proved.nodeID])
         if (requestedNodes(provedInfo, [proved.nodeID]).get(proved.nodeID)?.state === null)
           rollback(proved)
-        if (proved.nodeID === record.childNodeID) {
+        info = await lookup(ids)
+        local = structuredClone(await params.mls.hubController())
+        fresh()
+        if (
+          info.controllerIndex > group.controllerIndex ||
+          (local != null && info.controllerIndex > local.index && rounds < 3)
+        ) {
+          if ((await align(info)) === 'stranded')
+            return {
+              state: 'stranded',
+              pending: records.length,
+              owed: [],
+              records,
+              unresolved: false,
+            }
+          clears.length = 0
+          owed.length = 0
+          unresolved = false
+          index = -1
+          continue
+        }
+        compare(info, local)
+        const latestNodes = requestedNodes(info, ids)
+        if (
+          proved.nodeID === record.childNodeID ||
+          latestNodes.get(record.childNodeID)?.state !== null ||
+          latestNodes.get(record.parentNodeID)?.state !== 'live'
+        ) {
           defer(record)
           continue
         }
       }
+      evidence({ record, info, local })
       clears.push(record.publishID)
       continue
     }
-    evidence(record, info, local)
+    evidence({ record, info, local })
     safeIndex(info.controllerSeq + 1)
     owed.push({
       record: structuredClone(record),
@@ -361,11 +409,9 @@ export async function checkAdoption({
     })
   }
   for (const publishID of clears) {
-    fresh()
-    await params.obligations.clear(publishID)
-    fresh()
-    cleared.add(publishID)
-    observeRecords(records.filter((record) => !cleared.has(record.publishID)))
+    const record = records.find((value) => value.publishID === publishID)
+    if (record == null) protocol('Missing adoption record')
+    await clear(record)
   }
   return {
     state: 'ready',

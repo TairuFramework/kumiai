@@ -3,6 +3,7 @@ import {
   NotSubscribedError,
   RetentionExceededError,
   type StoredMessage,
+  TopicNotBoundError,
 } from '@kumiai/hub-protocol'
 import type {
   HubBaseReceiveParams,
@@ -34,6 +35,7 @@ export type FakeHubOptions = {
 }
 
 export class FakeHub implements LogHub {
+  #storeID = crypto.randomUUID()
   #sequence = 0
   #topics = new Map<string, Set<string>>()
   #sinks = new Map<string, Set<Sink>>()
@@ -48,6 +50,10 @@ export class FakeHub implements LogHub {
   #hidden = new Map<string, Set<string>>()
   #belowCursor = new Map<string, Set<string>>()
   published: Array<StoredMessage> = []
+
+  async info(): Promise<{ storeID: string }> {
+    return { storeID: this.#storeID }
+  }
 
   lieAboutSender(fn: (message: StoredMessage, readerDID: string) => string): void {
     this.#senderLie = fn
@@ -101,6 +107,9 @@ export class FakeHub implements LogHub {
   }
 
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    options.ownerSignal?.throwIfAborted()
+    if (options.requireBound !== undefined)
+      throw new TopicNotBoundError('Topic is not bound to the expected chain')
     if (options.proof != null) {
       return options.proof().then(() => {
         throw new Error('This double does not support chain proofs')
@@ -199,6 +208,8 @@ export class FakeHub implements LogHub {
   }
 
   async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
+    if (params.requireBound !== undefined)
+      throw new TopicNotBoundError('Topic is not bound to the expected chain')
     if (params.proof != null) await params.proof()
     if (
       params.node !== undefined ||

@@ -15,6 +15,7 @@ function fixture(options: { inboxCapacity?: number; chain?: HubChainCapability }
   const ack = vi.fn()
   const close = vi.fn(() => source?.close())
   const upstream: LogHub = {
+    info: async () => ({ storeID: 'shared-store' }),
     chain: options.chain,
     subscribe: vi.fn(),
     publish: vi.fn(),
@@ -87,6 +88,7 @@ test('forwards new publish and fetch fields (regression guard)', async () => {
     proof,
     liveHead: true,
     bound: true,
+    requireBound: 'C'.repeat(43),
   }
   try {
     for (const hub of [f.hub, f.createView()]) {
@@ -94,11 +96,17 @@ test('forwards new publish and fetch fields (regression guard)', async () => {
       expect(vi.mocked(f.upstream.publish).mock.lastCall?.[0]).toBe(publication)
       await hub.fetchTopic(fetch)
       expect(vi.mocked(f.upstream.fetchTopic).mock.lastCall?.[0]).toBe(fetch)
-      await hub.subscribe({ subscriberDID: 'did:key:member', topicID: 'topic:control', proof })
+      await hub.subscribe({
+        subscriberDID: 'did:key:member',
+        topicID: 'topic:control',
+        proof,
+        requireBound: 'C'.repeat(43),
+      })
       expect(f.upstream.subscribe).toHaveBeenLastCalledWith({
         subscriberDID: 'did:key:member',
         topicID: 'topic:control',
         proof,
+        requireBound: 'C'.repeat(43),
       })
     }
     expect(proof).not.toHaveBeenCalled()
@@ -339,4 +347,43 @@ test('detached traffic is not kept as startup copies for a later peer', async ()
   } finally {
     f.dispose()
   }
+})
+
+test('shared and wire hub views preserve store identity', async () => {
+  const f = fixture()
+  try {
+    const hub = f.upstream
+    const view = f.createView()
+    expect(await f.hub.info?.()).toEqual(await hub.info?.())
+    expect(await view.info?.()).toEqual(await hub.info?.())
+  } finally {
+    f.dispose()
+  }
+})
+
+test('shared views inherit one checked store expectation without requiring events', async () => {
+  const upstream = new FakeHub()
+  const gate = Object.freeze({
+    expectedStoreID: 'store',
+    ready: vi.fn(async () => {}),
+    drained: vi.fn(async () => {}),
+  })
+  const shared = createSharedHub({
+    hub: {
+      ...upstream,
+      connectionGate: gate,
+      publish: upstream.publish.bind(upstream),
+      subscribe: upstream.subscribe.bind(upstream),
+      receive: upstream.receive.bind(upstream),
+    },
+    hubStoreID: 'store',
+  })
+  expect(shared.hub.connectionGate).toBe(gate)
+  expect(shared.createView().connectionGate).toBe(gate)
+  expect(shared.createView({ hubStoreID: 'store' }).connectionGate).toBe(gate)
+  expect(() => shared.createView({ hubStoreID: 'other' })).toThrow('expectation')
+  expect(gate.expectedStoreID).toBe('store')
+  await shared.createView().connectionGate?.ready()
+  expect(gate.ready).toHaveBeenCalledOnce()
+  shared.dispose()
 })

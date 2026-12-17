@@ -60,6 +60,7 @@ test.each(['client', 'acceptor'] as const)(
       return () => listeners.delete(listener)
     }
     const mux = createHubMux({ hub: new FakeHub(), localDID: 'alice' })
+    mux.start()
     const directed = createDirectedClient<typeof protocol>({
       mux,
       localDID: 'alice',

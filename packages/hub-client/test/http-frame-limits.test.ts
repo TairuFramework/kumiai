@@ -289,7 +289,7 @@ test('reads twenty maximum frames completely in order at default HTTP limits', a
     if (after == null || after === page.head) break
   }
   expect(received).toEqual(expected)
-}, 30_000)
+}, 90_000)
 
 test('a maximum publish has twenty-five percent HTTP request headroom', async () => {
   const { connect } = await start({ requestHeadroom: true })

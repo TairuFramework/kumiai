@@ -20,6 +20,7 @@ export type StartTestRelayParams = {
   allowedDIDs?: Array<string>
   path?: string
   listen?: boolean
+  signReply?: boolean
 }
 
 export async function startTestRelay(params: StartTestRelayParams = {}): Promise<TestRelay> {
@@ -28,6 +29,7 @@ export async function startTestRelay(params: StartTestRelayParams = {}): Promise
   const server = await createHubServer({
     db,
     identity,
+    signReply: params.signReply,
     path: params.path ?? '/relay',
     port: 0,
     health: { livePath: '/health' },

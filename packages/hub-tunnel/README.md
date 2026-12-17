@@ -11,7 +11,7 @@ Peer-to-peer transport tunnelled through a hub relay. Carries any `@enkaku` prot
 | Type | Fields |
 | --- | --- |
 | `HubPublishParams` | `senderDID`, `topicID`, byte `payload`, optional `node`, `retain`, `expectedHead`, `publishID`, `transition` and `proof` |
-| `HubSubscribeOptions` | Optional `retention` and `proof` |
+| `HubSubscribeOptions` | Optional `requireBound`, `retention`, `proof` and `ownerSignal` |
 | `HubFetchTopicParams` | `subscriberDID`, `topicID`, optional `node`, `after`, `limit`, `proof`, `liveHead: true` and `bound: true` |
 | `HubPublishTransition` | Byte `rotation`, nullable byte `handover` and `delegation` |
 | `HubProofFactory` | `() => Promise<string>`, returning a base64 proof statement |
@@ -97,19 +97,11 @@ Receive channels remain unsigned; MLS and signed transition checks authenticate 
 
 ## Delivery and storage limits
 
-Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
-trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
-no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
-mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
-passing the sealing epoch can lose a message even on one device. A future-node frame already
-transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
-No mailbox drain barrier is supplied.
+See the [hub server README](../hub-server/README.md#delivery-and-storage-limits).
 
-Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
-Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
-subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
-SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
-under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
-can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
-There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
-inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+## Subscription owners and store identity
+
+`HubSubscribeOptions.ownerSignal` scopes a local retain to its owner. Aborting it releases the
+retain without a wire unsubscribe, and `unsubscribe` accepts the same signal. Omit it to retain
+for the adapter lifetime. Store identity checks (`hubStoreID`, `HubStoreChangedError`) are in the
+[hub client README](../hub-client/README.md#store-identity).

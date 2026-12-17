@@ -10,6 +10,7 @@ import { APP_TOPIC_LABEL, FrameEpochError } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { localAnchorPeer } from './fixtures/activation.js'
 import {
   createRegistryCryptoGroup,
   registryEpoch as currentEpoch,
@@ -247,5 +248,37 @@ test('registry export refuses the hub epoch-key label for every length', async (
     await expect(
       Promise.resolve().then(() => crypto.exportSecret({ label: HUB_EPOCH_KEY_LABEL, length })),
     ).rejects.toThrow(`exportSecret: label '${HUB_EPOCH_KEY_LABEL}' is reserved`)
+  }
+})
+
+test('both crypto paths report isolated local hub anchors', async () => {
+  for (const anchored of [false, true]) {
+    const f = await localAnchorPeer({ anchored, registry: true })
+    const calls = [
+      vi.spyOn(f.hub, 'info'),
+      vi.spyOn(f.hub, 'subscribe'),
+      vi.spyOn(f.hub, 'unsubscribe'),
+      vi.spyOn(f.hub, 'publish'),
+      vi.spyOn(f.hub, 'fetchTopic'),
+      vi.spyOn(f.hub, 'receive'),
+    ]
+    try {
+      expect(await f.crypto.hubAnchor()).toEqual(await f.mls.hubAnchor())
+      const keys = await f.crypto.hubAnchor()
+      if (keys == null) expect(anchored).toBe(false)
+      else {
+        expect((await f.stores.anchorStore.load())?.proved).toMatchObject({ epoch: 0 })
+        expect(await f.stores.registrationStore.get()).toBeNull()
+        keys.genesisKey.fill(0)
+        keys.initialControllerKey?.fill(0)
+        expect(await f.crypto.hubAnchor()).toEqual(f.anchor)
+        expect(await f.mls.hubAnchor()).toEqual(f.anchor)
+      }
+      expect(calls.reduce((total, call) => total + call.mock.calls.length, 0)).toBe(0)
+      await f.hub.info?.()
+      expect(calls[0]).toHaveBeenCalledOnce()
+    } finally {
+      await f.dispose()
+    }
   }
 })
