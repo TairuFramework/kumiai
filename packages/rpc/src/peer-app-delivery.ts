@@ -209,7 +209,8 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             appPullWaiters.delete(resolve)
             resolve()
           }
-        } catch {
+        } catch (error) {
+          state.lifecycle?.reportFailure(error)
           state.appPullNeeded = true
           retryDelay = state.appPullBackoff
           state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
@@ -264,6 +265,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
         : createLogDelivery({
             monotonicNow,
             queue: state.appOutboxAcceptance,
+            onPassFailed: (error) => state.lifecycle?.reportFailure(error),
             ready: async () => {
               await ready()
               if (heldJournalID() != null) {

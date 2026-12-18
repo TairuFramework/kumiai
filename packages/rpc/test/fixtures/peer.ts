@@ -2,7 +2,7 @@ import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemoryRecoveryJournal, type MemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import type { Runtime } from '@sozai/runtime'
 
-import type { AdoptionObligations } from '../../src/adoption-types.js'
+import type { AdoptionObligations, AdoptionTrigger } from '../../src/adoption-types.js'
 import type { AppWindowPruned } from '../../src/app-cursor.js'
 import type { AppDeliveryResumed, AppDeliveryStalled } from '../../src/app-lane.js'
 import type { AppOutbox } from '../../src/app-outbox.js'
@@ -80,6 +80,7 @@ export type MakeMLSPeerOptions = {
   onAppDeliveryStalled?: (event: AppDeliveryStalled) => void
   onAppDeliveryResumed?: (event: AppDeliveryResumed) => void
   onSubscribeFailed?: (failure: SubscribeFailure) => void
+  onError?: (params: { error: unknown; trigger: AdoptionTrigger }) => void
   adoptJournalled?: (blob: Uint8Array) => void
   welcomes?: Array<string>
   handlers?: Record<string, unknown>
@@ -151,6 +152,7 @@ export function makeMLSPeer({
       ? { onAppDeliveryResumed: options.onAppDeliveryResumed }
       : {}),
     ...(options.onSubscribeFailed != null ? { onSubscribeFailed: options.onSubscribeFailed } : {}),
+    ...(options.onError != null ? { onError: options.onError } : {}),
     adoptJournalled: async (blob) => {
       if (options.adoptJournalled != null) {
         options.adoptJournalled(blob)
