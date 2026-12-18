@@ -161,8 +161,25 @@ function historyFixture() {
   let nodeID = 'P'
   let source = 'hub:A'
   let bound = true
+  let stored = true
   const order: Array<string> = []
-  const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
+  const senders = {
+    1: createFakeCrypto({ epoch: 1, localDID: 'alice' }),
+    2: createFakeCrypto({ epoch: 2, localDID: 'alice' }),
+  }
+  const frames = new Map<string, Uint8Array>()
+  let frameEpoch: 1 | 2 = 1
+  const seal = async (sequenceID: string): Promise<Uint8Array> => {
+    const id = `${source}:${nodeID}:${sequenceID}`
+    const existing = frames.get(id)
+    if (existing != null) return existing
+    const payload = await senders[frameEpoch].wrap({
+      bytes: encodeEventFrame({ prc: 'posted', data: { nodeID, sequenceID } }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    })
+    frames.set(id, payload)
+    return payload
+  }
   let positions: Array<string> = []
   let gap = false
   let oldest: string | null = null
@@ -177,10 +194,7 @@ function historyFixture() {
             topicID,
             sequenceID,
             senderDID: 'alice',
-            payload: await sender.wrap({
-              bytes: encodeEventFrame({ prc: 'posted', data: { nodeID } }),
-              aad: encodeAppAAD({ topicID, intent: 'log' }),
-            }),
+            payload: await seal(sequenceID),
           })),
       ),
       head,
@@ -195,6 +209,8 @@ function historyFixture() {
   const opened = vi.fn()
   const notices = vi.fn()
   const delivered = vi.fn()
+  const pendingRecords: Array<Array<PendingAppFrame>> = []
+  const epochSetters: Array<(epoch: number) => void> = []
   const makeLane = (qualified = true, durable = false) => {
     const events = new EventEmitter<BusEvents>()
     events.on('posted', delivered)
@@ -217,6 +233,8 @@ function historyFixture() {
           }
         : {}),
     })
+    pendingRecords.push(records)
+    epochSetters.push(crypto.setEpoch)
     return createAppLane({
       logSource: source,
       mux,
@@ -237,7 +255,7 @@ function historyFixture() {
       retentionSeconds: 60,
       anchor: () => anchor,
       groupID: () => 'group',
-      appCursorStore: store,
+      ...(stored ? { appCursorStore: store } : {}),
       prepare,
       ...(qualified ? { cursorKey: async () => ({ ...key(nodeID), source }) } : {}),
       onAppWindowPruned: notices,
@@ -254,6 +272,13 @@ function historyFixture() {
     notices,
     order,
     makeLane,
+    records: () => pendingRecords.flat(),
+    setEpoch: (epoch: number) => {
+      for (const setEpoch of epochSetters) setEpoch(epoch)
+    },
+    setFrameEpoch: (epoch: 1 | 2) => {
+      frameEpoch = epoch
+    },
     setNode: (value: string) => {
       nodeID = value
     },
@@ -262,6 +287,9 @@ function historyFixture() {
     },
     setBound: (value: boolean) => {
       bound = value
+    },
+    setStored: (value: boolean) => {
+      stored = value
     },
     page: (
       values: Array<string>,
@@ -494,6 +522,214 @@ test('reset reloads durable coverage after an established save', async () => {
     await lane.deliver()
     expect(load.mock.calls).toEqual([[f.key('P')]])
     expect(f.fetch.mock.calls.at(-1)?.[0].after).toBe('30')
+    expect(f.delivered).toHaveBeenCalledTimes(1)
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test('a drained lane drops its coverage once another node is installed', async () => {
+  const f = historyFixture()
+  const lane = f.makeLane()
+  const load = vi.spyOn(f.store, 'load')
+  const loads = (nodeID: string) =>
+    load.mock.calls.filter(([key]) => key.authority?.nodeID === nodeID).length
+  try {
+    f.page(['20'])
+    await lane.deliver()
+    await lane.deliver()
+    expect(loads('P')).toBe(1)
+    f.setNode('C')
+    f.page(['15'])
+    await lane.deliver()
+    f.setNode('P')
+    f.page(['20', '30'])
+    await lane.deliver()
+    expect(loads('P')).toBe(2)
+    expect(f.fetch.mock.calls.at(-1)?.[0].after).toBe('20')
+    expect(f.delivered.mock.calls.map(([event]) => event.data)).toEqual([
+      { nodeID: 'P', sequenceID: '20' },
+      { nodeID: 'C', sequenceID: '15' },
+      { nodeID: 'P', sequenceID: '30' },
+    ])
+    expect(await f.store.load(f.key('P'))).toBe('30')
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test('a pruned lane forgets its reported window losses', async () => {
+  const f = historyFixture()
+  const lane = f.makeLane()
+  try {
+    await f.store.save({ ...f.key('P'), position: '10' })
+    f.page([], { gap: true, head: '10', oldest: '15' })
+    await lane.deliver()
+    await lane.deliver()
+    expect(f.notices).toHaveBeenCalledTimes(1)
+    f.setNode('C')
+    f.page([])
+    await lane.deliver()
+    f.setNode('P')
+    f.page([], { gap: true, head: '10', oldest: '15' })
+    await lane.deliver()
+    expect(f.notices).toHaveBeenCalledTimes(2)
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test.each([false, true])(
+  'a sealed frame outlives a node change and hub retention with durable=%s',
+  async (durable) => {
+    const f = historyFixture()
+    const lane = f.makeLane(true, durable)
+    try {
+      f.setFrameEpoch(2)
+      f.page(['20'])
+      await lane.deliver()
+      expect(f.delivered).not.toHaveBeenCalled()
+      f.setNode('C')
+      f.page([])
+      lane.reset()
+      await lane.deliver()
+      f.setNode('P')
+      f.setEpoch(2)
+      lane.reset()
+      await lane.deliver()
+      await vi.waitFor(() => expect(f.delivered).toHaveBeenCalledTimes(1))
+      await vi.waitFor(async () => expect(await f.store.load(f.key('P'))).toBe('20'))
+    } finally {
+      lane.dispose()
+      await f.mux.dispose()
+    }
+  },
+)
+
+test.each([false, true])(
+  'an uncertain cursor save survives a node change and completes on return with durable=%s',
+  async (durable) => {
+    const f = historyFixture()
+    const lane = f.makeLane(true, durable)
+    const save = vi.spyOn(f.store, 'save').mockRejectedValueOnce(new Error('write uncertain'))
+    try {
+      f.page(['20'])
+      await lane.deliver().catch(() => {})
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      f.setNode('C')
+      f.page([])
+      lane.reset()
+      await lane.deliver()
+      f.setNode('P')
+      lane.reset()
+      await lane.deliver()
+      expect(await f.store.load(f.key('P'))).toBe('20')
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(f.delivered).toHaveBeenCalledTimes(1)
+      expect(f.opened).toHaveBeenCalledTimes(1)
+    } finally {
+      lane.dispose()
+      await f.mux.dispose()
+    }
+  },
+)
+
+test('a frame opened while the lane resets is not opened again when its node returns', async () => {
+  const f = historyFixture()
+  const lane = f.makeLane()
+  f.delivered.mockImplementationOnce(() => lane.reset())
+  try {
+    f.page(['20'])
+    await lane.deliver()
+    expect(await f.store.load(f.key('P'))).toBeNull()
+    f.setNode('C')
+    f.page([])
+    await lane.deliver()
+    f.setNode('P')
+    f.page(['20'])
+    lane.reset()
+    await lane.deliver()
+    expect(f.opened).toHaveBeenCalledTimes(1)
+    expect(f.delivered).toHaveBeenCalledTimes(1)
+    expect(await f.store.load(f.key('P'))).toBe('20')
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test('a lane without a cursor store keeps its position until a reset', async () => {
+  const f = historyFixture()
+  f.setStored(false)
+  const lane = f.makeLane()
+  try {
+    f.page(['20'])
+    await lane.deliver()
+    f.setNode('C')
+    f.page([])
+    await lane.deliver()
+    f.setNode('P')
+    await lane.deliver()
+    expect(f.fetch.mock.calls.at(-1)?.[0]).toMatchObject({ node: 'P', after: '20' })
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test('a record completed after a node change does not block that node when it returns', async () => {
+  const f = historyFixture()
+  const held = Promise.withResolvers<void>()
+  f.delivered.mockImplementationOnce(() => held.promise)
+  const lane = f.makeLane(true, true)
+  try {
+    f.page(['20'])
+    await lane.deliver()
+    await vi.waitFor(() => expect(f.delivered).toHaveBeenCalledTimes(1))
+    f.setNode('C')
+    f.page([])
+    lane.reset()
+    await lane.deliver()
+    held.resolve()
+    await vi.waitFor(() => expect(f.records()).toEqual([]))
+    f.setNode('P')
+    f.page(['20', '30'])
+    lane.reset()
+    await lane.deliver()
+    await vi.waitFor(async () => expect(await f.store.load(f.key('P'))).toBe('30'))
+    expect(f.delivered.mock.calls.map(([event]) => event.data)).toEqual([
+      { nodeID: 'P', sequenceID: '20' },
+      { nodeID: 'P', sequenceID: '30' },
+    ])
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test('a record still pending when its node returns is delivered once', async () => {
+  const f = historyFixture()
+  const held = Promise.withResolvers<void>()
+  f.delivered.mockImplementationOnce(() => held.promise)
+  const lane = f.makeLane(true, true)
+  try {
+    f.page(['20'])
+    await lane.deliver()
+    await vi.waitFor(() => expect(f.delivered).toHaveBeenCalledTimes(1))
+    f.setNode('C')
+    f.page([])
+    lane.reset()
+    await lane.deliver()
+    f.setNode('P')
+    f.page(['20'])
+    lane.reset()
+    await lane.deliver()
+    expect(await f.store.load(f.key('P'))).toBeNull()
+    held.resolve()
+    await vi.waitFor(async () => expect(await f.store.load(f.key('P'))).toBe('20'))
     expect(f.delivered).toHaveBeenCalledTimes(1)
   } finally {
     lane.dispose()

@@ -251,7 +251,7 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
         Math.max(0, Math.min(getReplyDelayMs(), recoveryTimeoutMs, expiresAt - monotonicNow())),
       )
       verdictTimers.add(timer)
-    })().catch(() => {})
+    })().catch((error: unknown) => state.lifecycle?.reportFailure(error))
   }
 
   const handleRecoveryRequest = (request: { requestID: string; request: Uint8Array }): void => {

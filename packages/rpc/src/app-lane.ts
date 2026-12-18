@@ -355,6 +355,20 @@ export function createAppLane(params: AppLaneParams): AppLane {
     return { frames, cursor }
   }
 
+  const pruneCoverage = (): void => {
+    const active = new Set(cursors.values())
+    for (const [keyID, { frames, cursor }] of coverage) {
+      if (active.has(cursor) || cursor.pending != null) continue
+      const reloadable = cursor.reload || appCursorStore != null
+      const recoverable = frames.every(
+        (frame) => crypto.pending != null && frame.sealed.state !== 'sealed',
+      )
+      if (!reloadable || !recoverable) continue
+      coverage.delete(keyID)
+      reportedPruned.delete(keyID)
+    }
+  }
+
   const loadSegment = async (): Promise<void> => {
     const loadOne = async (name: string): Promise<void> => {
       if ((await params.prepare?.({ name, anchor: anchor() })) === 'empty') {
@@ -430,6 +444,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     const results = await Promise.allSettled(Object.keys(protocols).map(loadOne))
     const failure = results.find((result) => result.status === 'rejected')
     if (failure?.status === 'rejected') throw failure.reason
+    pruneCoverage()
   }
 
   const advanceCursor = async (name: string, frames: Array<AppFrame>): Promise<void> => {

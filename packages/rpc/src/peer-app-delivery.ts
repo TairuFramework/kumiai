@@ -242,7 +242,8 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             appPullWaiters.delete(resolve)
             resolve()
           }
-        } catch {
+        } catch (error) {
+          state.lifecycle?.reportFailure(error)
           if (walkRetry && appPullWaiters.size === 0 && (walkRetryWanted || crypto.pending == null))
             return
           state.appPullNeeded = true
@@ -301,6 +302,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
         : createLogDelivery({
             monotonicNow,
             queue: state.appOutboxAcceptance,
+            onPassFailed: (error) => state.lifecycle?.reportFailure(error),
             ready: async () => {
               await ready()
               if (heldJournalID() != null) {

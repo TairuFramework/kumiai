@@ -25,9 +25,28 @@ import type { HubGroupIdentity, RegistrationCoordinator } from './hub-activation
 import type { HubProofManager } from './hub-proof.js'
 import type { InstalledNodeWatcher } from './node-status.js'
 
+export type LifecycleErrorSink = (params: {
+  error: unknown
+  trigger: AdoptionTrigger
+}) => void | Promise<void>
+export function createLifecycleErrorSink(onError?: LifecycleErrorSink): LifecycleErrorSink {
+  const report = getReporter(['kumiai', 'rpc', 'lifecycle'], '@kumiai/rpc')
+  const reported = new WeakSet<object>()
+  return (failure) => {
+    const { error, trigger } = failure
+    if (error != null && typeof error === 'object') {
+      if (reported.has(error)) return
+      reported.add(error)
+    }
+    if (onError != null) return onError(failure)
+    report(`Anchored lifecycle ${trigger} failed`, error)
+  }
+}
 export type AnchoredLifecycle = {
   checkInLane(params: { trigger: AdoptionTrigger }): Promise<void>
   check(params: { trigger: AdoptionTrigger }): Promise<void>
+  checkInBackground(params: { trigger: AdoptionTrigger }): Promise<void>
+  reportFailure(error: unknown): void
   catchUp(status: ChainNodeStatus): void
   reconcileAdoptions(): Promise<AdoptionResult>
   assertPublishing(): void
@@ -49,18 +68,14 @@ export type AnchoredLifecycleParams = {
   prepare: () => Promise<void>
   activate: () => Promise<void>
   onRetryOwned?: (owned: boolean) => void
-  onError?: (params: { error: unknown; trigger: AdoptionTrigger }) => void
+  onError?: LifecycleErrorSink
   onSecurityNotice?: OnSecurityNotice
   signal: AbortSignal
 }
 export function createAnchoredLifecycle(params: AnchoredLifecycleParams): AnchoredLifecycle {
   const identity = structuredClone(params.identity)
   const callbacks = createHostBoundary()
-  const report = getReporter(['kumiai', 'rpc', 'lifecycle'], '@kumiai/rpc')
-  const onError = callbacks.wrap(
-    params.onError ??
-      (({ error, trigger }) => report(`Anchored lifecycle ${trigger} failed`, error)),
-  )
+  const onError = callbacks.wrap(createLifecycleErrorSink(params.onError))
   const onNotice =
     params.onSecurityNotice == null ? undefined : callbacks.wrap(params.onSecurityNotice)
   const work = new Set<Promise<unknown>>()
@@ -70,7 +85,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   let connected = true
   let publishing = false
   let securityBlocked = false
-  let failure: { error: unknown } | undefined
+  let failure: { error: unknown; trigger: AdoptionTrigger; generation: number } | undefined
   let repairing = false
   let passInFlight: { generation: number; promise: Promise<void> } | undefined
   let checking = false
@@ -96,7 +111,6 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     | { chain: NonNullable<LogHub['chain']>; audience: string; nodeID: string; epoch: number }
     | undefined
   const emitted = new Set<string>()
-  const backgroundChecks = new WeakSet<Promise<void>>()
   const track = <TResult>(promise: Promise<TResult>): Promise<TResult> => {
     work.add(promise)
     void promise.then(
@@ -160,7 +174,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       timer = undefined
       if (version !== generation || disposed || !connected) return
       attempt = Math.min(attempt + 1, 10)
-      background('timer')
+      void background('timer')
     }, delay)
     params.onRetryOwned?.(true)
   }
@@ -342,7 +356,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     } catch (error) {
       if (version !== generation || disposed || !connected) throw error
       close()
-      failure = { error }
+      failure = { error, trigger, generation: version }
       if (security(error)) {
         securityBlocked = true
         repairing = false
@@ -420,14 +434,13 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     )
     return promise
   }
-  const background = (trigger: AdoptionTrigger) => {
+  const background = async (trigger: AdoptionTrigger): Promise<void> => {
     const version = generation
-    const promise = check({ trigger })
-    if (backgroundChecks.has(promise)) return
-    backgroundChecks.add(promise)
-    void promise.catch((error) => {
+    try {
+      await check({ trigger })
+    } catch (error) {
       if (!disposed && connected && version === generation) notifyHost(onError, { error, trigger })
-    })
+    }
   }
   const disconnect = () => {
     connected = false
@@ -448,7 +461,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     if (event.type === 'disconnected' || event.type === 'reconnecting') disconnect()
     else if (event.type === 'connected') {
       connected = true
-      background('reconnect')
+      void background('reconnect')
     }
   })
   params.signal.addEventListener('abort', dispose, { once: true })
@@ -456,6 +469,11 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   return {
     checkInLane: (request) => track(inLane(request, false)),
     check,
+    checkInBackground: ({ trigger }) => background(trigger),
+    reportFailure(error) {
+      if (failure == null || failure.error !== error || failure.generation !== generation) return
+      notifyHost(onError, { error, trigger: failure.trigger })
+    },
     catchUp(status) {
       if (
         status.state !== 'superseded' ||

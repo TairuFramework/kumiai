@@ -8,7 +8,7 @@ import { createAdoptionCoordinator } from './adoption.js'
 import type { AnchorSlotQueue } from './anchor-slot.js'
 import { createAnchoredCommitLane } from './anchored-commit.js'
 import { decodeAnchoredFrame } from './anchored-frame.js'
-import { createAnchoredLifecycle } from './anchored-lifecycle.js'
+import { createAnchoredLifecycle, createLifecycleErrorSink } from './anchored-lifecycle.js'
 import { createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
 import { createAnchoredCommitWalker } from './anchored-walk.js'
 import type { AppLane } from './app-lane.js'
@@ -149,6 +149,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     const commitJournal = commitLane.journal
     const slotQueue = slots
     const obligations = host.adoptionObligations
+    const onError = createLifecycleErrorSink(host.onError)
     const recoveryRecords: RecoveryJournal = {
       get: () => recoveryJournal.get(),
       put: (record) => recoveryJournal.put(record),
@@ -313,7 +314,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
         state.healRequested = true
         lane.post(() => void recovery.healIfRequested())
       },
-      onError: (error) => notifyHost(host.onError, { error, trigger: 'adoptedRotation' }),
+      onError: (error) => notifyHost(onError, { error, trigger: 'adoptedRotation' }),
       signal: abort.signal,
     })
     state.walker = incoming
@@ -371,7 +372,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           readProved: async () => (await slotQueue.load())?.proved ?? null,
           signer: host.controllerSigner,
           onSecurityNotice: host.onSecurityNotice,
-          onError: host.onError,
+          onError,
           signal: abort.signal,
         })
         state.coordinator = next
@@ -384,9 +385,9 @@ export function createAnchored(params: AnchoredParams): Anchored {
           onStatus: (status) => {
             if (status.state === 'superseded') state.lifecycle?.catchUp(status)
             if (status.state === 'dead')
-              void state.lifecycle?.check({ trigger: 'adoptedRotation' }).catch(() => {})
+              void state.lifecycle?.checkInBackground({ trigger: 'adoptedRotation' })
           },
-          onError: (error) => notifyHost(host.onError, { error, trigger: 'timer' }),
+          onError: (error) => notifyHost(onError, { error, trigger: 'timer' }),
           signal: abort.signal,
         })
         state.watcher = next
@@ -400,7 +401,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       prepare,
       activate: activateRuntime,
       onSecurityNotice: host.onSecurityNotice,
-      onError: host.onError,
+      onError,
       signal: abort.signal,
     })
     state.lifecycle = active
