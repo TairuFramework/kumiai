@@ -36,6 +36,7 @@ export type LogDeliveryParams = {
   remove: (seq: number) => Promise<void>
   clear: () => Promise<void>
   cleared: (notice: AppOutboxCleared) => void
+  onPassFailed?: (error: unknown) => void
   deliveredWindowMs: number
   deliveredLimit: number
 }
@@ -227,8 +228,9 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
         try {
           await pass()
           backoff = 1000
-        } catch {
+        } catch (error) {
           failed = true
+          params.onPassFailed?.(error)
         } finally {
           active = false
           if (!closed) {

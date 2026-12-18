@@ -88,7 +88,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
             if (!state.disposed && (replayed || pulled)) await rebuildEpoch()
           })
         })
-        .catch(() => {})
+        .catch((error: unknown) => state.lifecycle?.reportFailure(error))
         .then(() => (ledgerReady ? healIfRequested() : undefined))
     }, state.ledgerRetryBackoff)
     state.ledgerRetryBackoff = Math.min(state.ledgerRetryBackoff * 2, 60_000)
