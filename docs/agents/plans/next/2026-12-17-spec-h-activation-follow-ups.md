@@ -2,29 +2,28 @@
 
 Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/completed/2026-12-17-spec-h-slice-3-pr-5-activation.complete.md`.
 
-## CI and structure
+## Open
 
-- **Split unit and integration tests in CI.** The root `test` script runs `turbo run test:types test:unit --concurrency=50%`, which includes `@kumiai/integration-tests`. Integration then mixes with the unit suites inside one "Unit tests" step. Run fast unit suites first, then integration in its own step. Do not change the shared kigu workflow without approval.
-- **Split `packages/rpc/src/peer.ts`.** It is over 4,000 lines. Proposed modules: peer-recovery, peer-commit-log, peer-anchored, peer-bootstrap, peer-rendezvous, peer-app-delivery. Keep `peer.ts` as composition. Audit the receiver of every host callback, because a facade split can silently change `this`. Start with recovery.
-- **Speed up the slow cursor test.** The exact-key cursor case takes about 27 seconds alone and is near its 30-second limit under load.
+- **Unstick a device whose recovery history is gone.** Decide how a device recovers when the hub has trimmed the history that its recovery needs.
+- **Idle retry for non-anchored peers.** When applying a commit throws in an idle group, nothing retries until the next event. Anchored peers retry since #177.
+- **Startup catch-up without `crypto.pending`.** An anchored peer without durable pending storage does not receive frames published while it was closed until something triggers a pull. The unanchored equivalent does.
+- **Walk retry during an app pull.** From reading `peer-commit-walk.ts`, a commit failure that arrives while an app pull is active, but past its own walk, may not arm the retry. Not reproduced.
+- **Cursor node checks.** No crash or cursor test fails when a commit cursor is matched without its node, or when an app cursor is saved under the wrong node.
+- **Abandoned recovery identities.** Anchored peers never prune this list. It grows by one entry per abandoned recovery. Nothing reads it, so the cost is space only.
+- **Recovery observability.** Recovery build completion and erasure of the delegated key are not observable through public seams. Find an observable signal or record the limit.
+- **Exact subscription count under load.** The integration test `recovery rearms refused commit coverage before runtime activation` expects exactly seven app subscriptions. Under load it sometimes records six, on main too. Find out whether one subscription is merged or lands after the journal clear.
 
-## Decisions for the user
+## Accepted limits
 
-- **Cancel a queued fresh recovery request after catch-up?** A refused recovery queues a fresh request. Spec H section 7 does not say whether the request is cancelled when the peer catches up through ordinary commits.
-
-## Deferred review findings
-
-- **A thrown apply wedges the walker.** The anchored walk stops when commit application throws. A restart recovers. A fix must not turn a transient error into a permanent strand, which the first attempt did.
-- **Rotation verification before a skip.** The walk skips candidates from hub-reported `dead` or `adoptedChild` status without verifying the rotation statement. A fix must accept valid delegated losing rotations, which the first attempt parked forever.
-- **App-lane coverage pruning.** Old app-lane coverage entries are not pruned.
-- **Lifecycle error routing.** Some lifecycle catch paths do not route through the same error sink.
-- **Fixture CAS conformance.** The anchored-hub fixture should pass the commit CAS contract cases of the real handler.
-
-## Coverage gaps
-
-- The crash-matrix review found missing rows for creation, app, rollback and drain boundaries.
-- Recovery build completion and erasure of the delegated key are not observable through public seams. Find an observable signal or record the limit.
+- **Skips rely on hub status.** The walk skips a losing commit because the hub reports it as dead or reports another adopted child. Verifying the rotation first would not help. A valid signature shows that the rotation is genuine, not that it lost.
+- **The rotation does not cover the commit bytes.** A hostile hub can swap the bytes of an adopted commit and push peers into recovery. It can already strand them by claiming a retention gap. Since #177 recovery starts without a host call, so the hub can trigger it repeatedly.
+- **Every strand recovers automatically.** This covers an unreadable adopted commit, a refused commit and a retention gap.
+- **An undecided unreadable commit is polled.** While its parent has no adopted child, the peer checks again at most every 60 seconds.
+- **Missing ledger entries never strand.** A commit that lacks them is retried without limit.
+- **Topic retention is not released.** App-lane coverage is pruned, but the mux has no way to release a retained topic.
 
 ## Low priority
 
 - The blake3-keyed hub caches store values. Concurrent misses are not deduplicated. Caching the promise would remove the duplicate work.
+- `drainedOwedIntent` in `packages/rpc/src/recovery-journal.ts` is used only by tests.
+- The adoption coordinator receives the shared lifecycle error handler, but no test covers it.

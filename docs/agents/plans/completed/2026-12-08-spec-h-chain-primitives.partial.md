@@ -36,7 +36,7 @@ The hub must enforce MLS membership without learning the roster. Members derive 
 
 ## Follow-on work
 
-- `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md`: a discard path for rejected commits' rotation signers, a remove commit carrying a handover, and the 1-based handover position.
+- Done in later slices: a discard path for rejected commits' rotation signers, a remove commit carrying a handover, and the 1-based handover position.
 - `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md`: the design for slices 2-4.
 - Performance: the mixed-order key check costs about 0.75 ms per key. Re-verifying the controller chain costs more on top of that. A handle with a full 64-entry chain takes about 170 ms to build, so slices 2-4 should cache verified chains.
 - `docs/agents/plans/backlog/2026-12-08-load-sensitive-test-timing.md`.

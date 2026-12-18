@@ -49,6 +49,7 @@ export type AnchoredLifecycle = {
   reportFailure(error: unknown): void
   catchUp(status: ChainNodeStatus): void
   reconcileAdoptions(): Promise<AdoptionResult>
+  isPublishing(): boolean
   assertPublishing(): void
   waitForPublishing(): Promise<void> | undefined
   disconnect(): void
@@ -67,6 +68,7 @@ export type AnchoredLifecycleParams = {
   replayJournal: () => Promise<void>
   prepare: () => Promise<void>
   activate: () => Promise<void>
+  onActivated?: () => void
   onRetryOwned?: (owned: boolean) => void
   onError?: LifecycleErrorSink
   onSecurityNotice?: OnSecurityNotice
@@ -353,6 +355,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       emitted.clear()
       authorised = { chain, audience, nodeID: position.nodeID, epoch: position.epoch }
       publishing = true
+      if (activate) params.onActivated?.()
     } catch (error) {
       if (version !== generation || disposed || !connected) throw error
       close()
@@ -464,6 +467,15 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       void background('reconnect')
     }
   })
+  const isPublishing = (): boolean =>
+    !disposed &&
+    !params.signal.aborted &&
+    publishing &&
+    connected &&
+    authorised != null &&
+    params.hub.chain === authorised.chain &&
+    normalizeDID(authorised.chain.audience) === authorised.audience &&
+    coordinator?.state() === 'ready'
   params.signal.addEventListener('abort', dispose, { once: true })
   if (params.signal.aborted) dispose()
   return {
@@ -543,6 +555,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
           clearTimer()
           authorised = { chain, audience, nodeID: position.nodeID, epoch: position.epoch }
           publishing = true
+          params.onActivated?.()
         }),
       )
       void operation.then(
@@ -641,17 +654,11 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       if (inFlight == null) return
       return raceSignal(inFlight, publicationWait.signal).catch(() => {})
     },
+    isPublishing,
     assertPublishing() {
       if (disposed || params.signal.aborted)
         throw new PeerDisposedError('Anchored lifecycle is disposed')
-      if (
-        !publishing ||
-        !connected ||
-        authorised == null ||
-        params.hub.chain !== authorised.chain ||
-        normalizeDID(authorised.chain.audience) !== authorised.audience ||
-        coordinator?.state() !== 'ready'
-      )
+      if (!isPublishing())
         throw new HubActivationError({ phase: 'proof', cause: 'Anchored publication is blocked' })
     },
     disconnect,

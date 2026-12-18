@@ -7,7 +7,12 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import type { LogHub, MailboxHubEvent } from '@kumiai/hub-tunnel'
+import type {
+  HubBaseSubscribeParams,
+  HubFetchTopicParams,
+  LogHub,
+  MailboxHubEvent,
+} from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores } from '@kumiai/rpc-testing'
 import { toB64, toB64U } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
@@ -81,11 +86,13 @@ function pendingFrames() {
 export type AnchoredApplyOptions = {
   durable?: boolean
   acceptsCommitter?: (committerDID: string) => boolean
+  handlers?: Record<string, unknown>
 }
 
 export async function createAnchoredApplyFixture({
   durable = false,
   acceptsCommitter,
+  handlers = {},
 }: AnchoredApplyOptions = {}) {
   const hub = new ScriptedRecoveryHub(genesis.publicKey)
   const mls = createMemoryGroupMLS({
@@ -102,9 +109,10 @@ export async function createAnchoredApplyFixture({
     epoch: 1,
     localDID: 'bob',
     hubAnchor,
-    hubEpochSeed: (epoch) => hubEpochSeed({ epoch, lineage: mls.snapshot().lineage }),
+    hubEpochSeed: (epoch) => hubEpochSeed({ epoch, lineage: installed.snapshot().lineage }),
     ...(durable ? { pending: pendingFrames() } : {}),
   })
+  let installed = mls
   const rootLineage = mls.snapshot().lineage
   const root = hubKeyPairFromSeed(hubEpochSeed({ epoch: 1, lineage: rootLineage }))
   const stores = createMemoryPeerStores()
@@ -141,6 +149,7 @@ export async function createAnchoredApplyFixture({
   const events: Array<RecoveryEvent> = []
   const errors: Array<unknown> = []
   const observed = {
+    handlers,
     recovery: { timeoutMs: 200, deadlineMs: 4000, getDelayMs: () => 1 },
     onRecovery: (event: RecoveryEvent) => {
       events.push(event)
@@ -150,9 +159,36 @@ export async function createAnchoredApplyFixture({
     },
   }
   const hubEvents = new EventEmitter<{ status: MailboxHubEvent }>()
-  const connection: LogHub = Object.assign(hub.connection('bob'), { events: hubEvents })
+  const appFetches: Array<string> = []
+  let refusingProofs = false
+  let beforeSubscribe: (topicID: string) => Promise<void> = async () => {}
+  const connect = (): LogHub => {
+    const connection = hub.connection('bob')
+    const fetchTopic = connection.fetchTopic.bind(connection)
+    const subscribe = connection.subscribe.bind(connection)
+    const chain = connection.chain
+    if (chain == null) throw new Error('Missing chain capability')
+    return {
+      ...connection,
+      chain: {
+        ...chain,
+        prove: async (request: Parameters<typeof chain.prove>[0]) => {
+          if (refusingProofs) throw new Error('Proof unavailable')
+          return await chain.prove(request)
+        },
+      },
+      fetchTopic: (params: HubFetchTopicParams) => {
+        if (params.topicID !== topicID) appFetches.push(params.topicID)
+        return fetchTopic(params)
+      },
+      subscribe: async (params: HubBaseSubscribeParams) => {
+        await beforeSubscribe(params.topicID)
+        await subscribe(params)
+      },
+    }
+  }
   const member = makeMLSPeer({
-    hub: connection,
+    hub: Object.assign(connect(), { events: hubEvents }),
     localDID: 'bob',
     recoverySecret,
     options: {
@@ -165,6 +201,46 @@ export async function createAnchoredApplyFixture({
   })
   cleanup.push(() => member.peer.dispose())
   await member.peer.resync()
+  if (durable) {
+    await expect.poll(() => appFetches).not.toHaveLength(0)
+    await member.peer.replay()
+  }
+
+  const openMember = async ({ localDID, commit }: { localDID: string; commit?: Uint8Array }) => {
+    const memberMLS = createMemoryGroupMLS({
+      epoch: 1,
+      localDID,
+      recoverySecret,
+      hubAnchor,
+      hubEpochSeed,
+      members: ['alice', 'bob', 'carol'],
+      onAdvance: (at) => memberCrypto.setEpoch(at),
+    })
+    const memberCrypto = createFakeCrypto({
+      epoch: 1,
+      localDID,
+      hubAnchor,
+      hubEpochSeed: (at) => hubEpochSeed({ epoch: at, lineage: memberMLS.snapshot().lineage }),
+    })
+    if (commit != null) memberMLS.adopt(commit)
+    const memberStores = createMemoryPeerStores()
+    await memberStores.registrationStore.put(signedGenesis)
+    const opened = makeMLSPeer({
+      hub: hub.connection(localDID),
+      localDID,
+      recoverySecret,
+      options: {
+        adoptionObligations: createAdoptionStore().port,
+        registrationStore: memberStores.registrationStore,
+        crypto: memberCrypto,
+        mls: memberMLS,
+        recovery: observed.recovery,
+      },
+    })
+    cleanup.push(() => opened.peer.dispose())
+    await opened.peer.resync()
+    return opened
+  }
 
   let expectedHead: string | null = null
   const build = async ({
@@ -245,40 +321,8 @@ export async function createAnchoredApplyFixture({
         expect(nodes?.[0]?.state).toBe('live')
       },
       respond: async () => {
-        const responderMLS = createMemoryGroupMLS({
-          epoch: 1,
-          localDID: 'carol',
-          recoverySecret,
-          hubAnchor,
-          hubEpochSeed,
-          members: ['alice', 'bob', 'carol'],
-          onAdvance: (at) => responderCrypto.setEpoch(at),
-        })
-        const responderCrypto = createFakeCrypto({
-          epoch: 1,
-          localDID: 'carol',
-          hubAnchor,
-          hubEpochSeed: (at) =>
-            hubEpochSeed({ epoch: at, lineage: responderMLS.snapshot().lineage }),
-        })
-        responderMLS.adopt(commit)
-        const responderStores = createMemoryPeerStores()
-        await responderStores.registrationStore.put(signedGenesis)
-        const responder = makeMLSPeer({
-          hub: hub.connection('carol'),
-          localDID: 'carol',
-          recoverySecret,
-          options: {
-            adoptionObligations: createAdoptionStore().port,
-            registrationStore: responderStores.registrationStore,
-            crypto: responderCrypto,
-            mls: responderMLS,
-            recovery: observed.recovery,
-          },
-        })
-        cleanup.push(() => responder.peer.dispose())
-        await responder.peer.resync()
-        expect(responderMLS.epoch()).toBe(2)
+        const responder = await openMember({ localDID: 'carol', commit })
+        expect(responder.mls.epoch()).toBe(2)
         return responder
       },
     }
@@ -288,20 +332,29 @@ export async function createAnchoredApplyFixture({
     member,
     mls,
     attempts,
+    appFetches,
     events,
     errors,
     hubEvents,
     build,
+    openMember,
     cursor: () => member.appOutbox.getCommitCursor(),
     restart: () => {
       const restarted = makeMLSPeer({
-        hub: hub.connection('bob'),
+        hub: connect(),
         localDID: 'bob',
         recoverySecret,
         options: { restartOf: member, ...observed },
       })
+      installed = restarted.mls
       cleanup.push(() => restarted.peer.dispose())
       return restarted
+    },
+    onSubscribe: (callback: (topicID: string) => Promise<void>) => {
+      beforeSubscribe = callback
+    },
+    refuseProofs: (refusing: boolean) => {
+      refusingProofs = refusing
     },
     onFailure: (callback: () => void) => {
       afterFailure = callback

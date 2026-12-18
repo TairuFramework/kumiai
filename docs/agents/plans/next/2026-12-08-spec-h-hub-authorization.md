@@ -9,7 +9,6 @@ implemented on `feat/spec-h-activation`; final acceptance and integration are op
 stays in `next/`. Requires fresh hub, anchor and cursor stores and the coordinated 0.14 release;
 no legacy migration or controller reset/reopen. Slice 4 owns wake, discovery and default policy.
 Read `docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for slice 1 details and differences from this design.
-Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for requirements handed to later slices.
 
 ## Activation contract
 

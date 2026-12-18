@@ -243,23 +243,24 @@ const liveParent =
     chainInfo((nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head, adoptedChild: null })))
 
 test('the rotation names the bound commit topic and the parent head', async () => {
-  const s = await delegatedPeers()
-  s.lookups.push(liveParent('previous'))
-  s.publications.push('002')
+  const s = await delegatedPeers({ distinctChildren: true })
+  s.lookups.push(liveParent(), liveParent('001'))
+  s.publications.push('001', '002')
+  s.verdicts.push('superseded')
+  const heads: Array<string | null> = []
   s.beforePublish(() => {
     const stored = s.alice.recoveryJournal?.record()
     if (stored == null) throw new Error('Publication preceded durable record')
     const record = openRecoveryRecord(stored)
     const bytes = record.attempt.delegated?.rotation
     if (bytes == null) throw new Error('Missing rotation')
-    expect(decodeHubStatement(decodeSignedHubStatement(bytes).statement)).toMatchObject({
-      commitTopic: s.topic,
-      expectedHead: 'previous',
-      publishID: record.publishID,
-    })
+    const statement = decodeHubStatement(decodeSignedHubStatement(bytes).statement)
+    if (statement.kind !== 'rotation') throw new Error('Expected rotation')
+    expect(statement).toMatchObject({ commitTopic: s.topic, publishID: record.publishID })
+    heads.push(statement.expectedHead)
   })
   await s.finish()
-  expect(s.published).toHaveLength(1)
+  expect(heads).toEqual([null, '001'])
 })
 
 test('queued app reads refused for missing proof do not delay delegated recovery', async () => {
@@ -571,8 +572,8 @@ test('a failing first put publishes nothing and discards the candidate', async (
 })
 
 test('an expired anchored candidate uses the current parent head for its replacement', async () => {
-  const s = await delegatedPeers()
-  s.lookups.push(liveParent('first'), liveParent('second'))
+  const s = await delegatedPeers({ distinctChildren: true })
+  s.lookups.push(liveParent(), liveParent('001'))
   s.publications.push('001', '002')
   await s.finish()
   const record = s.alice.recoveryJournal?.record()
@@ -585,7 +586,7 @@ test('an expired anchored candidate uses the current parent head for its replace
   await s.finish()
   const replacement = s.alice.recoveryJournal?.record()
   if (replacement == null) throw new Error('Missing replacement')
-  expect(openRecoveryRecord(replacement).attempt.expectedHead).toBe('second')
+  expect(openRecoveryRecord(replacement).attempt.expectedHead).toBe('001')
   expect(replacement.publishID).not.toBe(record.publishID)
 })
 
@@ -687,8 +688,8 @@ test.each(['creation', 'application', 'parent lookup', 'signing'])(
 )
 
 test('superseded confirmations count towards the refusal limit', async () => {
-  const s = await delegatedPeers()
-  s.lookups.push(liveParent(), liveParent(), liveParent())
+  const s = await delegatedPeers({ distinctChildren: true })
+  s.lookups.push(liveParent(), liveParent('001'), liveParent('002'))
   s.publications.push('001', '002', '003')
   s.verdicts.push('superseded', 'superseded', 'superseded')
   expect(await s.finish()).toMatchObject({ advanced: false })
@@ -698,8 +699,8 @@ test('superseded confirmations count towards the refusal limit', async () => {
 })
 
 test('two accepted and abandoned attempts do not stop a third', async () => {
-  const s = await delegatedPeers()
-  s.lookups.push(liveParent(), liveParent(), liveParent())
+  const s = await delegatedPeers({ distinctChildren: true })
+  s.lookups.push(liveParent(), liveParent('001'), liveParent('002'))
   s.publications.push('001', '002', '003')
   s.verdicts.push('superseded', 'superseded')
   await s.finish()
