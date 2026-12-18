@@ -621,6 +621,9 @@ async function composeStartupHistory(f: Awaited<ReturnType<typeof fixture>>) {
     drain: async () => {
       await appLane.deliver()
     },
+    findUndecodable: () => undefined,
+    onWalked: () => {},
+    onStranded: () => {},
     apply: (message) =>
       f.host.mls.processCommit({
         commit: message.payload,

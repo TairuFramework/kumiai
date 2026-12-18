@@ -74,6 +74,8 @@ export type AppDelivery = {
   retryAppPull: () => void
   awaitAppPull: () => Promise<void>
   isAppPullActive: () => boolean
+  setWalkRetry: (wanted: boolean) => void
+  holdWalkRetry: (held: boolean) => void
   initAppDelivery: () => void
   restorePending: () => Promise<void>
   stopPendingRestore: () => void
@@ -183,9 +185,40 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
   let appPullTimer: ReturnType<typeof setTimeout> | undefined
   let appPullRetryNow = false
   const appPullWaiters = new Set<() => void>()
+  let walkRetryWanted = false
+  let walkRetryHeld = false
+  let walkRetryArmed = false
+  const armWalkRetry = (): void => {
+    if (!walkRetryWanted || walkRetryHeld || appPullActive || appPullTimer != null) return
+    armAppPull(state.appPullBackoff)
+    walkRetryArmed = true
+    state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
+  }
+  const cancelWalkRetry = (): void => {
+    if (!walkRetryArmed) return
+    clearTimeout(appPullTimer)
+    appPullTimer = undefined
+    walkRetryArmed = false
+  }
+  const setWalkRetry = (wanted: boolean): void => {
+    if (!wanted) {
+      if (walkRetryWanted && !appPullActive) state.appPullBackoff = 1000
+      cancelWalkRetry()
+    }
+    walkRetryWanted = wanted
+    armWalkRetry()
+  }
+  const holdWalkRetry = (held: boolean): void => {
+    walkRetryHeld = held
+    if (held) cancelWalkRetry()
+    else armWalkRetry()
+  }
   const armAppPull = (delay: number): void => {
+    if (appPullTimer != null) walkRetryArmed = false
     if (state.disposed || appPullActive || appPullTimer != null) return
     appPullTimer = setTimeout(() => {
+      const walkRetry = walkRetryArmed
+      walkRetryArmed = false
       appPullTimer = undefined
       if (state.disposed) return
       appPullActive = true
@@ -204,13 +237,15 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             await reconcileCommits()
           })
           await healIfRequested()
-          state.appPullBackoff = 1000
+          if (!walkRetryWanted) state.appPullBackoff = 1000
           for (const resolve of waiters) {
             appPullWaiters.delete(resolve)
             resolve()
           }
         } catch (error) {
           state.lifecycle?.reportFailure(error)
+          if (walkRetry && appPullWaiters.size === 0 && (walkRetryWanted || crypto.pending == null))
+            return
           state.appPullNeeded = true
           retryDelay = state.appPullBackoff
           state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
@@ -219,13 +254,14 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
           if (state.appPullNeeded && !state.disposed) {
             armAppPull(appPullRetryNow ? 0 : retryDelay)
             appPullRetryNow = false
-          }
+          } else armWalkRetry()
         }
       })()
     }, delay)
   }
   const requestAppPull = (): void => {
     state.appPullNeeded = true
+    cancelWalkRetry()
     armAppPull(0)
   }
   const retryAppPull = (): void => {
@@ -235,6 +271,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     if (appPullTimer != null) {
       clearTimeout(appPullTimer)
       appPullTimer = undefined
+      walkRetryArmed = false
     }
     appPullRetryNow = appPullActive
     armAppPull(0)
@@ -409,6 +446,8 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     retryAppPull,
     awaitAppPull,
     isAppPullActive: () => appPullActive,
+    setWalkRetry,
+    holdWalkRetry,
     initAppDelivery,
     restorePending,
     stopPendingRestore: () => {

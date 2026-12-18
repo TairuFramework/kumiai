@@ -7,20 +7,15 @@ import type { Runtime } from '@sozai/runtime'
 import { createAdoptionCoordinator } from './adoption.js'
 import type { AnchorSlotQueue } from './anchor-slot.js'
 import { createAnchoredCommitLane } from './anchored-commit.js'
+import { decodeAnchoredFrame } from './anchored-frame.js'
 import { createAnchoredLifecycle, createLifecycleErrorSink } from './anchored-lifecycle.js'
 import { createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
 import { createAnchoredCommitWalker } from './anchored-walk.js'
 import type { AppLane } from './app-lane.js'
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
-import { decodeCommitFrame } from './commit-frame.js'
 import { asLogPosition } from './cursor.js'
 import { HubActivationError } from './errors.js'
-import {
-  decodeHandshakeFrame,
-  encodeHandshakeFrame,
-  HANDSHAKE_KIND,
-  HANDSHAKE_VERSION,
-} from './handshake.js'
+import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import { notifyHost } from './host-notice.js'
 import { createRegistrationCoordinator, type HubGroupIdentity } from './hub-activation.js'
 import type { HubMux } from './hub-mux.js'
@@ -253,11 +248,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
         },
       },
       drain: () => appLane.deliver(),
+      findUndecodable: (message) => decodeAnchoredFrame(message.payload).undecodable,
       apply: async (message) => {
-        const frame = decodeHandshakeFrame(message.payload)
-        if (frame.version !== HANDSHAKE_VERSION || frame.kind !== HANDSHAKE_KIND.commit)
-          throw new Error('Invalid anchored commit frame')
-        const commitFrame = decodeCommitFrame(frame.payload)
+        const frame = decodeAnchoredFrame(message.payload)
+        if (frame.undecodable != null) throw frame.undecodable
+        const commitFrame = frame.commit
         const position = asLogPosition(message.sequenceID)
         const digest = digestAppliedCommit(commitFrame.commit)
         const header = await port.readCommitHeader(commitFrame.commit)
@@ -314,6 +309,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
         return result
       },
       afterAdvance: prepare,
+      onWalked: ({ unsettled }) => appDelivery.setWalkRetry(unsettled),
+      onStranded: () => {
+        state.healRequested = true
+        lane.post(() => void recovery.healIfRequested())
+      },
       onError: (error) => notifyHost(onError, { error, trigger: 'adoptedRotation' }),
       signal: abort.signal,
     })
@@ -394,6 +394,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
         return next
       },
       runInLane: lane.runSerial,
+      onRetryOwned: appDelivery.holdWalkRetry,
       replayJournal: async () => {
         await replayJournal()
       },

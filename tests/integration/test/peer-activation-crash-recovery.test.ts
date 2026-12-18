@@ -654,7 +654,7 @@ for (const classification of [
           mls: (mls) => ({
             ...mls,
             createRecoveryRequest: async (request) => {
-              if (requests.length > 0) await fresh.promise
+              if (attempts.length > 0) await fresh.promise
               const bytes = await mls.createRecoveryRequest(request)
               requests.push(bytes.slice())
               return bytes
@@ -678,6 +678,7 @@ for (const classification of [
       await expect.poll(() => attempts.length, { timeout: 5000 }).toBeGreaterThan(0)
       const original = await f.bob.recoveryJournal.get()
       cleanup.push(async () => fresh.resolve())
+      const initialRequests = requests.length
       expect(original).not.toBeNull()
       expect(original?.position).toBeNull()
       await f.bob.close()
@@ -700,8 +701,8 @@ for (const classification of [
         block = true
         fresh.resolve()
         await f.bob.peer.recover().catch(() => {})
-        expect(requests.length).toBeGreaterThanOrEqual(2)
-        expect(requests[1]).not.toEqual(requests[0])
+        expect(requests.length).toBeGreaterThan(initialRequests)
+        expect(requests[initialRequests]).not.toEqual(requests[initialRequests - 1])
         expect(attempts.at(-1)?.transition?.delegation).not.toEqual(
           attempts[0]?.transition?.delegation,
         )

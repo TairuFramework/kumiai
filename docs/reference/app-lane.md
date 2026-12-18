@@ -360,3 +360,10 @@ Invariants for anchored app and commit reads:
   dependent work. Malformed identities are reported and ignored. Applied candidates still get full
   MLS transition, exporter, sender and handover verification.
 - Only explicit bound `gap: true` strands for retention loss.
+- A commit whose handshake or commit frame cannot be decoded, has an unsupported version or is not a
+  commit can never apply. It strands only once the hub reports its child as adopted. While undecided,
+  it is reported once, later siblings still apply and the cursor stays before it.
+- Every strand requests automatic recovery after the lane releases.
+- Any other failure keeps the cursor and retries. Where no lifecycle retry is pending, a walk that
+  threw, met an undecided frame or lost a status lookup is retried with the app pull backoff until it
+  settles, the peer disconnects or it is disposed.

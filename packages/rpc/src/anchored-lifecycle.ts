@@ -67,6 +67,7 @@ export type AnchoredLifecycleParams = {
   replayJournal: () => Promise<void>
   prepare: () => Promise<void>
   activate: () => Promise<void>
+  onRetryOwned?: (owned: boolean) => void
   onError?: LifecycleErrorSink
   onSecurityNotice?: OnSecurityNotice
   signal: AbortSignal
@@ -121,6 +122,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   const clearTimer = () => {
     clearTimeout(timer)
     timer = undefined
+    params.onRetryOwned?.(!connected)
   }
   const retireWatcher = () => {
     const previous = watcher
@@ -174,6 +176,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       attempt = Math.min(attempt + 1, 10)
       void background('timer')
     }, delay)
+    params.onRetryOwned?.(true)
   }
   const assertCurrent = ({
     version,
