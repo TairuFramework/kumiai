@@ -228,6 +228,12 @@ export function createAnchored(params: AnchoredParams): Anchored {
         historical: false,
       })
     }
+    let thrownAdvance: string | undefined
+    const releaseThrownAdvance = async () => {
+      if (thrownAdvance == null) return
+      await anchorRotation.releaseUnlanded({ port, advance: thrownAdvance })
+      thrownAdvance = undefined
+    }
     const incoming = createAnchoredCommitWalker({
       source: logSource,
       identity: group,
@@ -259,7 +265,8 @@ export function createAnchored(params: AnchoredParams): Anchored {
           sealedEntries: commitFrame.sealedEntries,
           openEntries: crypto.openEntries,
         })
-        const result = await anchorRotation.advanceHandle({
+        await releaseThrownAdvance()
+        const advancing = anchorRotation.advanceHandle({
           port,
           identity: {
             epochAfter: (header?.epoch ?? epochBefore) + 1,
@@ -292,6 +299,16 @@ export function createAnchored(params: AnchoredParams): Anchored {
             return applied
           },
         })
+        let result: Awaited<typeof advancing>
+        try {
+          result = await advancing
+        } catch (error) {
+          thrownAdvance = digest
+          try {
+            await releaseThrownAdvance()
+          } catch {}
+          throw error
+        }
         if (result.advanced) appliedByEpoch.set(epochBefore, { sequenceID: position, digest })
         return result
       },
