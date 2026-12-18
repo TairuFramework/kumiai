@@ -16,7 +16,6 @@ import { createAnchorSlotQueue } from './anchor-slot.js'
 import type { AppliedCommit } from './classify.js'
 import { HubActivationError, PeerDisposedError } from './errors.js'
 import { createHostBoundary, wrapAnchoredHub, wrapPeerHost } from './host-boundary.js'
-import { notifyHost } from './host-notice.js'
 import { assertPeerAnchorConfiguration, readHubIdentity } from './hub-activation.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
 import { hubPublicationProof } from './hub-proof.js'
@@ -372,6 +371,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     armLedgerRetry: ledgerBootstrap.armLedgerRetry,
     armAppPull: appDelivery.armAppPull,
     isAppPullActive: appDelivery.isAppPullActive,
+    setWalkRetry: appDelivery.setWalkRetry,
   })
 
   const onCommitDelivery = (_message: StoredMessage, ack: () => void): void => {
@@ -393,7 +393,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (!state.disposed && (replayed || pulled)) await rebuildEpoch()
         })
       })
-      .catch(() => {})
+      .catch((error: unknown) => state.lifecycle?.reportFailure(error))
       .then(() => recovery.healIfRequested())
   }
 
@@ -616,9 +616,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }
     if (state.disposed) return
     if (state.lifecycle != null) {
-      await state.lifecycle.check({ trigger: 'startup' }).catch((error) => {
-        if (params.mls != null) notifyHost(params.onError, { error, trigger: 'startup' })
-      })
+      await state.lifecycle.checkInBackground({ trigger: 'startup' })
       return
     }
     await appDelivery.restorePending()
@@ -749,8 +747,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
     anchorEpoch: () => state.anchor.epoch,
     reauthorize: () => {
-      if (state.lifecycle != null)
-        void state.lifecycle.check({ trigger: 'reconnect' }).catch(() => {})
+      void state.lifecycle?.checkInBackground({ trigger: 'reconnect' })
       mux.rearmRefusedTopics()
     },
     drained: () => {

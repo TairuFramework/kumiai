@@ -309,6 +309,9 @@ export async function recoveryFlowFixture(
       bindings,
       watcher,
       drain: async () => {},
+      findUndecodable: () => undefined,
+      onWalked: () => {},
+      onStranded: () => {},
       afterAdvance: async () => {},
       onError: (error) => {
         throw error

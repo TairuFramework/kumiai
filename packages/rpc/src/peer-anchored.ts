@@ -7,20 +7,15 @@ import type { Runtime } from '@sozai/runtime'
 import { createAdoptionCoordinator } from './adoption.js'
 import type { AnchorSlotQueue } from './anchor-slot.js'
 import { createAnchoredCommitLane } from './anchored-commit.js'
-import { createAnchoredLifecycle } from './anchored-lifecycle.js'
+import { decodeAnchoredFrame } from './anchored-frame.js'
+import { createAnchoredLifecycle, createLifecycleErrorSink } from './anchored-lifecycle.js'
 import { createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
 import { createAnchoredCommitWalker } from './anchored-walk.js'
 import type { AppLane } from './app-lane.js'
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
-import { decodeCommitFrame } from './commit-frame.js'
 import { asLogPosition } from './cursor.js'
 import { HubActivationError } from './errors.js'
-import {
-  decodeHandshakeFrame,
-  encodeHandshakeFrame,
-  HANDSHAKE_KIND,
-  HANDSHAKE_VERSION,
-} from './handshake.js'
+import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import { notifyHost } from './host-notice.js'
 import { createRegistrationCoordinator, type HubGroupIdentity } from './hub-activation.js'
 import type { HubMux } from './hub-mux.js'
@@ -154,6 +149,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     const commitJournal = commitLane.journal
     const slotQueue = slots
     const obligations = host.adoptionObligations
+    const onError = createLifecycleErrorSink(host.onError)
     const recoveryRecords: RecoveryJournal = {
       get: () => recoveryJournal.get(),
       put: (record) => recoveryJournal.put(record),
@@ -228,6 +224,12 @@ export function createAnchored(params: AnchoredParams): Anchored {
         historical: false,
       })
     }
+    let thrownAdvance: string | undefined
+    const releaseThrownAdvance = async () => {
+      if (thrownAdvance == null) return
+      await anchorRotation.releaseUnlanded({ port, advance: thrownAdvance })
+      thrownAdvance = undefined
+    }
     const incoming = createAnchoredCommitWalker({
       source: logSource,
       identity: group,
@@ -246,11 +248,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
         },
       },
       drain: () => appLane.deliver(),
+      findUndecodable: (message) => decodeAnchoredFrame(message.payload).undecodable,
       apply: async (message) => {
-        const frame = decodeHandshakeFrame(message.payload)
-        if (frame.version !== HANDSHAKE_VERSION || frame.kind !== HANDSHAKE_KIND.commit)
-          throw new Error('Invalid anchored commit frame')
-        const commitFrame = decodeCommitFrame(frame.payload)
+        const frame = decodeAnchoredFrame(message.payload)
+        if (frame.undecodable != null) throw frame.undecodable
+        const commitFrame = frame.commit
         const position = asLogPosition(message.sequenceID)
         const digest = digestAppliedCommit(commitFrame.commit)
         const header = await port.readCommitHeader(commitFrame.commit)
@@ -259,7 +261,8 @@ export function createAnchored(params: AnchoredParams): Anchored {
           sealedEntries: commitFrame.sealedEntries,
           openEntries: crypto.openEntries,
         })
-        const result = await anchorRotation.advanceHandle({
+        await releaseThrownAdvance()
+        const advancing = anchorRotation.advanceHandle({
           port,
           identity: {
             epochAfter: (header?.epoch ?? epochBefore) + 1,
@@ -292,11 +295,26 @@ export function createAnchored(params: AnchoredParams): Anchored {
             return applied
           },
         })
+        let result: Awaited<typeof advancing>
+        try {
+          result = await advancing
+        } catch (error) {
+          thrownAdvance = digest
+          try {
+            await releaseThrownAdvance()
+          } catch {}
+          throw error
+        }
         if (result.advanced) appliedByEpoch.set(epochBefore, { sequenceID: position, digest })
         return result
       },
       afterAdvance: prepare,
-      onError: (error) => notifyHost(host.onError, { error, trigger: 'adoptedRotation' }),
+      onWalked: ({ unsettled }) => appDelivery.setWalkRetry(unsettled),
+      onStranded: () => {
+        state.healRequested = true
+        lane.post(() => void recovery.healIfRequested())
+      },
+      onError: (error) => notifyHost(onError, { error, trigger: 'adoptedRotation' }),
       signal: abort.signal,
     })
     state.walker = incoming
@@ -354,7 +372,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           readProved: async () => (await slotQueue.load())?.proved ?? null,
           signer: host.controllerSigner,
           onSecurityNotice: host.onSecurityNotice,
-          onError: host.onError,
+          onError,
           signal: abort.signal,
         })
         state.coordinator = next
@@ -367,22 +385,23 @@ export function createAnchored(params: AnchoredParams): Anchored {
           onStatus: (status) => {
             if (status.state === 'superseded') state.lifecycle?.catchUp(status)
             if (status.state === 'dead')
-              void state.lifecycle?.check({ trigger: 'adoptedRotation' }).catch(() => {})
+              void state.lifecycle?.checkInBackground({ trigger: 'adoptedRotation' })
           },
-          onError: (error) => notifyHost(host.onError, { error, trigger: 'timer' }),
+          onError: (error) => notifyHost(onError, { error, trigger: 'timer' }),
           signal: abort.signal,
         })
         state.watcher = next
         return next
       },
       runInLane: lane.runSerial,
+      onRetryOwned: appDelivery.holdWalkRetry,
       replayJournal: async () => {
         await replayJournal()
       },
       prepare,
       activate: activateRuntime,
       onSecurityNotice: host.onSecurityNotice,
-      onError: host.onError,
+      onError,
       signal: abort.signal,
     })
     state.lifecycle = active

@@ -1,3 +1,5 @@
+import { equalBytes } from '@sozai/bytes'
+
 import type { GroupMLS } from './crypto.js'
 import type { PeerState } from './peer-state.js'
 import {
@@ -84,7 +86,11 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
       if (intent === owedIntent) return
       if (intent == null) {
         if (owedIntent != null) await recoveryJournal.clearIntent()
-      } else await recoveryJournal.putIntent(encodeOwedIntent(intent))
+      } else {
+        const content = encodeOwedIntent(intent)
+        if (owedIntent != null && equalBytes(content, encodeOwedIntent(owedIntent))) return
+        await recoveryJournal.putIntent(content)
+      }
       mirrorIntent(intent)
     })
     intentChain = update.catch(() => {

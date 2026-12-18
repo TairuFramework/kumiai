@@ -36,8 +36,11 @@ export type AnchoredCommitWalkerParams = {
   bindings: TopicBindings
   watcher: InstalledNodeWatcher
   drain: () => Promise<void>
+  findUndecodable: (message: StoredMessage) => Error | undefined
   apply: (message: StoredMessage) => Promise<ProcessCommitResult>
   afterAdvance: () => Promise<void>
+  onWalked: (params: { unsettled: boolean }) => void
+  onStranded: () => void
   onError: (error: unknown) => void
   signal: AbortSignal
 }
@@ -54,6 +57,9 @@ export function createAnchoredCommitWalker(
   const work = new Set<Promise<unknown>>()
   let rejected: CommitCursor | undefined
   let stranded = false
+  let announced = false
+  let unsettled = false
+  const reported = new Set<string>()
   const key = (installed: ProvedPosition): AppCursorKey => ({
     source: params.source,
     topicID: identity.commitTopicID,
@@ -115,6 +121,7 @@ export function createAnchoredCommitWalker(
       value.authority.chainID === identity.chainID &&
       value.authority.nodeID === installed.nodeID
     stranded = cursor?.stranded === true
+    if (!stranded) announced = false
     const exact = cursor != null && matches(cursor)
     const after = exact && !stranded ? cursor.position : null
     const next: Selection = { installed, after, prepared: false }
@@ -209,8 +216,30 @@ export function createAnchoredCommitWalker(
     pendingAdvance = undefined
     return next
   }
+  const retireUnlanded = async (): Promise<void> => {
+    const { audience, check } = context()
+    const pending = pendingAdvance
+    if (pending == null || pending.epoch != null) return
+    const { installed } = pending.selection
+    const epoch = await params.mls.readEpoch()
+    check()
+    const position = await params.proofs.position()
+    check()
+    if (
+      epoch !== installed.epoch ||
+      position.epoch !== installed.epoch ||
+      position.nodeID !== installed.nodeID ||
+      position.chainID !== installed.chainID ||
+      position.audience !== audience
+    )
+      return
+    pendingAdvance = undefined
+    selected = undefined
+  }
   const walk = async (): Promise<boolean> => {
     const { chain, audience, check } = context()
+    await retireUnlanded()
+    check()
     if (connection !== chain || rejected != null) selected = undefined
     let advanced = pendingAdvance != null
     let current = pendingAdvance == null ? (selected ?? (await select())) : await finishAdvance()
@@ -218,6 +247,17 @@ export function createAnchoredCommitWalker(
     if (stranded) return false
     if (!current.prepared) await prepare(current)
     let after = current.after
+    unsettled = false
+    const strand = async (error: Error): Promise<void> => {
+      stranded = true
+      await save({ selection: current, position: current.after, strand: true })
+      check()
+      params.onError(error)
+    }
+    const pass = async (position: string): Promise<void> => {
+      if (!unsettled) await save({ selection: current, position })
+      check()
+    }
     while (true) {
       check()
       const result = checkedFetchResult(
@@ -238,10 +278,7 @@ export function createAnchoredCommitWalker(
       })
       const binding = { chainID: identity.chainID, kind: 'commit' as const }
       if (result.gap) {
-        stranded = true
-        await save({ selection: current, position: current.after, strand: true })
-        check()
-        params.onError(new Error('Anchored commit retention-gap'))
+        await strand(new Error('Anchored commit retention-gap'))
         return advanced
       }
       assertForwardPage(after == null ? null : asLogPosition(after), result.messages)
@@ -274,6 +311,7 @@ export function createAnchoredCommitWalker(
           check()
           params.onError(error)
           if (statusLookup) {
+            unsettled = true
             params.watcher.trigger()
             return advanced
           }
@@ -282,6 +320,7 @@ export function createAnchoredCommitWalker(
         check()
         const { parent, child } = inspection
         if (parent.state == null || child.state == null) {
+          unsettled = true
           params.watcher.trigger()
           return advanced
         }
@@ -297,8 +336,20 @@ export function createAnchoredCommitWalker(
           child.state === 'dead' ||
           (parent.adoptedChild != null && parent.adoptedChild !== child.nodeID)
         ) {
-          await save({ selection: current, position: message.sequenceID })
-          check()
+          await pass(message.sequenceID)
+          continue
+        }
+        const undecodable = params.findUndecodable(message)
+        if (undecodable != null) {
+          if (parent.adoptedChild != null) {
+            await strand(undecodable)
+            return advanced
+          }
+          unsettled = true
+          if (!reported.has(message.sequenceID)) {
+            reported.add(message.sequenceID)
+            params.onError(undecodable)
+          }
           continue
         }
         await params.drain()
@@ -320,19 +371,16 @@ export function createAnchoredCommitWalker(
           check()
           advanced = true
           switched = true
+          unsettled = false
           break
         }
         pendingAdvance = undefined
         check()
         if (applied.refusal != null) {
-          stranded = true
-          await save({ selection: current, position: current.after, strand: true })
-          check()
-          params.onError(new Error(`Anchored commit refused: ${applied.refusal}`))
+          await strand(new Error(`Anchored commit refused: ${applied.refusal}`))
           return advanced
         }
-        await save({ selection: current, position: message.sequenceID })
-        check()
+        await pass(message.sequenceID)
       }
       if (switched) {
         after = current.after
@@ -343,9 +391,18 @@ export function createAnchoredCommitWalker(
       after = result.messages.at(-1)?.sequenceID ?? after
     }
   }
+  const settledWalk = async (): Promise<boolean> => {
+    const advanced = await walk()
+    params.onWalked({ unsettled: unsettled && !stranded })
+    if (stranded && !announced) {
+      announced = true
+      params.onStranded()
+    }
+    return advanced
+  }
   return {
     isStranded: () => stranded || rejected != null,
-    walk: () => enqueue(walk),
+    walk: () => enqueue(settledWalk),
     adoptRecovery: (adopt) => enqueue(adopt),
     replaceAfterRecovery: (installed) => {
       generation++
@@ -392,6 +449,7 @@ export function createAnchoredCommitWalker(
         rejected = undefined
         pendingAdvance = undefined
         stranded = false
+        announced = false
         connection = chain
         selected = { installed: structuredClone(installed), after: null, prepared: false }
       })
@@ -408,7 +466,7 @@ export function createAnchoredCommitWalker(
           params.watcher.trigger()
           return
         }
-        await walk()
+        await settledWalk()
       }),
     replace: () => {
       generation++
@@ -416,6 +474,8 @@ export function createAnchoredCommitWalker(
       if (pendingAdvance?.epoch != null) pendingAdvance = undefined
       return enqueue(async () => {
         const { check } = context()
+        await retireUnlanded()
+        check()
         const pending = pendingAdvance
         if (pending != null) {
           const position = await appliedPosition(pending.selection)

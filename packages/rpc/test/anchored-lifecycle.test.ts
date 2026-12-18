@@ -621,6 +621,9 @@ async function composeStartupHistory(f: Awaited<ReturnType<typeof fixture>>) {
     drain: async () => {
       await appLane.deliver()
     },
+    findUndecodable: () => undefined,
+    onWalked: () => {},
+    onStranded: () => {},
     apply: (message) =>
       f.host.mls.processCommit({
         commit: message.payload,
@@ -1403,6 +1406,60 @@ test('connected events and synchronous reauthorization coalesce and report a bac
   events.fire('status', { type: 'connected' })
   await f.lifecycle.drained()
   expect(f.activate).toHaveBeenCalledTimes(2)
+})
+
+test('a background check superseded by a disconnect reports nothing', async () => {
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  f.gate.ready.mockImplementationOnce(async () => {
+    entered.resolve()
+    await release.promise
+    throw new Error('late')
+  })
+  const checking = f.lifecycle.checkInBackground({ trigger: 'reconnect' })
+  await entered.promise
+  f.lifecycle.disconnect()
+  release.resolve()
+  await checking
+  expect(f.errors).toEqual([])
+  const reconnecting = new Error('offline')
+  f.gate.ready.mockRejectedValueOnce(reconnecting)
+  await f.lifecycle.checkInBackground({ trigger: 'reconnect' })
+  expect(f.errors).toEqual([reconnecting])
+})
+
+test('a swallowed failure is reported once and only while it is current', async () => {
+  const f = await fixture()
+  const current = new Error('offline')
+  f.gate.ready.mockRejectedValueOnce(current)
+  await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toBe(current)
+  f.lifecycle.reportFailure(new Error('unrelated'))
+  expect(f.errors).toEqual([])
+  f.lifecycle.reportFailure(current)
+  f.lifecycle.reportFailure(current)
+  expect(f.errors).toEqual([current])
+  for (const reconnect of [false, true]) {
+    const stale = new Error('stale')
+    f.gate.ready.mockRejectedValueOnce(stale)
+    await expect(f.lifecycle.check({ trigger: 'reconnect' })).rejects.toBe(stale)
+    f.lifecycle.disconnect()
+    if (reconnect) {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      f.gate.ready.mockImplementationOnce(async () => {
+        entered.resolve()
+        await release.promise
+      })
+      const checking = f.lifecycle.check({ trigger: 'reconnect' })
+      await entered.promise
+      f.lifecycle.reportFailure(stale)
+      release.resolve()
+      await checking
+    } else f.lifecycle.reportFailure(stale)
+    expect(f.errors).toEqual([current])
+  }
 })
 
 test('background failures use the Sozai default reporter when no host sink is supplied', async () => {

@@ -297,6 +297,10 @@ function fixture(epoch = 0) {
     trace.push('afterAdvance')
   })
   const onError = vi.fn()
+  const malformed = new Map<string, Error>()
+  const findUndecodable = (message: StoredMessage) => malformed.get(message.sequenceID)
+  const onWalked = vi.fn()
+  const onStranded = vi.fn()
   const controller = new AbortController()
   const mux = createHubMux({ hub, localDID: 'did:key:receiver', onReceiveEnded: () => {} })
   mux.start()
@@ -311,8 +315,11 @@ function fixture(epoch = 0) {
       bindings,
       watcher,
       drain,
+      findUndecodable,
       apply,
       afterAdvance,
+      onWalked,
+      onStranded,
       onError,
       signal: controller.signal,
     })
@@ -427,6 +434,9 @@ function fixture(epoch = 0) {
     drain,
     afterAdvance,
     onError,
+    onWalked,
+    onStranded,
+    malformed,
     controller,
     trace,
     appliedPositions,
@@ -1327,12 +1337,10 @@ test('a landed adoption followed by apply rejection cannot resume parent reads',
   expect.soft(h.apply.mock.calls.map(([message]) => message.sequenceID)).toEqual(['10', '20'])
 })
 
-test.each(['unchanged', 'MLS only', 'installed key only', 'position unavailable'] as const)(
+test.each(['MLS only', 'installed key only', 'position unavailable'] as const)(
   'an unresolved rejected apply blocks reads when state is %s',
   async (state) => {
     const h = fixture()
-    const original = h.apply.getMockImplementation()
-    if (original == null) throw new Error('Missing fixture apply')
     const candidate = h.message({ at: 0, position: '10' })
     h.page({ at: 0, messages: [candidate] })
     h.page({ at: 1, messages: [h.message({ at: 1, position: '20' })] })
@@ -1363,16 +1371,121 @@ test.each(['unchanged', 'MLS only', 'installed key only', 'position unavailable'
     expect.soft(h.prove).not.toHaveBeenCalled()
     expect.soft(h.writes).toEqual([])
     expect.soft(h.afterAdvance).not.toHaveBeenCalled()
-    if (state === 'unchanged') {
-      await original(candidate)
-      h.trace.length = 0
-      await expect(h.walker.walk()).resolves.toBe(true)
-      expect(h.trace[0]).toBe('prove')
-      expect(h.fetch.mock.calls[1]?.[0]).toMatchObject({ node: h.node(1) })
-      expect(h.appliedPositions).toEqual(['10', '20'])
-    }
   },
 )
+
+test('a rejected apply that lands before the next walk resumes at the child', async () => {
+  const h = fixture()
+  const original = h.apply.getMockImplementation()
+  if (original == null) throw new Error('Missing fixture apply')
+  const candidate = h.message({ at: 0, position: '10' })
+  h.page({ at: 0, messages: [candidate] })
+  h.page({ at: 1, messages: [h.message({ at: 1, position: '20' })] })
+  h.apply.mockRejectedValueOnce(new Error('apply outcome unknown'))
+  await expect(h.walker.walk()).rejects.toThrow('apply outcome unknown')
+  await original(candidate)
+  h.trace.length = 0
+  await expect(h.walker.walk()).resolves.toBe(true)
+  expect(h.trace[0]).toBe('prove')
+  expect(h.fetch.mock.calls[1]?.[0]).toMatchObject({ node: h.node(1) })
+  expect(h.appliedPositions).toEqual(['10', '20'])
+})
+
+test('an unlanded apply throw retries the same position on the next walk', async () => {
+  const h = fixture()
+  await h.outbox.putCommitCursor(h.cursor(0, '05'))
+  h.writes.length = 0
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  const failure = new Error('store unavailable')
+  h.apply.mockRejectedValueOnce(failure)
+  await expect(h.walker.walk()).rejects.toBe(failure)
+  expect(h.onError).toHaveBeenCalledExactlyOnceWith(failure)
+  expect(h.writes).toEqual([])
+  expect(h.walker.isStranded()).toBe(false)
+  await expect(h.walker.walk()).resolves.toBe(true)
+  expect(h.fetch.mock.calls.slice(0, 2).map(([query]) => [query.node, query.after])).toEqual([
+    [h.node(0), '05'],
+    [h.node(0), '05'],
+  ])
+  expect(h.apply.mock.calls.map(([message]) => message.sequenceID)).toEqual(['10', '10'])
+  expect(h.appliedPositions).toEqual(['10'])
+  expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(1, null))
+})
+
+test('repeated unlanded apply throws never strand or cover the position', async () => {
+  const h = fixture()
+  const candidate = h.message({ at: 0, position: '10' })
+  h.page({ at: 0, messages: [candidate] })
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const failure = new Error(`store unavailable ${attempt}`)
+    h.apply.mockRejectedValueOnce(failure)
+    await expect(attempt % 2 === 0 ? h.walker.walk() : h.walker.receive(candidate)).rejects.toBe(
+      failure,
+    )
+    expect(h.walker.isStranded()).toBe(false)
+  }
+  expect(h.writes).toEqual([])
+  expect(h.apply).toHaveBeenCalledTimes(4)
+  expect(h.prove).not.toHaveBeenCalled()
+  await expect(h.walker.walk()).resolves.toBe(true)
+  expect(h.appliedPositions).toEqual(['10'])
+  expect(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+})
+
+test('an apply outcome that was unreadable when it threw is settled by the next walk', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  const readEpoch = vi.spyOn(h.mls, 'readEpoch')
+  const failure = new Error('store unavailable')
+  h.apply.mockImplementationOnce(async () => {
+    readEpoch.mockRejectedValue(new Error('epoch unavailable'))
+    throw failure
+  })
+  await expect(h.walker.walk()).rejects.toBe(failure)
+  await expect(h.walker.walk()).rejects.toThrow('epoch unavailable')
+  expect(h.fetch).toHaveBeenCalledOnce()
+  readEpoch.mockRestore()
+  await expect(h.walker.walk()).resolves.toBe(true)
+  expect(h.appliedPositions).toEqual(['10'])
+})
+
+test('a moved proved position keeps a thrown apply unresolved at an unmoved epoch', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  h.apply.mockRejectedValueOnce(new Error('store unavailable'))
+  await expect(h.walker.walk()).rejects.toThrow('store unavailable')
+  const proved = await h.proofs.position()
+  const position = vi
+    .spyOn(h.proofs, 'position')
+    .mockResolvedValue({ ...proved, epoch: 1, nodeID: h.node(1) })
+  await expect(h.walker.walk()).rejects.toThrow('Incoming apply outcome is unresolved')
+  expect(h.fetch).toHaveBeenCalledOnce()
+  position.mockRestore()
+  await expect(h.walker.walk()).resolves.toBe(true)
+  expect(h.appliedPositions).toEqual(['10'])
+})
+
+test('replacement during an unlanded apply throw keeps the parent selection', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  h.apply.mockImplementationOnce(async () => {
+    entered.resolve()
+    await release.promise
+    throw new Error('store unavailable')
+  })
+  const walking = h.walker.walk()
+  const rejected = expect(walking).rejects.toThrow()
+  await entered.promise
+  const replacing = h.walker.replace()
+  release.resolve()
+  await rejected
+  await replacing
+  expect(h.writes).toEqual([])
+  await expect(h.walker.walk()).resolves.toBe(true)
+  expect(h.appliedPositions).toEqual(['10'])
+})
 
 test.each(['unchanged', 'landed', 'recovered'] as const)(
   'replacement reconciles a rejected apply when adoption is %s',
@@ -1394,12 +1507,13 @@ test.each(['unchanged', 'landed', 'recovered'] as const)(
     }
     h.trace.length = 0
     if (state === 'unchanged') {
-      await expect(h.walker.replace()).rejects.toThrow('unresolved')
-      await expect(h.walker.walk()).rejects.toThrow('unresolved')
-      expect(h.fetch).toHaveBeenCalledOnce()
-      expect(h.apply).toHaveBeenCalledOnce()
+      await h.walker.replace()
       expect(h.writes).toEqual([])
       expect(h.prove).not.toHaveBeenCalled()
+      await expect(h.walker.walk()).resolves.toBe(true)
+      expect(h.fetch.mock.calls[1]?.[0]).toMatchObject({ node: h.node(0) })
+      expect(h.apply).toHaveBeenCalledTimes(2)
+      expect(h.appliedPositions).toEqual(['10'])
     } else {
       await h.walker.replace()
       await h.walker.walk()
@@ -1667,3 +1781,106 @@ test.each(['gap', 'refusal'] as const)(
     expect(await h.outbox.getCommitCursor()).toEqual(stranded)
   },
 )
+
+test('an undecided undecodable commit neither strands nor moves the cursor past it', async () => {
+  const h = fixture()
+  const failure = new Error('undecodable')
+  h.malformed.set('10', failure)
+  h.status({ at: 3, state: 'dead' })
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20', childKey: h.key(3).publicKey }),
+    ],
+  })
+  expect(await h.walker.walk()).toBe(false)
+  expect(await h.walker.walk()).toBe(false)
+  expect(h.apply).not.toHaveBeenCalled()
+  expect(h.walker.isStranded()).toBe(false)
+  expect(h.writes).toEqual([])
+  expect(h.onError.mock.calls).toEqual([[failure]])
+  expect(h.onStranded).not.toHaveBeenCalled()
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: true })
+  h.status({ at: 0, state: 'superseded', adoptedChild: h.node(4) })
+  expect(await h.walker.walk()).toBe(false)
+  expect(h.walker.isStranded()).toBe(true)
+  expect(await h.outbox.getCommitCursor()).toEqual({ ...h.cursor(0, null), stranded: true })
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+  await h.walker.walk()
+  expect(h.onStranded).toHaveBeenCalledOnce()
+})
+
+test('an undecided undecodable commit does not hide a later sibling', async () => {
+  const h = fixture()
+  h.malformed.set('10', new Error('undecodable'))
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20' }),
+    ],
+  })
+  expect(await h.walker.walk()).toBe(true)
+  expect(h.appliedPositions).toEqual(['20'])
+  expect(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+})
+
+test('a failed status lookup leaves the walk unsettled', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  vi.spyOn(h.chain, 'info').mockRejectedValueOnce(new Error('lookup failed'))
+  expect(await h.walker.walk()).toBe(false)
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: true })
+  expect(await h.walker.walk()).toBe(true)
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+})
+
+test('a restart on a stranded cursor announces the strand again', async () => {
+  const h = fixture()
+  await h.outbox.putCommitCursor({ ...h.cursor(0, null), stranded: true })
+  await h.walker.walk()
+  await h.walker.walk()
+  expect(h.onStranded).toHaveBeenCalledOnce()
+})
+
+test('a strand after an undecided commit settles the walk', async () => {
+  const h = fixture()
+  h.malformed.set('10', new Error('undecodable'))
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20' }),
+    ],
+  })
+  h.apply.mockResolvedValueOnce({
+    advanced: false,
+    epochBefore: 0,
+    epochAfter: 0,
+    refusal: 'policy',
+  })
+  for (let walk = 0; walk < 2; walk++) {
+    await h.walker.walk()
+    expect(h.walker.isStranded()).toBe(true)
+    expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+  }
+})
+
+test('an undecodable commit that lost to its sibling is skipped', async () => {
+  const h = fixture()
+  h.malformed.set('10', new Error('undecodable'))
+  h.status({ at: 0, state: 'superseded', adoptedChild: h.node(1) })
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20' }),
+    ],
+  })
+  expect(await h.walker.walk()).toBe(true)
+  expect(h.appliedPositions).toEqual(['20'])
+  expect(h.walker.isStranded()).toBe(false)
+  expect(h.onError).not.toHaveBeenCalled()
+})
