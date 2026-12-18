@@ -209,8 +209,30 @@ export function createAnchoredCommitWalker(
     pendingAdvance = undefined
     return next
   }
+  const retireUnlanded = async (): Promise<void> => {
+    const { audience, check } = context()
+    const pending = pendingAdvance
+    if (pending == null || pending.epoch != null) return
+    const { installed } = pending.selection
+    const epoch = await params.mls.readEpoch()
+    check()
+    const position = await params.proofs.position()
+    check()
+    if (
+      epoch !== installed.epoch ||
+      position.epoch !== installed.epoch ||
+      position.nodeID !== installed.nodeID ||
+      position.chainID !== installed.chainID ||
+      position.audience !== audience
+    )
+      return
+    pendingAdvance = undefined
+    selected = undefined
+  }
   const walk = async (): Promise<boolean> => {
     const { chain, audience, check } = context()
+    await retireUnlanded()
+    check()
     if (connection !== chain || rejected != null) selected = undefined
     let advanced = pendingAdvance != null
     let current = pendingAdvance == null ? (selected ?? (await select())) : await finishAdvance()
@@ -416,6 +438,8 @@ export function createAnchoredCommitWalker(
       if (pendingAdvance?.epoch != null) pendingAdvance = undefined
       return enqueue(async () => {
         const { check } = context()
+        await retireUnlanded()
+        check()
         const pending = pendingAdvance
         if (pending != null) {
           const position = await appliedPosition(pending.selection)
