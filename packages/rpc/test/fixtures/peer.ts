@@ -15,6 +15,7 @@ import {
   type RecoveryEvent,
   type StrandObservation,
 } from '../../src/peer.js'
+import type { GroupPeerMLSParams } from '../../src/peer-types.js'
 import type { GroupProtocolDefinition } from '../../src/protocol.js'
 import type { RegistrationStore } from '../../src/registration.js'
 import { createMemoryAnchorStore, type MemoryAnchorStore } from './anchor.js'
@@ -80,6 +81,7 @@ export type MakeMLSPeerOptions = {
   onAppDeliveryStalled?: (event: AppDeliveryStalled) => void
   onAppDeliveryResumed?: (event: AppDeliveryResumed) => void
   onSubscribeFailed?: (failure: SubscribeFailure) => void
+  onError?: GroupPeerMLSParams['onError']
   adoptJournalled?: (blob: Uint8Array) => void
   welcomes?: Array<string>
   handlers?: Record<string, unknown>
@@ -151,6 +153,7 @@ export function makeMLSPeer({
       ? { onAppDeliveryResumed: options.onAppDeliveryResumed }
       : {}),
     ...(options.onSubscribeFailed != null ? { onSubscribeFailed: options.onSubscribeFailed } : {}),
+    ...(options.onError != null ? { onError: options.onError } : {}),
     adoptJournalled: async (blob) => {
       if (options.adoptJournalled != null) {
         options.adoptJournalled(blob)

@@ -297,6 +297,10 @@ function fixture(epoch = 0) {
     trace.push('afterAdvance')
   })
   const onError = vi.fn()
+  const malformed = new Map<string, Error>()
+  const findUndecodable = (message: StoredMessage) => malformed.get(message.sequenceID)
+  const onWalked = vi.fn()
+  const onStranded = vi.fn()
   const controller = new AbortController()
   const mux = createHubMux({ hub, localDID: 'did:key:receiver', onReceiveEnded: () => {} })
   mux.start()
@@ -311,8 +315,11 @@ function fixture(epoch = 0) {
       bindings,
       watcher,
       drain,
+      findUndecodable,
       apply,
       afterAdvance,
+      onWalked,
+      onStranded,
       onError,
       signal: controller.signal,
     })
@@ -427,6 +434,9 @@ function fixture(epoch = 0) {
     drain,
     afterAdvance,
     onError,
+    onWalked,
+    onStranded,
+    malformed,
     controller,
     trace,
     appliedPositions,
@@ -1771,3 +1781,106 @@ test.each(['gap', 'refusal'] as const)(
     expect(await h.outbox.getCommitCursor()).toEqual(stranded)
   },
 )
+
+test('an undecided undecodable commit neither strands nor moves the cursor past it', async () => {
+  const h = fixture()
+  const failure = new Error('undecodable')
+  h.malformed.set('10', failure)
+  h.status({ at: 3, state: 'dead' })
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20', childKey: h.key(3).publicKey }),
+    ],
+  })
+  expect(await h.walker.walk()).toBe(false)
+  expect(await h.walker.walk()).toBe(false)
+  expect(h.apply).not.toHaveBeenCalled()
+  expect(h.walker.isStranded()).toBe(false)
+  expect(h.writes).toEqual([])
+  expect(h.onError.mock.calls).toEqual([[failure]])
+  expect(h.onStranded).not.toHaveBeenCalled()
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: true })
+  h.status({ at: 0, state: 'superseded', adoptedChild: h.node(4) })
+  expect(await h.walker.walk()).toBe(false)
+  expect(h.walker.isStranded()).toBe(true)
+  expect(await h.outbox.getCommitCursor()).toEqual({ ...h.cursor(0, null), stranded: true })
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+  await h.walker.walk()
+  expect(h.onStranded).toHaveBeenCalledOnce()
+})
+
+test('an undecided undecodable commit does not hide a later sibling', async () => {
+  const h = fixture()
+  h.malformed.set('10', new Error('undecodable'))
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20' }),
+    ],
+  })
+  expect(await h.walker.walk()).toBe(true)
+  expect(h.appliedPositions).toEqual(['20'])
+  expect(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+})
+
+test('a failed status lookup leaves the walk unsettled', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  vi.spyOn(h.chain, 'info').mockRejectedValueOnce(new Error('lookup failed'))
+  expect(await h.walker.walk()).toBe(false)
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: true })
+  expect(await h.walker.walk()).toBe(true)
+  expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+})
+
+test('a restart on a stranded cursor announces the strand again', async () => {
+  const h = fixture()
+  await h.outbox.putCommitCursor({ ...h.cursor(0, null), stranded: true })
+  await h.walker.walk()
+  await h.walker.walk()
+  expect(h.onStranded).toHaveBeenCalledOnce()
+})
+
+test('a strand after an undecided commit settles the walk', async () => {
+  const h = fixture()
+  h.malformed.set('10', new Error('undecodable'))
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20' }),
+    ],
+  })
+  h.apply.mockResolvedValueOnce({
+    advanced: false,
+    epochBefore: 0,
+    epochAfter: 0,
+    refusal: 'policy',
+  })
+  for (let walk = 0; walk < 2; walk++) {
+    await h.walker.walk()
+    expect(h.walker.isStranded()).toBe(true)
+    expect(h.onWalked).toHaveBeenLastCalledWith({ unsettled: false })
+  }
+})
+
+test('an undecodable commit that lost to its sibling is skipped', async () => {
+  const h = fixture()
+  h.malformed.set('10', new Error('undecodable'))
+  h.status({ at: 0, state: 'superseded', adoptedChild: h.node(1) })
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+      h.message({ at: 0, position: '20' }),
+    ],
+  })
+  expect(await h.walker.walk()).toBe(true)
+  expect(h.appliedPositions).toEqual(['20'])
+  expect(h.walker.isStranded()).toBe(false)
+  expect(h.onError).not.toHaveBeenCalled()
+})

@@ -57,6 +57,7 @@ export type CommitWalkParams = {
   armLedgerRetry: () => void
   armAppPull: (delay: number) => void
   isAppPullActive: () => boolean
+  setWalkRetry: (wanted: boolean) => void
 }
 
 export type CommitWalk = {
@@ -81,6 +82,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     armLedgerRetry,
     armAppPull,
     isAppPullActive,
+    setWalkRetry,
   } = params
   const { crypto, mls } = params.host
 
@@ -409,11 +411,13 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     const epochBefore = await mls.readEpoch()
     if (state.disposed) return false
     const anchorBefore = state.anchor
+    let walking = state.walker != null
     try {
       const advanced =
         state.walker == null
           ? await walkCommits(mls, state.commitTopicID)
           : await state.walker.walk()
+      walking = false
       if (advanced || state.walker?.isStranded())
         await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
       if (state.disposed) return false
@@ -437,6 +441,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
         armAppPull(state.appPullBackoff)
         state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
       }
+      if (walking && crypto.pending == null) setWalkRetry(true)
       throw error
     }
   }

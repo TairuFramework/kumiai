@@ -372,6 +372,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     armLedgerRetry: ledgerBootstrap.armLedgerRetry,
     armAppPull: appDelivery.armAppPull,
     isAppPullActive: appDelivery.isAppPullActive,
+    setWalkRetry: appDelivery.setWalkRetry,
   })
 
   const onCommitDelivery = (_message: StoredMessage, ack: () => void): void => {
