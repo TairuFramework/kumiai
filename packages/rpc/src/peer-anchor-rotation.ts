@@ -61,10 +61,16 @@ export type AnchorRotationParams = {
   assertLive: () => void
 }
 
+export type ReleaseUnlandedParams = {
+  port: GroupMLS
+  advance: string
+}
+
 export type AnchorRotation = {
   finishSealBarrier: () => void
   captureAnchor: (advance?: string) => Promise<void>
   resolveAnchorRotation: (params: ResolveAnchorRotationParams) => Promise<void>
+  releaseUnlanded: (params: ReleaseUnlandedParams) => Promise<void>
   advanceHandle: <TResult>(params: AdvanceHandleParams<TResult>) => Promise<TResult>
 }
 
@@ -158,6 +164,23 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     } else {
       await keepAnchor()
     }
+  }
+
+  const releaseUnlanded = async ({ port, advance }: ReleaseUnlandedParams): Promise<void> => {
+    const record = state.anchorPending
+    if (
+      record == null ||
+      record.advance !== advance ||
+      record.epochAfter === record.epochBefore ||
+      state.anchorRecoveryPending
+    )
+      return
+    const epoch = await port.readEpoch()
+    assertLive()
+    if (epoch !== record.epochBefore || state.anchorPending !== record) return
+    state.anchorPending = undefined
+    state.sealError = undefined
+    finishSealBarrier()
   }
 
   const advanceHandle = async <TResult>(params: AdvanceHandleParams<TResult>): Promise<TResult> => {
@@ -254,6 +277,7 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     finishSealBarrier,
     captureAnchor,
     resolveAnchorRotation,
+    releaseUnlanded,
     advanceHandle,
   }
 }
