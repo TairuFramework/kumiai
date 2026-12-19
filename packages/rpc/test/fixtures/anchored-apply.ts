@@ -18,6 +18,7 @@ import { toB64, toB64U } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import { expect } from 'vitest'
 
+import type { SecurityNotice } from '../../src/adoption-types.js'
 import { digestAppliedCommit } from '../../src/classify.js'
 import { encodeCommitFrame } from '../../src/commit-frame.js'
 import type { PendingAppFrame } from '../../src/crypto.js'
@@ -148,6 +149,7 @@ export async function createAnchoredApplyFixture({
   }
   const events: Array<RecoveryEvent> = []
   const errors: Array<unknown> = []
+  const notices: Array<SecurityNotice> = []
   const observed = {
     handlers,
     recovery: { timeoutMs: 200, deadlineMs: 4000, getDelayMs: () => 1 },
@@ -157,12 +159,16 @@ export async function createAnchoredApplyFixture({
     onError: ({ error }: { error: unknown }) => {
       errors.push(error)
     },
+    onSecurityNotice: (notice: SecurityNotice) => {
+      notices.push(notice)
+    },
   }
   const hubEvents = new EventEmitter<{ status: MailboxHubEvent }>()
   const appFetches: Array<string> = []
   let refusingProofs = false
   let refusingAppFetches = false
   let beforeAppFetch: () => void = () => {}
+  let beforeLookup: (nodes: Array<string>) => void = () => {}
   let beforeSubscribe: (topicID: string) => Promise<void> = async () => {}
   const connect = (): LogHub => {
     const connection = hub.connection('bob')
@@ -177,6 +183,10 @@ export async function createAnchoredApplyFixture({
         prove: async (request: Parameters<typeof chain.prove>[0]) => {
           if (refusingProofs) throw new Error('Proof unavailable')
           return await chain.prove(request)
+        },
+        info: async (request: Parameters<typeof chain.info>[0]) => {
+          if (request.nodes != null) beforeLookup(request.nodes)
+          return await chain.info(request)
         },
       },
       fetchTopic: async (params: HubFetchTopicParams) => {
@@ -341,6 +351,7 @@ export async function createAnchoredApplyFixture({
     appFetches,
     events,
     errors,
+    notices,
     hubEvents,
     build,
     openMember,
@@ -361,6 +372,9 @@ export async function createAnchoredApplyFixture({
     },
     refuseProofs: (refusing: boolean) => {
       refusingProofs = refusing
+    },
+    onLookup: (callback: (nodes: Array<string>) => void) => {
+      beforeLookup = callback
     },
     onAppFetch: (callback: () => void) => {
       beforeAppFetch = callback
