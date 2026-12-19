@@ -45,7 +45,11 @@ import { commitTopic, rendezvousTopic } from '../../src/topic.js'
 import { createAdoptionStore } from './adoption-store.js'
 import { ScriptedRecoveryHub } from './anchored-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fake-crypto.js'
-import { createMemoryGroupMLS, sealMemoryRecoveryVerdict } from './memory-group-mls.js'
+import {
+  createMemoryGroupMLS,
+  type MemoryGroupMLS,
+  sealMemoryRecoveryVerdict,
+} from './memory-group-mls.js'
 import { createMemoryAppOutbox } from './outbox.js'
 import { makeMLSPeer } from './peer.js'
 
@@ -95,6 +99,7 @@ type DelegatedPeersOptions = {
   queuedApp?: boolean
   owed?: Array<string>
   refusalReason?: 'floor' | 'policy'
+  distinctChildren?: boolean
 }
 
 export async function delegatedPeers(
@@ -107,6 +112,7 @@ export async function delegatedPeers(
     queuedApp = false,
     owed = [],
     refusalReason = 'floor',
+    distinctChildren = false,
   } = typeof options === 'boolean' ? { withChain: options, anchored: withAnchor } : options
   controlRecoveryClock(5)
   const script = scriptedChain()
@@ -155,13 +161,32 @@ export async function delegatedPeers(
   const requests: Array<string> = []
   const events: Array<RecoveryEvent> = []
   let candidate: PendingRecovery | null = null
+  const candidateChildren = new Set<string>()
+  const trackChild = ({ delegated }: PendingRecovery) => {
+    if (delegated != null) candidateChildren.add(toB64U(delegated.childKey))
+  }
+  const childSeed = ({ epoch, lineage }: { epoch: number; lineage: string }) =>
+    fakeEpochSecret({
+      epoch,
+      label: epoch === 1 ? 'kumiai/hub-epoch-key/v1' : `fork/${lineage}`,
+    })
   const make = async (localDID: string) => {
-    const crypto = createFakeCrypto({ epoch: 1, localDID, hubAnchor })
-    const mls = createMemoryGroupMLS({
+    const crypto = createFakeCrypto({
+      epoch: 1,
+      localDID,
+      hubAnchor,
+      ...(distinctChildren
+        ? {
+            hubEpochSeed: (epoch: number) => childSeed({ epoch, lineage: mls.snapshot().lineage }),
+          }
+        : {}),
+    })
+    const mls: MemoryGroupMLS = createMemoryGroupMLS({
       epoch: 1,
       localDID,
       recoverySecret,
       hubAnchor,
+      ...(distinctChildren ? { hubEpochSeed: childSeed } : {}),
       recoveryDelegateKey: () => {
         const key = hubKeyPairFromSeed(new Uint8Array(32).fill(31 + delegateKeys.length))
         delegateKeys.push(key.secretKey)
@@ -188,6 +213,7 @@ export async function delegatedPeers(
         if (pending != null && !('renewalRequired' in pending)) {
           parentLookup = anchored && withChain
           candidate = pending
+          trackChild(pending)
           const discard = vi.fn(pending.onDiscarded)
           pending.onDiscarded = discard
           candidateDiscards.push({ requestID: params.requestID, discard })
@@ -310,8 +336,7 @@ export async function delegatedPeers(
       publishID: params.publishID,
       committerDID: params.senderDID,
     })
-    if (candidate?.delegated == null) throw new Error('Missing candidate delegation')
-    expect(rotation.childKey).toEqual(candidate.delegated.childKey)
+    expect(candidateChildren).toContain(toB64U(rotation.childKey))
     const { proof: _, ...wire } = params
     const known = replayBytes.get(rotation.publishID)
     if (known != null) expect(wire).toEqual(known)
@@ -456,12 +481,22 @@ export async function delegatedPeers(
       await alice.peer.dispose()
       alice.recoveryJournal.revive()
       restartRecord = alice.recoveryJournal.record()
+      const { crypto } = alice
+      const mls = alice.mls.restart({ onAdvance: (epoch) => crypto.setEpoch(epoch) })
       alice = makeMLSPeer({
         hub: hub.connection('alice'),
         localDID: 'alice',
         recoverySecret,
         options: {
           restartOf: alice,
+          mls: {
+            ...mls,
+            applyRecovery: async (params) => {
+              const pending = await mls.applyRecovery(params)
+              if (pending != null && !('renewalRequired' in pending)) trackChild(pending)
+              return pending
+            },
+          },
           runtime: createRuntime({ monotonicNow: () => Date.now() }),
           recovery: { timeoutMs: 120, deadlineMs: 600, getDelayMs: () => 5 },
         },

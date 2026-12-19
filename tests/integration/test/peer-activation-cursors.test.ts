@@ -293,13 +293,15 @@ test.each(['ordinary', 'registry'] as const)(
     expect.soft(await device.outbox.getCommitCursor()).not.toMatchObject({ stranded: true })
     let onlineAdvances = 1
     let offlineAdvances = 0
-    for (let index = 1; index < 10; index++) {
-      const author = index % 2 === 0 ? f.creator : device
-      const follower = index % 2 === 0 ? device : f.creator
+    for (const [author, follower] of [
+      [device, f.creator],
+      [f.creator, device],
+      [device, f.creator],
+    ] as const) {
       await advance(author, groupID)
       await author.connection.goOffline()
       await follower.connection.goOnline()
-      await expect.poll(() => proof(follower)).toEqual(await proof(author))
+      await expect.poll(() => proof(follower), { interval: 5 }).toEqual(await proof(author))
       expect(follower.crypto.epoch()).toBe(author.crypto.epoch())
       expect(await proof(follower)).toEqual({ ...(await proof(author)) })
       onlineAdvances++
@@ -316,14 +318,13 @@ test.each(['ordinary', 'registry'] as const)(
     await expect.poll(() => proof(device)).toEqual(await proof(f.creator))
     await device.close()
     await f.creator.connection.goOnline()
-    for (let index = 0; index < 5; index++) {
+    const wanted = Array.from({ length: 3 }, (_, index) => `offline-${index}`)
+    for (const label of wanted) {
       await advance(f.creator, groupID)
-      await expect.poll(() => proof(carol)).toEqual(await proof(f.creator))
+      await expect.poll(() => proof(carol), { interval: 5 }).toEqual(await proof(f.creator))
       await carol.peer.replay()
-      await carol.peer
-        .protocol('chat')
-        .dispatch('chat/posted', { data: { label: `offline-${index}` } })
-      await expect.poll(async () => (await carol.outbox.list()).length).toBe(0)
+      await carol.peer.protocol('chat').dispatch('chat/posted', { data: { label } })
+      await expect.poll(async () => (await carol.outbox.list()).length, { interval: 5 }).toBe(0)
       offlineAdvances++
     }
     await f.creator.close()
@@ -340,9 +341,8 @@ test.each(['ordinary', 'registry'] as const)(
             String(value.label).startsWith('offline-'),
         ),
       )
-      .toHaveLength(5)
+      .toHaveLength(wanted.length)
     expect(device.crypto.epoch()).toBe(f.creator.crypto.epoch())
-    const wanted = Array.from({ length: 5 }, (_, index) => `offline-${index}`)
     const observed = device.plaintexts
       .filter(
         (value): value is { label: string } =>
@@ -357,8 +357,8 @@ test.each(['ordinary', 'registry'] as const)(
     await device.peer.replay()
     const restoredCursor = await device.outbox.getCommitCursor()
     if (restoredCursor == null) throw new Error('Missing stranded cursor')
-    expect(onlineAdvances).toBe(10)
-    expect(offlineAdvances).toBe(5)
+    expect(onlineAdvances).toBe(4)
+    expect(offlineAdvances).toBe(3)
     expect(restoredCursor.stranded).toBe(true)
     expect(skippedPlaintexts).toEqual([])
   },

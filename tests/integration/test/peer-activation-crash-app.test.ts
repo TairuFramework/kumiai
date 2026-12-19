@@ -105,7 +105,6 @@ for (const boundary of ['app.open', 'cursor.save', 'pending.complete'] as const)
           fault.disarm()
           guarded.clear()
           await bob.restart()
-          await bob.peer.retryAppDelivery()
           await expect
             .poll(
               () =>
@@ -136,7 +135,6 @@ for (const boundary of ['app.open', 'cursor.save', 'pending.complete'] as const)
           )
           expect(uncoveredDeliveredFrames).toEqual([])
           await bob.restart()
-          await bob.peer.retryAppDelivery()
           await expect
             .poll(() =>
               bob.plaintexts.filter(

@@ -68,6 +68,12 @@ test('anchored crypto without an MLS lane fails before topic use', async () => {
   const peer = createGroupPeer({
     hub: {
       ...connection.adapter,
+      get connectionGate() {
+        return connection.adapter.connectionGate
+      },
+      get events() {
+        return connection.adapter.events
+      },
       subscribe: async (params) => {
         topicCalls.push(params.topicID)
         return connection.adapter.subscribe(params)

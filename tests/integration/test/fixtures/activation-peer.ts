@@ -46,6 +46,7 @@ import type { MemoryPeerStores } from '@kumiai/rpc-testing'
 import { createMemoryPeerStoresFixture, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { fromB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
+import { vi } from 'vitest'
 
 import {
   chat,
@@ -76,6 +77,22 @@ export type ActivationHooks = {
   crypto?: (crypto: GroupCrypto) => GroupCrypto
   mls?: (mls: GroupMLS) => GroupMLS
   params?: (params: PeerParams) => ConfiguredPeerParams
+}
+
+async function openReceiveLane(
+  connection: ReturnType<ReturnType<typeof wireFixture>['connect']>,
+): Promise<void> {
+  await connection.adapter.info?.()
+  await vi.waitUntil(connection.isReceiving, { timeout: 20_000, interval: 1 })
+}
+
+function spreadableHub(adapter: PeerParams['hub']): PeerParams['hub'] {
+  return {
+    ...adapter,
+    chain: adapter.chain,
+    connectionGate: adapter.connectionGate,
+    events: adapter.events,
+  }
 }
 
 type ActivationPeerStores = {
@@ -219,7 +236,7 @@ export async function activationScenario(params: {
       ? { hubStoreID: await wire.store.storeID() }
       : undefined
     let connection = input.connection ?? openWire.connect(input.identity, expectation)
-    await connection.adapter.info?.()
+    await openReceiveLane(connection)
     const duties = new Map<string, AdoptionRecord>()
     const obligations = {
       list: async () => structuredClone([...duties.values()]),
@@ -281,7 +298,7 @@ export async function activationScenario(params: {
         runtime: createRuntime({ now: () => openWire.now() * 1000 }),
         recovery: { getDelayMs: () => 0 },
         registrationStore: input.creator ? ports.registrationStore : undefined,
-        hub: input.hooks?.hub?.(connection.adapter) ?? connection.adapter,
+        hub: input.hooks?.hub?.(spreadableHub(connection.adapter)) ?? connection.adapter,
         crypto: input.hooks?.crypto?.(crypto) ?? crypto,
         mls: createGroupMLS({
           access,
@@ -428,7 +445,7 @@ export async function activationScenario(params: {
           })
         access = makeAccess()
         connection = openWire.connect(input.identity, expectation)
-        await connection.adapter.info?.()
+        await openReceiveLane(connection)
         closed = false
         current = construct()
         if (options?.resync !== false) await current.peer.resync()
@@ -551,6 +568,7 @@ export function withholdLiveCommitTraffic(hub: PeerParams['hub']): PeerParams['h
   return {
     ...hub,
     chain: hub.chain,
+    connectionGate: hub.connectionGate,
     events: hub.events,
     receive: (request) => {
       const subscription = hub.receive(request)

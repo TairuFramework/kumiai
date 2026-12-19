@@ -2,7 +2,13 @@ import type { SerializedGroupState } from '@kumiai/mls'
 import { createHubAnchoredGroup } from '@kumiai/mls-rpc'
 import { describe, expect, test } from 'vitest'
 
-import { CommitBoundaryFault, cleanup } from './fixtures/activation-crash.js'
+import {
+  advance,
+  CommitBoundaryFault,
+  cleanup,
+  expectRecovered,
+  ProcessCrash,
+} from './fixtures/activation-crash.js'
 import { activationScenario } from './fixtures/activation-peer.js'
 
 for (const creationBoundary of [
@@ -13,6 +19,8 @@ for (const creationBoundary of [
   'registration.clear',
   'initial.prove',
   'initial.bind',
+  'initial.save',
+  'initial.subscribe',
 ] as const) {
   for (const timing of ['before', 'landed'] as const) {
     describe(`creation ${creationBoundary} ${timing}`, () => {
@@ -78,6 +86,8 @@ for (const creationBoundary of [
                 if (chain == null) throw new Error('Missing registration chain')
                 return {
                   ...hub,
+                  subscribe: (request) =>
+                    invoke('initial.subscribe', async () => hub.subscribe(request)),
                   chain: {
                     ...chain,
                     register: (request) =>
@@ -92,9 +102,17 @@ for (const creationBoundary of [
               },
               params: (params) => {
                 const store = params.registrationStore
-                if (store == null) throw new Error('Missing registration store')
+                const anchors = params.anchorStore
+                if (store == null || anchors == null) throw new Error('Missing creation stores')
                 return {
                   ...params,
+                  anchorStore: {
+                    ...anchors,
+                    save: (slot) =>
+                      slot.proved == null
+                        ? anchors.save(slot)
+                        : invoke('initial.save', () => anchors.save(slot)),
+                  },
                   onError: (event) => {
                     params.onError?.(event)
                     if (event.trigger === 'startup') startupFailed.resolve(event.error)
@@ -127,7 +145,9 @@ for (const creationBoundary of [
           expect(hits).toBeGreaterThan(0)
           expect(await f.creator.stores.stores.registrationStore.get()).toBeNull()
           const slot = await f.creator.stores.stores.anchorStore.load()
-          expect(slot?.proved).not.toBeNull()
+          if (slot?.proved == null) throw new Error('Missing creator proof')
+          expect(slot.proved.epoch).toBe(f.creator.crypto.epoch())
+          await expectRecovered({ member: f.creator, ...slot.proved })
           if (f.genesis == null) throw new Error('Missing persisted genesis')
           for (const genesis of registrations) expect(genesis).toEqual(f.genesis)
           gateSucceeded = true
@@ -180,4 +200,78 @@ for (const timing of ['before', 'landed'] as const) {
       },
     )
   })
+}
+
+for (const boundary of [
+  'rendezvous.subscribe',
+  'prove',
+  'slot.save',
+  'commit.subscribe',
+] as const) {
+  for (const timing of ['before', 'landed'] as const) {
+    describe(`joining member ${boundary} ${timing}`, () => {
+      test.each(['ordinary', 'registry'] as const)(
+        'a member that crashes during first activation resumes its admission (%s)',
+        async (variant) => {
+          const crash = new ProcessCrash<typeof boundary>({ boundary, timing })
+          let proved = false
+          const f = await activationScenario({ variant, cleanup })
+          await f.creator.peer.resync()
+          const admission = await f.prepareAdmission({ member: f.creator })
+          crash.arm()
+          const bob = await admission.admit({
+            hooks: {
+              hub: (hub) => {
+                const chain = hub.chain
+                if (chain == null) throw new Error('Missing member chain')
+                return {
+                  ...hub,
+                  subscribe: (request) =>
+                    crash.invoke(proved ? 'commit.subscribe' : 'rendezvous.subscribe', async () =>
+                      hub.subscribe(request),
+                    ),
+                  chain: {
+                    ...chain,
+                    prove: (request) => crash.invoke('prove', () => chain.prove(request)),
+                  },
+                }
+              },
+              params: (params) => {
+                const store = params.anchorStore
+                if (store == null) throw new Error('Missing anchor store')
+                return {
+                  ...params,
+                  anchorStore: {
+                    ...store,
+                    save: (slot) =>
+                      slot.proved == null
+                        ? store.save(slot)
+                        : crash.invoke('slot.save', async () => {
+                            await store.save(slot)
+                            proved = true
+                          }),
+                  },
+                }
+              },
+            },
+          })
+          await crash.crashed
+          await bob.close()
+          expect((await bob.stores.stores.anchorStore.load())?.proved != null).toBe(
+            boundary === 'commit.subscribe' || (boundary === 'slot.save' && timing === 'landed'),
+          )
+          crash.revive()
+          await bob.restart()
+          const current = (await f.creator.stores.stores.anchorStore.load())?.proved
+          if (current == null) throw new Error('Missing creator proof')
+          await expectRecovered({ member: bob, ...current })
+          await advance(f.creator)
+          const next = (await f.creator.stores.stores.anchorStore.load())?.proved
+          if (next == null) throw new Error('Missing next proof')
+          expect(next.epoch).toBe(current.epoch + 1)
+          await expectRecovered({ member: bob, ...next })
+        },
+      )
+    })
+  }
 }

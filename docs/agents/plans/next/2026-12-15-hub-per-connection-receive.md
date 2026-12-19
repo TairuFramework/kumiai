@@ -7,6 +7,11 @@ Date: 2026-12-15. Status: open; follow-up PR after activation PR 5 (`feat/spec-h
 `HubClientRegistry.bindReceiveWriter` keeps one receive writer per DID, so two same-DID devices
 online together evict each other. Activation supports them one at a time.
 
+Restarting a client under the same DID within milliseconds can hit the same eviction. The host's
+`resync()` then rejects once with "Lifecycle connection changed" or "Proof context changed", and the
+adapter reconnects by itself. The activation test fixture waits for its receive writer to bind, which
+hides this window. Remove that wait as part of this work.
+
 ## Goal
 
 Own receive writers per authenticated connection. Mailbox rows and acknowledgement stay per DID:
