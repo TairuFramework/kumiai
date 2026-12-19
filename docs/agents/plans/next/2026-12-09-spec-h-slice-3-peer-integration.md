@@ -431,7 +431,7 @@ guard and accepted-replay negative cases.
 - Non-root checks run hourly while live or superseded. Stale-epoch replay gets three
   catch-up/prove rounds. No migration, anchored source switch or controller reset/reopen.
 - The hub keeps one receive connection per DID; same-DID devices alternate. Concurrent rows wait
-  for the [per-connection receive follow-up](2026-12-15-hub-per-connection-receive.md).
+  for the [per-connection receive follow-up](../backlog/2026-12-15-hub-per-connection-receive.md).
 
 ## Left to the planner
 
