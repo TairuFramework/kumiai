@@ -4,10 +4,6 @@ Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/comp
 
 ## Open
 
-- **Unstick a device whose recovery history is gone.** Decide how a device recovers when the hub has trimmed the history that its recovery needs.
-- **Idle retry for non-anchored peers.** When applying a commit throws in an idle group, nothing retries until the next event. Anchored peers retry since #177.
-- **Startup catch-up without `crypto.pending`.** An anchored peer without durable pending storage does not receive frames published while it was closed until something triggers a pull. The unanchored equivalent does.
-- **Walk retry during an app pull.** From reading `peer-commit-walk.ts`, a commit failure that arrives while an app pull is active, but past its own walk, may not arm the retry. Not reproduced.
 - **Cursor node checks.** No crash or cursor test fails when a commit cursor is matched without its node, or when an app cursor is saved under the wrong node.
 - **Silent disarm after a refused lookup.** When the hub refuses a `chain.info` lookup outside a lifecycle check, for example with access denied, the peer disarms its proof. Nothing re-arms it until the next lifecycle check, and the host gets no error. A lookup that gets no answer no longer disarms.
 - **Hosts that wrap the hub adapter.** `events` is optional on the port. A wrapper that drops it leaves an anchored peer unaware of disconnects, with no warning. Consider a warning.
@@ -22,6 +18,7 @@ Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/comp
 - **Every strand recovers automatically.** This covers an unreadable adopted commit, a refused commit and a retention gap.
 - **An undecided unreadable commit is polled.** While its parent has no adopted child, the peer checks again at most every 60 seconds.
 - **Missing ledger entries never strand.** A commit that lacks them is retried without limit.
+- **A commit failure during an app pull relies on recovery's retry.** With durable pending storage, a newly delivered commit that fails after the pull's own walk, while the pull is still active, does not arm the pull retry. The only wait in that window is a running recovery, and a failed recovery retries and walks again.
 - **Topic retention is not released.** App-lane coverage is pruned, but the mux has no way to release a retained topic.
 
 ## Low priority
