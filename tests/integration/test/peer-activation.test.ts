@@ -1317,16 +1317,13 @@ test.each(['ordinary', 'registry'] as const)(
                 return result
               },
               subscribe: async (request) => {
+                const measured = measuringRecovery && adoptedChild != null
+                const commit = request.topicID === commitTopicID
+                if (measured && request.retention == null)
+                  order.push(commit ? 'prepare.commit' : 'prepare.other')
+                if (measured && commit && request.retention != null) order.push('control.listen')
                 await hub.subscribe(request)
-                if (measuringRecovery && adoptedChild != null && request.retention == null)
-                  order.push(request.topicID === commitTopicID ? 'prepare.commit' : 'prepare.other')
-                if (
-                  measuringRecovery &&
-                  adoptedChild != null &&
-                  request.topicID === commitTopicID &&
-                  request.retention != null
-                )
-                  order.push('control.listen')
+                if (measured && commit && request.retention == null) order.push('prepared.commit')
               },
             }
           },
@@ -1360,7 +1357,6 @@ test.each(['ordinary', 'registry'] as const)(
               onRecovery: (event) => {
                 recoveryEvents.push(event)
               },
-              recovery: { timeoutMs: 500, deadlineMs: 5000, getDelayMs: () => 0 },
               anchorStore: {
                 load: () => store.load(),
                 save: async (slot) => {
@@ -1526,6 +1522,7 @@ test.each(['ordinary', 'registry'] as const)(
         const proveIndex = clearedOrder.indexOf('prove', durableAdoptIndex)
         const proofSaveIndex = clearedOrder.indexOf('proof.save', durableAdoptIndex)
         const prepareIndex = clearedOrder.indexOf('prepare.commit', proofSaveIndex)
+        const preparedIndex = clearedOrder.indexOf('prepared.commit', prepareIndex)
         const lifecycleIndex = clearedOrder.indexOf('prove', prepareIndex)
         const runtimeListenIndex = clearedOrder.indexOf('control.listen', prepareIndex)
         const buildIndex = clearedOrder.indexOf('prepare.other', runtimeListenIndex)
@@ -1536,6 +1533,7 @@ test.each(['ordinary', 'registry'] as const)(
           proveIndex,
           proofSaveIndex,
           prepareIndex,
+          preparedIndex,
           lifecycleIndex,
           runtimeListenIndex,
           buildIndex,
@@ -1546,7 +1544,7 @@ test.each(['ordinary', 'registry'] as const)(
         expect(durableAdoptIndex).toBeLessThan(proveIndex)
         expect(proveIndex).toBeLessThan(proofSaveIndex)
         expect(proofSaveIndex).toBeLessThan(prepareIndex)
-        expect(prepareIndex).toBeLessThan(lifecycleIndex)
+        expect(preparedIndex).toBeLessThan(lifecycleIndex)
         expect(proofSaveIndex).toBeLessThan(runtimeListenIndex)
         expect(runtimeListenIndex).toBeLessThan(buildIndex)
         expect(buildIndex).toBeLessThan(clearIndex)
@@ -1625,9 +1623,17 @@ test.each(['ordinary', 'registry'] as const)(
                     })
                   order.push('rearm')
                 }
-                await hub.subscribe(request)
-                if (!measuring || request.retention != null) return
-                if (request.topicID === commitID) {
+                const measured = measuring && request.retention == null
+                const app =
+                  measured && request.topicID !== commitID && request.topicID !== rendezvousID
+                if (app) order.push('app')
+                try {
+                  await hub.subscribe(request)
+                } catch (error) {
+                  if (app) order.push('app.rejected')
+                  throw error
+                }
+                if (measured && request.topicID === commitID) {
                   order.push('prepare')
                   if (preparedCursors.length === 0) {
                     const cursor = (await outbox?.getCommitCursor()) ?? null
@@ -1646,7 +1652,7 @@ test.each(['ordinary', 'registry'] as const)(
                       },
                     })
                   }
-                } else if (request.topicID !== rendezvousID) order.push('app')
+                }
               },
             }
           },
@@ -1681,7 +1687,6 @@ test.each(['ordinary', 'registry'] as const)(
                     order.push('proof.save')
                 },
               },
-              recovery: { timeoutMs: 500, deadlineMs: 5000, getDelayMs: () => 0 },
               recoveryJournal: {
                 ...journal,
                 clear: async (publishID) => {
@@ -1787,10 +1792,9 @@ test.each(['ordinary', 'registry'] as const)(
         expect(prepareIndex).toBeLessThan(rearmIndex)
         expect(rearmIndex).toBeLessThan(lifecycleIndex)
         expect(lifecycleIndex).toBeLessThan(buildIndex)
-        expect(
-          clearedOrder.filter((step) => step === 'app'),
-          JSON.stringify(clearedOrder),
-        ).toHaveLength(7)
+        const requested = clearedOrder.filter((step) => step === 'app').length
+        const rejected = clearedOrder.filter((step) => step === 'app.rejected').length
+        expect(requested - rejected, JSON.stringify(clearedOrder)).toBe(7)
         expect(buildIndex).toBeLessThan(clearIndex)
         expect(await bob.recoveryJournal.get()).toBeNull()
       } finally {
