@@ -498,7 +498,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     proofRefused(error) {
       if (disposed || params.signal.aborted || !connected || securityBlocked) return
       refusal = { error }
-      if (checking || catchingUp === generation || !publishing) return
+      if (!publishing) return
       const audience = authorised?.audience ?? ''
       close()
       failure = { error, trigger: 'timer', generation }
@@ -586,8 +586,13 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
         },
         (error) => {
           if (catchingUp === version) catchingUp = undefined
-          if (!disposed && connected && version === generation)
-            notifyHost(onError, { error, trigger: 'timer' })
+          if (disposed || !connected || version !== generation) return
+          if (error instanceof RollbackSuspectedError) {
+            close()
+            failure = { error, trigger: 'timer', generation }
+            block(error, audience)
+          }
+          notifyHost(onError, { error, trigger: 'timer' })
         },
       )
     },

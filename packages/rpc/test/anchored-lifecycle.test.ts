@@ -2152,13 +2152,15 @@ test.each([
   }
 })
 
-async function refusedActivation(f: Awaited<ReturnType<typeof fixture>>) {
+async function refusedActivation(
+  f: Awaited<ReturnType<typeof fixture>>,
+  refusal: Error = new AuthorizationDeniedError(),
+) {
   const chain = f.hub.chain
   if (chain == null) throw new Error('Missing chain capability')
-  const refusal = new AuthorizationDeniedError()
   f.activate.mockImplementationOnce(async () => {
     vi.mocked(chain.info).mockRejectedValueOnce(refusal)
-    await expect(f.proofs.checkSaved()).rejects.toBe(refusal)
+    await expect(f.proofs.checkSaved()).rejects.toThrow()
   })
   return refusal
 }
@@ -2174,7 +2176,7 @@ test('a lookup refused while activation is running keeps the publication gate cl
   await f.proofs.epochProof()
 })
 
-test('a lookup refused during a superseded pass keeps the publication gate closed', async () => {
+async function supersededFixture() {
   vi.useFakeTimers()
   const f = await fixture()
   await f.lifecycle.check({ trigger: 'startup' })
@@ -2191,6 +2193,11 @@ test('a lookup refused during a superseded pass keeps the publication gate close
     await f.proofs.proveInstalled()
     return 'complete'
   })
+  return { f, status }
+}
+
+test('a lookup refused during a superseded pass keeps the publication gate closed', async () => {
+  const { f, status } = await supersededFixture()
   const refusal = await refusedActivation(f)
   f.lifecycle.catchUp(status)
   await f.runInLane(async () => {})
@@ -2200,6 +2207,34 @@ test('a lookup refused during a superseded pass keeps the publication gate close
   await f.runInLane(async () => {})
   expect(f.lifecycle.isPublishing()).toBe(true)
   await f.proofs.epochProof()
+})
+
+test('a rollback found during a superseded pass raises its notice and blocks the peer', async () => {
+  const { f, status } = await supersededFixture()
+  await refusedActivation(f, new NodeUnknownError())
+  f.lifecycle.catchUp(status)
+  await f.runInLane(async () => {})
+  expect(f.notices).toEqual([
+    expect.objectContaining({ kind: 'rollbackSuspected', nodeID: f.child }),
+  ])
+  expect(f.errors).toEqual([expect.objectContaining({ name: 'RollbackSuspectedError' })])
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  expect(f.lifecycle.isPublishing()).toBe(false)
+  expect(vi.getTimerCount()).toBe(0)
+  await f.lifecycle.check({ trigger: 'reconnect' })
+  expect(f.lifecycle.isPublishing()).toBe(true)
+})
+
+test('a lookup refused as the publication gate opens closes it again', async () => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  const refusal = new AuthorizationDeniedError()
+  f.onActivated.mockImplementationOnce(() => f.lifecycle.proofRefused(refusal))
+  await f.lifecycle.check({ trigger: 'startup' })
+  expect(f.lifecycle.isPublishing()).toBe(false)
+  expect(f.errors).toEqual([refusal])
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(f.lifecycle.isPublishing()).toBe(true)
 })
 
 test('an open publication gate needs no asynchronous wait', async () => {
