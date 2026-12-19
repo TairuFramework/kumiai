@@ -34,6 +34,7 @@ import type {
   CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHubReceiveParams,
+  HubConnectionRequestParams,
   HubLikeEvent,
   HubLikeEvents,
   HubReceiveMessage,
@@ -140,6 +141,7 @@ class HubLikeAdapter {
   #wakeReconnect: (() => void) | null = null
   #attemptWaiters: Array<(connected: boolean) => void> = []
   #opened = false
+  #connected = false
   #proven = false
   #openPromise: Promise<void> | null = null
   #terminalError: unknown = null
@@ -150,22 +152,12 @@ class HubLikeAdapter {
   #pacer: RequestPacer
   #runtime: Runtime
   #connectionGate?: HubConnectionGate
+  #checkedConnection = 0
+  #storeCheck: { connection: number; task: Promise<void> } | null = null
   #work = new Set<Promise<unknown>>()
 
   constructor(params: CreateHubLikeParams | CreateAuthenticatedHubLikeParams) {
     this.#runtime = params.runtime
-    if (params.hubStoreID != null) {
-      this.#connectionGate = Object.freeze({
-        expectedStoreID: params.hubStoreID,
-        ready: async () => {
-          await this.#ready()
-        },
-        drained: async () => {
-          while (this.#work.size > 0) await Promise.allSettled([...this.#work])
-          await this.#topics.drained()
-        },
-      })
-    }
     this.#createClient =
       params.authenticatedHub != null
         ? async (signal) => {
@@ -220,6 +212,7 @@ class HubLikeAdapter {
       this.#chain = createChain({
         ready: () => this.#ready(),
         track: (task) => this.#track(task),
+        runOnConnection: (params) => this.#runOnConnection(params),
         getConnection: () => this.#connection,
         assertCurrent: (client, connection) => {
           this.#assertCurrent(client, connection)
@@ -241,6 +234,7 @@ class HubLikeAdapter {
       getClient: () => this.#client,
       getConnection: () => this.#connection,
       isDisposed: () => this.#disposed,
+      runOnConnection: (params) => this.#runOnConnection(params),
       logger: params.logger,
     })
     this.publish = this.#tracked(this.publish)
@@ -248,6 +242,7 @@ class HubLikeAdapter {
     this.subscribe = this.#tracked(this.subscribe)
     this.unsubscribe = this.#tracked(this.unsubscribe)
     this.info = this.#tracked(this.info)
+    if (params.hubStoreID != null) this.pinStoreID(params.hubStoreID)
   }
 
   #track<TResult>(task: Promise<TResult>): Promise<TResult> {
@@ -277,10 +272,91 @@ class HubLikeAdapter {
     return this.#connectionGate
   }
 
+  pinStoreID = (storeID: string): void => {
+    this.#assertActive()
+    if (this.#connectionGate != null) {
+      if (this.#connectionGate.expectedStoreID !== storeID) {
+        throw new Error('Hub adapter store ID differs')
+      }
+      return
+    }
+    this.#connectionGate = Object.freeze({
+      expectedStoreID: storeID,
+      ready: async () => {
+        await this.#ready()
+      },
+      drained: async () => {
+        while (this.#work.size > 0) await Promise.allSettled([...this.#work])
+        await this.#topics.drained()
+      },
+    })
+    if (this.#client != null) {
+      void this.#checkStore(this.#client, this.#connection).catch(() => {})
+    }
+  }
+
+  #runOnConnection<Result>(params: HubConnectionRequestParams<Result>): Promise<Result> {
+    const { client, connection, request } = params
+    if (this.#connectionGate != null && this.#checkedConnection !== connection) {
+      return this.#checkStore(client, connection).then(() => this.#runOnConnection(params))
+    }
+    this.#assertCurrent(client, connection)
+    return Promise.resolve(request())
+  }
+
+  #checkStore(client: Client<HubProtocol>, connection: number): Promise<void> {
+    this.#assertCurrent(client, connection)
+    if (this.#connectionGate == null || this.#checkedConnection === connection)
+      return Promise.resolve()
+    if (this.#storeCheck?.connection === connection) return this.#storeCheck.task
+    const task = this.#track(this.#verifyStore(client, connection))
+    this.#storeCheck = { connection, task }
+    void task
+      .finally(() => {
+        if (this.#storeCheck?.task === task) this.#storeCheck = null
+      })
+      .catch(() => {})
+    return task
+  }
+
+  async #verifyStore(client: Client<HubProtocol>, connection: number): Promise<void> {
+    const gate = this.#connectionGate
+    if (gate != null) {
+      try {
+        const { storeID } = await new HubClient({ client }).info()
+        this.#assertActive()
+        if (connection !== this.#connection)
+          throw new Error('hub-like connection replaced during check')
+        if (storeID !== gate.expectedStoreID) {
+          const error = new HubStoreChangedError({
+            expectedStoreID: gate.expectedStoreID,
+            observedStoreID: storeID,
+          })
+          this.#terminalError = error
+          this.#opened = false
+          this.#acks.detach()
+          this.#controller.abort(error)
+          this.#fanout.close()
+          this.#settleAttempt(false)
+          void this.#emit({ type: 'disconnected', error })
+          throw error
+        }
+        this.#checkedConnection = connection
+      } catch (error) {
+        await client.dispose().catch(() => {})
+        throw error
+      }
+    }
+  }
+
   #events = new EventEmitter<{ status: HubLikeEvent }>()
 
   get chain(): HubChainCapability | undefined {
     return this.#chain
+  }
+
+  get connected(): boolean {
+    return this.#opened && this.#connected && !this.#disposed && this.#terminalError == null
   }
 
   get events(): HubLikeEvents {
@@ -288,6 +364,8 @@ class HubLikeAdapter {
   }
 
   async #emit(event: HubLikeEvent): Promise<void> {
+    if (event.type === 'connected') this.#connected = true
+    else if (event.type === 'disconnected' || event.type === 'reconnecting') this.#connected = false
     try {
       await this.#events.emit('status', event)
     } catch (error) {
@@ -318,6 +396,7 @@ class HubLikeAdapter {
   }
 
   async #decideDenial(error: unknown): Promise<boolean> {
+    this.#connected = false
     const hold = this.#reconnectGate == null ? defer<void>() : null
     if (hold != null) this.#reconnectGate = hold.promise
     this.#recoveryClient = null
@@ -394,6 +473,7 @@ class HubLikeAdapter {
         this.#assertActive()
         if (connection !== this.#connection)
           throw new Error('hub-like connection replaced during open')
+        if (this.#denial?.connection === connection) throw this.#denial.error
         this.#opened = true
         void this.#emit({ type: 'connected' })
         this.#topics.flushRemovals()
@@ -470,33 +550,12 @@ class HubLikeAdapter {
       await client.dispose()
       throw new Error('hub-like connection replaced during open')
     }
-    if (this.#connectionGate != null) {
-      try {
-        const { storeID } = await new HubClient({ client }).info()
-        this.#assertActive()
-        if (connection !== this.#connection)
-          throw new Error('hub-like connection replaced during check')
-        if (storeID !== this.#connectionGate.expectedStoreID) {
-          const error = new HubStoreChangedError({
-            expectedStoreID: this.#connectionGate.expectedStoreID,
-            observedStoreID: storeID,
-          })
-          this.#terminalError = error
-          this.#opened = false
-          this.#acks.detach()
-          this.#controller.abort(error)
-          this.#fanout.close()
-          this.#settleAttempt(false)
-          void this.#emit({ type: 'disconnected', error })
-          throw error
-        }
-      } catch (error) {
-        await client.dispose().catch(() => {})
-        throw error
-      }
-    }
     this.#assertActive()
     this.#client = client
+    while (this.#connectionGate != null && this.#checkedConnection !== connection) {
+      await this.#checkStore(client, connection)
+    }
+    this.#assertCurrent(client, connection)
     const channel = client.createChannel('hub/v1/receive', {
       param: {},
       signal: this.#controller.signal,
@@ -506,10 +565,13 @@ class HubLikeAdapter {
     void channel.catch((error) => {
       if (this.#channel === channel) this.#channelFailure = error
     })
-    this.#acks.connect((ids) => {
+    this.#acks.connect(async (ids) => {
+      while (this.#connectionGate != null && this.#checkedConnection !== connection) {
+        await this.#checkStore(client, connection)
+      }
       if (this.#client !== client || this.#terminalError != null || this.#connection !== connection)
         throw new Error('hub-like connection replaced during acknowledgement')
-      return this.#track(channel.send({ ack: ids }))
+      await this.#track(channel.send({ ack: ids }))
     })
     this.#receiveTask = this.#runReceiveLoop({ client, channel, connection }).catch((error) => {
       this.#logger?.debug('hub-like receive task tail error', { error })
@@ -702,6 +764,7 @@ class HubLikeAdapter {
     }
     const superseded = this.#channel !== channel
     if (!this.#controller.signal.aborted && !this.#disposed && !superseded) {
+      this.#connected = false
       this.#recoveryClient = null
       const hold = this.#reconnectGate == null ? defer<void>() : null
       if (hold != null) this.#reconnectGate = hold.promise
@@ -750,6 +813,7 @@ class HubLikeAdapter {
   }
 
   async #reconnectLoop(): Promise<void> {
+    this.#connected = false
     const gate = defer<void>()
     this.#reconnectGate = gate.promise
     try {
@@ -776,6 +840,7 @@ class HubLikeAdapter {
           this.#channel = null
           await this.#openInner()
           this.#assertActive()
+          if (this.#denial?.connection === connection) throw this.#denial.error
           this.#opened = true
           if (this.#proven) {
             this.#reconnectAttempt = 0
@@ -821,7 +886,11 @@ class HubLikeAdapter {
     const client = await this.#ready()
     const connection = this.#connection
     this.#assertCurrent(client, connection)
-    const result = await new HubClient({ client }).info()
+    const result = await this.#runOnConnection({
+      client,
+      connection,
+      request: () => new HubClient({ client }).info(),
+    })
     this.#assertCurrent(client, connection)
     return result
   }
@@ -844,6 +913,11 @@ class HubLikeAdapter {
     if (client == null) {
       throw new Error('hub-like adapter not connected')
     }
+    const connection = this.#connection
+    while (this.#connectionGate != null && this.#checkedConnection !== connection) {
+      await this.#checkStore(client, connection)
+    }
+    this.#assertCurrent(client, connection)
     return client
   }
 
@@ -912,23 +986,27 @@ class HubLikeAdapter {
         this.#assertCurrent(client, connection)
         const signedProof = await requestProof(proof)
         this.#assertCurrent(client, connection)
-        return await client
-          .request('hub/v1/publish', {
-            param: {
-              topicID,
-              ...(node != null ? { node } : {}),
-              payload: toB64(payload),
-              retain,
-              expectedHead,
-              publishID,
-              ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
-              ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
-              ...(transition?.delegation != null
-                ? { delegation: toB64(transition.delegation) }
-                : {}),
-              ...(signedProof != null ? { proof: signedProof } : {}),
-            },
-          })
+        return await this.#runOnConnection({
+          client,
+          connection,
+          request: () =>
+            client.request('hub/v1/publish', {
+              param: {
+                topicID,
+                ...(node != null ? { node } : {}),
+                payload: toB64(payload),
+                retain,
+                expectedHead,
+                publishID,
+                ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
+                ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
+                ...(transition?.delegation != null
+                  ? { delegation: toB64(transition.delegation) }
+                  : {}),
+                ...(signedProof != null ? { proof: signedProof } : {}),
+              },
+            }),
+        })
           .finally(() => this.#assertCurrent(client, connection))
           .catch(rethrowHubError)
       },
@@ -954,18 +1032,22 @@ class HubLikeAdapter {
         this.#assertCurrent(client, connection)
         const signedProof = await requestProof(proof)
         this.#assertCurrent(client, connection)
-        return await client
-          .request('hub/v1/topic/fetch', {
-            param: {
-              topicID,
-              ...(node != null ? { node } : {}),
-              ...(requireBound != null ? { requireBound } : {}),
-              after,
-              limit,
-              ...(liveHead != null ? { liveHead } : {}),
-              ...(signedProof != null ? { proof: signedProof } : {}),
-            },
-          })
+        return await this.#runOnConnection({
+          client,
+          connection,
+          request: () =>
+            client.request('hub/v1/topic/fetch', {
+              param: {
+                topicID,
+                ...(node != null ? { node } : {}),
+                ...(requireBound != null ? { requireBound } : {}),
+                after,
+                limit,
+                ...(liveHead != null ? { liveHead } : {}),
+                ...(signedProof != null ? { proof: signedProof } : {}),
+              },
+            }),
+        })
           .finally(() => this.#assertCurrent(client, connection))
           .catch(rethrowHubError)
       },

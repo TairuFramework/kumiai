@@ -5,10 +5,12 @@ import { fromB64, toB64 } from '@sozai/codec'
 
 import { HubClient } from './client.js'
 import { rethrowHubError } from './hub-errors.js'
+import type { RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
 
 type CreateChainParams = {
+  runOnConnection: RunHubConnectionRequest
   ready: () => Promise<Client<HubProtocol>>
   track: <TResult>(task: Promise<TResult>) => Promise<TResult>
   assertCurrent: (client: Client<HubProtocol>, connection: number) => void
@@ -30,7 +32,8 @@ export function createChain(params: CreateChainParams): HubChainCapability {
       signal: params.signal,
       request: async () => {
         params.assertCurrent(client, connection)
-        return await invoke(new HubClient({ client }))
+        return await params
+          .runOnConnection({ client, connection, request: () => invoke(new HubClient({ client })) })
           .finally(() => params.assertCurrent(client, connection))
           .catch(rethrowHubError)
       },

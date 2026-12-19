@@ -1,4 +1,5 @@
 import { Client } from '@enkaku/client'
+import { decodeMessage } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import type { Fetch } from '@sozai/runtime'
 import { describe, expect, type Mock, test, vi } from 'vitest'
@@ -31,9 +32,7 @@ type FetchMock = Mock & Fetch
 
 function createResultFetch(): FetchMock {
   const fn = vi.fn(async (_url: unknown, init?: RequestInit) => {
-    const body = JSON.parse(init?.body as string) as {
-      payload: { rid: string }
-    }
+    const body = decodeMessage<{ payload: { rid: string } }>(JSON.parse(String(init?.body)))
     return resultResponse(body.payload.rid, { stored: 0 })
   })
   return fn as unknown as FetchMock

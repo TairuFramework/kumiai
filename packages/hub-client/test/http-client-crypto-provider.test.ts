@@ -1,3 +1,4 @@
+import { decodeMessage } from '@enkaku/transport'
 import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import { randomIdentity } from '@kokuin/token'
 import { expect, test, vi } from 'vitest'
@@ -23,9 +24,9 @@ test.each(['factory', 'dial'] as const)(
         serverID: server.id,
         verifyReply: true,
         fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
-          const request = JSON.parse(String(init?.body)) as {
-            payload: { prc: string; rid: string; jti: string }
-          }
+          const request = decodeMessage<{ payload: { prc: string; rid: string; jti: string } }>(
+            JSON.parse(String(init?.body)),
+          )
           expect(request.payload.prc).toBe('hub/v1/info')
           return Response.json(
             await server.signToken({
