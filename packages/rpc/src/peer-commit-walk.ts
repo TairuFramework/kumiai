@@ -411,13 +411,14 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     const epochBefore = await mls.readEpoch()
     if (state.disposed) return false
     const anchorBefore = state.anchor
-    let walking = state.walker != null
+    let walking = true
     try {
       const advanced =
         state.walker == null
           ? await walkCommits(mls, state.commitTopicID)
           : await state.walker.walk()
       walking = false
+      if (state.walker == null) setWalkRetry(false)
       if (advanced || state.walker?.isStranded())
         await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
       if (state.disposed) return false
