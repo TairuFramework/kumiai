@@ -173,6 +173,8 @@ export function createAnchoredRecoveryFlow(
     if (record.position == null) throw new Error('Missing accepted recovery position')
     await params.journal.markAbandoned({ publishID: record.publishID, position: record.position })
     check()
+    await params.journal.forgetAbandonedBefore({ position: record.position }).catch(() => {})
+    check()
     if (candidate?.renewalRefused) candidate.pending.markBindingUnusable()
     discard()
     if (fresh) await params.requestFresh()

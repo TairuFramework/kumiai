@@ -23,6 +23,7 @@ import type {
   GetTopicBindingParams,
   HubStore,
   HubStoreEvents,
+  ListPendingChainsParams,
   PublishParams,
   PublishResult,
   PurgeParams,
@@ -712,7 +713,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
     },
 
-    async listPendingChains({ recipientDID }: { recipientDID: string }): Promise<Array<string>> {
+    async listPendingChains({ recipientDID }: ListPendingChainsParams): Promise<Array<string>> {
       const chainIDs = new Set<string>()
       for (const sequenceID of deliveries.get(recipientDID) ?? []) {
         const entry = entries.get(sequenceID)

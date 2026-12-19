@@ -63,16 +63,21 @@ export type ViewExpectation = {
 
 export type BoundRead = { chainID: string; node?: string; expect: ViewExpectation }
 
+export type ListPendingChainsParams = {
+  recipientDID: string
+}
+
 export type FetchTopicParams = {
   requireBound?: string
   expectedBinding?: TopicBinding | null
-  read?: BoundRead
-  liveHead?: { chainID: string; node: string; expect: ViewExpectation }
   subscriberDID: string
   topicID: string
   after?: string
   limit?: number
-}
+} & (
+  | { read?: BoundRead; liveHead?: undefined }
+  | { read?: undefined; liveHead: { chainID: string; node: string; expect: ViewExpectation } }
+)
 
 export type FetchTopicResult = {
   messages: Array<StoredMessage>
@@ -174,7 +179,7 @@ export type HubStore = {
   events: EventEmitter<HubStoreEvents>
   publish(params: PublishParams): Promise<PublishResult>
   fetchPending(params: FetchPendingParams): Promise<FetchResult>
-  listPendingChains(params: { recipientDID: string }): Promise<Array<string>>
+  listPendingChains(params: ListPendingChainsParams): Promise<Array<string>>
   fetch(params: FetchParams): Promise<FetchResult>
   fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult>
   ack(params: AckParams): Promise<void>

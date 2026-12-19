@@ -737,7 +737,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 topicID,
                 after: cursor,
                 limit: batchLimit,
-                ...(allowed.kind === 'bound' ? { read: allowed.read } : {}),
                 ...(allowed.kind === 'liveHead'
                   ? {
                       liveHead: {
@@ -746,7 +745,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                         expect: allowed.expect,
                       },
                     }
-                  : {}),
+                  : { read: allowed.kind === 'bound' ? allowed.read : undefined }),
               })
             } catch (error) {
               if (

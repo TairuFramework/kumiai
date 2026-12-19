@@ -143,9 +143,3 @@ export function settleOwedIntent({ current, owed }: SettleOwedIntentParams): Owe
     awaitingBootstrap: null,
   }
 }
-
-export function drainedOwedIntent(current: OwedEntriesIntent): OwedEntriesIntent | null {
-  return current.awaitingBootstrap == null && current.inFlight == null
-    ? null
-    : { ...current, owed: [] }
-}

@@ -22,7 +22,7 @@ Slice 2b of Spec H makes reads on chain-bound topics path-scoped. A member recei
 
 ## Follow-on work
 
-- `docs/agents/plans/next/2026-12-09-spec-h-path-reads-follow-ups.md`: parked review findings.
+- The parked review findings are closed.
 - rpc `readCommitHead` adoption of `liveHead` is not in this slice.
 
 ## Status
