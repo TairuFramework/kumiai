@@ -51,6 +51,9 @@
     "@kokuin/capability": "catalog:",
     "@kokuin/token": "catalog:"
   },
+  "peerDependencies": {
+    "hono": "catalog:"
+  },
   "engines": {
     "node": ">=24"
   },
