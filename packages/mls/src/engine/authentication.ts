@@ -77,7 +77,7 @@ const EMPTY_DENY: ReadonlySet<string> = new Set()
 
 function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8Array): boolean {
   if (isPeer4(parsed.id)) {
-    if (parsed.longForm == null || normalizeDID(parsed.longForm) !== parsed.id) return false
+    if (parsed.longForm == null) return false
     try {
       const [key] = signingKeysOf({ did: parsed.longForm, relationship: 'authentication' }) ?? []
       return key != null && constantTimeEqual(key.publicKey, signaturePublicKey)

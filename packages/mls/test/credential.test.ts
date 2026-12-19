@@ -11,6 +11,15 @@ import { makeMLSCredential } from '../src/group.js'
 import { createFixtureIdentity } from './fixtures/device.js'
 
 describe('parseMLSCredentialIdentity', () => {
+  it('rejects a long form belonging to a different peer', async () => {
+    const peer = await createFixtureIdentity()
+    const other = await createFixtureIdentity()
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ id: peer.id, longForm: other.longForm }),
+    )
+    expect(() => parseMLSCredentialIdentity(bytes)).toThrow(/longForm/)
+  })
+
   it('accepts a minimal did:key credential', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ id: 'did:key:z6MkABC' }))
     const parsed = parseMLSCredentialIdentity(bytes)

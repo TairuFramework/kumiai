@@ -33,6 +33,20 @@ describe('createDIDAuthenticationService', () => {
     expect(result).toBe(true)
   })
 
+  test('an unrelated peer document cannot hide a denied did:key', async () => {
+    const key = randomWriteIdentity()
+    const peer = await createFixtureIdentity()
+    const params = {
+      tokens: [],
+      signaturePublicKey: getSignatureInfo(key.id)[1],
+      deviceDenySet: () => new Set([key.id]),
+    }
+    for (const longForm of [undefined, peer.longForm]) {
+      const identity = new TextEncoder().encode(JSON.stringify({ id: key.id, longForm }))
+      expect(await validateMemberCredential({ ...params, identity })).toBe(false)
+    }
+  })
+
   test('rejects mismatched public key with JSON credential', async () => {
     const alice = await createWriteIdentity({
       keys: [{ purpose: 'write', alg: 'EdDSA' }],

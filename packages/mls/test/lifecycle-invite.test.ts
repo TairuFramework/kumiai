@@ -1,6 +1,6 @@
 import { audienceConfirmation } from '@kokuin/capability'
 import { createRenew, createRotate, epochHeads } from '@kokuin/controller'
-import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
+import type { CryptoProvider } from '@kokuin/crypto'
 import { normalizeDID, stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes, encode, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -48,6 +48,7 @@ import {
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { countingProvider } from './fixtures/counting-provider.js'
 import { identityForGroup } from './fixtures/device.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
 import {
@@ -779,21 +780,9 @@ async function membershipLeaf(lease = 1000) {
 
 test('judging an unchanged recorded projection reuses its verified fold', async () => {
   const f = await membershipLeaf()
-  let verified = 0
-  const crypto: CryptoProvider = {
-    ...nobleCrypto,
-    verify: (item) => {
-      verified++
-      return nobleCrypto.verify(item)
-    },
-    verifyBatch: (items) => {
-      verified += items.length
-      return nobleCrypto.verifyBatch(items)
-    },
-  }
   let registry = registryScenario({ registry: f.group.registry, controller: f.did })
   const live = structuredClone(f.group.registry)
-  const judge = async () => {
+  const judge = async ({ crypto }: { crypto: CryptoProvider }) => {
     await attestedTreeTime({
       tokens: fixtureLookup(),
       tree: f.group.members(),
@@ -810,18 +799,18 @@ test('judging an unchanged recorded projection reuses its verified fold', async 
       crypto,
     })
   }
-  expect(await judge()).toBe(1000)
-  const first = verified
-  expect(first).toBeGreaterThan(0)
-  expect(await judge()).toBe(1000)
-  expect(verified).toBe(first)
+  const first = countingProvider()
+  expect(await judge(first)).toBe(1000)
+  expect([...first.counts.values()]).toEqual([1, 1])
+  expect(await judge(first)).toBe(1000)
+  expect([...first.counts.values()]).toEqual([1, 1])
 
   const log = registry.controllers.get(normalizeDID(f.did))?.recordedLog
   if (log == null) throw new Error('Missing recorded log')
   registry = registryScenario({ registry, controller: f.did, recordedLog: log })
-  expect(await judge()).toBe(1000)
-  const replaced = verified
-  expect(replaced).toBeGreaterThan(first)
+  const replaced = countingProvider()
+  expect(await judge(replaced)).toBe(1000)
+  expect([...replaced.counts.values()]).toEqual([1, 1])
   const renew = await createRenew({
     did: f.did,
     head: f.head,
@@ -833,10 +822,13 @@ test('judging an unchanged recorded projection reuses its verified fold', async 
   const held = registry.controllers.get(normalizeDID(f.did))?.recordedLog
   if (held == null) throw new Error('Missing recorded log')
   held.events.push(renew)
-  expect(await judge()).toBe(2000)
-  expect(verified).toBeGreaterThan(replaced)
+  const renewed = countingProvider()
+  expect(await judge(renewed)).toBe(2000)
+  expect([...renewed.counts.values()]).toEqual([1, 1, 1])
   registry = registryScenario({ registry, controller: f.did, recordedLog: { ...log, events: [] } })
-  expect(await judge()).toBeUndefined()
+  const incomplete = countingProvider()
+  expect(await judge(incomplete)).toBeUndefined()
+  expect([...incomplete.counts.values()]).toEqual([1])
   expect(f.group.registry).toEqual(live)
 })
 

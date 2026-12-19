@@ -10,7 +10,7 @@ import {
 } from '@kokuin/controller'
 import type { CryptoProvider } from '@kokuin/crypto'
 import { stringifyToken } from '@kokuin/token'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { ingestControllerLog } from '../src/controller-ingest.js'
 import { closureOf, foldControllerLog } from '../src/controller-log.js'
@@ -61,9 +61,9 @@ async function fixture() {
   return { seed, did, chain, head: { sequence: event.s, digest: digestOf(event) } }
 }
 
-test('public join operations verify each real hybrid event once and a second operation verifies again', async () => {
+test('public join operations verify each real hybrid event once with fresh providers', async () => {
   const f = await fixture()
-  const counter = countingProvider()
+  let counter = countingProvider()
   const signer = await createControllerIdentity({
     seed: f.seed,
     profile: 0,
@@ -87,7 +87,6 @@ test('public join operations verify each real hybrid event once and a second ope
       }),
     )
     return {
-      crypto: counter.crypto,
       controller: { id: f.did, head: f.head, capabilityDigest: capabilityDigest(token) },
       capabilityTokens: [token],
       resolveControllerChain: async () => structuredClone(f.chain),
@@ -99,22 +98,20 @@ test('public join operations verify each real hybrid event once and a second ope
     now: Date.now,
     identity: bob,
     ...bobOptions,
+    crypto: counter.crypto,
     controllerLog: { chain: f.chain, events: [] },
   })
-  expect(counter.counts.size).toBe(f.chain.length)
-  expect([...counter.counts.values()].every((count) => count === 1)).toBe(true)
-  counter.counts.clear()
-  function assertOnce(allowRecorded = false) {
-    if (allowRecorded && counter.counts.size === 0) return
-    expect(counter.counts.size).toBe(f.chain.length)
+  function assertOnce() {
     expect([...counter.counts.values()]).toEqual(f.chain.map(() => 1))
-    counter.counts.clear()
+    counter = countingProvider()
   }
+  assertOnce()
   const { group } = await createGroup({
     identity: alice,
     now: Date.now,
     groupID: 'verification-work',
     ...aliceOptions,
+    crypto: counter.crypto,
     controllerLog: { chain: f.chain, events: [] },
   })
   assertOnce()
@@ -123,16 +120,19 @@ test('public join operations verify each real hybrid event once and a second ope
     now: Date.now,
     groupID: 'verification-work-again',
     ...aliceOptions,
+    crypto: counter.crypto,
     controllerLog: { chain: f.chain, events: [] },
   })
   assertOnce()
   const serialized = serializeGroupState(group)
+  const restoreCounter = counter
   const restored = await restoreGroupState({
     serialized,
     crypto: counter.crypto,
     resolveControllerChain: aliceOptions.resolveControllerChain,
   })
   assertOnce()
+  vi.spyOn(group, 'crypto', 'get').mockImplementation(() => counter.crypto)
   const { invite } = await createInvite({ identity: alice, group, recipientDID: bob.id })
   const committed = await commitInvite({
     identity: identityForGroup(group),
@@ -141,24 +141,26 @@ test('public join operations verify each real hybrid event once and a second ope
     keyPackage: bundle.publicPackage,
     invite,
   })
-  assertOnce(true)
+  assertOnce()
+  vi.spyOn(restored, 'crypto', 'get').mockReturnValue(counter.crypto)
   await restored.processMessage({
     message: committed.commitMessage,
     resolveCarriedTokens: async () => committed.carriedTokens,
   })
   expect(restored.memberCount).toBe(2)
-  assertOnce(true)
+  expect([...restoreCounter.counts.values()]).toEqual(f.chain.map(() => 1))
+  assertOnce()
   const joined = await processWelcome({
     identity: bob,
     invite: committed.invite,
     welcome: committed.welcomeMessage,
     keyPackageBundle: bundle,
-    options: bobOptions,
+    options: { ...bobOptions, crypto: counter.crypto },
   })
   expect(joined.group.memberCount).toBe(2)
   assertOnce()
   const { groupInfo } = await exportGroupInfo({ group: committed.newGroup })
-  counter.counts.clear()
+  counter = countingProvider()
   await joinGroupExternal({
     now: Date.now,
     identity: alice,
@@ -166,10 +168,11 @@ test('public join operations verify each real hybrid event once and a second ope
     groupInfo,
     resync: true,
     controller: aliceOptions.controller,
-    options: aliceOptions,
+    options: { ...aliceOptions, crypto: counter.crypto },
     ledgerEntries: committed.newGroup.ledgerTokens,
   })
   assertOnce()
+  const originalLength = f.chain.length
   const prior = f.chain.at(-1)
   if (prior == null) throw new Error('Missing head')
   f.chain.push(
@@ -197,7 +200,7 @@ test('public join operations verify each real hybrid event once and a second ope
     binding: renewedOptions.controller,
     capabilityTokens: renewedOptions.capabilityTokens,
   })
-  assertOnce(true)
+  expect([...counter.counts.values()]).toEqual(f.chain.slice(0, originalLength).map(() => 1))
 })
 
 test('an already resolved head does not authenticate a changed recorded signature', async () => {
@@ -292,6 +295,10 @@ test('fold reuse separates signed logs, prefixes, controllers and providers', as
   copy.head.keys.length = 0
   expect(await foldControllerLog(params)).toEqual(expected)
   expect([...counter.counts.values()]).toEqual([1, 1, 1])
+  expect(await foldControllerLog({ ...params, options: { crypto: counter.crypto } })).toEqual(
+    expected,
+  )
+  expect([...counter.counts.values()]).toEqual([1, 1, 1])
   const prefix = { chain: f.chain.slice(0, 2), events: [] }
   expect((await foldControllerLog({ ...params, log: prefix })).ok).toBe(true)
   expect([...counter.counts.values()]).toEqual([1, 1, 1])
@@ -345,7 +352,7 @@ test('mutating an external answer or returned chain leaves the operation snapsho
 
 test('encrypt reuses only unchanged recorded projections between operations', async () => {
   const f = await fixture()
-  const counter = countingProvider()
+  let counter = countingProvider()
   const signer = await createControllerIdentity({
     seed: f.seed,
     profile: 0,
@@ -370,7 +377,6 @@ test('encrypt reuses only unchanged recorded projections between operations', as
     identity,
     now: Date.now,
     groupID: 'encrypt-work',
-    crypto: counter.crypto,
     controllerLog: { chain: f.chain, events: [] },
     controller: { id: f.did, head: f.head, capabilityDigest: capabilityDigest(token) },
     capabilityTokens: [token],
@@ -380,14 +386,16 @@ test('encrypt reuses only unchanged recorded projections between operations', as
   if (projection == null) throw new Error('Missing projection')
   if (!(group.registry.controllers instanceof Map)) throw new Error('Missing mutable registry')
   group.registry.controllers.set(f.did, structuredClone(projection))
-  counter.counts.clear()
+  vi.spyOn(group, 'crypto', 'get').mockImplementation(() => counter.crypto)
   await group.encrypt({ plaintext: new Uint8Array([1]) })
   expect([...counter.counts.values()]).toEqual(f.chain.map(() => 1))
   counter.counts.clear()
   await group.encrypt({ plaintext: new Uint8Array([2]) })
   expect(counter.counts.size).toBe(0)
+  counter = countingProvider()
   await group.advanceSenderGeneration({ target: 3 })
-  expect(counter.counts.size).toBe(0)
+  expect([...counter.counts.values()]).toEqual(f.chain.map(() => 1))
+  counter = countingProvider()
   expect(
     await recoverySignerEligible({
       group,
@@ -396,7 +404,7 @@ test('encrypt reuses only unchanged recorded projections between operations', as
       now: Date.now,
     }),
   ).toBe(true)
-  expect(counter.counts.size).toBe(0)
+  expect([...counter.counts.values()]).toEqual(f.chain.map(() => 1))
   const recorded = group.registry.controllers.get(f.did)?.recordedLog
   if (recorded == null) throw new Error('Missing log')
   const prior = recorded.chain.at(-1)
@@ -410,15 +418,16 @@ test('encrypt reuses only unchanged recorded projections between operations', as
       snapshot: { members: [], deny: [] },
     }),
   )
+  counter = countingProvider()
   await group.encrypt({ plaintext: new Uint8Array([3]) })
   expect(counter.counts.size).toBe(recorded.chain.length)
   expect([...counter.counts.values()].every((count) => count === 1)).toBe(true)
-  counter.counts.clear()
+  counter = countingProvider()
   const signed = recorded.chain[1]
   if (signed == null) throw new Error('Missing rotation')
   signed.sigs = [...(f.chain[0]?.sigs ?? [])]
   await expect(group.encrypt({ plaintext: new Uint8Array([4]) })).rejects.toThrow()
-  expect(counter.counts.size).toBeGreaterThan(0)
+  expect([...counter.counts.values()]).toEqual([1, 1])
 })
 
 test('concurrent scoped folds verify once and retry after a provider throws', async () => {
@@ -467,15 +476,17 @@ test('recorded folds copy nested state and bind the complete log, controller and
   expect(await projectionFold({ ...params, options: { crypto: other.crypto } })).toEqual(expected)
   expect([...other.counts.values()]).toEqual([1, 1])
   expect((await projectionFold({ ...params, controller: 'did:kokuin:wrong' }))?.ok).toBe(false)
-  counter.counts.clear()
+  const restored = countingProvider()
+  params.options.crypto = restored.crypto
   expect(await projectionFold(params)).toEqual(expected)
-  expect([...counter.counts.values()]).toEqual([1, 1])
-  counter.counts.clear()
+  expect([...restored.counts.values()]).toEqual([1, 1])
+  const changed = countingProvider()
+  params.options.crypto = changed.crypto
   const signed = projection.recordedLog.chain[0]
   if (signed == null) throw new Error('Missing inception')
   signed.recoveryKey = f.inception.event.k[0]
   expect(await projectionFold(params)).toEqual(expected)
-  expect([...counter.counts.values()]).toEqual([1, 1])
+  expect([...changed.counts.values()]).toEqual([1, 1])
 })
 
 test('standalone proof closure shares its fold with pruning', async () => {
@@ -496,7 +507,6 @@ test('standalone proof closure shares its fold with pruning', async () => {
 
 async function managementFixture() {
   const f = await fixture()
-  const counter = countingProvider()
   const manager = await randomIdentity()
   const creator = await randomIdentity()
   const signer = await createControllerIdentity({
@@ -532,7 +542,6 @@ async function managementFixture() {
   const capability = await grant({ act: 'manage', res: 'kumiai/devices' })
   const ledger = new Map<string, string>()
   const options = {
-    crypto: counter.crypto,
     resolveControllerChain: async () => structuredClone(f.chain),
     resolveLedgerEntries: async (ids: Array<string>) => ids.flatMap((id) => ledger.get(id) ?? []),
   }
@@ -572,7 +581,8 @@ async function managementFixture() {
     keyPackageBundle: bundle,
     options: managerOptions,
   })
-  counter.counts.clear()
+  const counter = countingProvider()
+  vi.spyOn(group, 'crypto', 'get').mockReturnValue(counter.crypto)
   return {
     ...f,
     counter,
@@ -610,22 +620,28 @@ test.each(['commit', 'receive'] as const)(
       group: f.group,
       tokens,
     })
+    expect([...f.counter.counts.values()]).toEqual(f.chain.map(() => 1))
     if (operation === 'receive') {
+      const counter = countingProvider()
+      const receiver = await restoreGroupState({
+        serialized: serializeGroupState(f.receiver),
+        crypto: counter.crypto,
+        ...f.options,
+      })
       for (const token of committed.newGroup.ledgerTokens)
         f.ledger.set(ledgerEntryDigest(token), token)
-      f.counter.counts.clear()
-      await f.receiver.processMessage({
+      expect(counter.counts.size).toBe(0)
+      await receiver.processMessage({
         message: committed.commitMessage,
         resolveCarriedTokens: async () => committed.carriedTokens,
       })
+      expect([...counter.counts.values()]).toEqual(f.chain.map(() => 1))
       for (const device of devices)
-        expect(f.receiver.registry.devices.get(device)?.controller).toBe(f.did)
+        expect(receiver.registry.devices.get(device)?.controller).toBe(f.did)
     } else {
       for (const device of devices)
         expect(committed.newGroup.registry.devices.get(device)?.controller).toBe(f.did)
     }
-    expect(f.counter.counts.size).toBe(f.chain.length)
-    expect([...f.counter.counts.values()]).toEqual(f.chain.map(() => 1))
   },
 )
 
@@ -633,6 +649,7 @@ test('standalone management checks share a fallback scope and preserve refusals'
   const f = await managementFixture()
   const params = {
     ...f.options,
+    crypto: f.counter.crypto,
     capability: f.capability,
     controllerID: f.did,
     head: f.head,

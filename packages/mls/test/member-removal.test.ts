@@ -21,7 +21,6 @@ import {
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
-import type { CryptoProvider } from '@kokuin/crypto'
 import { compositeSign } from '@kokuin/crypto'
 import { type DIDString, type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
@@ -105,13 +104,12 @@ type Fixture = Epoch & {
 
 async function fixture(
   kind: 'direct' | 'parent' | 'membership' | 'holder' | 'root-holder' = 'direct',
-  crypto?: CryptoProvider,
 ): Promise<Fixture> {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const epoch = await buildEpoch({ members: 3, renewEvery: 2000 })
   const [a, b, c] = epoch.members
   if (a == null || b == null || c == null) throw new Error('Missing members')
-  const setup = await pipelineGroup({ controllerLog: epoch.log, crypto })
+  const setup = await pipelineGroup({ controllerLog: epoch.log })
   const grant = async ({ pin, audience, extra = {} }: GrantParams) =>
     stringifyToken(
       await pin.identity.signAuthorityToken({
@@ -1503,15 +1501,14 @@ test('Welcome retains ledger-cited survivor tokens after their leaves leave', as
 })
 
 test('survivor-bearing removal shares chain verification across distinct epoch views', async () => {
-  const counter = countingProvider()
-  const f = await fixture('direct', counter.crypto)
+  const f = await fixture()
+  const provider = vi.spyOn(f.group, 'crypto', 'get')
   const survivor = await f.grant({ pin: f.b, audience: f.device })
   for (let operation = 0; operation < 2; operation++) {
-    counter.counts.clear()
-    counter.hybridCounts.clear()
+    const counter = countingProvider()
+    provider.mockReturnValue(counter.crypto)
     const result = built(await f.build([survivor]))
     expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
-    expect(counter.counts.size).toBeGreaterThan(0)
     expect([...counter.counts.values()]).toEqual([1, 1, 1, 1, 1])
   }
 })
