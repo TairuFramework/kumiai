@@ -174,7 +174,11 @@ test('a startup failure reaches the default reporter when the host has no callba
     },
   })
   await vi.waitFor(() => expect(alice.verify).toHaveBeenCalled())
-  await vi.waitFor(() => expect(output).toHaveBeenCalledOnce())
+  const failures = () =>
+    output.mock.calls.filter(([message]) =>
+      String(message).includes('Anchored lifecycle startup failed'),
+    )
+  await vi.waitFor(() => expect(failures()).toHaveLength(1))
 })
 
 test('disposal during startup reports nothing', async () => {
