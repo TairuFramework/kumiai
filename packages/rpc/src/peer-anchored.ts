@@ -343,7 +343,9 @@ export function createAnchored(params: AnchoredParams): Anchored {
           if (!state.disposed) await appLane.deliver()
         })
         .catch(() => {
-          if (!state.disposed) appDelivery.requestAppPull()
+          if (state.disposed) return
+          if (active.isPublishing()) appDelivery.requestAppPull()
+          else appPullOwed = true
         })
     }
     const active = createAnchoredLifecycle({

@@ -18,7 +18,7 @@ Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/comp
 - **Every strand recovers automatically.** This covers an unreadable adopted commit, a refused commit and a retention gap.
 - **An undecided unreadable commit is polled.** While its parent has no adopted child, the peer checks again at most every 60 seconds.
 - **Missing ledger entries never strand.** A commit that lacks them is retried without limit.
-- **A commit failure during an app pull relies on recovery's retry.** With durable pending storage, a commit that fails after the pull's own walk does not arm the pull retry. The only wait in that window is a running recovery, and a failed recovery retries and walks again.
+- **A commit failure during an app pull relies on recovery's retry.** With durable pending storage, a newly delivered commit that fails after the pull's own walk, while the pull is still active, does not arm the pull retry. The only wait in that window is a running recovery, and a failed recovery retries and walks again.
 - **Topic retention is not released.** App-lane coverage is pruned, but the mux has no way to release a retained topic.
 
 ## Low priority

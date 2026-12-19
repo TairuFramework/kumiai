@@ -218,3 +218,20 @@ test('a startup read that fails without durable storage is retried', async () =>
   expect(f.delivered).toEqual([{ label: 'missed' }])
   expect(restarted.mls.epoch()).toBe(1)
 })
+
+test('a disconnect during the startup read defers it to the reconnect', async () => {
+  const f = await missedFrameFixture()
+  f.refuseAppFetches(true)
+  f.onAppFetch(() => {
+    void f.hubEvents.emit('status', { type: 'disconnected' })
+  })
+  f.restart()
+  await expect.poll(() => f.appFetches).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(300_000)
+  expect(f.appFetches).toHaveLength(1)
+  f.onAppFetch(() => {})
+  f.refuseAppFetches(false)
+  await f.hubEvents.emit('status', { type: 'connected' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.delivered).toEqual([{ label: 'missed' }])
+})

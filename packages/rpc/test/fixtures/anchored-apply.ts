@@ -162,6 +162,7 @@ export async function createAnchoredApplyFixture({
   const appFetches: Array<string> = []
   let refusingProofs = false
   let refusingAppFetches = false
+  let beforeAppFetch: () => void = () => {}
   let beforeSubscribe: (topicID: string) => Promise<void> = async () => {}
   const connect = (): LogHub => {
     const connection = hub.connection('bob')
@@ -181,6 +182,7 @@ export async function createAnchoredApplyFixture({
       fetchTopic: async (params: HubFetchTopicParams) => {
         if (params.topicID !== topicID) {
           appFetches.push(params.topicID)
+          beforeAppFetch()
           if (refusingAppFetches) throw new Error('App log unavailable')
         }
         return fetchTopic(params)
@@ -345,7 +347,7 @@ export async function createAnchoredApplyFixture({
     cursor: () => member.appOutbox.getCommitCursor(),
     restart: () => {
       const restarted = makeMLSPeer({
-        hub: connect(),
+        hub: Object.assign(connect(), { events: hubEvents }),
         localDID: 'bob',
         recoverySecret,
         options: { restartOf: member, ...observed },
@@ -359,6 +361,9 @@ export async function createAnchoredApplyFixture({
     },
     refuseProofs: (refusing: boolean) => {
       refusingProofs = refusing
+    },
+    onAppFetch: (callback: () => void) => {
+      beforeAppFetch = callback
     },
     refuseAppFetches: (refusing: boolean) => {
       refusingAppFetches = refusing
