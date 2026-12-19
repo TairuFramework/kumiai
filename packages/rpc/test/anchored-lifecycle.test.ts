@@ -1497,6 +1497,16 @@ test('background failures use the Sozai default reporter when no host sink is su
   expect(f.errors).toEqual([])
 })
 
+test('a hub adapter without connection events is reported once', async () => {
+  const output = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  expect(output).toHaveBeenCalledOnce()
+  expect(output.mock.calls.flat().join(' ')).toContain('has no `events`')
+  await fixture(false, { events: new EventEmitter<{ status: MailboxHubEvent }>() })
+  expect(output).toHaveBeenCalledOnce()
+})
+
 test('draining waits for an abort-ignoring signer and forbids its late submission', async () => {
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()

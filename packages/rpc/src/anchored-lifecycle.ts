@@ -29,8 +29,9 @@ export type LifecycleErrorSink = (params: {
   error: unknown
   trigger: AdoptionTrigger
 }) => void | Promise<void>
+const report = getReporter(['kumiai', 'rpc', 'lifecycle'], '@kumiai/rpc')
+
 export function createLifecycleErrorSink(onError?: LifecycleErrorSink): LifecycleErrorSink {
-  const report = getReporter(['kumiai', 'rpc', 'lifecycle'], '@kumiai/rpc')
   const reported = new WeakSet<object>()
   return (failure) => {
     const { error, trigger } = failure
@@ -468,6 +469,11 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     params.signal.removeEventListener('abort', dispose)
     callbacks.close()
   }
+  if (params.hub.events == null)
+    report(
+      'the hub adapter has no `events`, so this peer cannot see the hub disconnect or reconnect. ' +
+        'If the host wraps the adapter, forward its `events`.',
+    )
   const unsubscribe = params.hub.events?.on('status', (event) => {
     if (disposed) return
     if (event.type === 'disconnected' || event.type === 'reconnecting') disconnect()

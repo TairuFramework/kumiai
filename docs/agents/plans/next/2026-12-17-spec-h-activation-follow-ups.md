@@ -4,8 +4,6 @@ Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/comp
 
 ## Open
 
-- **Cursor node checks.** No crash or cursor test fails when a commit cursor is matched without its node, or when an app cursor is saved under the wrong node.
-- **Hosts that wrap the hub adapter.** `events` is optional on the port. A wrapper that drops it leaves an anchored peer unaware of disconnects, with no warning. Consider a warning.
 - **Abandoned recovery identities.** Anchored peers never prune this list. It grows by one entry per abandoned recovery. Nothing reads it, so the cost is space only.
 - **Recovery observability.** Recovery build completion and erasure of the delegated key are not observable through public seams. Find an observable signal or record the limit.
 

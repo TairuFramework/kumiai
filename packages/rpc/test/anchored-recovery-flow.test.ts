@@ -544,6 +544,18 @@ test('recovery detects a different installed identity at the same epoch', async 
   expect(f.journal.record()?.abandoned).toBe(true)
 })
 
+test('recovery replaces an empty cursor left by another node at the same epoch', async () => {
+  const f = await recoveryFlowFixture()
+  const authority = { audience: f.chain.audience ?? '', chainID: f.identity.chainID }
+  const cursor = { source: 'hub:recovery', epoch: 1, position: null }
+  await f.outbox.putCommitCursor({ ...cursor, authority: { ...authority, nodeID: f.node(2) } })
+  expect(await f.flow.attempt(f.candidate)).toBe(true)
+  expect(await f.outbox.getCommitCursor()).toEqual({
+    ...cursor,
+    authority: { ...authority, nodeID: f.node(1) },
+  })
+})
+
 test.each([false, true])(
   'recovery resolves uncertain child cursor persistence before building: landed=%s',
   async (landed) => {
