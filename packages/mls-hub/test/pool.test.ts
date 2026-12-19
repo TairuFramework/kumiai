@@ -14,8 +14,8 @@ import { createTestHub, type TestHub } from './fixtures/hub.js'
 
 let hub: TestHub
 
-beforeEach(() => {
-  hub = createTestHub()
+beforeEach(async () => {
+  hub = await createTestHub()
 })
 
 afterEach(async () => {
@@ -512,7 +512,7 @@ describe('ensureStocked failure paths', () => {
   })
 
   test('a real hub refusal throws instead of returning', async () => {
-    const denying = createTestHub(hub.identity, (req) => req.action !== 'keypackage/status')
+    const denying = await createTestHub(hub.identity, (req) => req.action !== 'keypackage/status')
     try {
       const pool = createKeyPackagePool({
         now: Date.now,
@@ -555,7 +555,7 @@ describe('ensureStocked failure paths', () => {
   })
 
   test('a refused call reports its code and stage', async () => {
-    const denying = createTestHub(hub.identity, (req) => req.action !== 'keypackage/status')
+    const denying = await createTestHub(hub.identity, (req) => req.action !== 'keypackage/status')
     try {
       const pool = createKeyPackagePool({
         now: Date.now,

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -21,12 +20,13 @@ import { createMemoryKeyPackagePoolStore } from '../src/pool-store.js'
 import { createLastResortProvisioner } from '../src/provisioner.js'
 import { toBundles } from '../src/records.js'
 import { createMemoryLastResortStore } from '../src/store.js'
+import { randomDeviceIdentity } from './fixtures/device.js'
 import { createTestHub, type TestHub } from './fixtures/hub.js'
 
 let hub: TestHub
 
-beforeEach(() => {
-  hub = createTestHub()
+beforeEach(async () => {
+  hub = await createTestHub()
 })
 
 afterEach(async () => {
@@ -43,7 +43,7 @@ type InviteAndCommit = {
 }
 
 async function inviteWith(recipientDID: string, keyPackage: string): Promise<InviteAndCommit> {
-  const inviter = randomIdentity()
+  const inviter = await randomDeviceIdentity()
   const publicPackage = keyPackageBytes(fromB64(keyPackage))
   if (publicPackage == null) throw new Error('test setup: fetched key package did not decode')
 
@@ -69,7 +69,13 @@ async function inviteWith(recipientDID: string, keyPackage: string): Promise<Inv
   })
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
 
-  const added = await commitInvite({ now: Date.now, group, keyPackage: publicPackage, invite })
+  const added = await commitInvite({
+    now: Date.now,
+    identity: inviter,
+    group,
+    keyPackage: publicPackage,
+    invite,
+  })
   return {
     welcome: added.welcomeMessage,
     invite,
@@ -94,7 +100,7 @@ async function inviteFromLastResortSlot(): Promise<InviteAndCommit> {
 }
 
 async function inviteAStranger(): Promise<InviteAndCommit> {
-  const stranger = randomIdentity()
+  const stranger = await randomDeviceIdentity()
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: stranger })
   return await inviteWith(stranger.id, toB64(bundle.publicPackage))
 }
@@ -370,5 +376,6 @@ test('a bundle survives the hub record round trip', async () => {
     invite,
     keyPackageBundle: loaded,
   })
-  expect(group.findMemberLeafIndex(hub.identity.id)).not.toBeNull()
+  expect(loaded.ownerDID).toBe(hub.identity.id)
+  expect(group.findMemberLongForm(loaded.ownerDID)).toBe(hub.identity.longForm)
 })

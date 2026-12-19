@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { createLastResortKeyPackageBundle } from '@kumiai/mls'
 import { toB64 } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
@@ -7,8 +6,9 @@ import { createKeyPackagePool } from '../src/pool.js'
 import { createMemoryKeyPackagePoolStore, type KeyPackagePoolStore } from '../src/pool-store.js'
 import { createLastResortProvisioner } from '../src/provisioner.js'
 import { createMemoryLastResortStore, type LastResortStore } from '../src/store.js'
+import { randomDeviceIdentity } from './fixtures/device.js'
 
-const identity = randomIdentity()
+const identity = await randomDeviceIdentity()
 
 describe('the two storage ports are not interchangeable', () => {
   test('a LastResortStore is refused where a pool store is wanted', () => {

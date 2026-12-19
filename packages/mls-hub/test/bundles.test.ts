@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { createLastResortProvisioner } from '../src/provisioner.js'
 import { createMemoryLastResortStore, type LastResortRecord } from '../src/store.js'
+import { randomDeviceIdentity } from './fixtures/device.js'
 import { createTestHub, type TestHub } from './fixtures/hub.js'
 
 function createLedger() {
@@ -33,8 +34,8 @@ function createLedger() {
 
 let hub: TestHub
 
-beforeEach(() => {
-  hub = createTestHub()
+beforeEach(async () => {
+  hub = await createTestHub()
 })
 
 afterEach(async () => {
@@ -183,7 +184,7 @@ describe('a provisioned bundle against real MLS', () => {
     expect(bundle).toBeDefined()
     if (bundle == null) return
 
-    const alice = randomIdentity()
+    const alice = await randomDeviceIdentity()
     const ledger = createLedger()
     const { group } = await createGroup({
       now: Date.now,
@@ -200,6 +201,7 @@ describe('a provisioned bundle against real MLS', () => {
     ledger.publish(invite)
 
     const added = await commitInvite({
+      identity: alice,
       now: Date.now,
       group,
       keyPackage: bundle.publicPackage,
@@ -213,7 +215,7 @@ describe('a provisioned bundle against real MLS', () => {
       options: { resolveLedgerEntries: ledger.resolveLedgerEntries },
     })
 
-    expect(joined.findMemberLeafIndex(hub.identity.id)).not.toBeNull()
+    expect(joined.findMemberLeafIndex(hub.identity.id)).toBeDefined()
   })
 
   test('the same provisioned bundle joins two different groups', async () => {
@@ -231,7 +233,7 @@ describe('a provisioned bundle against real MLS', () => {
     if (bundle == null) return
 
     const ledger = createLedger()
-    const join = async (inviter: OwnIdentity, groupID: string) => {
+    const join = async (inviter: MultiKeyIdentity, groupID: string) => {
       const { group } = await createGroup({
         now: Date.now,
         identity: inviter,
@@ -246,6 +248,7 @@ describe('a provisioned bundle against real MLS', () => {
       })
       ledger.publish(invite)
       const added = await commitInvite({
+        identity: inviter,
         now: Date.now,
         group,
         keyPackage: bundle.publicPackage,
@@ -261,10 +264,10 @@ describe('a provisioned bundle against real MLS', () => {
       return joined
     }
 
-    const joinedA = await join(randomIdentity(), 'group:provisioned-a')
-    const joinedB = await join(randomIdentity(), 'group:provisioned-b')
+    const joinedA = await join(await randomDeviceIdentity(), 'group:provisioned-a')
+    const joinedB = await join(await randomDeviceIdentity(), 'group:provisioned-b')
 
-    expect(joinedA.findMemberLeafIndex(hub.identity.id)).not.toBeNull()
-    expect(joinedB.findMemberLeafIndex(hub.identity.id)).not.toBeNull()
+    expect(joinedA.findMemberLeafIndex(hub.identity.id)).toBeDefined()
+    expect(joinedB.findMemberLeafIndex(hub.identity.id)).toBeDefined()
   })
 })

@@ -1,4 +1,3 @@
-import type { OwnIdentity } from '@kokuin/token'
 import type { HubClient } from '@kumiai/hub-client'
 import { keyPackageDigest } from '@kumiai/hub-protocol'
 import {
@@ -7,6 +6,7 @@ import {
   type KeyPackageBundle,
   keyPackageRef,
   LAST_RESORT_LIFETIME_DAYS,
+  type MLSIdentity,
   readKeyPackageInfo,
 } from '@kumiai/mls'
 import { toB64 } from '@sozai/codec'
@@ -23,7 +23,7 @@ const DEFAULT_RETAIN_AFTER_EXPIRY_DAYS = 7
 
 export type LastResortProvisionerParams = {
   now: Now
-  identity: OwnIdentity
+  identity: MLSIdentity
   client: Pick<HubClient, 'uploadLastResortKeyPackage' | 'keyPackageStatus'>
   store: LastResortStore
   options?: GroupOptions
