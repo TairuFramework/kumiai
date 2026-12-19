@@ -173,6 +173,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       now: platformRuntime.now,
       signal: abort.signal,
       exportRecoverySecret: async () => port.exportRecoverySecret(),
+      onRefused: (error) => state.lifecycle?.proofRefused(error),
     })
     state.proofs = manager
     const admission = createRegistrationCoordinator({

@@ -9,6 +9,7 @@ import {
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import {
+  AuthorizationDeniedError,
   type ChainNodeStatus,
   NodeUnknownError,
   StaleEpochError,
@@ -269,6 +270,7 @@ async function fixture(
     now: () => 100_000,
     signal: abort.signal,
     exportRecoverySecret: async () => secret.slice(),
+    onRefused: (error) => lifecycle.proofRefused(error),
   })
   const registration = createRegistrationCoordinator({
     identity,
@@ -2148,6 +2150,56 @@ test.each([
     checkRelease.resolve()
     await mux.dispose()
   }
+})
+
+async function refusedActivation(f: Awaited<ReturnType<typeof fixture>>) {
+  const chain = f.hub.chain
+  if (chain == null) throw new Error('Missing chain capability')
+  const refusal = new AuthorizationDeniedError()
+  f.activate.mockImplementationOnce(async () => {
+    vi.mocked(chain.info).mockRejectedValueOnce(refusal)
+    await expect(f.proofs.checkSaved()).rejects.toBe(refusal)
+  })
+  return refusal
+}
+
+test('a lookup refused while activation is running keeps the publication gate closed', async () => {
+  const f = await fixture()
+  const refusal = await refusedActivation(f)
+  await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toBe(refusal)
+  expect(f.lifecycle.isPublishing()).toBe(false)
+  expect(f.onActivated).not.toHaveBeenCalled()
+  await f.lifecycle.check({ trigger: 'timer' })
+  expect(f.lifecycle.isPublishing()).toBe(true)
+  await f.proofs.epochProof()
+})
+
+test('a lookup refused during a superseded pass keeps the publication gate closed', async () => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  const status: ChainNodeStatus = {
+    nodeID: f.installed,
+    state: 'superseded',
+    adoptedChild: f.child,
+    head: null,
+  }
+  f.nodes.set(f.installed, status)
+  f.catchUp.mockImplementationOnce(async () => {
+    f.mls.adopt(f.mls.buildCommit())
+    await f.proofs.proveInstalled()
+    return 'complete'
+  })
+  const refusal = await refusedActivation(f)
+  f.lifecycle.catchUp(status)
+  await f.runInLane(async () => {})
+  expect(f.lifecycle.isPublishing()).toBe(false)
+  expect(f.errors).toEqual([refusal])
+  f.lifecycle.catchUp(status)
+  await f.runInLane(async () => {})
+  expect(f.lifecycle.isPublishing()).toBe(true)
+  await f.proofs.epochProof()
 })
 
 test('an open publication gate needs no asynchronous wait', async () => {

@@ -5,11 +5,9 @@ Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/comp
 ## Open
 
 - **Cursor node checks.** No crash or cursor test fails when a commit cursor is matched without its node, or when an app cursor is saved under the wrong node.
-- **Silent disarm after a refused lookup.** When the hub refuses a `chain.info` lookup outside a lifecycle check, for example with access denied, the peer disarms its proof. Nothing re-arms it until the next lifecycle check, and the host gets no error. A lookup that gets no answer no longer disarms.
 - **Hosts that wrap the hub adapter.** `events` is optional on the port. A wrapper that drops it leaves an anchored peer unaware of disconnects, with no warning. Consider a warning.
 - **Abandoned recovery identities.** Anchored peers never prune this list. It grows by one entry per abandoned recovery. Nothing reads it, so the cost is space only.
 - **Recovery observability.** Recovery build completion and erasure of the delegated key are not observable through public seams. Find an observable signal or record the limit.
-- **Exact subscription count under load.** The integration test `recovery rearms refused commit coverage before runtime activation` expects exactly seven app subscriptions. Under load it sometimes records six, on main too. Find out whether one subscription is merged or lands after the journal clear.
 
 ## Accepted limits
 
