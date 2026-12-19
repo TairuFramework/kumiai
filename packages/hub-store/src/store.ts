@@ -1540,6 +1540,40 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     })
   }
 
+  async function selectPurgeTopics(threshold: number) {
+    const oldestLogs = db
+      .selectFrom('hub_messages')
+      .select((eb) => eb.fn.min('sequence_id').as('sequence_id'))
+      .where('retain', '=', 'log')
+      .groupBy('topic_id')
+    const expired = db
+      .selectFrom(oldestLogs.as('oldest_logs'))
+      .innerJoin('hub_messages', 'hub_messages.sequence_id', 'oldest_logs.sequence_id')
+      .select(['hub_messages.topic_id', 'hub_messages.stored_at'])
+      .where('hub_messages.stored_at', '<=', threshold)
+      .unionAll(
+        db
+          .selectFrom('hub_messages')
+          .select(['hub_messages.topic_id', 'hub_messages.stored_at'])
+          .where('retain', '=', 'mailbox')
+          .where('stored_at', '<=', threshold),
+      )
+    return await db
+      .selectFrom(expired.as('expired'))
+      .select((eb) => [
+        'expired.topic_id',
+        eb.fn.min('expired.stored_at').as('oldest'),
+        eb
+          .selectFrom('hub_subscriptions')
+          .select((sub) => sub.fn.max('hub_subscriptions.retention').as('retention'))
+          .whereRef('hub_subscriptions.topic_id', '=', 'expired.topic_id')
+          .as('retention'),
+      ])
+      .groupBy('expired.topic_id')
+      .orderBy('expired.topic_id', 'asc')
+      .execute()
+  }
+
   async function purge(purgeParams: PurgeParams): Promise<Array<string>> {
     const now = wallNow()
     const olderThan = purgeParams.olderThan
@@ -1549,27 +1583,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .where('recorded_at', '<=', now - PUBLISH_ID_RETENTION_SECONDS * 1000)
       .execute()
 
-    const topicRows = await db
-      .selectFrom('hub_messages')
-      .select('topic_id')
-      .distinct()
-      .orderBy('topic_id', 'asc')
-      .execute()
-
-    const retentionRows = await db
-      .selectFrom('hub_subscriptions')
-      .select((eb) => ['topic_id', eb.fn.max('retention').as('maxRetention')])
-      .groupBy('topic_id')
-      .execute()
-    const retentionByTopic = new Map(
-      retentionRows.map((row) => [row.topic_id, Number(row.maxRetention ?? 0)]),
-    )
+    const minRetention = Math.max(olderThan, defaultRetention)
+    const topicRows = await selectPurgeTopics(now - minRetention * 1000)
 
     const removed: Array<string> = []
-    for (const { topic_id } of topicRows) {
-      const subscriberRetention = retentionByTopic.get(topic_id) ?? 0
-      const effective = Math.max(olderThan, subscriberRetention, defaultRetention)
+    for (const { topic_id, oldest, retention } of topicRows) {
+      const effective = Math.max(minRetention, Number(retention ?? 0))
       const threshold = now - effective * 1000
+      if (Number(oldest) > threshold) continue
 
       const ids = await withStoreTransaction(db, async (trx) => {
         const head = await lockTopic(trx, topic_id)

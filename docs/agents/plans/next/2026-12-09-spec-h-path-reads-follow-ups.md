@@ -2,12 +2,6 @@
 
 Parked review findings from slice 2b. None affects path visibility. The slice summary is `docs/agents/plans/completed/2026-12-09-spec-h-path-reads.complete.md`.
 
-## Performance
-
-- **Held rows cost credit.** The pump acquires credit before classifying, so held and dropped rows wait for credit and every trigger rescans them. Classify against the cached scope first, acquire credit only for writes, then re-check the generation before writing.
-- **Unbound drain.** Each row calls `getTopicBinding` and awaits its write. Cache the binding per topic within a page and keep the end-of-page await only.
-- **Purge transactions.** Purge opens one locked transaction per topic with tombstones. Use one `DELETE ... RETURNING` and update floors per topic.
-
 ## API and docs
 
 - Name `listPendingChains` params as `ListPendingChainsParams`. Make `scope` and `liveHead` mutually exclusive in `FetchTopicParams`.

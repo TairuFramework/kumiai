@@ -1146,6 +1146,249 @@ describe('chain handlers', () => {
     })
   })
 
+  describe('chain/info node reads', () => {
+    const nodes = [rootID, childID, rootID, 'unknown-node']
+    const status = (nodeID: string, fields: Record<string, unknown> = {}) => ({
+      nodeID,
+      state: null,
+      adoptedChild: null,
+      head: null,
+      ...fields,
+    })
+
+    class CountingHeads extends Map<string, string> {
+      reads = 0
+
+      override get(key: string): string | undefined {
+        this.reads++
+        return super.get(key)
+      }
+    }
+
+    async function infoSetup() {
+      const base = createMemoryStore()
+      const hooks: {
+        afterInfo?: () => Promise<unknown>
+        beforeView?: () => Promise<unknown>
+        beforeProof?: () => Promise<unknown>
+        afterProof?: () => Promise<unknown>
+      } = {}
+      const calls = { view: 0, nodes: 0 }
+      const heads: Array<CountingHeads> = []
+      const lost = new Set<string>()
+      const run = async (name: keyof typeof hooks) => {
+        const hook = hooks[name]
+        delete hooks[name]
+        await hook?.()
+      }
+      const store: HubStore = {
+        ...base,
+        async getChain(params) {
+          if (params.nodes !== undefined && params.nodes.length > 0) calls.nodes++
+          const info = await base.getChain(params)
+          await run('afterInfo')
+          return info
+        },
+        async getChainView(params) {
+          calls.view++
+          await run('beforeView')
+          const view = await base.getChainView(params)
+          if (view === null) return null
+          const commitHeadByNode = new CountingHeads(view.commitHeadByNode)
+          heads.push(commitHeadByNode)
+          return { ...view, commitHeadByNode }
+        },
+        async getProof(params) {
+          await run('beforeProof')
+          const recorded = lost.has(params.did) ? null : await base.getProof(params)
+          await run('afterProof')
+          return recorded
+        },
+      }
+      const f = await setup({ store })
+      await f.prove()
+      await f.prove(proof({ requesterDID: WITNESS }), WITNESS)
+      const info = async (did = DID, requested = nodes) =>
+        await f.handlers['hub/v1/chain/info'](context({ chainID, nodes: requested }, did))
+      const adopt = async () =>
+        await f.handlers['hub/v1/chain/control'](
+          context({
+            statement: toB64(
+              signed(
+                {
+                  kind: 'controllerAdoption',
+                  chainID: chainBytes,
+                  parent: rootBytes,
+                  child: fromB64U(childID),
+                  seq: 1,
+                },
+                controller,
+              ),
+            ),
+          }),
+        )
+      const next = handover()
+      const rotate = async () =>
+        await f.publish({
+          rotation: toB64(rotation({ handover: digestSignedHubStatement(next) })),
+          handover: toB64(encodeSignedHubStatement(next)),
+        })
+      return { ...f, calls, heads, hooks, lost, info, adopt, rotate }
+    }
+
+    test('loads the view once per chain version and follows each change', async () => {
+      const { calls, info, rotate, adopt } = await infoSetup()
+      const live = status(rootID, { state: 'live' })
+      for (let index = 0; index < 3; index++) {
+        expect((await info()).nodes).toEqual([live, status(childID), live, status('unknown-node')])
+      }
+      expect(calls).toEqual({ view: 1, nodes: 0 })
+      const { sequenceID: head } = await rotate()
+      const moved = status(rootID, { state: 'live', head })
+      const child = status(childID, { state: 'live', head })
+      for (let index = 0; index < 3; index++) {
+        expect((await info()).nodes).toEqual([moved, child, moved, status('unknown-node')])
+      }
+      expect(calls).toEqual({ view: 2, nodes: 0 })
+      await adopt()
+      const superseded = status(rootID, { state: 'superseded', adoptedChild: childID, head })
+      for (let index = 0; index < 3; index++) {
+        const result = await info()
+        expect(result.nodes).toEqual([superseded, child, superseded, status('unknown-node')])
+        expect(result).toMatchObject({
+          controllerSeq: 1,
+          controllerIndex: 1,
+          controllerKey: toB64(nextController.publicKey),
+        })
+      }
+      expect(calls).toEqual({ view: 3, nodes: 0 })
+    })
+
+    test('reads no view for an empty node list, omitted nodes or an unknown chain', async () => {
+      const { calls, handlers, info } = await infoSetup()
+      expect((await info(DID, [])).nodes).toEqual([])
+      const omitted = await handlers['hub/v1/chain/info'](context({ chainID }))
+      expect(omitted).not.toHaveProperty('nodes')
+      const unknownChain = context({ chainID: toB64U(key(12).publicKey), nodes })
+      await expect(handlers['hub/v1/chain/info'](unknownChain)).rejects.toMatchObject({
+        code: 'HUB_NODE_UNKNOWN',
+      })
+      expect(calls).toEqual({ view: 0, nodes: 0 })
+    })
+
+    test('computes no heads for a caller without a proof and keeps them for others', async () => {
+      const { heads, info, rotate } = await infoSetup()
+      const { sequenceID: head } = await rotate()
+      const hidden = [
+        status(rootID, { state: 'live' }),
+        status(childID, { state: 'live' }),
+        status(rootID, { state: 'live' }),
+        status('unknown-node'),
+      ]
+      expect((await info('did:key:unproved')).nodes).toEqual(hidden)
+      expect(heads.map(({ reads }) => reads)).toEqual([0])
+      expect((await info()).nodes?.map((node) => node.head)).toEqual([head, head, head, null])
+      expect((await info('did:key:unproved')).nodes).toEqual(hidden)
+      expect(heads.map(({ reads }) => reads)).toEqual([3])
+    })
+
+    test.each([
+      ['afterInfo', false],
+      ['afterInfo', true],
+      ['beforeView', false],
+      ['beforeProof', false],
+      ['beforeProof', true],
+    ] as const)(
+      'answers from one version when a rotation lands %s (cached=%s)',
+      async (hook, cached) => {
+        const { hooks, info, rotate } = await infoSetup()
+        if (cached) await info()
+        let head: string | undefined
+        hooks[hook] = async () => {
+          head = (await rotate()).sequenceID
+        }
+        const result = await info()
+        expect(head).toBeDefined()
+        const before = [status(rootID, { state: 'live' }), status(childID)]
+        const after = [
+          status(rootID, { state: 'live', head }),
+          status(childID, { state: 'live', head }),
+        ]
+        const moved = result.nodes?.[0]?.head === head
+        expect(result.nodes?.slice(0, 2)).toEqual(moved ? after : before)
+        expect((await info()).nodes?.slice(0, 2)).toEqual(after)
+      },
+    )
+
+    test.each([
+      ['afterInfo', false],
+      ['afterInfo', true],
+      ['beforeView', false],
+      ['beforeProof', false],
+      ['beforeProof', true],
+    ] as const)(
+      'chain fields, handovers and nodes agree when an adoption lands %s (cached=%s)',
+      async (hook, cached) => {
+        const { adopt, hooks, info, rotate } = await infoSetup()
+        const { sequenceID: head } = await rotate()
+        if (cached) await info()
+        hooks[hook] = adopt
+        const result = await info()
+        expect(hooks[hook]).toBeUndefined()
+        const adopted = result.controllerSeq === 1
+        expect(result).toMatchObject({
+          controllerKey: toB64((adopted ? nextController : controller).publicKey),
+          controllerIndex: adopted ? 1 : 0,
+          handovers: adopted ? [toB64(encodeSignedHubStatement(handover()))] : [],
+        })
+        expect(result.nodes?.[0]).toEqual(
+          adopted
+            ? status(rootID, { state: 'superseded', adoptedChild: childID, head })
+            : status(rootID, { state: 'live', head }),
+        )
+        expect(await info()).toMatchObject({
+          controllerSeq: 1,
+          controllerIndex: 1,
+          nodes: [{ state: 'superseded', adoptedChild: childID, head }, {}, {}, {}],
+        })
+      },
+    )
+
+    test.each([
+      ['afterInfo', false],
+      ['beforeView', false],
+      ['beforeProof', false],
+      ['afterInfo', true],
+      ['beforeProof', true],
+    ] as const)('hides heads when the proof is lost %s (cached=%s)', async (hook, cached) => {
+      const { hooks, info, lost, rotate } = await infoSetup()
+      await rotate()
+      if (cached) await info()
+      hooks[hook] = async () => lost.add(DID)
+      expect((await info()).nodes?.map((node) => node.head)).toEqual([null, null, null, null])
+      expect((await info(WITNESS)).nodes?.[0]?.head).not.toBeNull()
+    })
+
+    test('hides heads when a version change and a lost proof land together', async () => {
+      const { adopt, hooks, info, lost, rotate } = await infoSetup()
+      await rotate()
+      hooks.afterInfo = async () => {
+        await adopt()
+        lost.add(DID)
+      }
+      expect((await info()).nodes?.map((node) => node.head)).toEqual([null, null, null, null])
+    })
+
+    test('hides heads when the proof is recorded after the proof read', async () => {
+      const { hooks, info, prove, rotate } = await infoSetup()
+      const { sequenceID: head } = await rotate()
+      const did = 'did:key:late'
+      hooks.afterProof = async () => await prove(proof({ requesterDID: did }), did)
+      expect((await info(did)).nodes?.[0]?.head).toBeNull()
+      expect((await info(did)).nodes?.[0]?.head).toBe(head)
+    })
+  })
+
   test('chain/info returns requested node states', async () => {
     const { handlers, publish, prove } = await setup()
     await prove()
