@@ -1,6 +1,6 @@
 # Recovery durability follow-ups
 
-The `RecoveryJournal` port makes an rpc peer's recovery heal survive a restart. These items remain for the second recovery durability PR. Each item names the accepted behaviour and the open question.
+The `RecoveryJournal` port makes an rpc peer's recovery heal survive a restart. These behaviours are accepted. No work is planned unless a host needs it.
 
 ## Owed entries are delivered at most once
 
@@ -12,4 +12,6 @@ A crash between the hub publish and `markPublished` republishes the stored commi
 
 ## Pruning while the cursor is null
 
-Abandoned identities are pruned only once the durable commit cursor passes them. While the cursor is null, the list grows by one entry per abandoned attempt.
+Abandoned identities are pruned only once the durable commit cursor passes them. While the cursor is null, the list grows by one entry per abandoned attempt. Pruning earlier would be wrong: the walk still has to pass those positions and needs the identities to recognise its own abandoned commits.
+
+Anchored peers do not use the list. They keep only the latest entry.

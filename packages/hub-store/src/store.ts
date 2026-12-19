@@ -27,6 +27,7 @@ import type {
   GetTopicBindingParams,
   HubStore,
   HubStoreEvents,
+  ListPendingChainsParams,
   OccupancyRow,
   PublishParams,
   PublishResult,
@@ -1125,9 +1126,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
   async function listPendingChains({
     recipientDID,
-  }: {
-    recipientDID: string
-  }): Promise<Array<string>> {
+  }: ListPendingChainsParams): Promise<Array<string>> {
     const rows = await db
       .selectFrom('hub_deliveries')
       .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
