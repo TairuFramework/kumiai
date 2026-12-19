@@ -130,7 +130,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
   }
 
   let inboxLane: { topicID: string; path: InboundPath } | undefined
-  const deliveryHold = new DeliveryHold()
+  const deliveryHold = new DeliveryHold(isDisposed)
   let inboxPaths = new Map<string, InboundPath>()
   let appPaths = new Map<string, AppInboundPath>()
 
