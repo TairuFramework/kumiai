@@ -6,7 +6,6 @@ import { encodeCommitFrame } from '../src/commit-frame.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import {
   classifyRecordSuccessor,
-  drainedOwedIntent,
   mergeOwedIntent,
   type OwedEntriesIntent,
   recoveryAdoptionFingerprint,
@@ -177,21 +176,6 @@ test('settling an intent appends owed entries and ends the bootstrap wait', () =
     awaitingBootstrap: null,
   })
   expect(current.owed).toEqual(['a', 'b'])
-})
-
-test('draining an intent keeps a pending bootstrap and otherwise completes it', () => {
-  const awaitingBootstrap = {
-    publishID: 'recovery-a',
-    attemptID: 'one',
-    trigger: 'automatic' as const,
-    entries: ['x'],
-  }
-  expect(drainedOwedIntent({ owed: ['a'], awaitingBootstrap })).toEqual({
-    owed: [],
-    awaitingBootstrap,
-  })
-  expect(drainedOwedIntent({ owed: ['a'], awaitingBootstrap: null })).toBeNull()
-  expect(drainedOwedIntent({ owed: [], awaitingBootstrap: null })).toBeNull()
 })
 
 test('an empty page whose head is past the expected head is trimmed, not absent', () => {

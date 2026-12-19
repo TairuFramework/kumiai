@@ -83,6 +83,7 @@ export type {
   HubAttribution,
   HubStore,
   HubStoreEvents,
+  ListPendingChainsParams,
   OccupancyRow,
   PublishOutcome,
   PublishParams,

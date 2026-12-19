@@ -477,6 +477,22 @@ test.each([false, true])(
   },
 )
 
+test('abandoning a recovery forgets the ones abandoned before it', async () => {
+  const f = await recoveryFlowFixture({ distinctBranches: true })
+  f.setVerdict('policy')
+  expect(await f.flow.attempt(f.candidate)).toBe(false)
+  const first = f.journal.record()?.position
+  expect(await f.journal.abandoned()).toMatchObject([{ position: first }])
+  f.journal.crashAt({ method: 'forgetAbandonedBefore', applied: false })
+  expect(await f.flow.attempt(await f.makeCandidate(f.mls))).toBe(false)
+  f.journal.revive()
+  expect(await f.journal.abandoned()).toHaveLength(2)
+  expect(await f.flow.attempt(await f.makeCandidate(f.mls))).toBe(false)
+  const last = f.journal.record()?.position
+  expect(last).not.toBe(first)
+  expect(await f.journal.abandoned()).toMatchObject([{ position: last }])
+})
+
 test('an accepted refused recovery leaves a distinct same-epoch sibling available over the wire', async () => {
   const f = await recoveryFlowFixture({ distinctBranches: true })
   await f.proofs.proveInstalled()
