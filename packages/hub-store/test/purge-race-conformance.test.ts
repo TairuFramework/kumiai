@@ -48,7 +48,7 @@ describe.skipIf(postgres == null)('purge race (separate Postgres connections)', 
           if (
             node.kind === 'SelectQueryNode' &&
             encoded.includes(`"name":"${table}"`) &&
-            encoded.includes('"func":"min"')
+            encoded.includes('"name":"firstKept"')
           )
             selected.add(queryId)
           return node

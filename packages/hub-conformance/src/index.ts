@@ -226,6 +226,94 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       },
     )
 
+    test.skipIf(params.setTime == null)(
+      'age purge selects each topic by its own retention and oldest log frame',
+      async () => {
+        const store = await createStore()
+        const events: Array<Array<string>> = []
+        store.events.on('purge', ({ sequenceIDs }) => {
+          events.push(sequenceIDs)
+        })
+        const topics = {
+          held: `${TOPIC}:a-held`,
+          log: `${TOPIC}:z-log`,
+          mailbox: `${TOPIC}:b-mailbox`,
+          blocked: `${TOPIC}:c-blocked`,
+          fresh: `${TOPIC}:d-fresh`,
+        }
+        const publish = async ({
+          topicID,
+          time,
+          retain = 'log',
+        }: {
+          topicID: string
+          time: number
+          retain?: 'log' | 'mailbox'
+        }) => {
+          params.setTime?.(time)
+          const result = await store.publish({
+            senderDID: ALICE,
+            topicID,
+            payload: payload(1),
+            retain,
+          })
+          return result.sequenceID
+        }
+        params.setTime?.(10_000)
+        await store.subscribe({ subscriberDID: BOB, topicID: topics.held, retention: 100 })
+        await store.subscribe({ subscriberDID: BOB, topicID: topics.mailbox })
+        await store.subscribe({ subscriberDID: BOB, topicID: topics.blocked })
+        const oldLog = await publish({ topicID: topics.log, time: 10_000 })
+        const held = await publish({ topicID: topics.held, time: 10_000 })
+        const heldMailbox = await publish({
+          topicID: topics.held,
+          time: 10_000,
+          retain: 'mailbox',
+        })
+        const oldMailbox = await publish({
+          topicID: topics.mailbox,
+          time: 10_000,
+          retain: 'mailbox',
+        })
+        const boundary = await publish({ topicID: topics.log, time: 20_000 })
+        const kept = await publish({ topicID: topics.log, time: 20_001 })
+        const blocker = await publish({ topicID: topics.blocked, time: 40_000 })
+        const blocked = await publish({ topicID: topics.blocked, time: 10_000 })
+        const fresh = await publish({ topicID: topics.fresh, time: 45_000 })
+        params.setTime?.(50_000)
+        const removed = [oldLog, oldMailbox, boundary]
+        expect(await store.purge({ olderThan: 30 })).toEqual(removed)
+        expect(events).toEqual([removed])
+        expect(await store.purge({ olderThan: 30 })).toEqual([])
+        expect(events).toEqual([removed])
+        expect(
+          (await store.fetch({ recipientDID: BOB })).messages.map((message) => message.sequenceID),
+        ).toEqual([held, heldMailbox, blocker, blocked])
+        for (const [topicID, sequenceIDs] of [
+          [topics.log, [kept]],
+          [topics.fresh, [fresh]],
+        ] as const) {
+          const result = await store.fetchTopic({ subscriberDID: await reader(topicID), topicID })
+          expect(result.messages.map((message) => message.sequenceID)).toEqual(sequenceIDs)
+          expect(result.gap).toBe(topicID === topics.log)
+        }
+        params.setTime?.(110_000)
+        expect(await store.purge({ olderThan: 30 })).toEqual([
+          held,
+          heldMailbox,
+          kept,
+          blocker,
+          blocked,
+          fresh,
+        ])
+
+        async function reader(topicID: string): Promise<string> {
+          await store.subscribe({ subscriberDID: CAROL, topicID })
+          return CAROL
+        }
+      },
+    )
+
     test('acknowledged publishes are visible across topics to another reader', async () => {
       const store = await createStore()
       const other = `${TOPIC}:other`

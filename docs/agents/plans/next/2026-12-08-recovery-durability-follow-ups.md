@@ -16,10 +16,6 @@ A crash after the completion write and before host delivery loses the owed entri
 
 A crash between the hub publish and `markPublished` republishes the stored commit on restart, then publishes one fresh commit. The hub log then holds two recovery commits from one attempt. A crash-boundary test pins this count.
 
-## Unchanged intent rewrites
-
-`drainedOwedIntent` rewrites an unchanged intent on every drain. This happens while a recovery record is open, and while abandoned entries wait in `inFlight` for the next heal. The writes stop once the intent clears. Skip the write when nothing changed.
-
 ## Pruning while the cursor is null
 
 Abandoned identities are pruned only once the durable commit cursor passes them. While the cursor is null, the list grows by one entry per abandoned attempt.

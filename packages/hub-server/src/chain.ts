@@ -16,6 +16,7 @@ import type {
   ChainInfo,
   ChainNodeRecord,
   ChainNodeStatus,
+  ChainProofRecord,
   ChainPublish,
   ChainView,
   GetChainParams,
@@ -29,6 +30,7 @@ import {
   InvalidStatementError,
   liveTip,
   NodeUnknownError,
+  pathHead,
   TopicNotBoundError,
 } from '@kumiai/hub-protocol'
 import { equalBytes } from '@sozai/bytes'
@@ -115,6 +117,22 @@ function decode(bytes: Uint8Array): { signed: SignedHubStatement; statement: Hub
   })
 }
 
+function canReadHeads(proof: ChainProofRecord | null): boolean {
+  return proof != null && (proof.epochProven || proof.rendezvous)
+}
+
+type NodeStatusParams = { view: ChainView; nodeID: string; withHead: boolean }
+
+function nodeStatus({ view, nodeID, withHead }: NodeStatusParams): ChainNodeStatus {
+  const node = view.nodes.get(nodeID)
+  return {
+    nodeID,
+    state: node?.state ?? null,
+    adoptedChild: node?.adoptedChild ?? null,
+    head: withHead && node !== undefined ? pathHead(view, nodeID) : null,
+  }
+}
+
 export function createChainLayer({
   store,
   cache = createChainCache({ store }),
@@ -126,6 +144,33 @@ export function createChainLayer({
     const info = await store.getChain({ chainID, ...(nodes === undefined ? {} : { nodes }) })
     if (info === null) throw new NodeUnknownError(`Unknown chain ${chainID}`)
     return info
+  }
+
+  async function getNodeStatuses({
+    chainID,
+    nodes,
+    did,
+  }: {
+    chainID: string
+    nodes: Array<string>
+    did: string
+  }): Promise<{ info: ChainInfo; nodes: Array<ChainNodeStatus> }> {
+    const info = await getChain(chainID)
+    const view = nodes.length === 0 ? null : await cache.view(chainID, info.chain.version)
+    if (view !== null && view.chain.version !== info.chain.version) {
+      const current = await getChain(chainID, nodes)
+      const withHead = canReadHeads(await store.getProof({ chainID, did }))
+      const statuses = current.nodes ?? []
+      return {
+        info: current,
+        nodes: withHead ? statuses : statuses.map((node) => ({ ...node, head: null })),
+      }
+    }
+    const withHead = canReadHeads(await store.getProof({ chainID, did }))
+    return {
+      info,
+      nodes: view === null ? [] : nodes.map((nodeID) => nodeStatus({ view, nodeID, withHead })),
+    }
   }
 
   async function assertChainExists(topicID: string, binding: TopicBinding | null): Promise<void> {
@@ -437,20 +482,17 @@ export function createChainLayer({
     },
     prove,
     async info({ chainID, nodes, did }) {
-      const info = await getChain(chainID, nodes)
-      if (nodes !== undefined) {
-        const proof = await store.getProof({ chainID, did })
-        if (!proof?.epochProven && !proof?.rendezvous) {
-          info.nodes = info.nodes?.map((node) => ({ ...node, head: null }))
-        }
-      }
+      const { info, nodes: statuses } =
+        nodes === undefined
+          ? { info: await getChain(chainID), nodes: undefined }
+          : await getNodeStatuses({ chainID, nodes, did })
       return {
         genesis: toB64(info.chain.genesis),
         controllerKey: info.controllerKey === null ? null : toB64(info.controllerKey),
         controllerSeq: info.chain.controllerSeq,
         controllerIndex: info.handovers.length,
         handovers: info.handovers.map((bytes) => toB64(bytes)),
-        ...(nodes === undefined ? {} : { nodes: info.nodes }),
+        ...(statuses === undefined ? {} : { nodes: statuses }),
       }
     },
     async control({ statement: bytes }) {

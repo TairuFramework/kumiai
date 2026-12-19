@@ -17,6 +17,7 @@ import {
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
+  pathHead,
   StaleEpochError,
   StaleViewError,
   SupersededError,
@@ -1189,6 +1190,72 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         { nodeID: root.nodeID, state: 'live', adoptedChild: null, head: sibling.sequenceID },
         { nodeID: 'unknown-node', state: null, adoptedChild: null, head: null },
       ])
+    })
+
+    test('node statuses change only with the chain version and match the chain view', async () => {
+      const { store, chain, root, rotation, proof, adopt, topicID, publish } = await readSetup({
+        maxDepth: 1,
+      })
+      const { chainID } = chain
+      const childID = rotation.chain.child.nodeID
+      const read = async () => {
+        const nodes = [root.nodeID, childID]
+        const info = await store.getChain({ chainID, nodes })
+        const view = await store.getChainView({ chainID })
+        if (info == null || view == null) throw new Error('Missing chain')
+        expect(view.chain).toEqual(info.chain)
+        expect(
+          nodes.map((nodeID) => {
+            const node = view.nodes.get(nodeID)
+            return {
+              nodeID,
+              state: node?.state ?? null,
+              adoptedChild: node?.adoptedChild ?? null,
+              head: node == null ? null : pathHead(view, nodeID),
+            }
+          }),
+        ).toEqual(info.nodes)
+        return info
+      }
+      const unchanged = async (operation: () => Promise<unknown>) => {
+        const before = await read()
+        await operation()
+        expect(await read()).toEqual(before)
+      }
+      const changed = async (operation: () => Promise<unknown>) => {
+        const before = await read()
+        await operation()
+        const after = await read()
+        expect(after.chain.version).toBe(before.chain.version + 1)
+        expect(after.nodes).not.toEqual(before.nodes)
+      }
+      const unrelated = async () => {
+        await unchanged(() => publish(root.nodeID))
+        await unchanged(() =>
+          store.publish({
+            senderDID: DID,
+            topicID: chain.rendezvousTopicID,
+            payload: new Uint8Array([1]),
+            retain: 'log',
+            chain: { chainID, kind: 'rendezvous' },
+          }),
+        )
+        await unchanged(() => store.recordProof({ ...proof, did: 'did:key:bystander' }))
+        await unchanged(() => store.recordRendezvousProof({ chainID, did: 'did:key:rendezvous' }))
+      }
+      await unrelated()
+      await changed(() => store.publish(rotation))
+      await unchanged(() => store.publish(rotation))
+      await unrelated()
+      const first = (await read()).nodes?.[0]?.head ?? null
+      await changed(() =>
+        store.publish(rotationFixture({ chain, parent: root, seed: 21, expectedHead: first })),
+      )
+      await unchanged(() => store.trim({ topicID: chain.commitTopicID, before: '999999999999' }))
+      await unchanged(() => store.purge({ olderThan: 0 }))
+      await unchanged(() => store.unsubscribe({ subscriberDID: DID, topicID }))
+      await changed(() => adopt())
+      await unchanged(() => adopt())
     })
 
     test('getChain without nodes omits nodes', async () => {
