@@ -1,3 +1,5 @@
+import { RequestError, RequestTimeoutError } from '@enkaku/client'
+import { ErrorCodes } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import * as hubChain from '@kumiai/hub-chain'
 import {
@@ -11,10 +13,12 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
+import { HubStoreChangedError } from '@kumiai/hub-client'
 import {
   AuthorizationDeniedError,
   type ChainNodeStatus,
   NodeUnknownError,
+  RateLimitedError,
 } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
@@ -33,6 +37,7 @@ import { createAnchorSlotQueue } from '../src/anchor-slot.js'
 import { readHubIdentity } from '../src/hub-activation.js'
 import { createHubMux, type SubscribeFailure } from '../src/hub-mux.js'
 import { createHubProofManager, hubPublicationProof } from '../src/hub-proof.js'
+import { InstalledProofUnavailableError } from '../src/proof-readiness.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 
@@ -475,6 +480,89 @@ test('a root proof returns null despite its own adopted child and arms epoch pro
     kind: 'proof',
   })
   expect(toB64U(proof.node)).toBe(position.nodeID)
+})
+
+test.each([
+  ['dropped connection', () => new Error('hub-like connection replaced during request')],
+  ['rate limit', () => new RateLimitedError()],
+  ['timeout', () => new RequestTimeoutError('hub/v1/chain/info', 1000)],
+  [
+    'handler failure',
+    () => new RequestError({ code: ErrorCodes.HANDLER_ERROR, message: 'Store unavailable' }),
+  ],
+])(
+  'a saved lookup left unanswered by a %s rejects and keeps the proof armed',
+  async (_, reject) => {
+    const f = await fixture()
+    await f.manager.proveInstalled()
+    const failure = reject()
+    vi.mocked(f.chain.info).mockRejectedValueOnce(failure)
+    await expect(f.manager.checkSaved()).rejects.toBe(failure)
+    await f.manager.epochProof()
+    vi.mocked(f.chain.info).mockRejectedValueOnce(new NodeUnknownError())
+    await expect(f.manager.checkSaved()).rejects.toBeInstanceOf(RollbackSuspectedError)
+    await expect(f.manager.epochProof()).rejects.toBeInstanceOf(InstalledProofUnavailableError)
+  },
+)
+
+test.each([
+  ['an unknown node', () => new NodeUnknownError()],
+  ['a hub refusal', () => new AuthorizationDeniedError()],
+  [
+    'denied access',
+    () => new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Access denied' }),
+  ],
+  [
+    'a changed store',
+    () => new HubStoreChangedError({ expectedStoreID: 'store', observedStoreID: 'other' }),
+  ],
+])('a saved lookup rejected for %s disarms the proof', async (_, reject) => {
+  const f = await fixture()
+  await f.manager.proveInstalled()
+  vi.mocked(f.chain.info).mockRejectedValueOnce(reject())
+  await expect(f.manager.checkSaved()).rejects.toThrow()
+  await expect(f.manager.epochProof()).rejects.toBeInstanceOf(InstalledProofUnavailableError)
+})
+
+test.each([
+  'null state',
+  'invalid info',
+  'a failure after the reply',
+  'changed audience',
+  'changed audience during a rejected lookup',
+  'gate failure',
+  'slot failure',
+] as const)('a saved check ending in %s disarms the proof', async (ending) => {
+  const f = await fixture()
+  await f.manager.proveInstalled()
+  const info = await f.chain.info({ chainID: f.saved.chainID, nodes: [f.saved.nodeID] })
+  const { audience } = f.chain
+  if (ending === 'null state')
+    vi.mocked(f.chain.info).mockResolvedValueOnce({
+      ...info,
+      nodes: [{ nodeID: f.saved.nodeID, state: null, adoptedChild: null, head: null }],
+    })
+  if (ending === 'invalid info')
+    vi.mocked(f.chain.info).mockResolvedValueOnce({ ...info, genesis: new Uint8Array([1]) })
+  if (ending === 'a failure after the reply')
+    vi.mocked(f.chain.info).mockResolvedValueOnce({
+      ...info,
+      get nodes(): typeof info.nodes {
+        throw new Error('Unreadable nodes')
+      },
+    })
+  if (ending === 'changed audience' || ending === 'changed audience during a rejected lookup')
+    vi.mocked(f.chain.info).mockImplementationOnce(async () => {
+      Object.assign(f.chain, { audience: 'did:key:other' })
+      if (ending === 'changed audience') return info
+      throw new Error('Lookup unavailable')
+    })
+  if (ending === 'gate failure') f.ready.mockRejectedValueOnce(new Error('Gate unavailable'))
+  if (ending === 'slot failure')
+    vi.spyOn(f.slots, 'load').mockRejectedValueOnce(new Error('Slot unavailable'))
+  await expect(f.manager.checkSaved()).rejects.toThrow()
+  Object.assign(f.chain, { audience })
+  await expect(f.manager.epochProof()).rejects.toBeInstanceOf(InstalledProofUnavailableError)
 })
 
 test('disarm invalidates proof requests waiting behind a saved lookup', async () => {

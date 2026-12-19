@@ -2,7 +2,11 @@ import { describe, expect, test } from 'vitest'
 
 import { cleanup } from './fixtures/activation-crash.js'
 import type { Delivery } from './fixtures/activation-delivery.js'
-import { deliveredLabels, recordDeliveries } from './fixtures/activation-delivery.js'
+import {
+  countDeliveries,
+  deliveredLabels,
+  recordDeliveries,
+} from './fixtures/activation-delivery.js'
 import type { ActivationVariant } from './fixtures/activation-peer.js'
 import { activationScenario } from './fixtures/activation-peer.js'
 
@@ -26,6 +30,12 @@ async function startupScenario({ variant, unanchored = false }: StartupParams) {
         if (chain == null) throw new Error('Missing chain capability')
         return {
           ...adapter,
+          get connectionGate() {
+            return adapter.connectionGate
+          },
+          get events() {
+            return adapter.events
+          },
           chain: {
             ...chain,
             prove: async (request) => {
@@ -142,3 +152,31 @@ describe('startup delivery without a host trigger', () => {
     },
   )
 })
+
+test.each(['ordinary', 'registry'] as const)(
+  'a started peer receives a frame published while it was offline once it reconnects (%s)',
+  async (variant) => {
+    const f = await startupScenario({ variant })
+    f.startup.refusing = false
+    await f.post('online')
+    await expect.poll(() => deliveredLabels(f.deliveries), settling).toEqual(['online'])
+    await expect.poll(() => f.bob.pending.list(), settling).toEqual([])
+    await f.bob.connection.goOffline()
+    await f.post('while-offline')
+    expect(deliveredLabels(f.deliveries)).toEqual(['online'])
+    await f.bob.connection.goOnline()
+    await expect
+      .poll(() => deliveredLabels(f.deliveries), settling)
+      .toEqual(['online', 'while-offline'])
+    await expect.poll(() => f.bob.pending.list(), settling).toEqual([])
+    await f.post('after')
+    await expect
+      .poll(() => deliveredLabels(f.deliveries), settling)
+      .toEqual(['online', 'while-offline', 'after'])
+    await expect.poll(() => f.bob.pending.list(), settling).toEqual([])
+    expect(countDeliveries({ deliveries: f.deliveries, label: 'while-offline' })).toEqual({
+      calls: 1,
+      frames: 1,
+    })
+  },
+)

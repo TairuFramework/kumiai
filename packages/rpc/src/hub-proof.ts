@@ -21,6 +21,7 @@ import type { GroupCrypto, HubEpochKey } from './crypto.js'
 import { HubActivationError } from './errors.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 import { InstalledProofUnavailableError } from './proof-readiness.js'
+import { isUnansweredLookup } from './unanswered-lookup.js'
 
 export type HubProofManager = {
   checkSaved(position?: ProvedPosition): Promise<void>
@@ -140,7 +141,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     )
     return pending
   }
-  const checkSaved = async (position?: ProvedPosition) => {
+  const checkSaved = async (position?: ProvedPosition, onUnanswered?: () => void) => {
     const { chain, audience, check } = context()
     await hub.connectionGate?.ready()
     check()
@@ -152,8 +153,10 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       saved.chainID !== identity.chainID
     )
       return
+    let requesting = true
     try {
       const info = await chain.info({ chainID: saved.chainID, nodes: [saved.nodeID] })
+      requesting = false
       check()
       validateInfo(info, identity.anchor.genesisKey)
       if (requestedNodes(info, [saved.nodeID]).get(saved.nodeID)?.state === null)
@@ -165,6 +168,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
         rollback.cause = error
         throw rollback
       }
+      if (requesting && isUnansweredLookup(error)) onUnanswered?.()
       throw error
     }
   }
@@ -206,10 +210,13 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       return track(() =>
         queue.run('proof', async () => {
           if (token !== invalidation) fail('Proof context changed')
+          let answered = true
           try {
-            await checkSaved(position)
+            await checkSaved(position, () => {
+              answered = false
+            })
           } catch (error) {
-            if (token === invalidation) disarm()
+            if (answered && token === invalidation) disarm()
             throw error
           }
         }),

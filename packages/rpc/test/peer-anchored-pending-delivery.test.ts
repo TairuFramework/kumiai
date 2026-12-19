@@ -39,7 +39,7 @@ async function pendingDeliveryFixture() {
   }
 }
 
-test('dispose after activation stops the requested startup delivery', async () => {
+async function activateWithRestoredRecord() {
   const f = await pendingDeliveryFixture()
   await f.holdRecord()
   await f.member.peer.dispose()
@@ -48,7 +48,21 @@ test('dispose after activation stops the requested startup delivery', async () =
   f.appFetches.splice(0)
   const restarted = f.restart()
   await restarted.peer.resync()
-  await restarted.peer.dispose()
+  expect(f.appFetches).toEqual([])
+  expect(f.delivered).toEqual([])
+  return { ...f, peer: restarted.peer }
+}
+
+test('dispose after activation stops the requested startup delivery', async () => {
+  const control = await activateWithRestoredRecord()
+  await vi.advanceTimersByTimeAsync(300_000)
+  expect(control.appFetches).toHaveLength(1)
+  expect(control.delivered).toEqual([{ label: 'restored' }])
+  await control.peer.dispose()
+  vi.useRealTimers()
+  const f = await activateWithRestoredRecord()
+  await f.peer.dispose()
+  expect(vi.getTimerCount()).toBe(0)
   await vi.advanceTimersByTimeAsync(300_000)
   expect(f.appFetches).toEqual([])
   expect(f.delivered).toEqual([])
