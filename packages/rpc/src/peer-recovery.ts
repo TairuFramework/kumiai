@@ -573,7 +573,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                   throw new PeerDisposedError('Peer is disposed', { cause: error })
                 if (!isHeadMismatch(error)) throw error
                 const successor = await recoveryRecord.lookupRecordSuccessor({ record, commits })
-                if (successor.kind === 'lost') {
+                if (successor.kind === 'lost' || successor.kind === 'trimmed') {
                   await recoveryJournal.clear(record.publishID)
                   candidate.discard()
                   state.pendingRecovery = null

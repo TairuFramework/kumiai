@@ -409,15 +409,7 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
         if (retry && calls === 1) throw new Error('socket closed')
         if (outcome === 'found') await publish(params)
         if (outcome === 'open') {
-          const other = await publishCommit({
-            hub: s.hub,
-            senderDID: 'carol',
-            recoverySecret: s.recoverySecret,
-            epoch: 1,
-            entries: [],
-            expectedHead: null,
-          })
-          s.hub.trim(s.topicID, `${other.sequenceID}z`)
+          vi.spyOn(s.hub, 'fetchTopic').mockRejectedValueOnce(new Error('Transient read failure'))
         }
         throw new HeadMismatchError('head changed')
       })

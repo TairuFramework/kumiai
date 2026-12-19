@@ -73,7 +73,7 @@ test('a different first successor means the race was lost', () => {
   ).toEqual({ kind: 'lost', position: '000002' })
 })
 
-test('an empty fully covered page is absent and a gap is open', () => {
+test('an empty fully covered page is absent and a gap is trimmed', () => {
   for (const head of [null, '000002', '000001']) {
     expect(
       classifyRecordSuccessor({
@@ -88,7 +88,7 @@ test('an empty fully covered page is absent and a gap is open', () => {
         commitDigest,
         page: { messages, gap: true, head: '000002', after: null },
       }),
-    ).toEqual({ kind: 'open' })
+    ).toEqual({ kind: 'trimmed' })
   }
   expect(
     classifyRecordSuccessor({
@@ -194,13 +194,13 @@ test('draining an intent keeps a pending bootstrap and otherwise completes it', 
   expect(drainedOwedIntent({ owed: [], awaitingBootstrap: null })).toBeNull()
 })
 
-test('an empty page whose head is past the expected head is open, not absent', () => {
+test('an empty page whose head is past the expected head is trimmed, not absent', () => {
   for (const after of ['000002', null]) {
     expect(
       classifyRecordSuccessor({
         commitDigest,
         page: { messages: [], gap: false, head: '000005', after },
       }),
-    ).toEqual({ kind: 'open' })
+    ).toEqual({ kind: 'trimmed' })
   }
 })

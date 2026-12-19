@@ -2,12 +2,6 @@
 
 The `RecoveryJournal` port makes an rpc peer's recovery heal survive a restart. These items remain for the second recovery durability PR. Each item names the accepted behaviour and the open question.
 
-## Trimmed hub history parks the device
-
-When hub retention removes the commit after the record's `expectedHead`, the successor lookup cannot prove the outcome. The record stays open, and every later commit on that peer is blocked. Nothing inside kumiai clears it. A restart test pins this behaviour.
-
-Decide on a way out: for example, abandon the record once retention passes `expectedHead`, then let the device recover again.
-
 ## Owed entries are delivered at most once
 
 A crash after the completion write and before host delivery loses the owed entries. This is accepted for now. Revisit it if a host needs exactly-once delivery.
