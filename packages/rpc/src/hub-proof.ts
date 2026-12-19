@@ -41,6 +41,7 @@ export type HubProofManagerParams = {
   now: Now
   signal: AbortSignal
   exportRecoverySecret: () => Promise<Uint8Array>
+  onRefused?: (error: unknown) => void
 }
 
 export function createHubProofManager(params: HubProofManagerParams): HubProofManager {
@@ -216,7 +217,10 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
               answered = false
             })
           } catch (error) {
-            if (answered && token === invalidation) disarm()
+            if (answered && token === invalidation) {
+              disarm()
+              params.onRefused?.(error)
+            }
             throw error
           }
         }),

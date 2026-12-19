@@ -77,6 +77,7 @@ export type RecordSuccessor =
   | { kind: 'found'; position: string }
   | { kind: 'lost'; position: string }
   | { kind: 'absent' }
+  | { kind: 'trimmed' }
   | { kind: 'open' }
 
 export type ClassifyRecordSuccessorParams = {
@@ -88,12 +89,12 @@ export function classifyRecordSuccessor({
   commitDigest,
   page,
 }: ClassifyRecordSuccessorParams): RecordSuccessor {
-  if (page.gap) return { kind: 'open' }
+  if (page.gap) return { kind: 'trimmed' }
 
   const first = page.messages[0]
   if (first == null) {
     return page.head != null && (page.after == null || page.head > page.after)
-      ? { kind: 'open' }
+      ? { kind: 'trimmed' }
       : { kind: 'absent' }
   }
 

@@ -382,8 +382,8 @@ local `chainID` map. Background lifecycle failures reach `onError({ error, trigg
   security refusals keep evidence for host repair.
 
 Commits from another leaf of the same DID pass normal validation. Only this handle's own leaf is
-refused as a self-commit. The hub binds one receive connection per DID: same-DID devices must be
-online one at a time, and a new connection evicts the previous one. Mailbox rows and
+refused as a self-commit. The hub binds one receive connection per DID, and a new connection
+evicts the previous one. Give each device its own DID. Mailbox rows and
 acknowledgements stay per DID.
 
 ### Delivery and deployment limits

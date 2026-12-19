@@ -9,11 +9,11 @@ afterEach(async () => {
 
 const settling = { timeout: 8000 }
 
-async function pendingDeliveryFixture() {
+async function pendingDeliveryFixture({ durable = true }: { durable?: boolean } = {}) {
   const delivered: Array<unknown> = []
   const handler = { refusing: true }
   const f = await createAnchoredApplyFixture({
-    durable: true,
+    durable,
     handlers: {
       'chat/posted': ({ data }: { data: unknown }) => {
         if (handler.refusing) throw new Error('Handler unavailable')
@@ -127,23 +127,27 @@ test('the startup pull replaces an armed walk retry and leaves it wanted', async
   expect(vi.getTimerCount()).toBe(1)
 })
 
-test('a requested recovery delivers frames published before its runtime subscribed', async () => {
-  const f = await pendingDeliveryFixture()
-  f.accept()
-  const responder = await f.openMember({ localDID: 'carol' })
-  let posting: Promise<void> | undefined
-  f.onSubscribe(async () => {
-    if (f.mls.epoch() !== 2) return
-    posting ??= responder.peer
-      .protocol('chat')
-      .dispatch('chat/posted', { data: { label: 'recovered' } })
-      .then(() => expect.poll(() => responder.appOutbox.list(), settling).toEqual([]))
-    await posting
-  })
-  await f.member.peer.recover()
-  await expect.poll(() => f.delivered, settling).toEqual([{ label: 'recovered' }])
-  expect(responder.mls.epoch()).toBe(2)
-}, 20_000)
+test.each([true, false])(
+  'a requested recovery delivers frames published before its runtime subscribed (durable %s)',
+  async (durable) => {
+    const f = await pendingDeliveryFixture({ durable })
+    f.accept()
+    const responder = await f.openMember({ localDID: 'carol' })
+    let posting: Promise<void> | undefined
+    f.onSubscribe(async () => {
+      if (f.mls.epoch() !== 2) return
+      posting ??= responder.peer
+        .protocol('chat')
+        .dispatch('chat/posted', { data: { label: 'recovered' } })
+        .then(() => expect.poll(() => responder.appOutbox.list(), settling).toEqual([]))
+      await posting
+    })
+    await f.member.peer.recover()
+    await expect.poll(() => f.delivered, settling).toEqual([{ label: 'recovered' }])
+    expect(responder.mls.epoch()).toBe(2)
+  },
+  20_000,
+)
 
 test('recovery that builds the runtime delivers restored records', async () => {
   const f = await pendingDeliveryFixture()
@@ -161,3 +165,73 @@ test('recovery that builds the runtime delivers restored records', async () => {
   await expect.poll(() => f.delivered, settling).toEqual([{ label: 'restored' }])
   await expect.poll(f.pending, settling).toBe(0)
 }, 20_000)
+
+async function missedFrameFixture() {
+  const delivered: Array<unknown> = []
+  const f = await createAnchoredApplyFixture({
+    handlers: {
+      'chat/posted': ({ data }: { data: unknown }) => {
+        delivered.push(data)
+      },
+    },
+  })
+  await f.member.peer.dispose()
+  const alice = await f.openMember({ localDID: 'alice' })
+  await alice.peer.protocol('chat').dispatch('chat/posted', { data: { label: 'missed' } })
+  await expect.poll(() => alice.appOutbox.list(), settling).toEqual([])
+  await alice.peer.dispose()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  f.appFetches.splice(0)
+  return { ...f, delivered }
+}
+
+test('a restart without durable storage delivers frames published while it was closed', async () => {
+  const f = await missedFrameFixture()
+  const restarted = f.restart()
+  await restarted.peer.resync()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.delivered).toEqual([{ label: 'missed' }])
+  const fetches = f.appFetches.length
+  for (let check = 0; check < 3; check++) {
+    await restarted.peer.resync()
+    await vi.advanceTimersByTimeAsync(60_000)
+  }
+  expect(f.appFetches).toHaveLength(fetches)
+  await restarted.peer.dispose()
+  const again = f.restart()
+  await again.peer.resync()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(f.delivered).toEqual([{ label: 'missed' }])
+})
+
+test('a startup read that fails without durable storage is retried', async () => {
+  const f = await missedFrameFixture()
+  f.refuseAppFetches(true)
+  const restarted = f.restart()
+  await restarted.peer.resync()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(f.appFetches.length).toBeGreaterThan(2)
+  expect(f.appFetches.length).toBeLessThan(12)
+  expect(f.delivered).toEqual([])
+  f.refuseAppFetches(false)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(f.delivered).toEqual([{ label: 'missed' }])
+  expect(restarted.mls.epoch()).toBe(1)
+})
+
+test('a disconnect during the startup read defers it to the reconnect', async () => {
+  const f = await missedFrameFixture()
+  f.refuseAppFetches(true)
+  f.onAppFetch(() => {
+    void f.hubEvents.emit('status', { type: 'disconnected' })
+  })
+  f.restart()
+  await expect.poll(() => f.appFetches).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(300_000)
+  expect(f.appFetches).toHaveLength(1)
+  f.onAppFetch(() => {})
+  f.refuseAppFetches(false)
+  await f.hubEvents.emit('status', { type: 'connected' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.delivered).toEqual([{ label: 'missed' }])
+})

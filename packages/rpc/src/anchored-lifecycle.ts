@@ -47,6 +47,7 @@ export type AnchoredLifecycle = {
   check(params: { trigger: AdoptionTrigger }): Promise<void>
   checkInBackground(params: { trigger: AdoptionTrigger }): Promise<void>
   reportFailure(error: unknown): void
+  proofRefused(error: unknown): void
   catchUp(status: ChainNodeStatus): void
   reconcileAdoptions(): Promise<AdoptionResult>
   isPublishing(): boolean
@@ -88,6 +89,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   let publishing = false
   let securityBlocked = false
   let failure: { error: unknown; trigger: AdoptionTrigger; generation: number } | undefined
+  let refusal: { error: unknown } | undefined
   let repairing = false
   let passInFlight: { generation: number; promise: Promise<void> } | undefined
   let checking = false
@@ -180,6 +182,23 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     }, delay)
     params.onRetryOwned?.(true)
   }
+  const block = (error: unknown, audience: string) => {
+    securityBlocked = true
+    repairing = false
+    clearTimer()
+    if (error instanceof RollbackSuspectedError)
+      notify({
+        groupID: identity.commitTopicID,
+        chainID: identity.chainID,
+        audience,
+        kind: 'rollbackSuspected',
+        nodeID: error.nodeID,
+        epoch: error.epoch,
+      })
+  }
+  const assertProofKept = () => {
+    if (refusal != null) throw refusal.error
+  }
   const assertCurrent = ({
     version,
     chain,
@@ -249,6 +268,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
         try {
           await params.proofs.proveInstalled()
           fresh()
+          refusal = undefined
           break
         } catch (error) {
           fresh()
@@ -347,6 +367,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
           cause: 'Adoption changed during activation',
         })
       if (revision !== classificationRevision) return
+      assertProofKept()
       securityBlocked = false
       failure = undefined
       repairing = false
@@ -360,20 +381,8 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       if (version !== generation || disposed || !connected) throw error
       close()
       failure = { error, trigger, generation: version }
-      if (security(error)) {
-        securityBlocked = true
-        repairing = false
-        clearTimer()
-        if (error instanceof RollbackSuspectedError)
-          notify({
-            groupID: identity.commitTopicID,
-            chainID: identity.chainID,
-            audience,
-            kind: 'rollbackSuspected',
-            nodeID: error.nodeID,
-            epoch: error.epoch,
-          })
-      } else schedule()
+      if (security(error)) block(error, audience)
+      else schedule()
       throw error
     }
   }
@@ -486,6 +495,17 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       if (failure == null || failure.error !== error || failure.generation !== generation) return
       notifyHost(onError, { error, trigger: failure.trigger })
     },
+    proofRefused(error) {
+      if (disposed || params.signal.aborted || !connected || securityBlocked) return
+      refusal = { error }
+      if (!publishing) return
+      const audience = authorised?.audience ?? ''
+      close()
+      failure = { error, trigger: 'timer', generation }
+      notifyHost(onError, { error, trigger: 'timer' })
+      if (security(error) && !(error instanceof HubActivationError)) block(error, audience)
+      else schedule()
+    },
     catchUp(status) {
       if (
         status.state !== 'superseded' ||
@@ -512,6 +532,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
           if (coordinator == null || chain == null) return
           await params.proofs.proveInstalled()
           fresh()
+          refusal = undefined
           const result = await coordinator.checkInLane({ trigger: 'timer' })
           fresh()
           const position = await params.proofs.position()
@@ -548,6 +569,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
               phase: 'proof',
               cause: 'Installed position changed during activation',
             })
+          assertProofKept()
           watchedNode = position.nodeID
           watcher?.replace({ ...position, root: false })
           failure = undefined
@@ -564,8 +586,13 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
         },
         (error) => {
           if (catchingUp === version) catchingUp = undefined
-          if (!disposed && connected && version === generation)
-            notifyHost(onError, { error, trigger: 'timer' })
+          if (disposed || !connected || version !== generation) return
+          if (error instanceof RollbackSuspectedError) {
+            close()
+            failure = { error, trigger: 'timer', generation }
+            block(error, audience)
+          }
+          notifyHost(onError, { error, trigger: 'timer' })
         },
       )
     },

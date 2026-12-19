@@ -9,6 +9,7 @@ export default defineConfig({
     ],
     globalSetup: ['./test/global-setup.ts'],
     testTimeout: 30_000,
+    expect: { poll: { timeout: 15_000 } },
     hookTimeout: 120_000,
   },
 })

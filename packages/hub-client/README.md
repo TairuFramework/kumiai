@@ -170,6 +170,9 @@ alongside the delivery-queue `sequenceID`; advance a log cursor with the former 
 
 ## Sharing receive with peers and tunnels
 
+Give each device its own DID, and create one adapter per DID and hub URL in each process. The hub
+keeps one receive connection per DID, so two adapters evict each other and keep reconnecting.
+
 A host running a group peer and external directed tunnels shares one receive lane per DID.
 Adapt this client's channel to a `LogHub` or `MailboxHub`, then wrap that adapter once with
 `createSharedHub` from `@kumiai/hub-tunnel`.
@@ -183,6 +186,11 @@ releases its retains locally, without a wire unsubscribe; topics with no live ow
 resubscribing. Unsignalled retains last for the adapter lifetime. `unsubscribe` takes the same
 optional `ownerSignal`. Without one it releases an unsignalled retain or decrements the aggregate
 count, keeping signalled registrations. Conflicting chain guards are rejected.
+
+A `subscribe` made while the adapter is reconnecting resolves once the topic is queued, before the hub
+has the subscription. The hub does not store `mailbox` messages published to a new topic in that
+window for this DID. A later `publish` or `fetchTopic` on the same adapter waits for the reconnect,
+which sends queued subscriptions first. Await one before telling another peer to publish.
 
 ## Recovering from access denial
 
