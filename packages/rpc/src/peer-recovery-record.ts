@@ -268,7 +268,9 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
         }
       }
       assertLive()
-      if (successor.kind === 'lost') {
+      if (successor.kind === 'trimmed' && record.position != null)
+        successor = { kind: 'found', position: record.position }
+      if (successor.kind === 'lost' || successor.kind === 'trimmed') {
         await owed.retainUnadoptedIntent(record, recoveryJournal)
         await recoveryJournal.clear(record.publishID)
         state.openRecoveryRecord = null

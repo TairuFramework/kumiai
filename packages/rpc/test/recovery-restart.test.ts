@@ -571,22 +571,101 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     expect(frames(s)).toHaveLength(1)
   })
 
-  test('a retention gap after the expected head keeps the record open and publishes nothing', async () => {
-    const { s, journal, record } = await seedRecord({ head: true })
-    const position = frames(s)[0]?.sequenceID
-    if (position == null) throw new Error('Missing record position')
-    s.hub.trim(s.topicID, `${position}z`)
-    const publish = vi.spyOn(s.hub, 'publish')
-    const { restartedAlice, events } = await restartAlice(s, { recoveryJournal: journal })
+  test.each([true, false])(
+    'a trimmed slot after the expected head clears the record and recovery runs normally: landed=%s',
+    async (landed) => {
+      const { s, journal, record } = await seedRecord({ head: true, foreign: !landed })
+      const position = s.hub.published
+        .filter((frame) => frame.topicID === s.topicID)
+        .at(-1)?.sequenceID
+      if (position == null) throw new Error('Missing successor position')
+      s.hub.trim(s.topicID, `${position}z`)
+      const publish = vi.spyOn(s.hub, 'publish')
+      const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
+      await restartedAlice.peer.replay()
+      expect(readRecoveryRecord(journal.record())).toBeNull()
+      const restartedBob = makeMLSPeer({
+        hub: s.hub,
+        localDID: 'bob',
+        recoverySecret: s.recoverySecret,
+        options: { restartOf: s.bob, recovery },
+      })
+      s.peers.push(restartedBob)
+      await restartedBob.peer.replay()
+      expect(await finishAttempt(restartedAlice, s)).toHaveProperty('value.advanced', true)
+      expect(readRecoveryRecord(journal.record())).toBeNull()
+      expect(
+        publish.mock.calls.filter(([params]) => params.publishID === record.publishID),
+      ).toEqual([])
+    },
+  )
+
+  test('an adopted recovery commit that was trimmed finishes bookkeeping and clears the record', async () => {
+    const { s, record } = await crashAfterAdoption()
+    if (record.position == null) throw new Error('Missing adopted position')
+    s.hub.trim(s.topicID, `${record.position}z`)
+    await s.alice.appOutbox.putCommitCursor({
+      source: 'loopback:test',
+      position: null,
+      epoch: record.attempt.epoch,
+      stranded: true,
+    })
+    const { restartedAlice, strands } = await restartAlice(s)
     await restartedAlice.peer.replay()
-    await finishAttempt(restartedAlice, s)
-    expect(readRecoveryRecord(journal.record())).toEqual(record)
-    expect(
-      publish.mock.calls.filter(
-        ([params]) => params.senderDID === 'alice' && params.topicID === s.topicID,
-      ),
-    ).toEqual([])
-    expect(events.at(-1)).toMatchObject({ phase: 'failed', reason: 'unconfirmed' })
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toBeNull()
+    expect(restartedAlice.mls.epoch()).toBe(record.attempt.epoch)
+    expect(await restartedAlice.appOutbox.getCommitCursor()).toEqual({
+      source: 'loopback:test',
+      position: record.position,
+      epoch: record.attempt.epoch,
+    })
+    expect(strands).toEqual([])
+    const published = s.hub.published.filter((frame) => frame.topicID === s.topicID).length
+    await restartedAlice.peer.resync()
+    expect(s.hub.published.filter((frame) => frame.topicID === s.topicID)).toHaveLength(published)
+  })
+
+  test('a running recovery that loses its slot to a trimmed commit tries again', async () => {
+    const s = await prepareUnconfirmedRecovery()
+    s.restorePublish()
+    const publish = s.hub.publish.bind(s.hub)
+    const attempts: Array<string | undefined> = []
+    vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
+      if (params.senderDID === 'alice' && params.topicID === s.topicID) {
+        attempts.push(params.publishID)
+        if (attempts.length === 1) {
+          const { sequenceID } = await publish({
+            senderDID: 'bob',
+            topicID: s.topicID,
+            retain: 'log',
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: new Uint8Array([255]),
+            }),
+          })
+          s.hub.trim(s.topicID, `${sequenceID}z`)
+        }
+      }
+      return publish(params)
+    })
+    expect(await finishAttempt(s.alice, s)).toHaveProperty('value.advanced', true)
+    expect(attempts).toHaveLength(2)
+    expect(new Set(attempts).size).toBe(2)
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toBeNull()
+  })
+
+  test('a published but unadopted recovery commit that was trimmed is abandoned', async () => {
+    const { s, record } = await crashAfterAdoption()
+    if (record.position == null) throw new Error('Missing published position')
+    s.hub.trim(s.topicID, `${record.position}z`)
+    const { restartedAlice } = await restartAlice(s, {
+      mls: s.alice.mls.restart({ lineage: 'other', onAdvance: (e) => s.alice.crypto.setEpoch(e) }),
+    })
+    await restartedAlice.peer.replay()
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
+      abandoned: true,
+      position: record.position,
+    })
   })
 
   test('a recorded commit missing from a fully covered log is republished under its own publication', async () => {
