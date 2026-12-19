@@ -184,8 +184,8 @@ settings:
 catalogs:
   default:
     '@enkaku/client':
-      specifier: ^0.23.12
-      version: 0.23.12
+      specifier: ^0.23.13
+      version: 0.23.13
     '@enkaku/http-fetch':
       specifier: ^0.23.5
       version: 0.23.5
@@ -205,11 +205,11 @@ catalogs:
       specifier: ^0.3.4
       version: 0.3.4
     '@hozon/db':
-      specifier: ^0.5.6
-      version: 0.5.6
+      specifier: ^0.5.7
+      version: 0.5.7
     '@hozon/node-sqlite':
-      specifier: ^0.3.2
-      version: 0.3.2
+      specifier: ^0.3.3
+      version: 0.3.3
     '@hozon/postgres':
       specifier: ^0.3.0
       version: 0.3.0
@@ -226,11 +226,11 @@ catalogs:
       specifier: ^0.9.1
       version: 0.9.1
     '@kokuin/controller':
-      specifier: ^0.9.2
-      version: 0.9.2
+      specifier: ^0.9.4
+      version: 0.9.4
     '@kokuin/crypto':
-      specifier: ^0.9.1
-      version: 0.9.1
+      specifier: ^0.9.3
+      version: 0.9.3
     '@kokuin/crypto-napi':
       specifier: ^0.9.1
       version: 0.9.1
@@ -241,23 +241,23 @@ catalogs:
       specifier: ^0.9.0
       version: 0.9.0
     '@kokuin/token':
-      specifier: ^0.9.1
-      version: 0.9.1
+      specifier: ^0.9.2
+      version: 0.9.2
     '@noble/ciphers':
-      specifier: ^2.4.0
-      version: 2.4.0
+      specifier: ^2.5.0
+      version: 2.5.0
     '@noble/curves':
-      specifier: ^2.4.0
-      version: 2.4.0
+      specifier: ^2.5.0
+      version: 2.5.0
     '@noble/hashes':
-      specifier: ^2.4.0
-      version: 2.4.0
+      specifier: ^2.5.0
+      version: 2.5.0
     '@noble/post-quantum':
-      specifier: 0.7.1
-      version: 0.7.1
+      specifier: 0.8.0
+      version: 0.8.0
     '@sozai/async':
-      specifier: ^0.4.6
-      version: 0.4.6
+      specifier: ^0.4.7
+      version: 0.4.7
     '@sozai/bytes':
       specifier: ^0.1.0
       version: 0.1.0
@@ -271,8 +271,8 @@ catalogs:
       specifier: ^0.1.7
       version: 0.1.7
     '@sozai/http-server':
-      specifier: ^0.2.3
-      version: 0.2.3
+      specifier: ^0.3.0
+      version: 0.3.0
     '@sozai/json':
       specifier: ^0.4.1
       version: 0.4.1
@@ -289,29 +289,32 @@ catalogs:
       specifier: ^0.3.1
       version: 0.3.1
     '@sozai/schema':
-      specifier: ^0.1.6
-      version: 0.1.7
+      specifier: ^0.1.9
+      version: 0.1.9
     '@sozai/stream':
       specifier: ^0.2.2
       version: 0.2.2
     '@teikyo/access':
-      specifier: ^0.6.2
-      version: 0.6.2
+      specifier: ^0.7.0
+      version: 0.7.0
     '@teikyo/enkaku':
-      specifier: ^0.6.2
-      version: 0.6.2
+      specifier: ^0.7.0
+      version: 0.7.0
     '@teikyo/hozon':
+      specifier: ^0.5.0
+      version: 0.5.0
+    '@teikyo/rate-limit':
       specifier: ^0.4.0
       version: 0.4.0
-    '@teikyo/rate-limit':
-      specifier: ^0.3.1
-      version: 0.3.1
     '@testcontainers/postgresql':
-      specifier: ^12.2.2
-      version: 12.2.2
+      specifier: ^12.2.3
+      version: 12.2.3
     '@types/react':
       specifier: ^19.2.18
       version: 19.3.0
+    hono:
+      specifier: ^5.0.0
+      version: 5.0.3
     react-native:
       specifier: ^0.88.1
       version: 0.88.1
@@ -333,8 +336,8 @@ importers:
   .:
     devDependencies:
       '@kigu/dev':
-        specifier: ^0.3.6
-        version: 0.3.6(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        specifier: ^0.3.7
+        version: 0.3.7(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/broadcast:
     dependencies:
@@ -346,10 +349,10 @@ importers:
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.6
+        version: 0.4.7
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
@@ -368,10 +371,10 @@ importers:
     dependencies:
       '@noble/curves':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
@@ -390,7 +393,7 @@ importers:
     dependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.5(@logtape/logtape@2.4.2)
@@ -399,7 +402,7 @@ importers:
         version: 0.23.7(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
@@ -408,13 +411,13 @@ importers:
         version: link:../hub-tunnel
       '@noble/curves':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.6
+        version: 0.4.7
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
@@ -429,7 +432,7 @@ importers:
         version: 0.1.1
       '@sozai/schema':
         specifier: 'catalog:'
-        version: 0.1.7
+        version: 0.1.9
       '@sozai/stream':
         specifier: 'catalog:'
         version: 0.2.2
@@ -439,10 +442,10 @@ importers:
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@hozon/db':
         specifier: 'catalog:'
-        version: 0.5.6(@logtape/logtape@2.4.2)
+        version: 0.5.7(@logtape/logtape@2.4.2)
       '@hozon/node-sqlite':
         specifier: 'catalog:'
-        version: 0.3.2
+        version: 0.3.3
       '@kumiai/hub-conformance':
         specifier: workspace:^
         version: link:../hub-conformance
@@ -503,23 +506,26 @@ importers:
         version: link:../hub-store
       '@sozai/http-server':
         specifier: 'catalog:'
-        version: 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
+        version: 0.3.0(@logtape/logtape@2.4.2)(hono@5.0.3)
       '@teikyo/access':
         specifier: 'catalog:'
-        version: 0.6.2(@logtape/logtape@2.4.2)(hono@4.13.23)
+        version: 0.7.0(@logtape/logtape@2.4.2)(hono@5.0.3)
       '@teikyo/enkaku':
         specifier: 'catalog:'
-        version: 0.6.2(@logtape/logtape@2.4.2)(hono@4.13.23)
+        version: 0.7.0(@logtape/logtape@2.4.2)(hono@5.0.3)
       '@teikyo/hozon':
         specifier: 'catalog:'
-        version: 0.4.0(@logtape/logtape@2.4.2)(hono@4.13.23)
+        version: 0.5.0(@logtape/logtape@2.4.2)(hono@5.0.3)
       '@teikyo/rate-limit':
         specifier: 'catalog:'
-        version: 0.3.1(@logtape/logtape@2.4.2)(hono@4.13.23)
+        version: 0.4.0(@logtape/logtape@2.4.2)(hono@5.0.3)
+      hono:
+        specifier: 'catalog:'
+        version: 5.0.3
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.5(@logtape/logtape@2.4.2)
@@ -528,7 +534,7 @@ importers:
         version: 0.9.1(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
 
   packages/hub-protocol:
     dependencies:
@@ -537,13 +543,13 @@ importers:
         version: 0.23.7(@logtape/logtape@2.4.2)
       '@noble/ciphers':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/curves':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
@@ -553,7 +559,7 @@ importers:
     devDependencies:
       '@sozai/schema':
         specifier: 'catalog:'
-        version: 0.1.7
+        version: 0.1.9
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -571,7 +577,7 @@ importers:
         version: 0.9.1(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../hub-chain
@@ -596,13 +602,13 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
         specifier: 'catalog:'
-        version: 0.9.1
+        version: 0.9.3
       '@kokuin/crypto-node':
         specifier: 'catalog:'
         version: 0.9.1
@@ -620,7 +626,7 @@ importers:
         version: 0.3.4
       '@hozon/db':
         specifier: 'catalog:'
-        version: 0.5.6(@logtape/logtape@2.4.2)
+        version: 0.5.7(@logtape/logtape@2.4.2)
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
@@ -636,7 +642,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
         version: 0.23.7(@logtape/logtape@2.4.2)
@@ -645,13 +651,13 @@ importers:
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@hozon/node-sqlite':
         specifier: 'catalog:'
-        version: 0.3.2
+        version: 0.3.3
       '@hozon/postgres':
         specifier: 'catalog:'
         version: 0.3.0
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-conformance':
         specifier: workspace:^
         version: link:../hub-conformance
@@ -660,7 +666,7 @@ importers:
         version: link:../hub-server
       '@testcontainers/postgresql':
         specifier: 'catalog:'
-        version: 12.2.2(bare-buffer@3.7.3)(supports-color@8.1.1)
+        version: 12.2.3(bare-buffer@3.7.3)(supports-color@8.1.1)
 
   packages/hub-tunnel:
     dependencies:
@@ -672,7 +678,7 @@ importers:
         version: link:../hub-protocol
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.6
+        version: 0.4.7
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
@@ -684,11 +690,11 @@ importers:
         version: 0.1.1
       '@sozai/schema':
         specifier: 'catalog:'
-        version: 0.1.7
+        version: 0.1.9
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
         version: 0.23.7(@logtape/logtape@2.4.2)
@@ -697,7 +703,7 @@ importers:
         version: 0.23.10(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-conformance':
         specifier: workspace:^
         version: link:../hub-conformance
@@ -712,10 +718,10 @@ importers:
         version: link:../hub-protocol
       '@noble/curves':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
@@ -734,31 +740,31 @@ importers:
         version: 0.9.1(@logtape/logtape@2.4.2)
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.2(@logtape/logtape@2.4.2)
+        version: 0.9.4(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
         specifier: 'catalog:'
-        version: 0.9.1
+        version: 0.9.3
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../hub-chain
       '@noble/ciphers':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/curves':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/post-quantum':
         specifier: 'catalog:'
-        version: 0.7.1
+        version: 0.8.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.6
+        version: 0.4.7
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
@@ -779,7 +785,7 @@ importers:
         version: 0.1.1
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)(@noble/post-quantum@0.7.1)
+        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.5.0)(@noble/curves@2.5.0)(@noble/hashes@2.5.0)(@noble/post-quantum@0.8.0)
     devDependencies:
       '@hpke/core':
         specifier: 'catalog:'
@@ -804,7 +810,7 @@ importers:
         version: 0.23.7(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-client':
         specifier: workspace:^
         version: link:../hub-client
@@ -826,7 +832,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
@@ -838,10 +844,10 @@ importers:
     dependencies:
       '@kokuin/crypto':
         specifier: 'catalog:'
-        version: 0.9.1
+        version: 0.9.3
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../hub-chain
@@ -856,13 +862,13 @@ importers:
         version: link:../rpc
       '@noble/ciphers':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.6
+        version: 0.4.7
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
@@ -914,7 +920,7 @@ importers:
         version: link:../rpc-testing
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)(@noble/post-quantum@0.7.1)
+        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.5.0)(@noble/curves@2.4.0)(@noble/hashes@2.5.0)
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -926,10 +932,10 @@ importers:
         version: 0.7.1
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.2(@logtape/logtape@2.4.2)
+        version: 0.9.4(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../hub-chain
@@ -941,13 +947,13 @@ importers:
         version: link:../rpc-conformance
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/post-quantum':
         specifier: 'catalog:'
-        version: 0.7.1
+        version: 0.8.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.6
+        version: 0.4.7
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
@@ -956,7 +962,7 @@ importers:
         version: 0.5.1
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)(@noble/post-quantum@0.7.1)
+        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.5.0)(@noble/post-quantum@0.8.0)
     devDependencies:
       vitest:
         specifier: 'catalog:'
@@ -966,13 +972,13 @@ importers:
     dependencies:
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)(@noble/post-quantum@0.7.1)
+        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)
 
   packages/rpc:
     dependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
         version: 0.23.7(@logtape/logtape@2.4.2)
@@ -984,10 +990,10 @@ importers:
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.2(@logtape/logtape@2.4.2)
+        version: 0.9.4(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/broadcast':
         specifier: workspace:^
         version: link:../broadcast
@@ -1002,10 +1008,10 @@ importers:
         version: link:../hub-tunnel
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.6
+        version: 0.4.7
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
@@ -1020,7 +1026,7 @@ importers:
         version: 0.1.1
       '@sozai/schema':
         specifier: 'catalog:'
-        version: 0.1.7
+        version: 0.1.9
     devDependencies:
       '@kumiai/hub-client':
         specifier: workspace:^
@@ -1039,7 +1045,7 @@ importers:
         version: link:../rpc-testing
       '@noble/curves':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
@@ -1079,7 +1085,7 @@ importers:
         version: 0.9.0(@logtape/logtape@2.4.2)(expo@58.1.1(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/mls':
         specifier: workspace:^
         version: link:../../packages/mls
@@ -1110,7 +1116,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.5(@logtape/logtape@2.4.2)
@@ -1125,22 +1131,22 @@ importers:
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@hozon/db':
         specifier: 'catalog:'
-        version: 0.5.6(@logtape/logtape@2.4.2)
+        version: 0.5.7(@logtape/logtape@2.4.2)
       '@hozon/node-sqlite':
         specifier: 'catalog:'
-        version: 0.3.2
+        version: 0.3.3
       '@hozon/postgres':
         specifier: 'catalog:'
         version: 0.3.0
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.2(@logtape/logtape@2.4.2)
+        version: 0.9.4(@logtape/logtape@2.4.2)
       '@kokuin/crypto-napi':
         specifier: 'catalog:'
         version: 0.9.1
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.9.1(@logtape/logtape@2.4.2)
+        version: 0.9.2(@logtape/logtape@2.4.2)
       '@kumiai/broadcast':
         specifier: workspace:^
         version: link:../../packages/broadcast
@@ -1185,22 +1191,22 @@ importers:
         version: link:../../packages/rpc-testing
       '@noble/ciphers':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/curves':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@noble/hashes':
         specifier: 'catalog:'
-        version: 2.4.0
+        version: 2.5.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
       '@testcontainers/postgresql':
         specifier: 'catalog:'
-        version: 12.2.2(bare-buffer@3.7.3)(supports-color@8.1.1)
+        version: 12.2.3(bare-buffer@3.7.3)(supports-color@8.1.1)
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)(@noble/post-quantum@0.7.1)
+        version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.5.0)(@noble/curves@2.5.0)(@noble/hashes@2.5.0)(@noble/post-quantum@0.8.0)
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -1640,8 +1646,8 @@ packages:
   '@borewit/text-codec@0.2.2':
     resolution: {integrity: sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ==}
 
-  '@enkaku/client@0.23.12':
-    resolution: {integrity: sha512-N98vBvLjcqtJdrOmp/OfDwareFKGUr6ANKAgWJYKWQsNG4MK9zu8NRYjtZPgFt+tZgX0VByeJ3F3xRixhePfbA==}
+  '@enkaku/client@0.23.13':
+    resolution: {integrity: sha512-jEpdabaeYZqSMhOJVoxnOn7WRvUCmyAfhhLsXQU05h2uk3SJx0tX+sk0FMhjayDwk8VNTQuWn6PmNk8fKBFw5A==}
 
   '@enkaku/http-fetch@0.23.5':
     resolution: {integrity: sha512-JzniF18/gqqtDDN9oExa9nawwlpj7EiG+nWGeN3Odr2UEHpi40NnEcsn9rcqILguY5wuN6igmXmOmeDUrOuu8A==}
@@ -2028,8 +2034,8 @@ packages:
     peerDependencies:
       hono: ^4 || ^5.0.0-0
 
-  '@hono/otel@1.4.0':
-    resolution: {integrity: sha512-wuqviobKN1ZU8g7UIsPYCnIsonV/ZjBmrgYgjO0pmjVl+uRleHUTmrcZSovicSAgnRzvlTxF+mnTujyv2f0Mlg==}
+  '@hono/otel@1.4.1':
+    resolution: {integrity: sha512-4rejvwnv4WDrzCl+VPYsQjcpBWHJnsoMiSET8xWdALA3CPQOyhVYykAyyS9f4dhVSocumaxlaB2265z+xLr6NA==}
     peerDependencies:
       hono: '>=4.0.0'
 
@@ -2037,12 +2043,12 @@ packages:
     resolution: {integrity: sha512-gut44wYSwXNvVpeb8e67TkV8nHhLG/T/+ZkeD3ovI4nrTwBonhJgx5Id2vKTkwDqQzftDNSc96GZwzzdtLqajA==}
     engines: {node: '>=24'}
 
-  '@hozon/db@0.5.6':
-    resolution: {integrity: sha512-ouZWTfgTdvUfrMTQ0gOzM0r9czLwCN6c1x+0ZIAG3zpNPx6NOEbf+PAEEITJzgZEsI/nO0TBkqJo7NV99LDGiA==}
+  '@hozon/db@0.5.7':
+    resolution: {integrity: sha512-NfxgY6xqoVtTUr2jW4TtTIiAZfclM2Mn4j3k1t0nQQD3uru4c0nxIGCBAKjnVCPasQATEcCRk1bdhb3cMJrlwg==}
     engines: {node: '>=24'}
 
-  '@hozon/node-sqlite@0.3.2':
-    resolution: {integrity: sha512-NOUqMmPkg2PRqmBunghEtO/K6/DIVx0bcc7UGgzLyfK1AwpfP/xe7ijTtTGOoZAlI5FewZggJbBwRYUHwlFlEw==}
+  '@hozon/node-sqlite@0.3.3':
+    resolution: {integrity: sha512-5YE5Bj7jz6nksetO6hOe6YhyO5RRNnP/SWTjwq3PP21u9PJON+K1A8gr/H4KHGJJkF1UKw/Mx8YSKTdkJ6lgRQ==}
     engines: {node: '>=24'}
 
   '@hozon/postgres@0.3.0':
@@ -2064,10 +2070,6 @@ packages:
   '@hpke/hybridkem-x-wing@0.7.1':
     resolution: {integrity: sha512-8BdZnfIagg8MFuShruSbVuj7/ujg63eNaRx/EE8dJzMg1keh2Vm8BPAigEu5Zzskgu9zv001yHYdV7PK8K0+aA==}
     engines: {node: '>=16.0.0'}
-
-  '@isaacs/cliui@8.0.2':
-    resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==}
-    engines: {node: '>=12'}
 
   '@isaacs/ttlcache@1.4.1':
     resolution: {integrity: sha512-RQgQ4uQ+pLbqXfOmieB91ejmLwvSgv9nLx6sT6sD83s7umBypgg+OIBOBbEUiJXrfpnp9j0mRhYYdzp9uqq3lA==}
@@ -2106,15 +2108,15 @@ packages:
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
 
-  '@kigu/dev@0.3.6':
-    resolution: {integrity: sha512-kARj7lNJ4Fa0DCQsgEjtzdi+ImSTI3YtfgjWNQ9+SMcc0xceLbaLh9vBsblB/Vb58G5qJ4Fp4xgpWSDmYsTgJw==}
+  '@kigu/dev@0.3.7':
+    resolution: {integrity: sha512-1QdRYUwb0jTMtmstwlKTNmMj3Dnug24iAltnl4Okp/cTvPGt5fYPVecnsbVYXZVOVKDAM0yPsuD1SAs1HIdbkQ==}
     hasBin: true
 
   '@kokuin/capability@0.9.1':
     resolution: {integrity: sha512-gpKAnXuVSAIXi9e+mi9Ef925IzUNKm6fjlkaWYWFU8al/4LE0V4rNIAq9Pkvuw5F8fI5T9GVibuxIFydyABciw==}
 
-  '@kokuin/controller@0.9.2':
-    resolution: {integrity: sha512-haYDyLv002i8BFDYa6twM04iCfI9nuUdm5L9UiWV6OdywG+LPwxB8SeQvYzv6YSEd8MovBcYg26WaEwbRA4+jA==}
+  '@kokuin/controller@0.9.4':
+    resolution: {integrity: sha512-KsHHjPjpDL1zmjsjbfiv3QXkrrmfuuXK+p/4zKKLHRkSnoC4wzJv3TpAiJ6QDaOREh/b5MfwZDeuWTgcMJO+Pw==}
 
   '@kokuin/crypto-napi-darwin-arm64@0.9.1':
     resolution: {integrity: sha512-5YdoxNAEKiXlNix9f47TJY3RJou8GW7ZlJKg/oSQGEIxKDUHkKTTAOB+/RouMHueUgYnc2xqd7fnGhiP0q9nIQ==}
@@ -2176,8 +2178,8 @@ packages:
     resolution: {integrity: sha512-u8J8XaDM/GoTdbtbchCehJ29rf612d5HtNrQMg9IQYTDfFfUGVkFe6M59WH1Qqb+43I1mVAahoFvpXSvl+wLCg==}
     engines: {node: '>=22'}
 
-  '@kokuin/crypto@0.9.1':
-    resolution: {integrity: sha512-hqMvFEw7bPH2n04tlL0rsgINwkr9KPXe6TiPCgNhUFhMQuV3zfLomff/gsHyZo1NBqdoW8xAVG/6jhDkfgwONA==}
+  '@kokuin/crypto@0.9.3':
+    resolution: {integrity: sha512-MnJRpUn/d926fn5b6NbD7ftGQGUYayZUCFIEW15313uVdHe8ZRDr0VkVwzxFECyqqph56kD8u+0oA2BmJVFtOg==}
 
   '@kokuin/expo@0.9.0':
     resolution: {integrity: sha512-3L6JnBubV84L4IEOANv3774GcjSOaNfas1whuRgAPITZzmsTyBVRubJd2FB1kIVizd1WJ7AlQzq0zN18EL3phA==}
@@ -2185,8 +2187,8 @@ packages:
   '@kokuin/otel@0.9.0':
     resolution: {integrity: sha512-AF6dQ4jIoTh67P6sZoNZd91YCmNp5IKVIcHkuU9Q+5ugYQxitPU1NyGAQvGYfn/WQuLRKeIDrkGi3M0LywMOKg==}
 
-  '@kokuin/token@0.9.1':
-    resolution: {integrity: sha512-bLt5awPcmg5eEuEsCUUKiXLCdkbQfIFAUq4SRvRRdmu2VjKdB+aIHzKEkDDqnbQhmS8gARqJAeA7yhwv7Zq4oQ==}
+  '@kokuin/token@0.9.2':
+    resolution: {integrity: sha512-R6inAKOtH0x0Mb0mRx0hFlQa4cd4XZTBXGmvRDzwGZM+T2Zl4crXLdkuBSZvxy5KV7I79q9DXkp5YXGRW/lFYw==}
 
   '@kwsites/file-exists@1.1.1':
     resolution: {integrity: sha512-m9/5YGR18lIwxSFDwfE3oA7bWuq9kdau6ugN4H2rJeyhFQZcG9AgSHkQtSD15a8WvTgfz9aikZMrKPHvbpqFiw==}
@@ -2311,6 +2313,10 @@ packages:
     resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
     engines: {node: '>= 20.19.0'}
 
+  '@noble/ciphers@2.5.0':
+    resolution: {integrity: sha512-8GB6VZwFrAex77/Mu3UBHhoTKxod8lc0yXxoGyhhyp9uXDLBVE4LoIQCJyOcQInmU7s7GcT0jqa3Vm7aTu7Xww==}
+    engines: {node: '>= 20.19.0'}
+
   '@noble/curves@2.4.0':
     resolution: {integrity: sha512-P4/62zrgfH33CneE3Dn4WhJVA22YUU0eR51wKIan4NVRvwsA0YnPTwWGpNbpuacSujmSFLvyzpyuR30+fbq2Ew==}
     engines: {node: '>= 20.19.0'}
@@ -2325,10 +2331,6 @@ packages:
 
   '@noble/hashes@2.5.0':
     resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
-    engines: {node: '>= 20.19.0'}
-
-  '@noble/post-quantum@0.7.1':
-    resolution: {integrity: sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==}
     engines: {node: '>= 20.19.0'}
 
   '@noble/post-quantum@0.8.0':
@@ -2413,10 +2415,6 @@ packages:
 
   '@oxc-project/types@0.154.0':
     resolution: {integrity: sha512-KYOUGQFlLWR+s4QMV2Q9ko38TZm7EdO87Qm7rvZLqk/webse/cDjtyxKhg/47l0byCbs/k46LT8qc4PKjAikzA==}
-
-  '@pkgjs/parseargs@0.11.0':
-    resolution: {integrity: sha512-+1VkjdD0QBLPodGrJUeqarH8VAIvQODIbwh9XpP5Syisf7YoQgsJKPNFoqqLQlu+VQ/tVSshMR6loPMn8U+dPg==}
-    engines: {node: '>=14'}
 
   '@polka/url@1.0.0-next.29':
     resolution: {integrity: sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww==}
@@ -2627,8 +2625,8 @@ packages:
     resolution: {integrity: sha512-tlqY9xq5ukxTUZBmoOp+m61cqwQD5pHJtFY3Mn8CA8ps6yghLH/Hw8UPdqg4OLmFW3IFlcXnQNmo/dh8HzXYIQ==}
     engines: {node: '>=18'}
 
-  '@sozai/async@0.4.6':
-    resolution: {integrity: sha512-ljNwHqgJjp9CP0+1IJHriLDlTZmEczIOG67mpcPSGzcxWVMy+Fd5qRh9CBGfNSu8HBd5BWnWTlwkrVse6sNVBQ==}
+  '@sozai/async@0.4.7':
+    resolution: {integrity: sha512-usfkVfesqTkwXhvSq6q79vJuXjdfX3AYU+cpJS+6Mqq8d49tNXxLel1Xu54Uf9YlcwgAug++NlWDl9ex/OGM5g==}
 
   '@sozai/bytes@0.1.0':
     resolution: {integrity: sha512-ADQhbN6mHjc7XePBh2W1Bo/fyTHSITRGlzgWmldcrbdmWIfNrf7LUpkrhB5b2u1rN/ijy8MFlEnl0ZRXwnwskg==}
@@ -2648,11 +2646,11 @@ packages:
   '@sozai/http-client@0.1.3':
     resolution: {integrity: sha512-gWyhZz8yNVUsw/+sxAZLrniitXlPvYy0jd9I5lGrxMFxnlJUS6ctHYnSkMsV8xphwSM/Fn4Momc/PV+0WnNW3w==}
 
-  '@sozai/http-server@0.2.3':
-    resolution: {integrity: sha512-98qLrSVPhhpeQIFjxa45aAU9zrel6MErfDyYKoJEyeAZF15mEtcNmMl0MtwnpeABeRZoTC1x5ChaAziNHpG0Zw==}
+  '@sozai/http-server@0.3.0':
+    resolution: {integrity: sha512-FRWLLxHktitlRtRqdTfmsGS6Pk1YzGCVK4P+qMIW2Opar+xGPs07VkmAQ/+jhcwlOIZvYR56TpRvLHCwP2OE9A==}
     engines: {node: '>=24'}
     peerDependencies:
-      hono: ^4.13.22
+      hono: ^5.0.0
 
   '@sozai/http-util@0.1.0':
     resolution: {integrity: sha512-2UsbynlRxF6ZdWzBwyYS9IsP8r1M6L/3i6riPcgTqEcpLeaeVBqoxlF7B+NIDmhxexOQM+YpFaznZfU9L+vlGw==}
@@ -2677,8 +2675,8 @@ packages:
   '@sozai/runtime@0.1.1':
     resolution: {integrity: sha512-620f3tYGfSzVXdm+TBb4R+AoMdbj6lpvqYZGeIsU4N2HmUD+I9segc0w0ZURS1gZy1mt+dz+x1fPM7kc0cIeVw==}
 
-  '@sozai/schema@0.1.7':
-    resolution: {integrity: sha512-1CwHldtqT4FP4WfJut75FqP+ljRLsXOu8B+N7mJ2/ohZ+VmcMyJjzHk/q/VzapTXxKUWVVqwf3jnSVw36SUN5Q==}
+  '@sozai/schema@0.1.9':
+    resolution: {integrity: sha512-+6cFrmklwnQPXQwm4C/Kn9MojJmOscufz40mln8GHLp0t68vBlY15wmV8jVMKRJg9vJh5dAS1wmTf5Tc1PgGxQ==}
 
   '@sozai/stream@0.2.2':
     resolution: {integrity: sha512-Xd8HzwVZm7Uej4WCehqkKdNCSyBAAYyf3NNoaVclVzunFO8Phdjwv1fFA21LVxVTmTjWu4/56vAFBw69IRRulg==}
@@ -2790,36 +2788,36 @@ packages:
   '@swc/types@0.1.28':
     resolution: {integrity: sha512-V6Mnml8v09QALx6K0elJ7o9K/MkVDtW3t6L+7Ou/JcWtb3xwId2AH4FeOceySd2JaO87IMw4+6vSZxLm34LPbw==}
 
-  '@teikyo/access@0.6.2':
-    resolution: {integrity: sha512-hmf+8PXDAN9OcHsVvEApjyaExwQVmVVi7ezJmlIa/dZnw9tgyphlnJOyCj6wTeyOYZzNhV7njJG9KDgOljkf9A==}
+  '@teikyo/access@0.7.0':
+    resolution: {integrity: sha512-/2y+7YEcXpA9ywc/r0VwMwtegYdgOyyqNwtTbZNpY0z/GthXQyvClElZ2fqaewUiDqqZ43wxw5wIYAnvBOUSEQ==}
     engines: {node: '>=24'}
 
-  '@teikyo/enkaku@0.6.2':
-    resolution: {integrity: sha512-BcexzuCWeCMPbX+IjA8oS6qG4T2vt0hoVviwZXBoGF4RqIGCb2CjIL7Yj2aQJU4mr8/rWy0kVNMhkmJ7lMXFHg==}
-    engines: {node: '>=24'}
-    peerDependencies:
-      hono: ^4.13.23
-
-  '@teikyo/hozon@0.4.0':
-    resolution: {integrity: sha512-WHdyIr6ZEH02MhY2Sz6HJKuWX1VrQTYjE1P4gaE2puJdBnG+AfDC46WpAZUZ7M8n3tJz5+r/uIAFQ3OO8araMA==}
+  '@teikyo/enkaku@0.7.0':
+    resolution: {integrity: sha512-RjGG94euY2O4XoNpnod/yqSjdLDHl4DKdSIs0xNsv40tNJZSpXRcKXftHHNrdIokMhSjbcTqduvtBvsSjilXMg==}
     engines: {node: '>=24'}
     peerDependencies:
-      hono: ^4.13.13
+      hono: ^5.0.0
 
-  '@teikyo/principal@0.1.3':
-    resolution: {integrity: sha512-bEKpkWSK2ikhfDIWWKaQrRaIusBM8CnnAMx1r5lNA4DRNgfuqt0wPTDRCVwpspKMBtFCXIReq/Ve9CnUuTl0BQ==}
+  '@teikyo/hozon@0.5.0':
+    resolution: {integrity: sha512-nGUzNE3pqccKre69vVi5MrwZ56LeZOG8w0ZfXAK6bHMATBKr0+uH/teGGref55/eH9AkVbuS0vb/MiLr9Ho7vQ==}
     engines: {node: '>=24'}
     peerDependencies:
-      hono: ^4.13.23
+      hono: ^5.0.0
 
-  '@teikyo/rate-limit@0.3.1':
-    resolution: {integrity: sha512-uR0x8vSKM086CgANWIwdC5XTnn/c8+I5zVXYgQlPeFeyo2QrGeOfdEg8LDZ02kzJ1AoYNRasw8UYxlKOMzMMtA==}
+  '@teikyo/principal@0.2.0':
+    resolution: {integrity: sha512-JUYgFr9kpG0wLm0CDnmHJWy9d3gyKguwjUW5x6wTpPsm5aDZC9Ph5HYotcv1kwNRVT7ix0wdLkj3at4Y2iDHJg==}
     engines: {node: '>=24'}
     peerDependencies:
-      hono: ^4.13.18
+      hono: ^5.0.0
 
-  '@testcontainers/postgresql@12.2.2':
-    resolution: {integrity: sha512-ePhFeUswU6aHJ1HETznfnVKuR0KYtGkMfqE1DTltgSt21WokXFby/I+c7g/fPXSE9sfxfE+GtyoUeohejpVcSA==}
+  '@teikyo/rate-limit@0.4.0':
+    resolution: {integrity: sha512-6bnlisPw6znbishyVS8uhx0KGfDM25HlJC7xC9ahEC58VacslB7+F7kdTcA0mUYwE9tSlmJqol+aU4SBnu8dug==}
+    engines: {node: '>=24'}
+    peerDependencies:
+      hono: ^5.0.0
+
+  '@testcontainers/postgresql@12.2.3':
+    resolution: {integrity: sha512-Tv1Vu9zK5oagQ9oszzS2qrsNsdmNvPoyVWGbe95U3bqw8aM+hRW86k9nn00JOQi2dZ/BjRC4NoFW774kLLWgWg==}
 
   '@tokenizer/inflate@0.4.1':
     resolution: {integrity: sha512-2mAv+8pkG6GIZiF1kNg1jAjh27IDxEPKwdGul3snfztFerfPGI1LjDezZp3i7BElXompqEtPmoPx6c2wgtWsOA==}
@@ -3000,10 +2998,6 @@ packages:
     resolution: {integrity: sha512-5AXjrcMClTryPe9LgZrygpB1lj7s0S9E0+W+AHaVKAVyHanafK86iPSvG5xHVSp/jC+VH1UXu0TAEmY279xH7A==}
     engines: {node: '>=14.6'}
 
-  abort-controller@3.0.0:
-    resolution: {integrity: sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg==}
-    engines: {node: '>=6.5'}
-
   accepts@1.3.8:
     resolution: {integrity: sha512-PYAthTa2m2VKxuvSD3DPC/Gy+U+sOA1LAuT8mkmRuvw+NACSaeXEQ+NHcVF7rONl6qcaxV3Uuemwawk+7+SJLw==}
     engines: {node: '>= 0.6'}
@@ -3052,10 +3046,6 @@ packages:
     resolution: {integrity: sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ==}
     engines: {node: '>=8'}
 
-  ansi-regex@6.6.0:
-    resolution: {integrity: sha512-XZ5apbzreCbXSKwPjJstu8R0zOi247w3XYwWxtwBXgpZrCyc1Ka7p9/xY0A9/diMewmHbEKz+FIraWaEWjlN5g==}
-    engines: {node: '>=12'}
-
   ansi-styles@3.2.1:
     resolution: {integrity: sha512-VT0ZI6kZRdTh8YyJw3SMbYm/u+NqfsAxEpWO0Pf9sq8/e94WxxOpPKx9FR1FlyCtOVDNOQ+8ntlqFxiRc+r5qA==}
     engines: {node: '>=4'}
@@ -3067,18 +3057,6 @@ packages:
   ansi-styles@5.2.0:
     resolution: {integrity: sha512-Cxwpt2SfTzTtXcfOlzGEee8O+c+MmUgGrNiBcXnuWxuFJHe6a5Hz7qwhwe5OgaSYI0IJvkLqWX1ASG+cJOkEiA==}
     engines: {node: '>=10'}
-
-  ansi-styles@6.2.3:
-    resolution: {integrity: sha512-4Dj6M28JB+oAH8kFkTLUo+a2jwOFkuqb3yucU0CANcRRUbxS0cP0nZYCGjcc3BNXwRIsUVmDGgzawme7zvJHvg==}
-    engines: {node: '>=12'}
-
-  archiver-utils@5.0.2:
-    resolution: {integrity: sha512-wuLJMmIBQYCsGZgYLTy5FIB2pF6Lfb6cXMSF8Qywwk3t20zWnAi7zLcQFdKQmIB8wyZpY5ER38x08GbwtR2cLA==}
-    engines: {node: '>= 14'}
-
-  archiver@7.0.1:
-    resolution: {integrity: sha512-ZcbTaIqJOfCc03QwD468Unz/5Ir8ATtvAHsK+FdXbDIbGfihqh9mrvdcYunQzqn4HrvWWaFyaxJhGZagaJJpPQ==}
-    engines: {node: '>= 14'}
 
   arg@5.0.2:
     resolution: {integrity: sha512-PYjyFOLKQ9y57JvQ6QLo8dAgNqswh8M1RMJYdQduT6xbWSgK36P/Z/v+p888pM69jMMfS8Xd8F6I1kQ/I9HUGg==}
@@ -3098,9 +3076,6 @@ packages:
 
   async-lock@1.5.0:
     resolution: {integrity: sha512-JgULma1mWaHlyJ67lvicyel5Cq+k55bXafE0gyvJBdHkH0vdE/IGGDF1glNyRInisNS6pZL2oho96S6Hw68kfQ==}
-
-  async@3.2.6:
-    resolution: {integrity: sha512-htCUDlxyyCLMgaM3xXg0C0LW2xqfuQ6p05pCEIsXuyQ+a1koYKTuBMzRNwmybfLgvJDMd0r1LTn4+E0Ti6C2AA==}
 
   b4a@1.9.0:
     resolution: {integrity: sha512-dpfcF9fDNR6++cthXR67iyhgqWy9CBouAvIWhIntzBG6cvK/cnIPiZQjBwi/ZqjjBEDGfoNDtmB0kTjroOJ3pQ==}
@@ -3256,18 +3231,11 @@ packages:
   bser@2.1.2:
     resolution: {integrity: sha512-V2o8YS2EhrKMO9AumnkK0ynynfFlsajpYupwq7S46H5mhcanwxDkNTw3K67wPIcKTH1ffkA4vhMOtAc7gRmPZw==}
 
-  buffer-crc32@1.0.0:
-    resolution: {integrity: sha512-Db1SbgBS/fg/392AblrMJk97KggmvYhr4pB5ZIMTWtaivCPMWLkmb7m21cJvpvgK+J3nsU2CmmixNBZx4vFj/w==}
-    engines: {node: '>=8.0.0'}
-
   buffer-from@1.1.2:
     resolution: {integrity: sha512-E+XQCRwSbaaiChtv6k6Dwgc+bx+Bs6vuKJHHl5kox/BaKbhiXzqQOwK4cO22yElGp2OCmjwVhT3HmxgyPGnJfQ==}
 
   buffer@5.7.1:
     resolution: {integrity: sha512-EHcyIPBQ4BSGlvjB16k5KgAJ27CIsHY/2JBmCRReo48y9rQ3MaUzWX3KVlBa4U7MyX02HdVj0K7C3WaB3ju7FQ==}
-
-  buffer@6.0.3:
-    resolution: {integrity: sha512-FTiCpNxtwiZZHEZbcbTIcZjERVICn9yq/pDFkTl95/AxzD1naBctN7YO68riM/gLSDY7sdrMby8hofADYuuqOA==}
 
   buildcheck@0.0.7:
     resolution: {integrity: sha512-lHblz4ahamxpTmnsk+MNTRWsjYKv965MwOrSJyeD588rR3Jcu7swE+0wN5F+PbL5cjgu/9ObkhfzEPuofEMwLA==}
@@ -3367,10 +3335,6 @@ packages:
     resolution: {integrity: sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww==}
     engines: {node: '>= 12'}
 
-  compress-commons@6.0.2:
-    resolution: {integrity: sha512-6FqVXeETqWPoGcfzrXb37E50NP0LXT8kAMu5ooZayhWWdgEY4lBEEcbQNXtkuKQsGduxiIcI4gOTsxTmuq/bSg==}
-    engines: {node: '>= 14'}
-
   compressible@2.0.18:
     resolution: {integrity: sha512-AF3r7P5dWxL8MxyITRMlORQNaOA2IkAFaTr4k7BUumjPtRpGDTZpl0Pb1XCO6JeDCBdp126Cgs9sMxqSjgYyRg==}
     engines: {node: '>= 0.6'}
@@ -3402,21 +3366,9 @@ packages:
     resolution: {integrity: sha512-52r6fkXgxv4GLMjmFcMWRx7X9bw071xTTdrDcdyPGRqU2oE+9pCG0bAOMifSBdLw0JRBZKEF0q3B55qPlLuE8g==}
     engines: {node: '>=6.4.0'}
 
-  core-util-is@1.0.3:
-    resolution: {integrity: sha512-ZQBvi1DcpJ4GDqanjucZ2Hj3wEO5pZDS89BWbkcrvdxksJorwUDDZamX9ldFkp9aw2lmBDLgkObEA4DWNJ9FYQ==}
-
   cpu-features@0.0.10:
     resolution: {integrity: sha512-9IkYqtX3YHPCzoVg1Py+o9057a3i0fp7S530UWokCSaFVTc7CwXPRiOjRjBQQ18ZCNafx78YfnG+HALxtVmOGA==}
     engines: {node: '>=10.0.0'}
-
-  crc-32@1.2.2:
-    resolution: {integrity: sha512-ROmzCKrTnOwybPcJApAA6WBWij23HVfGVNKqqrZpuyZOHqK2CwHSvpGuyt/UNNvaIjEd8X5IFGp4Mh+Ie1IHJQ==}
-    engines: {node: '>=0.8'}
-    hasBin: true
-
-  crc32-stream@6.0.0:
-    resolution: {integrity: sha512-piICUB6ei4IlTv1+653yq5+KoqfBYmj9bw6LqXoOneTMDXk5nM1qt12mFW1caG3LlJXEKW1Bp0WggEmIfQB34g==}
-    engines: {node: '>= 14'}
 
   cross-spawn@7.1.2:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
@@ -3497,9 +3449,6 @@ packages:
     resolution: {integrity: sha512-avsq/xk4YPIrn0CgleX5bjT9Y8IT1p9PxrNQ++RBQ2WEyFfHCTDsT9kmyxz+H/axnjAwg8wJWEIuPGOUuNupiA==}
     engines: {node: '>= 14.17'}
 
-  eastasianwidth@0.2.0:
-    resolution: {integrity: sha512-I88TYZWc9XiYHRQ4/3c5rjjfgkjhLyW2luGIheGERbNQ6OY7yTybanSpDXZa8y7VUP9YmDcYa+eyq4ca7iLqWA==}
-
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
@@ -3508,9 +3457,6 @@ packages:
 
   emoji-regex@8.0.0:
     resolution: {integrity: sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==}
-
-  emoji-regex@9.2.2:
-    resolution: {integrity: sha512-L18DaJsXSUk2+42pv8mLs5jJT2hqFkFE4j21wOmgbUqsZ2hL72NsUU785g9RXgo3s0ZNgVl42TiHp3ZtOv/Vyg==}
 
   encodeurl@1.0.4:
     resolution: {integrity: sha512-ImAQpWtQZKdkUxvj9CMNzB8M4IGg0DkRTZzmOHqgVFrf71JDmUacbt+iKljfIpD2yHcxI+HR76d8bwvdvtSvGA==}
@@ -3556,16 +3502,8 @@ packages:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
 
-  event-target-shim@5.0.1:
-    resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
-    engines: {node: '>=6'}
-
   events-universal@1.0.1:
     resolution: {integrity: sha512-LUd5euvbMLpwOF8m6ivPCbhQeSiYVNb8Vs0fQ8QjXo0JTkEHpz8pxdQf0gStltaPpw0Cca8b39KxvK9cfKRiAw==}
-
-  events@3.3.0:
-    resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
-    engines: {node: '>=0.8.x'}
 
   eventsource-parser@4.1.3:
     resolution: {integrity: sha512-jZVIVilXZfAx6H20ZKKEj5dabbpD9ETmMj3uHsjMmgBzBHB6tsHrmdWB4mAiy3amtN6MOoVkfXRQu4wf1n88Rw==}
@@ -3787,10 +3725,6 @@ packages:
     resolution: {integrity: sha512-zB1DgZcBVes/hHj/upWKLhukHAIkj+6g2o0yVnxCxS1Wyi/YLX513w8XpFLJ7/LUrbSE7CIHJAEZ94smHujt9Q==}
     engines: {node: '>=0.4.0'}
 
-  foreground-child@3.3.1:
-    resolution: {integrity: sha512-gIXjKqtFuWEgzFRJA9WCQeSJLZDjgJUOMCMzxtvFq/37KojM1BFGufqsCy0r4qSQmYLsZYMeyRqzIWOMup03sw==}
-    engines: {node: '>=14'}
-
   form-data-encoder@4.1.0:
     resolution: {integrity: sha512-G6NsmEW15s0Uw9XnCg+33H3ViYRyiM0hMrMhhqQOR8NFc5GhYrI+6I3u7OTw7b91J2g8rtvMBZJDbcGb2YUniw==}
     engines: {node: '>= 18'}
@@ -3842,11 +3776,6 @@ packages:
     resolution: {integrity: sha512-AOIgSQCepiJYwP3ARnGx+5VnTu2HBYdzbGP45eLw1vr3zB3vZLeyed1sC9hnbcOc9/SrMyM5RPQrkGz4aS9Zow==}
     engines: {node: '>= 6'}
 
-  glob@10.5.0:
-    resolution: {integrity: sha512-DfXN8DfhJ7NH3Oe7cFmu3NCu1wKbkReJ8TorzSAFbSKrlNaQSKfIzqYqVY8zlbs2NLBbWpRiU52GX2PbaBVNkg==}
-    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
-    hasBin: true
-
   globby@16.2.4:
     resolution: {integrity: sha512-c8B/VNLmxRcmqqenRA9t+9IyOjf9+V6lTxPaUJLqOCONdQkWZ0ETYgX0qbtJqPsgCNusT9MZ5Jeidw8Eb9tn2g==}
     engines: {node: '>=20'}
@@ -3888,9 +3817,9 @@ packages:
       unstorage:
         optional: true
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.3:
+    resolution: {integrity: sha512-2xMH6gh8+aX9cAOtx+IflNZIwEHP5tvs7ENACWW07kyAIAdSqKl3XkfcTvZLfIgmAuPvhOSVcCW6toMOMpHANw==}
+    engines: {node: '>=22.12.0'}
 
   hosted-git-info@7.0.2:
     resolution: {integrity: sha512-puUZAUKT5m8Zzvs72XWy3HtvVbTWljRE66cP60bxJzAqf2DgICo7lYTY2IHUmLnNpjYvw5bvmoHvPc0QO2a62w==}
@@ -3972,10 +3901,6 @@ packages:
     resolution: {integrity: sha512-yvkRyxmFKEOQ4pNXCmJG5AEQNlXJS5LaONXo5/cLdTZdWvsZ1ioJEonLGAosKlMWE8lwUy/bJzMjcw8az73+Fg==}
     engines: {node: '>=0.10.0'}
 
-  is-stream@2.0.1:
-    resolution: {integrity: sha512-hFoiJiTl63nn+kstHGBtewWSKnQLpyb155KHheA1l39uvtO9nWIop1p3udqPcUd/xbF1VLMO4n7OI6p7RbngDg==}
-    engines: {node: '>=8'}
-
   is-stream@3.0.0:
     resolution: {integrity: sha512-LnQR4bZ9IADDRSkvpqMGvt/tEJWclzklNgSw48V5EAaAeDd6qGvN8ei6k5p0tvxSR171VmGyHuTiAOfxAbr8kA==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
@@ -3988,18 +3913,12 @@ packages:
     resolution: {integrity: sha512-fKzAra0rGJUUBwGBgNkHZuToZcn+TtXHpeCgmkMJMMYx1sQDYaCSyjJBSCa2nH1DGm7s3n1oBnohoVTBaN7Lww==}
     engines: {node: '>=8'}
 
-  isarray@1.0.0:
-    resolution: {integrity: sha512-VLghIWNM6ELQzo7zwmcg0NmTVyWKYjvIeM83yjp0wRDTmUnrM678fQbcKBo6n2CJEF0szoG//ytg+TKla89ALQ==}
-
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
   isexe@4.0.0:
     resolution: {integrity: sha512-FFUtZMpoZ8RqHS3XeXEmHWLA4thH+ZxCv2lOiPIn1Xc7CxrqhWzNSDzD+/chS/zbYezmiwWLdQC09JdQKmthOw==}
     engines: {node: '>=20'}
-
-  jackspeak@3.4.3:
-    resolution: {integrity: sha512-OGlZQpz2yfahA/Rd1Y8Cd9SIEsqvXkLVoSw/cgwhnhFMDbsQFeZYoJJ7bIZBS9BcamUW96asq/npPWugM+RQBw==}
 
   jest-get-type@29.6.3:
     resolution: {integrity: sha512-zrteXnqYxfQh7l5FHyL38jL39di8H8rHoecLH3JNxH3BwOrBsNeabdap5e0I23lD4HHI8W5VFBZqG4Eaq5LNcw==}
@@ -4075,10 +3994,6 @@ packages:
   lan-network@0.2.1:
     resolution: {integrity: sha512-ONPnazC96VKDntab9j9JKwIWhZ4ZUceB4A9Epu4Ssg0hYFmtHZSeQ+n15nIwTFmcBUKtExOer8WTJ4GF9MO64A==}
     hasBin: true
-
-  lazystream@1.0.1:
-    resolution: {integrity: sha512-b94GiNHQNy6JNTrt5w6zNyffMrNkXZb3KTkCZJb2V1xaEGCk093vkZ2jk3tpaeP33/OiXC+WvK9AxUebnf5nbw==}
-    engines: {node: '>= 0.6.3'}
 
   leven@3.1.0:
     resolution: {integrity: sha512-qsda+H8jTaUaN/x5vzW2rzc+8Rw4TAQ/4KjB46IwK5VH+IlVeeeje/EoZRpiXvIqjFgK84QffqPztGI3VBLG1A==}
@@ -4166,9 +4081,6 @@ packages:
 
   lodash.throttle@4.1.1:
     resolution: {integrity: sha512-wIkUCfVKpVsWo3JSZlc+8MB5it+2AN5W8J7YVMST30UrvcQNZ1Okbj+rbVniijTWE6FGYy4XJq/rHkas8qJMLQ==}
-
-  lodash@4.18.1:
-    resolution: {integrity: sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==}
 
   log-symbols@2.2.0:
     resolution: {integrity: sha512-VeIAFslyIerEJLXHziedo2basKbMKtTw3vfn5IzG0XTjhAVEJyNHnL2p7vc+wBDSdQuUpNw3M2u6xb9QsAY5Eg==}
@@ -4377,16 +4289,8 @@ packages:
     resolution: {integrity: sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==}
     engines: {node: 18 || 20 || >=22}
 
-  minimatch@5.1.9:
-    resolution: {integrity: sha512-7o1wEA2RyMP7Iu7GNba9vc0RWWGACJOCZBJX2GJWip0ikV+wcOsgVuY9uE8CPiyQhkGFSlhuSkZPavN7u1c2Fw==}
-    engines: {node: '>=10'}
-
   minimatch@9.0.9:
     resolution: {integrity: sha512-OBwBN9AL4dqmETlpS2zasx+vTeWclWzkblfZk7KTA5j3jeOONz/tRCnZomUyvNg83wL5Zv9Ss6HMJXAgL8R2Yg==}
-    engines: {node: '>=16 || 14 >=14.17'}
-
-  minipass@7.1.3:
-    resolution: {integrity: sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==}
     engines: {node: '>=16 || 14 >=14.17'}
 
   mkdirp-classic@0.5.3:
@@ -4444,10 +4348,6 @@ packages:
   node-releases@2.0.67:
     resolution: {integrity: sha512-qgSZT38oj+YV4qyFmdPQEGRFQRP1l8a0wccOECrcrdGl9KldZlCXrEz7uOviThiOWR1KyqiQYeLrf7M9xRi1bg==}
     engines: {node: '>=18'}
-
-  normalize-path@3.0.0:
-    resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
-    engines: {node: '>=0.10.0'}
 
   normalize-url@8.1.1:
     resolution: {integrity: sha512-JYc0DPlpGWB40kH5g07gGTrYuMqV653k3uBKY6uITPWds3M0ov3GaWGp9lbE3Bzngx8+XkfzgvASb9vk9JDFXQ==}
@@ -4527,9 +4427,6 @@ packages:
     resolution: {integrity: sha512-MyIV3ZA/PmyBN/ud8vV9XzwTrNtR4jFrObymZYnZqMmW0zA8Z17vnT0rBgFE/TlohB+YCHqXMgZzb3Csp49vqg==}
     engines: {node: '>=14.16'}
 
-  package-json-from-dist@1.0.1:
-    resolution: {integrity: sha512-UEZIS3/by4OC8vL3P2dTXRETpebLI2NiI5vIrjaD/5UtrkFX/tNbwjTSRAGC/+7CAo2pIcBaRgWmcBBHcsaCIw==}
-
   parse-png@2.1.0:
     resolution: {integrity: sha512-Nt/a5SfCLiTnQAjx3fHlqp8hRgTL3z7kTQZzvIMS9uCAepnCyjpdEc6M/sz69WqMBdaDBw9sF1F1UaHROYzGkQ==}
     engines: {node: '>=10'}
@@ -4548,10 +4445,6 @@ packages:
 
   path-parse@1.0.7:
     resolution: {integrity: sha512-LDJzPVEEEPR+y48z93A0Ed0yXb8pAByGWo/k5YYdYgpY2/2EsOsksJrq7lOHxryrVOn1ejG6oAp8ahvOIQD8sw==}
-
-  path-scurry@1.11.1:
-    resolution: {integrity: sha512-Xa4Nw17FS9ApQFJ9umLiJS4orGjm7ZzwUrwamcGQuHSzDyth9boKDaycYdDcZDuqYATXw4HFXgaqWTctW/v1HA==}
-    engines: {node: '>=16 || 14 >=14.18'}
 
   pathe@2.0.3:
     resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
@@ -4600,13 +4493,6 @@ packages:
   proc-log@4.2.0:
     resolution: {integrity: sha512-g8+OnU/L2v+wyiVK+D5fA34J7EH8jZ8DDlvwhRCMxmMj7UCBvxiO1mGeN+36JXIKF4zevU4kRBd8lVgG9vLelA==}
     engines: {node: ^14.17.0 || ^16.13.0 || >=18.0.0}
-
-  process-nextick-args@2.0.1:
-    resolution: {integrity: sha512-3ouUOpQhtgrbOa17J7+uxOTpITYWaGP7/AhoR3+A+/1e9skrzelGi/dXzEYyvbxubEF6Wn2ypscTKiKJFFn1ag==}
-
-  process@0.11.10:
-    resolution: {integrity: sha512-cdGef/drWFoydD1JsMzuFf8100nZl+GT+yacc2bEced5f9Rjk4z+WtFUTBu9PhOi9j/jfmBPu0mMEY4wIdAF8A==}
-    engines: {node: '>= 0.6.0'}
 
   progress@2.0.3:
     resolution: {integrity: sha512-7PiHtLll5LdnKIMw100I+8xJXR5gW2QwWYkT6iJva0bXitZKa/XMrSbdmg3r2Xnaidz9Qumd0VPaMrZlF9V9sA==}
@@ -4669,19 +4555,9 @@ packages:
     resolution: {integrity: sha512-E8LUcbtBWt20bbl2YoHfx4ZDBdxVTfOKtCZn9cDSJ4l6/nuoApcpIBcj47t2wZoVX8g2ZHuMHbiShgCR1T5Sog==}
     engines: {node: '>=0.10.0'}
 
-  readable-stream@2.3.8:
-    resolution: {integrity: sha512-8p0AUk4XODgIewSi0l8Epjs+EVnWiK7NoDIEGU0HhE7+ZyY8D1IMY7odu5lRrFXGg71L15KG8QrPmum45RTtdA==}
-
   readable-stream@3.6.2:
     resolution: {integrity: sha512-9u/sniCrY3D5WdsERHzHE4G2YCXqoG5FTHUiCC4SIbr6XcLZBY05ya9EKjYek9O5xOAwjGq+1JdGBAS7Q9ScoA==}
     engines: {node: '>= 6'}
-
-  readable-stream@4.8.0:
-    resolution: {integrity: sha512-2jhTTU3Eilp/2DMT71gbcoqC35eQHasMJH0RHkYxwlxIv3+FR6Y5xAFZIwEGLxKkjZYEFlsiMNIdwUqjK2lLHQ==}
-    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
-
-  readdir-glob@1.1.3:
-    resolution: {integrity: sha512-v05I2k7xN8zXvPD9N+z/uhXPaj0sUFCe2rcWZIpBsqxfP7xXFQ0tipAd/wjj1YxWyWtUS5IDJpOG82JKt2EAVA==}
 
   regenerate-unicode-properties@10.3.0:
     resolution: {integrity: sha512-9ns8odR8e9q3otKeHj3DE80jZYKg6zVeZKE+zQmRKXFoVUcuiTGeO6iusDhPRoIQQPVPRvH+SfBhrTud4eczuw==}
@@ -4750,9 +4626,6 @@ packages:
 
   run-parallel@1.2.0:
     resolution: {integrity: sha512-5l4VyZR86LZ/lDxZTR6jqL8AFE2S0IFLMP26AbjsLVADxHdhB/c0GUsH+y39UfCi3dzz8OlQuPmnaJOMoDHQBA==}
-
-  safe-buffer@5.1.2:
-    resolution: {integrity: sha512-Gd2UZBJDkXlY7GbJxfsE8/nvKkUEU1G38c1siN6QP6a9PT9MmHB8GnpscSmMJSoF8LOIrt8ud/wPtojys4G6+g==}
 
   safe-buffer@5.2.1:
     resolution: {integrity: sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ==}
@@ -4912,13 +4785,6 @@ packages:
     resolution: {integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==}
     engines: {node: '>=8'}
 
-  string-width@5.1.2:
-    resolution: {integrity: sha512-HnLOCR3vjcY8beoNLtcjZ5/nxn2afmME6lhrDrebokqMap+XbeW8n9TXpPDOqdGK5qcI3oT0GKTW6wC7EMiVqA==}
-    engines: {node: '>=12'}
-
-  string_decoder@1.1.1:
-    resolution: {integrity: sha512-n/ShnvDi6FHbbVfviro+WojiFzv+s8MPMHBczVePfUpDJLwoLT0ht1l4YwBCbi8pJAveEEdnkHyPyTP/mzRfwg==}
-
   string_decoder@1.3.0:
     resolution: {integrity: sha512-hkRX8U1WjJFd8LsDJ2yQ/wWWxaopEsABU1XfkM8A+j0+85JAGppt16cr1Whg6KIbb4okU6Mql6BOj+uup/wKeA==}
 
@@ -4929,10 +4795,6 @@ packages:
   strip-ansi@6.0.1:
     resolution: {integrity: sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==}
     engines: {node: '>=8'}
-
-  strip-ansi@7.2.0:
-    resolution: {integrity: sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==}
-    engines: {node: '>=12'}
 
   strip-dirs@3.0.0:
     resolution: {integrity: sha512-I0sdgcFTfKQlUPZyAqPJmSG3HLO9rWDFnxonnIbskYNM3DwFOeTNB5KzVq3dA1GdRAc/25b5Y7UO2TQfKWw4aQ==}
@@ -4979,8 +4841,8 @@ packages:
   tar-fs@2.1.5:
     resolution: {integrity: sha512-OboTd8mmMhZDNPV+UjQcK9yKAatXu2aJ+r1w4im1Otd4M4fl2hwvdoXUxIYHFTHWK/3y3FarBP70v3vwmGlOxw==}
 
-  tar-fs@3.1.3:
-    resolution: {integrity: sha512-/hU4AXnIdZu+Gvl1pk0oI5f5HxWsCJRtY2aFaJdk9VvyL48DWU6iU5WAIPG+wIi1YvWA6eTJvIviP/tMAZZNwQ==}
+  tar-fs@3.1.4:
+    resolution: {integrity: sha512-S0lrlrJkynj6otwBGsd+1YHWvbgac42+LeHavSzgokehNdiRg1D4eGFDi1cceiG1fQlSTnnss+agdRQl5Bb1DA==}
 
   tar-stream@2.2.0:
     resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
@@ -4989,8 +4851,8 @@ packages:
   tar-stream@3.1.7:
     resolution: {integrity: sha512-qJj60CXt7IU1Ffyc3NJMjh6EkuCFej46zUqJ4J7pqYlThyd9bO0XBTmcOIhSzZJVWfsLks0+nle/j538YAW9RQ==}
 
-  tar-stream@3.2.2:
-    resolution: {integrity: sha512-+8NeqHRjQWH9nYlwo2gamAMImZCVzI4UoEgDpWorBt9OEfppiZn+uSkskzQKPWIZyji/C8fpWO7u69G0DX0tbg==}
+  tar-stream@3.3.0:
+    resolution: {integrity: sha512-rQZZfW2Q4YDCFJyP8KFDG+gfMzcOHaMYq0gb9jzH2gsK0P5qXVpu+UoKE1qaZcs3/R6QVkJr2228nlZoM1V5PA==}
 
   teex@1.0.1:
     resolution: {integrity: sha512-eYE6iEI62Ni1H8oIa7KlDU6uQBtqr4Eajni3wX7rpfXD8ysFx8z0+dri+KWEPWpBsxXfxu58x/0jvTVT1ekOSg==}
@@ -5004,8 +4866,8 @@ packages:
     engines: {node: '>=10'}
     hasBin: true
 
-  testcontainers@12.2.2:
-    resolution: {integrity: sha512-ndmRB+wQnCd7YkelXoUtLVUFUQ3CrbIPmldSWzY8p1pXy09lBC/Hm99RYRCL2brHve/xNWCJX35173peMj5LUg==}
+  testcontainers@12.2.3:
+    resolution: {integrity: sha512-Ajh9tYyO7NAV8b56YawJp5O8xW9YQ34oPyhe1z5IkR4XbWalwDB6MzjGyDNsGnk2cywDOp4VTES0WLjCZ1RA9w==}
     engines: {node: '>= 22.22'}
 
   text-decoder@1.2.7:
@@ -5132,8 +4994,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.13.0:
-    resolution: {integrity: sha512-mxbeyRlRhHUTWE1zf/FwDOXTKMhE1vMQRz/o2oOir/5fIWsB79TeZrByMkj019EdDuxPg03jprCjFLxLkmxTCQ==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unicode-canonical-property-names-ecmascript@2.0.1:
@@ -5294,10 +5156,6 @@ packages:
     resolution: {integrity: sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==}
     engines: {node: '>=10'}
 
-  wrap-ansi@8.1.0:
-    resolution: {integrity: sha512-si7QWI6zUMq56bESFvagtmzMdGOtoxfR+Sez11Mobfc7tm+VkUckk9bW2UeffTGVUbOksxmSw0AA2gs8g71NCQ==}
-    engines: {node: '>=12'}
-
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
@@ -5368,10 +5226,6 @@ packages:
   yauzl@3.4.0:
     resolution: {integrity: sha512-jIH9yLR9wqr0wOS0TpBvo/g/2UgZH5qePVbjgRliiF0BYvOZyaBknKsF+x9Iht0O6sqgnB93rCICdOZFecJuDw==}
     engines: {node: '>=12'}
-
-  zip-stream@6.0.1:
-    resolution: {integrity: sha512-zK7YHHz4ZXpW89AHXUPbQVGKI7uvkd3hzusTdotCg1UxyaVtg0zFJSTfW/Dq5f7OBBVnq6cZIaC8Ti4hb6dtCA==}
-    engines: {node: '>= 14'}
 
 snapshots:
 
@@ -5881,12 +5735,13 @@ snapshots:
 
   '@borewit/text-codec@0.2.2': {}
 
-  '@enkaku/client@0.23.12(@logtape/logtape@2.4.2)':
+  '@enkaku/client@0.23.13(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
-      '@sozai/async': 0.4.6
+      '@kokuin/crypto': 0.9.3
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
+      '@sozai/async': 0.4.7
       '@sozai/codec': 0.5.1
       '@sozai/event': 0.1.7(@logtape/logtape@2.4.2)
       '@sozai/execution': 0.2.3
@@ -5915,8 +5770,8 @@ snapshots:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
       '@enkaku/transport': 0.23.3(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
-      '@sozai/async': 0.4.6
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
+      '@sozai/async': 0.4.7
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime': 0.1.1
       '@sozai/stream': 0.2.2
@@ -5933,8 +5788,8 @@ snapshots:
   '@enkaku/protocol@0.23.7(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/transport': 0.23.3(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
-      '@sozai/schema': 0.1.7
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
+      '@sozai/schema': 0.1.9
     transitivePeerDependencies:
       - '@logtape/logtape'
 
@@ -5943,21 +5798,21 @@ snapshots:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.9.1(@logtape/logtape@2.4.2)
-      '@kokuin/crypto': 0.9.1
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
-      '@sozai/async': 0.4.6
+      '@kokuin/crypto': 0.9.3
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
+      '@sozai/async': 0.4.7
       '@sozai/event': 0.1.7(@logtape/logtape@2.4.2)
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime': 0.1.1
-      '@sozai/schema': 0.1.7
+      '@sozai/schema': 0.1.9
       '@sozai/stream': 0.2.2
     transitivePeerDependencies:
       - '@logtape/logtape'
 
   '@enkaku/transport@0.23.3(@logtape/logtape@2.4.2)':
     dependencies:
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
       '@sozai/event': 0.1.7(@logtape/logtape@2.4.2)
       '@sozai/stream': 0.2.2
     transitivePeerDependencies:
@@ -6426,32 +6281,33 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.11(hono@5.0.3)':
     dependencies:
-      hono: 4.13.23
+      hono: 5.0.3
 
-  '@hono/otel@1.4.0(hono@4.13.23)':
+  '@hono/otel@1.4.1(hono@5.0.3)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/semantic-conventions': 1.45.0
-      hono: 4.13.23
+      hono: 5.0.3
 
   '@hozon/adapter@0.3.4':
     dependencies:
       kysely: 0.29.9
 
-  '@hozon/db@0.5.6(@logtape/logtape@2.4.2)':
+  '@hozon/db@0.5.7(@logtape/logtape@2.4.2)':
     dependencies:
       '@hozon/adapter': 0.3.4
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       kysely: 0.29.9
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@hozon/node-sqlite@0.3.2':
+  '@hozon/node-sqlite@0.3.3':
     dependencies:
       '@hozon/adapter': 0.3.4
+      '@sozai/cache': 0.1.0
       kysely: 0.29.9
 
   '@hozon/postgres@0.3.0':
@@ -6464,8 +6320,8 @@ snapshots:
   '@hozon/provider@0.3.2(@logtape/logtape@2.4.2)':
     dependencies:
       '@hozon/adapter': 0.3.4
-      '@hozon/db': 0.5.6(@logtape/logtape@2.4.2)
-      '@hozon/node-sqlite': 0.3.2
+      '@hozon/db': 0.5.7(@logtape/logtape@2.4.2)
+      '@hozon/node-sqlite': 0.3.3
       '@hozon/postgres': 0.3.0
     transitivePeerDependencies:
       - '@logtape/logtape'
@@ -6480,15 +6336,6 @@ snapshots:
     dependencies:
       '@hpke/common': 1.13.0
       mlkem: 2.7.2
-
-  '@isaacs/cliui@8.0.2':
-    dependencies:
-      string-width: 5.1.2
-      string-width-cjs: string-width@4.2.3
-      strip-ansi: 7.2.0
-      strip-ansi-cjs: strip-ansi@6.0.1
-      wrap-ansi: 8.1.0
-      wrap-ansi-cjs: wrap-ansi@7.0.0
 
   '@isaacs/ttlcache@1.4.1': {}
 
@@ -6533,7 +6380,7 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@kigu/dev@0.3.6(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
+  '@kigu/dev@0.3.7(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@biomejs/biome': 2.6.10
       '@swc/cli': 0.8.2(@swc/core@1.16.22)(supports-color@8.1.1)
@@ -6565,22 +6412,23 @@ snapshots:
 
   '@kokuin/capability@0.9.1(@logtape/logtape@2.4.2)':
     dependencies:
-      '@kokuin/crypto': 0.9.1
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
+      '@kokuin/crypto': 0.9.3
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
       '@noble/hashes': 2.5.0
       '@sozai/bytes': 0.1.0
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@kokuin/controller@0.9.2(@logtape/logtape@2.4.2)':
+  '@kokuin/controller@0.9.4(@logtape/logtape@2.4.2)':
     dependencies:
-      '@kokuin/crypto': 0.9.1
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
+      '@kokuin/crypto': 0.9.3
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
       '@noble/curves': 2.5.0
       '@noble/hashes': 2.5.0
       '@noble/post-quantum': 0.8.0
       '@scure/base': 2.5.1
       '@sozai/bytes': 0.1.0
+      '@sozai/cache': 0.1.0
       '@sozai/json': 0.4.1
       micro-key-producer: 0.10.2
     transitivePeerDependencies:
@@ -6612,7 +6460,7 @@ snapshots:
 
   '@kokuin/crypto-napi@0.9.1':
     dependencies:
-      '@kokuin/crypto': 0.9.1
+      '@kokuin/crypto': 0.9.3
       '@kokuin/crypto-node': 0.9.1
     optionalDependencies:
       '@kokuin/crypto-napi-darwin-arm64': 0.9.1
@@ -6626,19 +6474,21 @@ snapshots:
 
   '@kokuin/crypto-node@0.9.1':
     dependencies:
-      '@kokuin/crypto': 0.9.1
+      '@kokuin/crypto': 0.9.3
 
-  '@kokuin/crypto@0.9.1':
+  '@kokuin/crypto@0.9.3':
     dependencies:
       '@noble/curves': 2.5.0
       '@noble/hashes': 2.5.0
       '@noble/post-quantum': 0.8.0
+      '@sozai/cache': 0.1.0
+      '@sozai/codec': 0.5.1
 
   '@kokuin/expo@0.9.0(@logtape/logtape@2.4.2)(expo@58.1.1(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))':
     dependencies:
-      '@kokuin/crypto': 0.9.1
+      '@kokuin/crypto': 0.9.3
       '@kokuin/otel': 0.9.0(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
       '@sozai/codec': 0.5.1
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
@@ -6655,19 +6505,20 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@kokuin/token@0.9.1(@logtape/logtape@2.4.2)':
+  '@kokuin/token@0.9.2(@logtape/logtape@2.4.2)':
     dependencies:
-      '@kokuin/crypto': 0.9.1
+      '@kokuin/crypto': 0.9.3
       '@kokuin/otel': 0.9.0(@logtape/logtape@2.4.2)
       '@noble/curves': 2.5.0
       '@noble/hashes': 2.5.0
       '@scure/base': 2.5.1
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
       '@sozai/bytes': 0.1.0
+      '@sozai/cache': 0.1.0
       '@sozai/codec': 0.5.1
       '@sozai/json': 0.4.1
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
-      '@sozai/schema': 0.1.7
+      '@sozai/schema': 0.1.9
     transitivePeerDependencies:
       - '@logtape/logtape'
 
@@ -6753,6 +6604,8 @@ snapshots:
 
   '@noble/ciphers@2.4.0': {}
 
+  '@noble/ciphers@2.5.0': {}
+
   '@noble/curves@2.4.0':
     dependencies:
       '@noble/hashes': 2.4.0
@@ -6764,12 +6617,6 @@ snapshots:
   '@noble/hashes@2.4.0': {}
 
   '@noble/hashes@2.5.0': {}
-
-  '@noble/post-quantum@0.7.1':
-    dependencies:
-      '@noble/ciphers': 2.4.0
-      '@noble/curves': 2.4.0
-      '@noble/hashes': 2.4.0
 
   '@noble/post-quantum@0.8.0':
     dependencies:
@@ -6821,9 +6668,6 @@ snapshots:
   '@opentelemetry/semantic-conventions@1.45.0': {}
 
   '@oxc-project/types@0.154.0': {}
-
-  '@pkgjs/parseargs@0.11.0':
-    optional: true
 
   '@polka/url@1.0.0-next.29': {}
 
@@ -6982,7 +6826,7 @@ snapshots:
 
   '@sindresorhus/merge-streams@4.0.0': {}
 
-  '@sozai/async@0.4.6': {}
+  '@sozai/async@0.4.7': {}
 
   '@sozai/bytes@0.1.0': {}
 
@@ -6992,32 +6836,32 @@ snapshots:
 
   '@sozai/event@0.1.7(@logtape/logtape@2.4.2)':
     dependencies:
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
     transitivePeerDependencies:
       - '@logtape/logtape'
 
   '@sozai/execution@0.2.3':
     dependencies:
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
       '@sozai/result': 0.2.2
 
   '@sozai/http-client@0.1.3':
     dependencies:
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
       '@sozai/codec': 0.5.1
       '@sozai/http-util': 0.1.0
       '@sozai/runtime': 0.1.1
 
-  '@sozai/http-server@0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)':
+  '@sozai/http-server@0.3.0(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
-      '@hono/node-server': 2.1.11(hono@4.13.23)
-      '@hono/otel': 1.4.0(hono@4.13.23)
-      '@sozai/async': 0.4.6
+      '@hono/node-server': 2.1.11(hono@5.0.3)
+      '@hono/otel': 1.4.1(hono@5.0.3)
+      '@sozai/async': 0.4.7
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       get-port: 7.2.0
-      hono: 4.13.23
+      hono: 5.0.3
     transitivePeerDependencies:
       - '@logtape/logtape'
 
@@ -7041,7 +6885,7 @@ snapshots:
 
   '@sozai/result@0.2.2':
     dependencies:
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
 
   '@sozai/runtime-expo@0.3.1(expo@58.1.1(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))':
     dependencies:
@@ -7052,8 +6896,9 @@ snapshots:
 
   '@sozai/runtime@0.1.1': {}
 
-  '@sozai/schema@0.1.7':
+  '@sozai/schema@0.1.9':
     dependencies:
+      '@sozai/cache': 0.1.0
       '@sozai/json': 0.4.1
       '@standard-schema/spec': 1.1.0
       ajv: 8.20.0
@@ -7062,7 +6907,7 @@ snapshots:
 
   '@sozai/stream@0.2.2':
     dependencies:
-      '@sozai/async': 0.4.6
+      '@sozai/async': 0.4.7
 
   '@standard-schema/spec@1.1.0': {}
 
@@ -7144,65 +6989,65 @@ snapshots:
     dependencies:
       '@swc/counter': 0.1.3
 
-  '@teikyo/access@0.6.2(@logtape/logtape@2.4.2)(hono@4.13.23)':
+  '@teikyo/access@0.7.0(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
       '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
       '@enkaku/server': 0.23.10(@logtape/logtape@2.4.2)
-      '@hozon/db': 0.5.6(@logtape/logtape@2.4.2)
+      '@hozon/db': 0.5.7(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.9.1(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
       '@sozai/codec': 0.5.1
-      '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
+      '@sozai/http-server': 0.3.0(@logtape/logtape@2.4.2)(hono@5.0.3)
       '@sozai/json': 0.4.1
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
-      '@teikyo/hozon': 0.4.0(@logtape/logtape@2.4.2)(hono@4.13.23)
+      '@teikyo/hozon': 0.5.0(@logtape/logtape@2.4.2)(hono@5.0.3)
     transitivePeerDependencies:
       - '@logtape/logtape'
       - hono
 
-  '@teikyo/enkaku@0.6.2(@logtape/logtape@2.4.2)(hono@4.13.23)':
+  '@teikyo/enkaku@0.7.0(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
       '@enkaku/http-serve': 0.23.6(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
       '@enkaku/server': 0.23.10(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.9.1(@logtape/logtape@2.4.2)
-      '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
-      '@teikyo/access': 0.6.2(@logtape/logtape@2.4.2)(hono@4.13.23)
-      hono: 4.13.23
+      '@sozai/http-server': 0.3.0(@logtape/logtape@2.4.2)(hono@5.0.3)
+      '@teikyo/access': 0.7.0(@logtape/logtape@2.4.2)(hono@5.0.3)
+      hono: 5.0.3
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@teikyo/hozon@0.4.0(@logtape/logtape@2.4.2)(hono@4.13.23)':
+  '@teikyo/hozon@0.5.0(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
-      '@hozon/db': 0.5.6(@logtape/logtape@2.4.2)
+      '@hozon/db': 0.5.7(@logtape/logtape@2.4.2)
       '@hozon/provider': 0.3.2(@logtape/logtape@2.4.2)
-      '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
-      hono: 4.13.23
+      '@sozai/http-server': 0.3.0(@logtape/logtape@2.4.2)(hono@5.0.3)
+      hono: 5.0.3
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@teikyo/principal@0.1.3(@logtape/logtape@2.4.2)(hono@4.13.23)':
+  '@teikyo/principal@0.2.0(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
       '@kokuin/capability': 0.9.1(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
-      '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
-      hono: 4.13.23
+      '@kokuin/token': 0.9.2(@logtape/logtape@2.4.2)
+      '@sozai/http-server': 0.3.0(@logtape/logtape@2.4.2)(hono@5.0.3)
+      hono: 5.0.3
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@teikyo/rate-limit@0.3.1(@logtape/logtape@2.4.2)(hono@4.13.23)':
+  '@teikyo/rate-limit@0.4.0(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
-      '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
-      '@teikyo/principal': 0.1.3(@logtape/logtape@2.4.2)(hono@4.13.23)
-      hono: 4.13.23
-      hono-rate-limiter: 0.5.4(hono@4.13.23)
+      '@sozai/http-server': 0.3.0(@logtape/logtape@2.4.2)(hono@5.0.3)
+      '@teikyo/principal': 0.2.0(@logtape/logtape@2.4.2)(hono@5.0.3)
+      hono: 5.0.3
+      hono-rate-limiter: 0.5.4(hono@5.0.3)
     transitivePeerDependencies:
       - '@logtape/logtape'
       - unstorage
 
-  '@testcontainers/postgresql@12.2.2(bare-buffer@3.7.3)(supports-color@8.1.1)':
+  '@testcontainers/postgresql@12.2.3(bare-buffer@3.7.3)(supports-color@8.1.1)':
     dependencies:
-      testcontainers: 12.2.2(bare-buffer@3.7.3)(supports-color@8.1.1)
+      testcontainers: 12.2.3(bare-buffer@3.7.3)(supports-color@8.1.1)
     transitivePeerDependencies:
       - bare-abort-controller
       - bare-buffer
@@ -7451,10 +7296,6 @@ snapshots:
 
   '@xmldom/xmldom@0.9.12': {}
 
-  abort-controller@3.0.0:
-    dependencies:
-      event-target-shim: 5.0.1
-
   accepts@1.3.8:
     dependencies:
       mime-types: 2.1.35
@@ -7492,8 +7333,6 @@ snapshots:
 
   ansi-regex@5.0.1: {}
 
-  ansi-regex@6.6.0: {}
-
   ansi-styles@3.2.1:
     dependencies:
       color-convert: 1.9.3
@@ -7503,32 +7342,6 @@ snapshots:
       color-convert: 2.0.1
 
   ansi-styles@5.2.0: {}
-
-  ansi-styles@6.2.3: {}
-
-  archiver-utils@5.0.2:
-    dependencies:
-      glob: 10.5.0
-      graceful-fs: 4.2.12
-      is-stream: 2.0.1
-      lazystream: 1.0.1
-      lodash: 4.18.1
-      normalize-path: 3.0.0
-      readable-stream: 4.8.0
-
-  archiver@7.0.1(bare-buffer@3.7.3):
-    dependencies:
-      archiver-utils: 5.0.2
-      async: 3.2.6
-      buffer-crc32: 1.0.0
-      readable-stream: 4.8.0
-      readdir-glob: 1.1.3
-      tar-stream: 3.2.2(bare-buffer@3.7.3)
-      zip-stream: 6.0.1
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - bare-buffer
-      - react-native-b4a
 
   arg@5.0.2: {}
 
@@ -7543,8 +7356,6 @@ snapshots:
   assertion-error@2.0.1: {}
 
   async-lock@1.5.0: {}
-
-  async@3.2.6: {}
 
   b4a@1.9.0: {}
 
@@ -7742,16 +7553,9 @@ snapshots:
     dependencies:
       node-int64: 0.4.0
 
-  buffer-crc32@1.0.0: {}
-
   buffer-from@1.1.2: {}
 
   buffer@5.7.1:
-    dependencies:
-      base64-js: 1.5.1
-      ieee754: 1.2.1
-
-  buffer@6.0.3:
     dependencies:
       base64-js: 1.5.1
       ieee754: 1.2.1
@@ -7834,14 +7638,6 @@ snapshots:
 
   commander@8.3.0: {}
 
-  compress-commons@6.0.2:
-    dependencies:
-      crc-32: 1.2.2
-      crc32-stream: 6.0.0
-      is-stream: 2.0.1
-      normalize-path: 3.0.0
-      readable-stream: 4.8.0
-
   compressible@2.0.18:
     dependencies:
       mime-db: 1.54.0
@@ -7880,20 +7676,11 @@ snapshots:
     dependencies:
       browserslist: 4.29.6
 
-  core-util-is@1.0.3: {}
-
   cpu-features@0.0.10:
     dependencies:
       buildcheck: 0.0.7
       nan: 2.30.0
     optional: true
-
-  crc-32@1.2.2: {}
-
-  crc32-stream@6.0.0:
-    dependencies:
-      crc-32: 1.2.2
-      readable-stream: 4.8.0
 
   cross-spawn@7.1.2:
     dependencies:
@@ -7979,15 +7766,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  eastasianwidth@0.2.0: {}
-
   ee-first@1.1.1: {}
 
   electron-to-chromium@1.5.497: {}
 
   emoji-regex@8.0.0: {}
-
-  emoji-regex@9.2.2: {}
 
   encodeurl@1.0.4: {}
 
@@ -8046,15 +7829,11 @@ snapshots:
 
   etag@1.8.1: {}
 
-  event-target-shim@5.0.1: {}
-
   events-universal@1.0.1:
     dependencies:
       bare-events: 2.9.2
     transitivePeerDependencies:
       - bare-abort-controller
-
-  events@3.3.0: {}
 
   eventsource-parser@4.1.3: {}
 
@@ -8302,11 +8081,6 @@ snapshots:
     dependencies:
       flow-estree: 0.340.0
 
-  foreground-child@3.3.1:
-    dependencies:
-      cross-spawn: 7.1.2
-      signal-exit: 4.1.0
-
   form-data-encoder@4.1.0: {}
 
   fresh@0.5.2: {}
@@ -8338,15 +8112,6 @@ snapshots:
   glob-parent@5.1.2:
     dependencies:
       is-glob: 4.0.3
-
-  glob@10.5.0:
-    dependencies:
-      foreground-child: 3.3.1
-      jackspeak: 3.4.3
-      minimatch: 9.0.9
-      minipass: 7.1.3
-      package-json-from-dist: 1.0.1
-      path-scurry: 1.11.1
 
   globby@16.2.4:
     dependencies:
@@ -8391,11 +8156,11 @@ snapshots:
     dependencies:
       hermes-estree: 0.36.1
 
-  hono-rate-limiter@0.5.4(hono@4.13.23):
+  hono-rate-limiter@0.5.4(hono@5.0.3):
     dependencies:
-      hono: 4.13.23
+      hono: 5.0.3
 
-  hono@4.13.23: {}
+  hono@5.0.3: {}
 
   hosted-git-info@7.0.2:
     dependencies:
@@ -8463,8 +8228,6 @@ snapshots:
 
   is-plain-obj@1.1.0: {}
 
-  is-stream@2.0.1: {}
-
   is-stream@3.0.0: {}
 
   is-stream@4.0.1: {}
@@ -8473,17 +8236,9 @@ snapshots:
     dependencies:
       is-docker: 2.2.1
 
-  isarray@1.0.0: {}
-
   isexe@2.0.0: {}
 
   isexe@4.0.0: {}
-
-  jackspeak@3.4.3:
-    dependencies:
-      '@isaacs/cliui': 8.0.2
-    optionalDependencies:
-      '@pkgjs/parseargs': 0.11.0
 
   jest-get-type@29.6.3: {}
 
@@ -8551,10 +8306,6 @@ snapshots:
 
   lan-network@0.2.1: {}
 
-  lazystream@1.0.1:
-    dependencies:
-      readable-stream: 2.3.8
-
   leven@3.1.0: {}
 
   lightningcss-android-arm64@1.33.0:
@@ -8611,8 +8362,6 @@ snapshots:
   lodash.debounce@4.0.8: {}
 
   lodash.throttle@4.1.1: {}
-
-  lodash@4.18.1: {}
 
   log-symbols@2.2.0:
     dependencies:
@@ -9033,15 +8782,9 @@ snapshots:
     dependencies:
       brace-expansion: 5.1.2
 
-  minimatch@5.1.9:
-    dependencies:
-      brace-expansion: 2.1.8
-
   minimatch@9.0.9:
     dependencies:
       brace-expansion: 2.1.8
-
-  minipass@7.1.3: {}
 
   mkdirp-classic@0.5.3: {}
 
@@ -9075,8 +8818,6 @@ snapshots:
   node-int64@0.4.0: {}
 
   node-releases@2.0.67: {}
-
-  normalize-path@3.0.0: {}
 
   normalize-url@8.1.1: {}
 
@@ -9164,8 +8905,6 @@ snapshots:
 
   p-timeout@6.1.4: {}
 
-  package-json-from-dist@1.0.1: {}
-
   parse-png@2.1.0:
     dependencies:
       pngjs: 3.4.0
@@ -9177,11 +8916,6 @@ snapshots:
   path-key@4.0.0: {}
 
   path-parse@1.0.7: {}
-
-  path-scurry@1.11.1:
-    dependencies:
-      lru-cache: 10.4.3
-      minipass: 7.1.3
 
   pathe@2.0.3: {}
 
@@ -9222,10 +8956,6 @@ snapshots:
       react-is: 18.3.1
 
   proc-log@4.2.0: {}
-
-  process-nextick-args@2.0.1: {}
-
-  process@0.11.10: {}
 
   progress@2.0.3: {}
 
@@ -9332,33 +9062,11 @@ snapshots:
 
   react@19.3.0: {}
 
-  readable-stream@2.3.8:
-    dependencies:
-      core-util-is: 1.0.3
-      inherits: 2.0.4
-      isarray: 1.0.0
-      process-nextick-args: 2.0.1
-      safe-buffer: 5.1.2
-      string_decoder: 1.1.1
-      util-deprecate: 1.0.2
-
   readable-stream@3.6.2:
     dependencies:
       inherits: 2.0.4
       string_decoder: 1.3.0
       util-deprecate: 1.0.2
-
-  readable-stream@4.8.0:
-    dependencies:
-      abort-controller: 3.0.0
-      buffer: 6.0.3
-      events: 3.3.0
-      process: 0.11.10
-      string_decoder: 1.3.0
-
-  readdir-glob@1.1.3:
-    dependencies:
-      minimatch: 5.1.9
 
   regenerate-unicode-properties@10.3.0:
     dependencies:
@@ -9437,8 +9145,6 @@ snapshots:
   run-parallel@1.2.0:
     dependencies:
       queue-microtask: 1.2.3
-
-  safe-buffer@5.1.2: {}
 
   safe-buffer@5.2.1: {}
 
@@ -9587,16 +9293,6 @@ snapshots:
       is-fullwidth-code-point: 3.0.0
       strip-ansi: 6.0.1
 
-  string-width@5.1.2:
-    dependencies:
-      eastasianwidth: 0.2.0
-      emoji-regex: 9.2.2
-      strip-ansi: 7.2.0
-
-  string_decoder@1.1.1:
-    dependencies:
-      safe-buffer: 5.1.2
-
   string_decoder@1.3.0:
     dependencies:
       safe-buffer: 5.2.1
@@ -9608,10 +9304,6 @@ snapshots:
   strip-ansi@6.0.1:
     dependencies:
       ansi-regex: 5.0.1
-
-  strip-ansi@7.2.0:
-    dependencies:
-      ansi-regex: 6.6.0
 
   strip-dirs@3.0.0:
     dependencies:
@@ -9660,10 +9352,10 @@ snapshots:
       pump: 3.0.4
       tar-stream: 2.2.0
 
-  tar-fs@3.1.3(bare-buffer@3.7.3):
+  tar-fs@3.1.4(bare-buffer@3.7.3):
     dependencies:
       pump: 3.0.4
-      tar-stream: 3.2.2(bare-buffer@3.7.3)
+      tar-stream: 3.3.0(bare-buffer@3.7.3)
     optionalDependencies:
       bare-fs: 4.8.5(bare-buffer@3.7.3)
       bare-path: 3.1.3
@@ -9689,7 +9381,7 @@ snapshots:
       - bare-abort-controller
       - react-native-b4a
 
-  tar-stream@3.2.2(bare-buffer@3.7.3):
+  tar-stream@3.3.0(bare-buffer@3.7.3):
     dependencies:
       b4a: 1.9.0
       bare-fs: 4.8.5(bare-buffer@3.7.3)
@@ -9719,11 +9411,10 @@ snapshots:
       commander: 2.20.3
       source-map-support: 0.5.21
 
-  testcontainers@12.2.2(bare-buffer@3.7.3)(supports-color@8.1.1):
+  testcontainers@12.2.3(bare-buffer@3.7.3)(supports-color@8.1.1):
     dependencies:
       '@balena/dockerignore': 1.0.2
       '@types/dockerode': 4.0.2
-      archiver: 7.0.1(bare-buffer@3.7.3)
       async-lock: 1.5.0
       byline: 5.0.0
       debug: 4.4.3(supports-color@8.1.1)
@@ -9733,9 +9424,10 @@ snapshots:
       proper-lockfile: 4.1.2
       properties-reader: 3.0.1(supports-color@8.1.1)
       ssh2: 1.17.0
-      tar-fs: 3.1.3(bare-buffer@3.7.3)
+      tar-fs: 3.1.4(bare-buffer@3.7.3)
+      tar-stream: 3.3.0(bare-buffer@3.7.3)
       tmp: 0.2.7
-      undici: 8.13.0
+      undici: 8.14.1
     transitivePeerDependencies:
       - bare-abort-controller
       - bare-buffer
@@ -9787,7 +9479,7 @@ snapshots:
 
   ts-algebra@2.0.0: {}
 
-  ts-mls@2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)(@noble/post-quantum@0.7.1):
+  ts-mls@2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0):
     dependencies:
       '@hpke/core': 1.10.1
       '@noble/ciphers': 2.4.0
@@ -9795,7 +9487,35 @@ snapshots:
       '@hpke/hybridkem-x-wing': 0.7.1
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
-      '@noble/post-quantum': 0.7.1
+
+  ts-mls@2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.5.0)(@noble/post-quantum@0.8.0):
+    dependencies:
+      '@hpke/core': 1.10.1
+      '@noble/ciphers': 2.4.0
+    optionalDependencies:
+      '@hpke/hybridkem-x-wing': 0.7.1
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.5.0
+      '@noble/post-quantum': 0.8.0
+
+  ts-mls@2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.5.0)(@noble/curves@2.4.0)(@noble/hashes@2.5.0):
+    dependencies:
+      '@hpke/core': 1.10.1
+      '@noble/ciphers': 2.5.0
+    optionalDependencies:
+      '@hpke/hybridkem-x-wing': 0.7.1
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.5.0
+
+  ts-mls@2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.5.0)(@noble/curves@2.5.0)(@noble/hashes@2.5.0)(@noble/post-quantum@0.8.0):
+    dependencies:
+      '@hpke/core': 1.10.1
+      '@noble/ciphers': 2.5.0
+    optionalDependencies:
+      '@hpke/hybridkem-x-wing': 0.7.1
+      '@noble/curves': 2.5.0
+      '@noble/hashes': 2.5.0
+      '@noble/post-quantum': 0.8.0
 
   tsx@4.23.15:
     dependencies:
@@ -9833,7 +9553,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.13.0: {}
+  undici@8.14.1: {}
 
   unicode-canonical-property-names-ecmascript@2.0.1: {}
 
@@ -9926,12 +9646,6 @@ snapshots:
       string-width: 4.2.3
       strip-ansi: 6.0.1
 
-  wrap-ansi@8.1.0:
-    dependencies:
-      ansi-styles: 6.2.3
-      string-width: 5.1.2
-      strip-ansi: 7.2.0
-
   wrappy@1.0.2: {}
 
   write-file-atomic@7.0.1:
@@ -9976,9 +9690,3 @@ snapshots:
   yauzl@3.4.0:
     dependencies:
       pend: 1.2.0
-
-  zip-stream@6.0.1:
-    dependencies:
-      archiver-utils: 5.0.2
-      compress-commons: 6.0.2
-      readable-stream: 4.8.0
