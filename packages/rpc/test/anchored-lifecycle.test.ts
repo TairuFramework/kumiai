@@ -359,6 +359,10 @@ async function fixture(
   const activate = vi.fn(async () => {
     order.push('controlLanes', 'runtime')
   })
+  const publishingAtActivation: Array<boolean> = []
+  const onActivated = vi.fn(() => {
+    publishingAtActivation.push(lifecycle.isPublishing())
+  })
   const lifecycle: AnchoredLifecycle = createAnchoredLifecycle({
     identity,
     hub: checkedHub,
@@ -371,6 +375,7 @@ async function fixture(
     replayJournal: replay,
     prepare,
     activate,
+    onActivated,
     onError: options.defaultReporter ? undefined : host.onError,
     onSecurityNotice: host.onSecurityNotice,
     signal: abort.signal,
@@ -406,6 +411,8 @@ async function fixture(
     statuses,
     prepare,
     activate,
+    onActivated,
+    publishingAtActivation,
     replay,
     catchUp,
     boundary,
@@ -1180,6 +1187,21 @@ test('in-lane checks prepare historical work without recursively entering the la
   expect(f.activate).toHaveBeenCalledOnce()
 })
 
+test('activation is announced only after a pass that ran it opens publishing', async () => {
+  const f = await fixture()
+  f.activate.mockRejectedValueOnce(new Error('runtime unavailable'))
+  await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toThrow('runtime unavailable')
+  expect(f.onActivated).not.toHaveBeenCalled()
+  await f.runInLane(() => f.lifecycle.checkInLane({ trigger: 'startup' }))
+  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+  expect(f.onActivated).not.toHaveBeenCalled()
+  f.catchUp.mockResolvedValueOnce('stranded')
+  await f.lifecycle.check({ trigger: 'startup' })
+  expect(f.onActivated).not.toHaveBeenCalled()
+  await f.lifecycle.check({ trigger: 'reconnect' })
+  expect(f.publishingAtActivation).toEqual([true])
+})
+
 test.each(['configuration', 'genesis', 'offline'] as const)(
   'startup %s failure precedes topic use and remains repairable',
   async (phase) => {
@@ -1942,6 +1964,7 @@ test('a failed superseded pass keeps its watcher and retries activation on the n
   f.lifecycle.catchUp(status)
   await f.runInLane(async () => {})
   expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+  expect(f.publishingAtActivation).toEqual([true, true])
   expect(f.durable().proved?.nodeID).toBe(f.child)
   expect(f.watcher).toHaveBeenCalledOnce()
   expect(vi.getTimerCount()).toBe(1)

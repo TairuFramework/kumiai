@@ -15,8 +15,8 @@ const live = ({ nodes }: { nodes?: Array<string> }) =>
     (nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head: null, adoptedChild: null })),
   )
 
-async function storedAttempt(accepted = false) {
-  const s = await delegatedPeers({ owed: ['role:carol=admin'] })
+async function storedAttempt(accepted = false, distinctChildren = false) {
+  const s = await delegatedPeers({ owed: ['role:carol=admin'], distinctChildren })
   s.lookups.push(live)
   if (accepted) s.alice.recoveryJournal.crashAt({ method: 'markPublished', applied: false })
   s.publications.push(accepted ? '001' : failure('HUB_RATE_LIMITED'))
@@ -236,7 +236,7 @@ test('a stored delegated attempt without a chain capability refuses configuratio
 })
 
 test('restart abandons an accepted attempt then publishes against the current parent head', async () => {
-  const { s } = await storedAttempt()
+  const { s } = await storedAttempt(false, true)
   s.publications.push('001')
   await s.restart()
   await s.alice.peer.replay()
@@ -512,6 +512,7 @@ test('a record error during live adoption retries without discarding the candida
     senderDID: 'bob',
     recoverySecret: new Uint8Array(32).fill(0x93),
     epoch: 2,
+    expectedHead: '0000000000000000',
   })
   await s.alice.peer.resync()
   expect(s.alice.mls.epoch()).toBe(3)

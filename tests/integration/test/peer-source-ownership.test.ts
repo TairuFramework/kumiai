@@ -1077,6 +1077,9 @@ test('supported unanchored source switches never copy coverage', async () => {
         get connectionGate() {
           return connection.connectionGate
         },
+        get events() {
+          return connection.events
+        },
         fetchTopic: async (params) => {
           requests.push(params)
           return connection.fetchTopic(params)

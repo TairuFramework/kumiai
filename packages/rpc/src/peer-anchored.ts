@@ -330,6 +330,12 @@ export function createAnchored(params: AnchoredParams): Anchored {
       await appDelivery.restorePending()
       await rebuildEpoch()
     }
+    let appPullOwed = crypto.pending != null
+    const pullOwedApp = () => {
+      if (!appPullOwed) return
+      appPullOwed = false
+      appDelivery.requestAppPull()
+    }
     const active = createAnchoredLifecycle({
       identity: group,
       hub,
@@ -400,6 +406,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       },
       prepare,
       activate: activateRuntime,
+      onActivated: pullOwedApp,
       onSecurityNotice: host.onSecurityNotice,
       onError,
       signal: abort.signal,
@@ -482,7 +489,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
       },
       prepare,
       checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),
-      buildRuntime: activateRuntime,
+      buildRuntime: async () => {
+        appPullOwed = crypto.pending != null
+        await activateRuntime()
+        if (active.isPublishing()) pullOwedApp()
+      },
       requestFresh: async () => recovery.queueFresh(),
       requestKeyExpired: (record) =>
         state.recoveryRequestKey?.requestID === record.attempt.requestID &&

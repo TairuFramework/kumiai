@@ -7,6 +7,7 @@ import {
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import {
+  HeadMismatchError,
   InvalidStatementError,
   NodeUnknownError,
   ProofRequiredError,
@@ -107,7 +108,16 @@ export class ScriptedRecoveryHub extends FakeHub {
           capability = {
             audience: chain.audience,
             register: (params) => chain.register(params),
-            info: (params) => chain.info(params),
+            info: async (params) => {
+              const info = await chain.info(params)
+              if (owner.#proofs.has(did) || owner.#rendezvous.has(did)) return info
+              return {
+                ...info,
+                ...(info.nodes == null
+                  ? {}
+                  : { nodes: info.nodes.map((node) => ({ ...node, head: null })) }),
+              }
+            },
             control: (params) => chain.control(params),
             prove: async (params) => {
               const value = decodeHubStatement(decodeSignedHubStatement(params.proof).statement)
@@ -364,6 +374,7 @@ export class ScriptedRecoveryHub extends FakeHub {
     const parent = this.#keys.get(toB64U(value.parent))
     if (parent == null) throw new NodeUnknownError()
     let signer = parent
+    let nonce: string | undefined
     if (params.transition.delegation != null) {
       const delegation = verifyHubStatement({
         signed: decodeSignedHubStatement(params.transition.delegation),
@@ -375,11 +386,11 @@ export class ScriptedRecoveryHub extends FakeHub {
         delegation.requesterDID !== params.senderDID ||
         toB64U(delegation.chainID) !== this.chainID() ||
         delegation.notAfter < Math.floor(Date.now() / 1000) ||
-        delegation.notAfter > Math.floor(Date.now() / 1000) + 900 ||
-        this.#nonces.has(toB64U(delegation.nonce))
+        delegation.notAfter > Math.floor(Date.now() / 1000) + 900
       )
-        throw new InvalidStatementError('Invalid delegation bindings or expiry or spent nonce')
+        throw new InvalidStatementError('Invalid delegation bindings or expiry')
       signer = delegation.delegateKey
+      nonce = toB64U(delegation.nonce)
     }
     verifyHubStatement({ signed, publicKey: signer, kind: 'rotation' })
     if (
@@ -391,6 +402,16 @@ export class ScriptedRecoveryHub extends FakeHub {
       value.epoch !== (this.#epochs.get(toB64U(value.parent)) ?? -1) + 1
     )
       throw new InvalidStatementError('Wrong rotation transcript')
+    const parentID = toB64U(value.parent)
+    if (this.#state(parentID) !== 'live') throw new SupersededError()
+    if (nonce == null && !this.#proofs.get(params.senderDID)?.has(parentID))
+      throw new ProofRequiredError()
+    if (this.#keys.has(toB64U(deriveNodeID({ chainID: value.chainID, publicKey: value.childKey }))))
+      throw new InvalidStatementError('Duplicate child key')
+    if ((this.#heads.get(parentID) ?? null) !== params.expectedHead)
+      throw new HeadMismatchError('Head mismatch')
+    if (nonce != null && this.#nonces.has(nonce))
+      throw new InvalidStatementError('Spent delegation nonce')
     return value
   }
 
@@ -426,6 +447,8 @@ export class ScriptedRecoveryHub extends FakeHub {
     const replay = this.#acceptedReplay(params)
     if (replay != null) return { sequenceID: replay }
     await this.authorizePublication(params)
+    const accepted = this.#acceptedReplay(params)
+    if (accepted != null) return { sequenceID: accepted }
     const rotation = params.transition == null ? null : this.validateTransition(params)
     if (params.topicID === this.#topics?.commit && rotation == null)
       throw new InvalidStatementError()
@@ -438,23 +461,28 @@ export class ScriptedRecoveryHub extends FakeHub {
       params.node == null
     )
       throw new ProofRequiredError()
-    if (rotation != null && this.#state(toB64U(rotation.parent)) !== 'live')
-      throw new SupersededError()
     if (rotation == null && params.node != null && this.#state(params.node) !== 'live')
       throw new SupersededError()
     const node = rotation == null ? params.node : toB64U(rotation.parent)
     if (node != null) this.#nodes.set(params.payload, node)
     if (params.transition != null)
       this.#transitions.set(params.payload, structuredClone(params.transition))
-    const { proof: _, node: __, transition: ___, ...plain } = params
-    const result = await super.publish(plain)
+    const { proof: _, node: __, transition: ___, expectedHead, ...plain } = params
+    const publication = super.publish(
+      rotation == null && expectedHead !== undefined ? { ...plain, expectedHead } : plain,
+    )
+    if (rotation != null) {
+      const sequenceID = this.head(params.topicID)
+      if (sequenceID == null) throw new Error('Missing accepted rotation position')
+      this.acceptScriptedTransition(params, sequenceID)
+    }
+    const result = await publication
     if (node != null && params.retain === 'log') {
       const key = JSON.stringify([params.topicID, node])
       const positions = this.#positions.get(key) ?? []
       if (!positions.includes(result.sequenceID)) positions.push(result.sequenceID)
       this.#positions.set(key, positions)
     }
-    if (params.transition != null) this.acceptScriptedTransition(params, result.sequenceID)
     return result
   }
 }

@@ -1,7 +1,7 @@
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type { HubProtocol, PublishParams, StoredMessage } from '@kumiai/hub-protocol'
 import { RateLimitedError } from '@kumiai/hub-protocol'
@@ -191,6 +191,7 @@ export function wireFixture(
     return {
       raw,
       adapter,
+      isReceiving: () => hub.registry.isOnline(normalizeDID(memberIdentity.id)),
       disconnect: () => current.dispose(),
       goOffline: async () => {
         offline ??= Promise.withResolvers<void>()
