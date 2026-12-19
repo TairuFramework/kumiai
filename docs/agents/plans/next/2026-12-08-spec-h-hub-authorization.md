@@ -18,7 +18,7 @@ and the [slice 3 plan](2026-12-09-spec-h-slice-3-peer-integration.md) its decisi
 proved and saved before bound use, approval calls `peer.reconcileAdoptions()`, and recovery
 confirms before durable adoption. The hub permits one receive connection per DID; concurrent
 same-DID devices follow the
-[per-connection receive PR](2026-12-15-hub-per-connection-receive.md).
+[per-connection receive PR](../backlog/2026-12-15-hub-per-connection-receive.md).
 
 ## Intent and why
 

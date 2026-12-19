@@ -113,8 +113,8 @@ Decisions and invariants. The [peer README](../../packages/rpc/README.md#hub-anc
 - Delegated recovery confirms before durable adoption and installed-child proof, then saves proof
   before re-arming the commit subscription. No speculative candidate proof is recorded.
 - Same-DID commits from another leaf pass validation; only the own leaf is refused. The hub binds
-  one receive connection per DID, so same-DID devices are online one at a time
-  ([per-connection receive follow-up](plans/next/2026-12-15-hub-per-connection-receive.md)).
+  one receive connection per DID, so each device needs its own DID and one hub adapter
+  ([why several are not supported](plans/backlog/2026-12-15-hub-per-connection-receive.md)).
 - Unanchored groups keep wire bytes, topic/AAD derivation, undelegated recovery and gap rules, and
   do no chain work. Source-qualified cursors and receive preflight apply to every peer.
 - Each group's stores belong to one durable log source (`hub:<storeID>` or `loopback:<id>`),

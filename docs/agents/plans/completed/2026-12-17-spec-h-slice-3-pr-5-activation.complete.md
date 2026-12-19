@@ -25,7 +25,7 @@ PR 5 of Spec H slice 3 activates the four earlier slice 3 PRs through ordinary `
 ## Follow-on work
 
 - `docs/agents/plans/next/2026-12-17-spec-h-activation-follow-ups.md` lists the deferred review findings, coverage gaps, the CI split and the `peer.ts` split.
-- `docs/agents/plans/next/2026-12-15-hub-per-connection-receive.md` covers receive per connection for same-DID devices.
+- `docs/agents/plans/backlog/2026-12-15-hub-per-connection-receive.md` covers receive per connection for same-DID devices.
 
 ## Status
 
