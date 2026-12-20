@@ -35,7 +35,12 @@ import {
 import type { DeviceRegistry } from './registry.js'
 
 export type RecoveryRefusalReason =
-  'binding' | 'lapse' | 'floor' | 'policy' | 'invalid' | 'transition'
+  | 'binding'
+  | 'lapse'
+  | 'floor'
+  | 'policy'
+  | 'invalid'
+  | 'transition'
 export type RecoveryVerdict = {
   groupID: string
   requestID: string
