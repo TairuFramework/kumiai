@@ -19,11 +19,7 @@ import {
 import { activationScenario, withholdLiveCommitTraffic } from './fixtures/activation-peer.js'
 
 type LoserBoundary =
-  | 'journal.clear'
-  | 'duty.clear'
-  | 'winner.prove'
-  | 'winner.save'
-  | 'winner.cursor'
+  'journal.clear' | 'duty.clear' | 'winner.prove' | 'winner.save' | 'winner.cursor'
 
 for (const caller of ['normal', 'replay', 'refused replay'] as const) {
   for (const boundary of [
@@ -151,6 +147,7 @@ for (const caller of ['normal', 'replay', 'refused replay'] as const) {
               })
             }
             const build = buildRemoveCommit({
+              identity: f.creator.identity,
               access: f.creator.access,
               memberDID: bob.identity.id,
               prepare: async () => ({

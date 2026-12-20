@@ -1,4 +1,4 @@
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -22,31 +22,31 @@ import {
   type Member,
   makeMember,
   mintInvite,
-  newIdentity,
   restoreMemberHandle,
 } from './app-lane-e2e.js'
 import { fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const lifecycle = (await import('./fixtures/lifecycle.js')) as {
-  agent: (byte: number) => OwnIdentity
+  agent: (byte: number) => Promise<MultiKeyIdentity>
   timedBinding: (params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
     parent?: string
-    issuer?: OwnIdentity
+    issuer?: MultiKeyIdentity
   }) => Promise<ControllerBinding>
 }
 
 test('the app-lane invite build publishes its preservation clock and delivers the input invite', async () => {
   const hub = createWireHub()
-  const aliceID = lifecycle.agent(41)
-  const bobID = lifecycle.agent(51)
-  const carolID = lifecycle.agent(52)
+  const aliceID = await lifecycle.agent(41)
+  const bobID = await lifecycle.agent(51)
+  const carolID = await lifecycle.agent(52)
   const now = Math.floor(Date.now() / 1000)
   const creatorBinding = await lifecycle.timedBinding({
     identity: aliceID,
@@ -77,6 +77,7 @@ test('the app-lane invite build publishes its preservation clock and delivers th
   )
   const stale = await createInvite({ group, identity: aliceID, recipientDID: bobID.id })
   const withBob = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group,
     keyPackage: staleBundle.publicPackage,
@@ -99,6 +100,7 @@ test('the app-lane invite build publishes its preservation clock and delivers th
     recipientDID: carolID.id,
   })
   const withCarol = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group: withBob.newGroup,
     keyPackage: carolBundle.publicPackage,
@@ -204,10 +206,10 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
-    const carolID = newIdentity()
-    const daveID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
+    const carolID = await deviceIdentity()
+    const daveID = await deviceIdentity()
 
     const aliceSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
     const bobSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
@@ -237,6 +239,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
     const { commitInvite } = await import('@kumiai/mls')
     const addBob = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: bobMaterial.bundle.publicPackage,
@@ -258,6 +261,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bodies,
     })
     const addCarol = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: carolMaterial.bundle.publicPackage,
@@ -366,8 +370,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -392,6 +396,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bodies,
     })
     const added = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,
@@ -470,8 +475,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -496,6 +501,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bodies,
     })
     const added = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,
@@ -564,8 +570,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -590,6 +596,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bodies,
     })
     const added = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,
@@ -654,8 +661,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -680,6 +687,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bodies,
     })
     const added = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,
@@ -782,8 +790,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -808,6 +816,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bodies,
     })
     const added = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,
@@ -888,7 +897,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       .dispatch('chat/posted', { data: { text: 'authored after a restart' } })
 
     const { readMessageEpoch } = await import('@kumiai/mls')
-    const observerID = newIdentity()
+    const observerID = await deviceIdentity()
     const observer = hub.connect(observerID)
     await observer.subscribe({ subscriberDID: observerID.id, topicID: appTopic })
     const observed = await vi.waitFor(

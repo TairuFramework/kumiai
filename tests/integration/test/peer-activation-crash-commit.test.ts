@@ -147,6 +147,7 @@ for (const boundary of [
           publications.length = 0
           fault.arm()
           const build = buildRemoveCommit({
+            identity: f.creator.identity,
             access: f.creator.access,
             memberDID: bob.identity.id,
             prepare: async () => ({
@@ -286,6 +287,7 @@ for (const refusals of [-1, 0, 2, 4]) {
           await expect(
             f.creator.peer.commit({
               build: buildRemoveCommit({
+                identity: f.creator.identity,
                 access: f.creator.access,
                 memberDID: bob.identity.id,
                 prepare: async () => ({
@@ -498,6 +500,7 @@ for (const caller of ['normal', 'accepted replay'] as const) {
           tag: commitTopic(await f.creator.access.read((handle) => handle.deriveRecoverySecret())),
         })
         const build = buildRemoveCommit({
+          identity: f.creator.identity,
           access: f.creator.access,
           memberDID: bob.identity.id,
           prepare: async () => ({
@@ -646,6 +649,7 @@ for (const boundary of ['control', 'duty.clear'] as const) {
           active = true
           await f.creator.peer.commit({
             build: buildRemoveCommit({
+              identity: f.creator.identity,
               access: f.creator.access,
               memberDID: bob.identity.id,
               prepare: async () => ({
@@ -745,6 +749,7 @@ for (const caller of ['normal', 'replay'] as const) {
           })
           .toBe(0)
         const build = buildRemoveCommit({
+          identity: f.creator.identity,
           access: f.creator.access,
           memberDID: bob.identity.id,
           prepare: async () => ({
@@ -1012,6 +1017,7 @@ describe('rotation signer throws', () => {
       let discarded = 0
       let signed = 0
       const build = buildRemoveCommit({
+        identity: f.creator.identity,
         access: f.creator.access,
         memberDID: bob.identity.id,
         prepare: async () => ({
@@ -1391,6 +1397,7 @@ for (const boundary of ['adopt', 'prove', 'slot.save', 'prepare', 'journal.clear
           await bob.peer.resync()
           await bob.close()
           const build = buildRemoveCommit({
+            identity: f.creator.identity,
             access: f.creator.access,
             memberDID: bob.identity.id,
             prepare: async () => ({

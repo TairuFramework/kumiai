@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -51,7 +51,7 @@ import { createMemoryPeerStoresFixture, createMemoryRecoveryJournal } from '@kum
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
-import type { WireHub } from './log-hub-over-wire.js'
+import type { WireConnection } from './log-hub-over-wire.js'
 
 export { createMemoryAppOutbox }
 
@@ -162,7 +162,7 @@ export function createMemoryStateStore(): StateStore {
 }
 
 export type Member = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   mls: GroupMLS
   peer: GroupPeer<Protocols>
   handle: () => GroupHandle
@@ -182,8 +182,8 @@ export type MakeMemberParams = {
   logSource?: string
   registrationStore?: RegistrationStore
   adoptionObligations?: AdoptionObligations
-  hub: WireHub
-  identity: OwnIdentity
+  hub: { connect: (identity: MultiKeyIdentity) => WireConnection }
+  identity: MultiKeyIdentity
   group: GroupHandle
   entrySlot: LedgerEntrySlot
   handlers?: Record<string, unknown>
@@ -327,7 +327,7 @@ export function createEntryBodies(): GroupBuilder {
 }
 
 export type CreateFoundingGroupParams = {
-  creator: OwnIdentity
+  creator: MultiKeyIdentity
   groupID: string
   entrySlot: LedgerEntrySlot
 }
@@ -355,8 +355,8 @@ export type InviteMaterial = {
 
 export async function mintInvite(params: {
   admin: GroupHandle
-  adminIdentity: OwnIdentity
-  invitee: OwnIdentity
+  adminIdentity: MultiKeyIdentity
+  invitee: MultiKeyIdentity
   bodies: GroupBuilder
 }): Promise<InviteMaterial> {
   const { invite } = await createInvite({
@@ -385,6 +385,7 @@ export function buildInviteCommit({
 }: BuildInviteCommitParams): () => Promise<PendingCommit> {
   return async () => {
     const committed = await commitInvite({
+      identity: member.identity,
       now: Date.now,
       group: member.handle(),
       keyPackage: material.bundle.publicPackage,
@@ -410,7 +411,11 @@ export function buildRemoveCommit(member: Member, victimDID: string): () => Prom
   return async () => {
     const leafIndex = member.handle().findMemberLeafIndex(victimDID)
     if (leafIndex == null) throw new Error(`no leaf for ${victimDID}`)
-    const committed = await removeMember({ group: member.handle(), leafIndex })
+    const committed = await removeMember({
+      identity: member.identity,
+      group: member.handle(),
+      leafIndex,
+    })
     return {
       commit: committed.commitMessage,
       tokens: committed.carriedTokens,
@@ -428,7 +433,7 @@ export function buildRemoveCommit(member: Member, victimDID: string): () => Prom
 
 export type BuildLedgerCommitParams = {
   member: Member
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   subject: string
   value: string
 }
@@ -449,7 +454,11 @@ export function buildLedgerCommit({
         value,
       },
     })
-    const committed = await commitLedgerEntries({ group: member.handle(), tokens: [token] })
+    const committed = await commitLedgerEntries({
+      identity: member.identity,
+      group: member.handle(),
+      tokens: [token],
+    })
     return {
       commit: committed.commitMessage,
       tokens: committed.carriedTokens,
@@ -466,7 +475,7 @@ export function buildLedgerCommit({
 }
 
 export async function joinFromWelcome(params: {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   invite: Invite
   welcome: Uint8Array
   bundle: KeyPackageBundle
@@ -483,8 +492,4 @@ export async function joinFromWelcome(params: {
     },
   })
   return group
-}
-
-export function newIdentity(): OwnIdentity {
-  return randomIdentity()
 }

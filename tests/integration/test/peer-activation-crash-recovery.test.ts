@@ -329,7 +329,12 @@ async function strandedRecovery(params: {
       },
     })
     const offline = await f.creator.access.read((group) =>
-      commitLedgerEntries({ group, tokens: [offlineToken], yield: false }),
+      commitLedgerEntries({
+        identity: f.creator.identity,
+        group,
+        tokens: [offlineToken],
+        yield: false,
+      }),
     )
     await bob.installUnpublishedCommit({
       commit: offline.commitMessage,

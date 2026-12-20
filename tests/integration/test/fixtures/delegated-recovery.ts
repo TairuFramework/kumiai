@@ -1,7 +1,12 @@
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import {
+  type MultiKeyIdentity,
+  normalizeDID,
+  randomIdentity,
+  type SigningIdentity,
+} from '@kokuin/token'
 import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type { HubProtocol, PublishParams, StoredMessage } from '@kumiai/hub-protocol'
 import { RateLimitedError } from '@kumiai/hub-protocol'
@@ -120,6 +125,7 @@ export function wireFixture(
       monotonicNow: () => Date.now(),
       store: {
         ...store,
+        fetchPending: (request) => store.fetchPending(request),
         publish: async (request) => {
           publicationAttempts.push(request)
           if (limitedTopics.delete(request.topicID)) throw new RateLimitedError()
@@ -140,7 +146,7 @@ export function wireFixture(
     await hub.server.dispose()
     await Promise.all(transports.map((transport) => transport.dispose()))
   })
-  const connect = (memberIdentity: OwnIdentity, expectation?: { hubStoreID: string }) => {
+  const connect = (memberIdentity: SigningIdentity, expectation?: { hubStoreID: string }) => {
     let current = first
     const clients: Array<Client<HubProtocol>> = []
     const newClient = () => {
@@ -239,8 +245,8 @@ export type Connection = {
 }
 
 export type Wire = {
-  identity: OwnIdentity
-  connect: (identity: OwnIdentity) => Connection
+  identity: SigningIdentity
+  connect: (identity: MultiKeyIdentity) => Connection
   now: () => number
   advance: () => void
 }

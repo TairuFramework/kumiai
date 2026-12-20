@@ -26,18 +26,21 @@ import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { toB64, toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
-for (const xwing of [false, true]) {
+import { deviceIdentity } from './fixtures/device.js'
+
+for (const authorityFirst of [false, true]) {
   for (const embedLongForm of [undefined, true]) {
-    test(`peer:4 HTTP proof and rotations with X-Wing ${xwing} and embedding ${embedLongForm}`, async () => {
-      const identity = await createIdentity({
-        didMethod: 'peer:4',
-        keys: xwing
-          ? [
-              { purpose: 'sig', alg: 'EdDSA' },
+    test(`peer:4 HTTP proof and rotations with authority first ${authorityFirst} and embedding ${embedLongForm}`, async () => {
+      const identity = authorityFirst
+        ? await createIdentity({
+            didMethod: 'peer:4',
+            keys: [
+              { purpose: 'write', alg: 'EdDSA' },
+              { purpose: 'authority', alg: 'ML-DSA-65-Ed25519' },
               { purpose: 'kem', alg: 'X-Wing' },
-            ]
-          : [{ purpose: 'sig', alg: 'EdDSA' }],
-      })
+            ],
+          })
+        : await deviceIdentity()
       if (identity.longForm == null) throw new Error('Missing long form')
       const hubIdentity = randomIdentity()
       const db = new HozonDB({ adapter: new NodeSQLiteAdapter({ database: ':memory:' }) })
@@ -132,7 +135,7 @@ for (const xwing of [false, true]) {
           if (member == null) throw new Error('Missing member')
           const leafIndex = parent.findMemberLeafIndex(member.identity.id)
           if (leafIndex == null) throw new Error('Missing leaf')
-          const { newGroup: child } = await removeMember({ group: parent, leafIndex })
+          const { newGroup: child } = await removeMember({ identity, group: parent, leafIndex })
           const parentProof = await signHubProofForHandle({
             handle: parent,
             audience: hubIdentity.id,
@@ -190,13 +193,7 @@ for (const xwing of [false, true]) {
 }
 
 test('one peer:4 device shares its subscription quota across long and short issuers', async () => {
-  const identity = await createIdentity({
-    didMethod: 'peer:4',
-    keys: [
-      { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X-Wing' },
-    ],
-  })
+  const identity = await deviceIdentity()
   if (identity.longForm == null) throw new Error('Missing long form')
   const hubIdentity = randomIdentity()
   const db = new HozonDB({ adapter: new NodeSQLiteAdapter({ database: ':memory:' }) })
@@ -217,6 +214,8 @@ test('one peer:4 device shares its subscription quota across long and short issu
       return true
     },
   })
+  let shortClient: Client<HubProtocol> | undefined
+  let shortTransport: ClientTransport<HubProtocol> | undefined
   let client: Client<HubProtocol> | undefined
   let transport: ClientTransport<HubProtocol> | undefined
   try {
@@ -226,12 +225,21 @@ test('one peer:4 device shares its subscription quota across long and short issu
     const firstTopic = toB64U(new Uint8Array(32).fill(25))
     const secondTopic = toB64U(new Uint8Array(32).fill(26))
     await client.request('hub/v1/subscribe', { param: { topicID: firstTopic } })
+    shortTransport = new ClientTransport<HubProtocol>({ url: `${server.url}/hub` })
+    shortClient = new Client<HubProtocol>({
+      identity,
+      transport: shortTransport,
+      serverID: hubIdentity.id,
+      embedLongForm: false,
+    })
     await expect(
-      client.request('hub/v1/subscribe', { param: { topicID: secondTopic } }),
+      shortClient.request('hub/v1/subscribe', { param: { topicID: secondTopic } }),
     ).rejects.toThrow(`DID ${identity.id} exceeds the maximum of 1 subscriptions`)
     expect(issuers).toEqual([identity.longForm, identity.id])
     expect(authorised).toEqual([identity.id, identity.id])
   } finally {
+    await shortClient?.dispose()
+    await shortTransport?.dispose()
     await client?.dispose()
     await transport?.dispose()
     await server.dispose()

@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { OwnIdentity } from '@kokuin/token'
-import { createIdentity, normalizeDID, randomIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
   decodeSignedHubStatement,
@@ -71,14 +70,14 @@ import {
 import { createActivationHost } from './fixtures/activation-host.js'
 import type { ActivationHooks } from './fixtures/activation-peer.js'
 import {
+  activationDeviceIdentities,
   activationScenario,
   hostileAncestorAdoption,
   withholdCommitTraffic,
 } from './fixtures/activation-peer.js'
-import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { wireFixture } from './fixtures/delegated-recovery.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { drainUntil } from './fixtures/drain.js'
-import { timedBinding } from './fixtures/lifecycle.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -88,7 +87,7 @@ afterEach(async () => {
 type CryptoVariant = 'ordinary' | 'registry'
 
 async function setup(variant: CryptoVariant) {
-  const identity = randomIdentity()
+  const identity = await deviceIdentity()
   const stores = createMemoryPeerStoresFixture()
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(33))
   let durable: SerializedGroupState | undefined
@@ -319,10 +318,11 @@ test.each(['ordinary', 'registry'] as const)(
   'normal commit switches commit coverage to its installed child (%s)',
   async (variant) => {
     const f = await setup(variant)
-    const joining = randomIdentity()
+    const joining = await deviceIdentity()
     const bundle = await createKeyPackageBundle({ identity: joining, now: Date.now })
     await f.peer.commit({
       build: buildInviteCommit({
+        identity: f.identity,
         access: f.access,
         now: Date.now,
         prepare: async ({ group }) => ({
@@ -378,7 +378,7 @@ test.each(['ordinary', 'registry'] as const)(
     const invite =
       (rejectAdoption: boolean) =>
       async ({ group }: { group: GroupHandle }) => {
-        const joining = randomIdentity()
+        const joining = await deviceIdentity()
         const bundle = await createKeyPackageBundle({ identity: joining, now: Date.now })
         return {
           invite: (
@@ -401,7 +401,12 @@ test.each(['ordinary', 'registry'] as const)(
         }
       }
     await f.peer.commit({
-      build: buildInviteCommit({ access: f.access, now: Date.now, prepare: invite(false) }),
+      build: buildInviteCommit({
+        identity: f.identity,
+        access: f.access,
+        now: Date.now,
+        prepare: invite(false),
+      }),
     })
     const parent = (await f.stores.stores.anchorStore.load())?.proved
     if (parent == null) throw new Error('Missing parent proof')
@@ -415,7 +420,12 @@ test.each(['ordinary', 'registry'] as const)(
     expect(parentCursor?.stranded).not.toBe(true)
     await expect(
       f.peer.commit({
-        build: buildInviteCommit({ access: f.access, now: Date.now, prepare: invite(true) }),
+        build: buildInviteCommit({
+          identity: f.identity,
+          access: f.access,
+          now: Date.now,
+          prepare: invite(true),
+        }),
       }),
     ).rejects.toThrow('durable adoption landed but rejected')
     expect(f.journal.slot()?.acceptedAs).toBeDefined()
@@ -556,6 +566,7 @@ test.each(['ordinary', 'registry'] as const)(
       order.length = 0
       await f.creator.peer.commit({
         build: buildRemoveCommit({
+          identity: f.creator.identity,
           access: f.creator.access,
           memberDID: bob.identity.id,
           prepare: async () => ({
@@ -797,6 +808,7 @@ test.each(['ordinary', 'registry'] as const)(
         await expect(
           f.creator.peer.commit({
             build: buildRemoveCommit({
+              identity: f.creator.identity,
               access: f.creator.access,
               memberDID: bob.identity.id,
               prepare: async () => ({
@@ -984,6 +996,7 @@ test.each(['ordinary', 'registry'] as const)(
     await expect(
       f.creator.peer.commit({
         build: buildRemoveCommit({
+          identity: f.creator.identity,
           access: f.creator.access,
           memberDID: bob.identity.id,
           prepare: async () => ({
@@ -1188,6 +1201,7 @@ test.each(['ordinary', 'registry'] as const)(
     await replyEntered.promise
     await f.creator.peer.commit({
       build: buildRemoveCommit({
+        identity: f.creator.identity,
         access: f.creator.access,
         memberDID: bob.identity.id,
         prepare: async () => ({
@@ -1203,6 +1217,7 @@ test.each(['ordinary', 'registry'] as const)(
       attemptRemovedSend(() =>
         bob.peer.commit({
           build: buildLedgerCommit({
+            identity: bob.identity,
             access: bob.access,
             tokens: [],
             options: { serializeJournal: ({ result }) => encodeJournal(result.newGroup) },
@@ -1401,7 +1416,12 @@ test.each(['ordinary', 'registry'] as const)(
         owedToken = token
         if (rendezvousOnly) {
           const offline = await f.creator.access.read((group) =>
-            commitLedgerEntries({ group, tokens: [token], yield: false }),
+            commitLedgerEntries({
+              identity: f.creator.identity,
+              group,
+              tokens: [token],
+              yield: false,
+            }),
           )
           await bob.installUnpublishedCommit({
             commit: offline.commitMessage,
@@ -1728,7 +1748,12 @@ test.each(['ordinary', 'registry'] as const)(
           },
         })
         const offline = await f.creator.access.read((group) =>
-          commitLedgerEntries({ group, tokens: [token], yield: false }),
+          commitLedgerEntries({
+            identity: f.creator.identity,
+            group,
+            tokens: [token],
+            yield: false,
+          }),
         )
         await bob.installUnpublishedCommit({
           commit: offline.commitMessage,
@@ -2086,6 +2111,7 @@ test.each(['ordinary', 'registry'] as const)(
           })
           await f.creator.peer.commit({
             build: buildLedgerCommit({
+              identity: f.creator.identity,
               access: f.creator.access,
               tokens: [token],
               options: { serializeJournal: ({ result }) => encodeJournal(result.newGroup) },
@@ -2322,36 +2348,14 @@ test.each(['ordinary', 'registry'] as const)(
 )
 
 test.each(['ordinary', 'registry'] as const)(
-  'same DID leaves and new Welcome members cannot witness their admission (%s)',
+  'newly admitted devices and Welcome members cannot witness their own admission (%s)',
   async (variant) => {
-    const identity = await createIdentity({
-      keys: [
-        { alg: 'EdDSA', purpose: 'sig' },
-        { alg: 'EdDSA', purpose: 'sig' },
-      ],
-    })
-    const second = identity.keys[1]
-    if (second == null) throw new Error('Missing second device key')
-    const device: OwnIdentity = {
-      ...identity,
-      privateKey: second.privateKey,
-      publicKey: second.publicKey,
-      signToken: (request) =>
-        identity.signToken({ ...request, kid: second.fragment, embedLongForm: true }),
-    }
-    expect(normalizeDID(device.id)).toBe(normalizeDID(identity.id))
+    const { identity, device, keyPackageBundle: bundle } = await activationDeviceIdentities()
+    expect(normalizeDID(device.id)).not.toBe(normalizeDID(identity.id))
     const f = await activationScenario({ variant, cleanup, identity })
     await f.creator.peer.resync()
     const root = (await f.creator.stores.stores.anchorStore.load())?.proved
     if (root == null) throw new Error('Missing non-witness root')
-    const atTime = Math.floor(Date.now() / 1000)
-    const bundle = await createKeyPackageBundle(
-      fixtureOptions({
-        identity: device,
-        now: Date.now,
-        controller: await timedBinding({ identity: device, iat: atTime, exp: atTime + 3600 }),
-      }),
-    )
     const admission = await f.prepareAdmission({
       member: f.creator,
       identity: device,
@@ -2361,31 +2365,28 @@ test.each(['ordinary', 'registry'] as const)(
     await f.creator.peer.dispose()
     await f.creator.peer.drained()
     await f.creator.connection.adapter.dispose()
-    const duplicate = await admission.admit()
-    await duplicate.peer.resync()
-    await duplicate.peer.reconcileAdoptions()
-    const chain = duplicate.connection.adapter.chain
+    const admitted = await admission.admit()
+    await admitted.peer.resync()
+    await admitted.peer.reconcileAdoptions()
+    const chain = admitted.connection.adapter.chain
     if (chain == null) throw new Error('Missing non-witness chain')
     expect(
       (await chain.info({ chainID: root.chainID, nodes: [root.nodeID] })).nodes?.[0]?.state,
     ).toBe('live')
     expect(await f.creator.obligations.list()).toHaveLength(1)
-    expect(
-      await duplicate.access.read((group) =>
-        group
-          .listMembers()
-          .filter((member) => normalizeDID(member.id) === normalizeDID(identity.id)),
-      ),
-    ).toHaveLength(2)
-    const parent = (await duplicate.stores.stores.anchorStore.load())?.proved
+    const memberIDs = await admitted.access.read((group) =>
+      group.listMembers().map((member) => normalizeDID(member.id)),
+    )
+    expect(memberIDs.sort()).toEqual([normalizeDID(identity.id), normalizeDID(device.id)].sort())
+    const parent = (await admitted.stores.stores.anchorStore.load())?.proved
     if (parent == null) throw new Error('Missing non-witness parent')
-    const welcome = await f.invite({ member: duplicate })
+    const welcome = await f.invite({ member: admitted })
     await welcome.peer.resync()
-    await duplicate.peer.reconcileAdoptions()
+    await admitted.peer.reconcileAdoptions()
     expect(
       (await chain.info({ chainID: parent.chainID, nodes: [parent.nodeID] })).nodes?.[0]?.state,
     ).toBe('live')
-    expect(await duplicate.obligations.list()).toHaveLength(1)
+    expect(await admitted.obligations.list()).toEqual([])
     expect(await f.creator.obligations.list()).toHaveLength(1)
   },
 )
@@ -2574,6 +2575,7 @@ test.each(['ordinary', 'registry'] as const)(
       holding = true
       await f.creator.peer.commit({
         build: buildRemoveCommit({
+          identity: f.creator.identity,
           access: f.creator.access,
           memberDID: bob.identity.id,
           prepare: async () => ({
@@ -2600,7 +2602,11 @@ test.each(['ordinary', 'registry'] as const)(
                 controllerKey: successor.publicKey,
               },
             })
-            const result = await commitHubHandover({ group, handover })
+            const result = await commitHubHandover({
+              identity: f.creator.identity,
+              group,
+              handover,
+            })
             return withRotationSigner({
               parent: group,
               child: result.newGroup,

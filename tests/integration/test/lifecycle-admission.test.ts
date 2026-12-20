@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   commitLedgerEntries,
   createGroup,
@@ -30,10 +29,11 @@ import {
 } from './app-lane-e2e.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createGapHub } from './gap-hub.js'
 
 test('real MLS publishes paired snapshots only after an awaited adoption callback', async () => {
-  const identity = randomIdentity()
+  const identity = await deviceIdentity()
   const created = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'admission-integration' }),
   )
@@ -59,7 +59,7 @@ test('real MLS publishes paired snapshots only after an awaited adoption callbac
       value: 'admission',
     },
   })
-  const result = await commitLedgerEntries({ group: handle, tokens: [token] })
+  const result = await commitLedgerEntries({ identity, group: handle, tokens: [token] })
   await guardedReplace({ access, next: result.newGroup })
   expect(mls.sendAdmission()).toEqual({ epoch: Number(handle.epoch), admissible: true })
   expect(crypto.epoch()).toBe(mls.sendAdmission().epoch)
@@ -67,7 +67,7 @@ test('real MLS publishes paired snapshots only after an awaited adoption callbac
 
 test('accepted adoption entries seal at the matching admission epoch once the delivery worker publishes them', async () => {
   const hub = createGapHub()
-  const identity = randomIdentity()
+  const identity = await deviceIdentity()
   const appOutbox = createMemoryAppOutbox()
   let releasePut: () => void = () => {}
   let enteredPut: () => void = () => {}
@@ -165,7 +165,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
         value: 'adoption',
       },
     })
-    const result = await commitLedgerEntries({ group: handle, tokens: [token] })
+    const result = await commitLedgerEntries({ identity, group: handle, tokens: [token] })
     let adopted = false
     const adoption = peer
       .commit({

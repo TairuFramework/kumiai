@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
-import type { OwnIdentity } from '@kokuin/token'
-import { normalizeDID, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { deriveBoundTopicID, deriveNodeID } from '@kumiai/hub-chain'
 import type { StoredMessage } from '@kumiai/hub-protocol'
@@ -41,7 +41,6 @@ import {
   decodeCommitFrame,
   decodeHandshakeFrame,
   encodeAppAAD,
-  FrameEpochError,
   HubActivationError,
   protocolTopic,
   RollbackSuspectedError,
@@ -59,6 +58,7 @@ import {
   withholdCommitTraffic,
   withholdLiveCommitTraffic,
 } from './fixtures/activation-peer.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { drainUntil } from './fixtures/drain.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -68,7 +68,7 @@ afterEach(async () => {
 })
 
 type CommitMember = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   access: HandleAccess
   peer: Pick<GroupPeer<Protocols>, 'commit'>
 }
@@ -107,7 +107,12 @@ async function advance(member: CommitMember, groupID?: string): Promise<void> {
   await member.peer.commit({
     build: () =>
       member.access.read(async (parent) => {
-        const result = await commitLedgerEntries({ group: parent, tokens: [token], yield: false })
+        const result = await commitLedgerEntries({
+          identity: member.identity,
+          group: parent,
+          tokens: [token],
+          yield: false,
+        })
         return withRotationSigner({
           parent,
           child: result.newGroup,
@@ -216,7 +221,7 @@ test.each(['ordinary', 'registry'] as const)(
   'restores and devices preserve exact keys through repeated advances (%s)',
   async (variant) => {
     const devices = await activationDeviceIdentities()
-    const carolIdentity = randomIdentity()
+    const carolIdentity = await deviceIdentity()
     const [scenario, keyPackage] = await Promise.allSettled([
       activationScenario({
         variant,
@@ -259,8 +264,8 @@ test.each(['ordinary', 'registry'] as const)(
     await f.creator.connection.goOffline()
     const device = await admission.admit()
     await device.peer.replay()
-    expect(normalizeDID(device.identity.id)).toBe(normalizeDID(f.creator.identity.id))
-    expect(devices.device.publicKey).not.toEqual(devices.identity.publicKey)
+    expect(normalizeDID(device.identity.id)).not.toBe(normalizeDID(f.creator.identity.id))
+    expect(devices.device.writeKey.publicKey).not.toEqual(devices.identity.writeKey.publicKey)
     const deviceLeaf = await device.access.read((handle) => handle.ownLeafIndex)
     expect(deviceLeaf).not.toBe(creatorLeaf)
     const parent = (await device.stores.stores.anchorStore.load())?.proved
@@ -1056,7 +1061,7 @@ test.each(['ordinary', 'registry'] as const)(
 )
 
 test.each(['ordinary', 'registry'] as const)(
-  'future mailbox rows obey live completion or expiry (%s)',
+  'future mailbox rows wait for recipient proof and unread rows expire (%s)',
   async (variant) => {
     const devices = await activationDeviceIdentities()
     const muted = restrictedTraffic()
@@ -1068,7 +1073,6 @@ test.each(['ordinary', 'registry'] as const)(
     })
     await f.creator.peer.resync()
     let allowCatchUp = false
-    let futureFailures = 0
     let muteMailbox = false
     const deliveries: Array<StoredMessage> = []
     const acks: Array<string> = []
@@ -1078,18 +1082,6 @@ test.each(['ordinary', 'registry'] as const)(
       permission: 'admin',
       keyPackageBundle: devices.keyPackageBundle,
       hooks: {
-        crypto: (crypto) => ({
-          ...crypto,
-          unwrap: async (request) => {
-            try {
-              return await crypto.unwrap(request)
-            } catch (error) {
-              if (error instanceof FrameEpochError && error.frameEpoch > error.handleEpoch)
-                futureFailures++
-              throw error
-            }
-          },
-        }),
         hub: (hub) => {
           const withheld = withholdCommitTraffic(hub)
           return {
@@ -1143,48 +1135,42 @@ test.each(['ordinary', 'registry'] as const)(
     await f.creator.close()
     await device.restart()
     await carol.peer.resync()
+    const { store } = f.wire
+    const fetchPending = store.fetchPending.bind(store)
+    let scannedThrough = ''
+    vi.spyOn(store, 'fetchPending').mockImplementation(async (request) => {
+      const page = await fetchPending(request)
+      if (request.recipientDID === device.identity.id) scannedThrough = page.scannedThrough ?? ''
+      return page
+    })
     await carol.peer.protocol('chat').dispatch('chat/changed', { data: { future: true } })
     const futureFrame = sent.publications.at(-1)?.sequenceID
     if (futureFrame == null) throw new Error('Missing future mailbox frame')
-    await expect
-      .poll(() => deliveries.filter((message) => message.sequenceID === futureFrame).length)
-      .toBe(1)
-    await expect.poll(() => futureFailures).toBeGreaterThan(0)
-    await setImmediate()
-    const acksBeforeOpen = acks.filter((position) => position === futureFrame)
-    expect(acksBeforeOpen).toEqual([])
-    const beforeReconnect = deliveries.length
+    const pending = async (recipientDID: string) =>
+      (await store.fetch({ recipientDID })).messages.map((message) => message.sequenceID)
+    const expectWithheld = async () => {
+      await expect.poll(() => scannedThrough >= futureFrame).toBe(true)
+      expect(await pending(device.identity.id)).toContain(futureFrame)
+      expect(deliveries.map((message) => message.sequenceID)).not.toContain(futureFrame)
+      expect(acks).not.toContain(futureFrame)
+    }
+    await expectWithheld()
+    expect(await pending(f.creator.identity.id)).toContain(futureFrame)
+    await store.ack({ recipientDID: f.creator.identity.id, sequenceIDs: [futureFrame] })
+    expect(await pending(f.creator.identity.id)).not.toContain(futureFrame)
+    expect(await pending(device.identity.id)).toContain(futureFrame)
     await device.connection.disconnect()
+    scannedThrough = ''
     await device.connection.adapter.retryNow()
-    await expect
-      .poll(() =>
-        deliveries.slice(beforeReconnect).some((message) => message.sequenceID === futureFrame),
-      )
-      .toBe(true)
-    const reconnectDeliveries = deliveries
-      .slice(beforeReconnect)
-      .map((message) => message.sequenceID)
-    expect(reconnectDeliveries).toContain(futureFrame)
+    await expectWithheld()
+    allowCatchUp = true
+    await device.peer.resync()
+    await expect.poll(() => deliveries.map((message) => message.sequenceID)).toContain(futureFrame)
+    await expect.poll(() => device.plaintexts).toContainEqual({ future: true })
+    await expect.poll(() => pending(device.identity.id)).not.toContain(futureFrame)
     await device.close()
     muted.setOffline(false)
     await f.creator.restart()
-    const otherDevice = f.creator.connection.adapter.receive({
-      subscriberDID: f.creator.identity.id,
-    })
-    await otherDevice.ack?.(futureFrame)
-    await expect
-      .poll(async () =>
-        (await f.wire.store.fetch({ recipientDID: f.creator.identity.id })).messages.some(
-          (message) => message.sequenceID === futureFrame,
-        ),
-      )
-      .toBe(false)
-    const acknowledged = await f.wire.store.fetch({ recipientDID: f.creator.identity.id })
-    const afterOtherDeviceAck = acknowledged.messages.filter(
-      (message) => message.sequenceID === futureFrame,
-    )
-    expect(afterOtherDeviceAck).toEqual([])
-    otherDevice.return?.()
     muted.setOffline(true)
     await carol.peer.protocol('chat').dispatch('chat/changed', { data: { unopened: true } })
     const unopened = sent.publications.at(-1)
@@ -1192,7 +1178,6 @@ test.each(['ordinary', 'registry'] as const)(
     const unopenedEpoch = carol.crypto.epoch()
     await advance(f.creator)
     await f.creator.close()
-    allowCatchUp = true
     await device.restart()
     expect(device.crypto.epoch()).toBeGreaterThan(unopenedEpoch)
     await expect(device.crypto.unwrap({ bytes: unopened.payload })).rejects.toBeInstanceOf(Error)

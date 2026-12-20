@@ -4,12 +4,13 @@ import { APP_TOPIC_LABEL, createGroupPeer, protocolTopic } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createFoundingGroup } from './app-lane-e2e.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 describe('peer drain over the wire hub', () => {
   test('drainedResolvesWithParkedWireReceive', async () => {
     const wire = createWireHub()
-    const identity = randomIdentity()
+    const identity = await deviceIdentity()
     const connection = wire.connect(identity)
     const publisherIdentity = randomIdentity()
     const publisher = wire.connect(publisherIdentity)

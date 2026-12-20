@@ -1,5 +1,5 @@
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   confirmationTag,
@@ -46,6 +46,7 @@ import {
 } from './app-lane-e2e.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -113,7 +114,7 @@ async function completeRecovery(recovery: ReturnType<GroupPeer<Protocols>['recov
 async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?: number } = {}) {
   const hub = createWireHub()
   const subscribes: Array<Promise<unknown>> = []
-  const connect = (identity: OwnIdentity) => {
+  const connect = (identity: MultiKeyIdentity) => {
     const connection = hub.connect(identity)
     const publish = connection.publish.bind(connection)
     connection.publish = (params) => trackRequest(() => publish(params))
@@ -127,8 +128,8 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
     }
     return connection
   }
-  const aliceID = randomIdentity({ crypto })
-  const bobID = randomIdentity({ crypto })
+  const aliceID = await deviceIdentity({ crypto })
+  const bobID = await deviceIdentity({ crypto })
   let aliceGroup = (
     await createGroup(
       fixtureOptions({ now: Date.now, identity: aliceID, groupID: 'confirmation', crypto }),
@@ -142,6 +143,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
     permission: 'member',
   })
   const added = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group: aliceGroup,
     keyPackage: bundle.publicPackage,
@@ -169,7 +171,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
       },
     })
   ).group
-  const carolID = randomIdentity({ crypto })
+  const carolID = await deviceIdentity({ crypto })
   let carolGroup: GroupHandle | undefined
   if (options.third) {
     const material = await createKeyPackageBundle(
@@ -182,6 +184,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
       permission: 'member',
     })
     const commit = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceGroup,
       keyPackage: material.publicPackage,
@@ -496,7 +499,7 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
     identity: s.aliceID,
     entrySlot: createLedgerEntrySlot(),
   })
-  const carol = randomIdentity({ crypto })
+  const carol = await deviceIdentity({ crypto })
   const material = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
   const offered = await createInvite({
     group: source,
@@ -507,6 +510,7 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
   await s.alice.commit({
     build: async () => {
       const rotated = await commitInvite({
+        identity: s.aliceID,
         now: Date.now,
         group: source,
         keyPackage: material.publicPackage,
@@ -619,7 +623,7 @@ test('an invalid verdict envelope and a copied request for another position supp
 test('forged confirmations are ignored and an unknown signer refusal is advisory', async () => {
   controlRecoveryClock()
   const s = await setup({ timeoutMs: 60 })
-  const outsider = randomIdentity({ crypto })
+  const outsider = await deviceIdentity({ crypto })
   let refusalOpened = false
   const open = s.bobMLS.openRecoveryVerdict.bind(s.bobMLS)
   vi.spyOn(s.bobMLS, 'openRecoveryVerdict').mockImplementation(async (...args) => {
@@ -705,7 +709,7 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
 test('a ratchet of the old handle while pending invalidates adoption on revalidation', async () => {
   const s = await setup({ deadlineMs: 10_000 })
   const source = s.aliceGroup()
-  const carol = randomIdentity({ crypto })
+  const carol = await deviceIdentity({ crypto })
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
   const offered = await createInvite({
     group: source,
@@ -714,6 +718,7 @@ test('a ratchet of the old handle while pending invalidates adoption on revalida
     permission: 'member',
   })
   const alternative = await commitInvite({
+    identity: s.aliceID,
     now: Date.now,
     group: source,
     keyPackage: bundle.publicPackage,
@@ -822,7 +827,11 @@ test.each([false, true])(
     await s.carol.dispose()
     const leaf = s.aliceGroup().findMemberLeafIndex(s.carolID.id)
     if (leaf == null) throw new Error('Missing removed leaf')
-    const removal = await removeMember({ group: s.aliceGroup(), leafIndex: leaf })
+    const removal = await removeMember({
+      identity: s.aliceID,
+      group: s.aliceGroup(),
+      leafIndex: leaf,
+    })
     await guardedReplace({ access: s.aliceAccess, next: removal.newGroup })
     expect(s.bobGroup().findMemberLeafIndex(s.carolID.id)).toBeDefined()
     expect(s.aliceGroup().findMemberLeafIndex(s.carolID.id)).toBeUndefined()
@@ -1004,7 +1013,7 @@ test('an expired unconfirmed request recovers after the responder advances witho
   await drainUntil({ done: () => verdicts > 0, description: 'first lost verdict' })
   await vi.advanceTimersByTimeAsync(450)
   expect((await first).advanced).toBe(false)
-  const identity = randomIdentity({ crypto })
+  const identity = await deviceIdentity({ crypto })
   const material = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity }))
   const offered = await createInvite({
     group: s.aliceGroup(),
@@ -1015,6 +1024,7 @@ test('an expired unconfirmed request recovers after the responder advances witho
   await s.alice.commit({
     build: async () => {
       const rotated = await commitInvite({
+        identity: s.aliceID,
         now: Date.now,
         group: s.aliceGroup(),
         keyPackage: material.publicPackage,

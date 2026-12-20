@@ -54,7 +54,11 @@ test.each(['garbage ciphertext', 'undecodable plaintext'])(
         identity: f.identity,
         entry: { groupID: f.member.groupID, type: 'note', subject: f.identity.id, value: kind },
       })
-      const built = await commitLedgerEntries({ group: f.member, tokens: [token] })
+      const built = await commitLedgerEntries({
+        identity: f.identity,
+        group: f.member,
+        tokens: [token],
+      })
       const publish = ({ commit, sealedEntries }: CommitPublication) =>
         sender.publish({
           senderDID: f.identity.id,
@@ -90,7 +94,11 @@ test.each(['garbage ciphertext', 'undecodable plaintext'])(
           value: `${kind}: valid next commit`,
         },
       })
-      const next = await commitLedgerEntries({ group: f.member, tokens: [nextToken] })
+      const next = await commitLedgerEntries({
+        identity: f.identity,
+        group: f.member,
+        tokens: [nextToken],
+      })
       const accepted = await publish({
         commit: next.commitMessage,
         sealedEntries: (

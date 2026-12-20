@@ -1,5 +1,5 @@
 import type { SignedEvent } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -22,29 +22,34 @@ import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: SignedEvent
-  agent: (byte: number) => OwnIdentity
+  agent: (byte: number) => Promise<MultiKeyIdentity>
   controllerID: string
   lowLevelExternal: (params: {
     group: GroupHandle
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     binding?: ControllerBinding
     resync?: boolean
   }) => Promise<Uint8Array>
   timedBinding: (params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
     parent?: string
-    issuer?: OwnIdentity
+    issuer?: MultiKeyIdentity
   }) => Promise<ControllerBinding>
 }
 afterEach(() => vi.restoreAllMocks())
 
 async function setup(
-  options: { parent?: string; issuer?: OwnIdentity; standard?: boolean; policy?: boolean } = {},
+  options: {
+    parent?: string
+    issuer?: MultiKeyIdentity
+    standard?: boolean
+    policy?: boolean
+  } = {},
 ) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
-  const identity = fixture.agent(41)
+  const identity = await fixture.agent(41)
   let group = (
     await createGroup(
       fixtureOptions({
@@ -60,7 +65,7 @@ async function setup(
       }),
     )
   ).group
-  const bob = fixture.agent(61)
+  const bob = await fixture.agent(61)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -75,6 +80,7 @@ async function setup(
     ...(options.standard ? { permission: 'member' } : {}),
   })
   const added = await commitInvite({
+    identity,
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,
@@ -139,7 +145,7 @@ test('known revocations, floors, lapse and absent pending leaves cannot authoris
     await recoverySignerEligible({
       group: s.group(),
       registry: known,
-      signer: fixture.agent(81).id,
+      signer: (await fixture.agent(81)).id,
       now: () => 150000,
     }),
   ).toBe(false)
@@ -217,7 +223,9 @@ test('pending verdicts bind the epoch, position, digest and tag, and adoption is
       'advisory',
     )
   }
-  expect(await pending.judgeVerdict({ ...opened, signer: fixture.agent(81).id })).toBe('advisory')
+  expect(await pending.judgeVerdict({ ...opened, signer: (await fixture.agent(81)).id })).toBe(
+    'advisory',
+  )
   await pending.onAccepted()
   await pending.onAccepted()
   expect(await s.mls.readEpoch()).toBe(pending.epoch)
@@ -246,6 +254,7 @@ test('candidate registries retain revocations and removed signers produce adviso
     subject: s.bob.id,
   })
   const removed = await revokeWithProof({
+    identity: s.identity,
     group: original,
     deny: [s.bob.id],
     log: { chain: [inception, revocation], events: [] },
@@ -325,7 +334,7 @@ test('candidate registries retain revocations and removed signers produce adviso
 })
 
 test('a revoked trusted issuer makes its child advisory and unknown revocation respects the expiry boundary', async () => {
-  const issuer = fixture.agent(81)
+  const issuer = await fixture.agent(81)
   const parent = fixtureToken(
     (await fixture.timedBinding({ identity: issuer, iat: 100, exp: 200 })).capabilityDigest,
   )
@@ -373,6 +382,7 @@ test('a lifecycle GroupInfo signer revoked in the known ledger is refused', asyn
     subject: s.bob.id,
   })
   const removed = await revokeWithProof({
+    identity: s.identity,
     group: s.group(),
     deny: [s.bob.id],
     log: { chain: [inception, rev], events: [] },
@@ -398,7 +408,7 @@ test('a lifecycle GroupInfo signer revoked in the known ledger is refused', asyn
 })
 
 test('a chained GroupInfo signer with a denied issuer is refused', async () => {
-  const issuer = fixture.agent(81)
+  const issuer = await fixture.agent(81)
   const parent = fixtureToken(
     (await fixture.timedBinding({ identity: issuer, iat: 100, exp: 200 })).capabilityDigest,
   )
@@ -415,7 +425,7 @@ test('a chained GroupInfo signer with a denied issuer is refused', async () => {
 
 test('a GroupInfo attestation re-signed by a DID absent from the pending tree is refused', async () => {
   const s = await setup()
-  const outsider = fixture.agent(81)
+  const outsider = await fixture.agent(81)
   const request = await s.mls.createRecoveryRequest({
     purpose: 'rejoin',
     requestID: 'leafless-attestation',
@@ -439,7 +449,7 @@ test('outside lifecycle groups a valid confirmed tag needs no known leaf, while 
   if (candidate == null || 'renewalRequired' in candidate) throw new Error('No pending recovery')
   const key = await candidate.confirmationKey({ position: 'position', commitDigest: 'digest' })
   const { confirmationTag } = await import('@kumiai/mls')
-  const outsider = fixture.agent(81)
+  const outsider = await fixture.agent(81)
   const binding = {
     groupID: s.group().groupID,
     requestID,
@@ -516,7 +526,7 @@ test('caller rejection and a replacement without a prior leaf propagate policy a
     advanced: false,
     refusal: 'policy',
   })
-  const outsider = fixture.agent(81)
+  const outsider = await fixture.agent(81)
   const invalid = await fixture.lowLevelExternal({
     group: s.group(),
     identity: outsider,

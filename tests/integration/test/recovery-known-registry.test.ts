@@ -1,5 +1,5 @@
 import type { SignedEvent } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -19,29 +19,34 @@ import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: SignedEvent
-  agent: (byte: number) => OwnIdentity
+  agent: (byte: number) => Promise<MultiKeyIdentity>
   controllerID: string
   lowLevelExternal: (params: {
     group: GroupHandle
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     binding?: ControllerBinding
     resync?: boolean
   }) => Promise<Uint8Array>
   timedBinding: (params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
     parent?: string
-    issuer?: OwnIdentity
+    issuer?: MultiKeyIdentity
   }) => Promise<ControllerBinding>
 }
 afterEach(() => vi.restoreAllMocks())
 
 async function setup(
-  options: { parent?: string; issuer?: OwnIdentity; standard?: boolean; policy?: boolean } = {},
+  options: {
+    parent?: string
+    issuer?: MultiKeyIdentity
+    standard?: boolean
+    policy?: boolean
+  } = {},
 ) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
-  const identity = fixture.agent(41)
+  const identity = await fixture.agent(41)
   let group = (
     await createGroup(
       fixtureOptions({
@@ -57,7 +62,7 @@ async function setup(
       }),
     )
   ).group
-  const bob = fixture.agent(61)
+  const bob = await fixture.agent(61)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -72,6 +77,7 @@ async function setup(
     ...(options.standard ? { permission: 'member' } : {}),
   })
   const added = await commitInvite({
+    identity,
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,
@@ -122,7 +128,7 @@ async function setup(
 
 test('the adapter refuses a reply whose ledger omits an own-ledger revocation', async () => {
   const s = await setup()
-  const mallory = fixture.agent(81)
+  const mallory = await fixture.agent(81)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -136,6 +142,7 @@ test('the adapter refuses a reply whose ledger omits an own-ledger revocation', 
     recipientDID: mallory.id,
   })
   const added = await commitInvite({
+    identity: s.identity,
     now: Date.now,
     group: s.group(),
     keyPackage: bundle.publicPackage,
@@ -162,6 +169,7 @@ test('the adapter refuses a reply whose ledger omits an own-ledger revocation', 
     subject: mallory.id,
   })
   const removed = await revokeWithProof({
+    identity: s.identity,
     group: s.group(),
     deny: [mallory.id],
     log: { chain: [inception, rev], events: [] },

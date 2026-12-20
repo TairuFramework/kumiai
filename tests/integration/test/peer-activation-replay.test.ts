@@ -1,3 +1,4 @@
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { StaleEpochError } from '@kumiai/hub-protocol'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { signLedgerEntry } from '@kumiai/mls'
@@ -14,7 +15,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-function removal(params: { access: HandleAccess; memberDID: string }) {
+function removal(params: { identity: MultiKeyIdentity; access: HandleAccess; memberDID: string }) {
   return buildRemoveCommit({
     ...params,
     prepare: async () => ({
@@ -108,7 +109,11 @@ test.each([
     mode = 'crash'
     await expect(
       f.creator.peer.commit({
-        build: removal({ access: f.creator.access, memberDID: bob.identity.id }),
+        build: removal({
+          identity: f.creator.identity,
+          access: f.creator.access,
+          memberDID: bob.identity.id,
+        }),
       }),
     ).rejects.toThrow('Publication interrupted')
     const original = await f.creator.journal.get()
@@ -124,6 +129,7 @@ test.each([
     })
     await bob.peer.commit({
       build: buildLedgerCommit({
+        identity: bob.identity,
         access: bob.access,
         tokens: [token],
         options: { serializeJournal: ({ result }) => encodeJournal(result.newGroup) },
@@ -188,7 +194,11 @@ test.each(['ordinary', 'registry'] as const)(
     await bob.peer.resync()
     await bob.close()
     const parentEpoch = f.creator.crypto.epoch()
-    const build = removal({ access: f.creator.access, memberDID: bob.identity.id })
+    const build = removal({
+      identity: f.creator.identity,
+      access: f.creator.access,
+      memberDID: bob.identity.id,
+    })
     armed = true
     await expect(
       f.creator.peer.commit({
@@ -289,7 +299,11 @@ test.each([
     mode = 'lost'
     await expect(
       f.creator.peer.commit({
-        build: removal({ access: f.creator.access, memberDID: bob.identity.id }),
+        build: removal({
+          identity: f.creator.identity,
+          access: f.creator.access,
+          memberDID: bob.identity.id,
+        }),
       }),
     ).rejects.toThrow('Publish reply lost')
     const original = await f.creator.journal.get()
@@ -383,7 +397,11 @@ test.each(['ordinary', 'registry'] as const)(
     mode = 'held'
     await expect(
       f.creator.peer.commit({
-        build: removal({ access: f.creator.access, memberDID: bob.identity.id }),
+        build: removal({
+          identity: f.creator.identity,
+          access: f.creator.access,
+          memberDID: bob.identity.id,
+        }),
       }),
     ).rejects.toThrow('Dispatch held')
     const original = await f.creator.journal.get()

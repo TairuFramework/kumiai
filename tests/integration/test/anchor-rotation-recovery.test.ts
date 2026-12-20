@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { commitInvite, commitLedgerEntries, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
@@ -33,6 +32,7 @@ import {
   mintInvite,
   restoreMemberHandle,
 } from './app-lane-e2e.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -55,9 +55,9 @@ async function setup({
   const hub = createWireHub()
   cleanup.push(() => hub.dispose())
   const bodies = createEntryBodies()
-  const aliceID = randomIdentity()
-  const bobID = randomIdentity()
-  const carolID = randomIdentity()
+  const aliceID = await deviceIdentity()
+  const bobID = await deviceIdentity()
+  const carolID = await deviceIdentity()
   const aliceSlot = createLedgerEntrySlot()
   const bobSlot = createLedgerEntrySlot()
   for (const slot of [aliceSlot, bobSlot])
@@ -80,6 +80,7 @@ async function setup({
     bodies,
   })
   const added = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group,
     keyPackage: bobInvite.bundle.publicPackage,
@@ -100,6 +101,7 @@ async function setup({
     bodies,
   })
   const third = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group,
     keyPackage: carolInvite.bundle.publicPackage,
@@ -242,7 +244,11 @@ test('fresh startup with a lost anchor secret resolves readiness before confirme
       value: 'deferred',
     },
   })
-  const abandoned = await commitLedgerEntries({ group: bob.handle(), tokens: [deferredBody] })
+  const abandoned = await commitLedgerEntries({
+    identity: bob.identity,
+    group: bob.handle(),
+    tokens: [deferredBody],
+  })
   let removedCommit: Uint8Array = new Uint8Array()
   const build = buildRemoveCommit(alice, carolID.id)
   await alice.peer.commit({

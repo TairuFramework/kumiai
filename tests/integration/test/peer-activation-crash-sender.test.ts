@@ -212,6 +212,7 @@ for (const boundary of ['topic.bind', 'topic.subscribe'] as const) {
           await f.creator.peer
             .commit({
               build: buildRemoveCommit({
+                identity: f.creator.identity,
                 access: f.creator.access,
                 memberDID: carol.identity.id,
                 prepare: async () => ({

@@ -84,7 +84,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           signer: authority,
           controllerID,
           audience: identity.id,
-          leafKey: identity.publicKey,
+          leafKey: identity.writeKey.publicKey,
           exp: now() + 3600,
         }),
       ),
@@ -95,7 +95,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     signer,
     controllerID,
     audience: bob.id,
-    leafKey: bob.publicKey,
+    leafKey: bob.writeKey.publicKey,
     exp: now() + 7200,
   })
   const child = await mintLeafCapability({
@@ -103,7 +103,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     signer: bob,
     controllerID,
     audience: alice.id,
-    leafKey: alice.publicKey,
+    leafKey: alice.writeKey.publicKey,
     exp: now() + 3600,
     parent,
   })
@@ -252,7 +252,12 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           },
         }),
       )
-    const { commit, welcome, derived } = await buildCommit({ group, bundle, tokens })
+    const { commit, welcome, derived } = await buildCommit({
+      identity: alice,
+      group,
+      bundle,
+      tokens,
+    })
     const ledger = encodeLedgerEntries({ entries: tokens, tokens: [] })
     const uint32 = (value: number): Uint8Array => {
       const bytes = new Uint8Array(4)
@@ -273,7 +278,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     })
     const { groupInfo } = await exportGroupInfo({ group: derived })
     const attestation = stringifyToken(
-      await alice.signToken({
+      await alice.signAuthorityToken({
         payload: {
           type: 'kumiai.recovery-groupinfo',
           groupID,
@@ -391,7 +396,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       ledgerEntries: tokens,
     })
     const verdictToken = stringifyToken(
-      await alice.signToken({
+      await alice.signAuthorityToken({
         payload: {
           groupID,
           requestID,

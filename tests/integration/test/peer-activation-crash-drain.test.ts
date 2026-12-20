@@ -122,6 +122,7 @@ for (const held of [
                 .commit({
                   build: async () => {
                     return buildRemoveCommit({
+                      identity: f.creator.identity,
                       access: f.creator.access,
                       memberDID: bob.identity.id,
                       prepare: async () => ({

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   createHubTunnelTransport,
   createSharedHub,
@@ -18,6 +17,7 @@ import {
   mintInvite,
 } from './app-lane-e2e.js'
 import { fixtureTopic } from './fixture-topic.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 async function within<T>(operation: Promise<T>, label: string): Promise<T> {
@@ -41,8 +41,8 @@ function message(text: string): HubFrameMessageBody {
 test('one host connection keeps peers and directed tunnels live across rotation and teardown', async () => {
   const wire = createWireHub()
   const bodies = createEntryBodies()
-  const aliceID = randomIdentity()
-  const bobID = randomIdentity()
+  const aliceID = await deviceIdentity()
+  const bobID = await deviceIdentity()
   const aliceSlot = createLedgerEntrySlot()
   const bobSlot = createLedgerEntrySlot()
   for (const slot of [aliceSlot, bobSlot]) {
@@ -66,6 +66,7 @@ test('one host connection keeps peers and directed tunnels live across rotation 
     bodies,
   })
   const added = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group,
     keyPackage: material.bundle.publicPackage,
@@ -188,8 +189,8 @@ test('one host connection keeps peers and directed tunnels live across rotation 
 
 test('traffic for a disposed peer stays durable without ending a surviving tunnel', async () => {
   const wire = createWireHub()
-  const aliceID = randomIdentity()
-  const bobID = randomIdentity()
+  const aliceID = await deviceIdentity()
+  const bobID = await deviceIdentity()
   const aliceWire = wire.connect(aliceID)
   const bobWire = wire.connect(bobID)
   const receive = vi.spyOn(aliceWire, 'receive')

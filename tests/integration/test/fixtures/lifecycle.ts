@@ -7,7 +7,7 @@ import {
   didFromInception,
   type SignedEvent,
 } from '@kokuin/controller'
-import { createFullIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
 import {
   type ControllerBinding,
   exportGroupInfo,
@@ -20,21 +20,21 @@ import { independentPeer } from '@kumiai/mls-rpc-testing'
 import { fixtureOptions, rememberToken } from './capability-tokens.js'
 import { snapshotForChain } from './controller-chain.js'
 import { fixtureHead } from './controller-head.js'
+import { deviceIdentity } from './device.js'
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
 export const controllerID = didFromInception(inception.event)
 
-export function agent(seedByte: number): OwnIdentity {
-  const privateKey = new Uint8Array(32).fill(seedByte)
-  return { ...createFullIdentity({ privateKey: privateKey }), privateKey }
+export function agent(seed: number): Promise<MultiKeyIdentity> {
+  return deviceIdentity({ seed })
 }
 
 export type TimedBindingParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   iat: number
   exp: number
   parent?: string
-  issuer?: OwnIdentity
+  issuer?: MultiKeyIdentity
   prefix?: Array<SignedEvent>
 }
 
@@ -59,13 +59,14 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
         }),
     capabilityDigest: rememberToken(
       stringifyToken(
-        await signer.signToken({
+        await ('signAuthorityToken' in signer ? signer.signAuthorityToken : signer.signToken)({
+          embedLongForm: true,
           payload: {
             sub: controllerID,
             aud: identity.id,
             act: 'authenticate',
             res: 'kumiai/mls-leaf',
-            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
             iat,
             exp,
             ...(params.parent == null ? {} : { capDigest: rememberToken(params.parent) }),
@@ -77,7 +78,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
 }
 
 export type OversizedBindingParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   iat: number
   exp: number
 }
@@ -100,7 +101,7 @@ export async function resetPrefix(): Promise<Array<SignedEvent>> {
 
 export async function lowLevelExternal(params: {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding?: ControllerBinding
   resync?: boolean
 }) {
@@ -119,7 +120,7 @@ export async function lowLevelExternal(params: {
 }
 
 export async function trustedGrant(
-  identity: OwnIdentity,
+  identity: MultiKeyIdentity,
   prefix: Array<SignedEvent> = [inception],
 ): Promise<string> {
   const token = await mintTrustedGrant({
@@ -131,7 +132,7 @@ export async function trustedGrant(
     }),
     controllerID,
     audience: identity.id,
-    leafKey: identity.publicKey,
+    leafKey: identity.writeKey.publicKey,
     exp: Math.floor(Date.now() / 1000) + 7200,
   })
   rememberToken(token)

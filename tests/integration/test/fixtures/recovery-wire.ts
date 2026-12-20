@@ -1,4 +1,4 @@
-import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { encodeMultibase, type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import {
   exportGroupInfo,
   type GroupHandle,
@@ -21,7 +21,7 @@ import { fixtureOptions } from './capability-tokens.js'
 
 export type AttestPublicGroupInfoParams = {
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   request: Uint8Array
 }
 
@@ -53,7 +53,7 @@ export async function attestPublicGroupInfo({
 export async function sealRecoveryGroupInfo(params: {
   groupInfo: Uint8Array
   ledgerTokens: Array<string>
-  signer: OwnIdentity
+  signer: MultiKeyIdentity
   hpke: MlsContext['cipherSuite']['hpke']
   request: VerifiedRecoveryRequest
 }) {
@@ -73,7 +73,7 @@ export async function sealRecoveryGroupInfo(params: {
     uint32(tokens.length),
     ...tokens.map((token) => field(text.encode(token))),
   ])
-  const signed = await params.signer.signToken({
+  const signed = await params.signer.signAuthorityToken({
     payload: {
       type: 'kumiai.recovery-groupinfo',
       groupID: verified.groupID,
@@ -99,7 +99,7 @@ export async function sealRecoveryGroupInfo(params: {
 }
 
 export type SealStockVerdictParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   request: Uint8Array
   verdict: Record<string, unknown>
 }
@@ -122,7 +122,7 @@ export async function sealStockVerdict({ identity, request, verdict }: SealStock
     new DataView(header.buffer).setUint32(0, bytes.length)
     return concatBytes([header, bytes])
   }
-  const signed = await identity.signToken({
+  const signed = await identity.signAuthorityToken({
     payload: { ...verdict, type: 'kumiai.recovery-verdict' },
     embedLongForm: true,
   })

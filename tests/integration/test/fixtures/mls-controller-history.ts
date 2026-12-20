@@ -157,12 +157,13 @@ export async function mlsControllerHistory({
   })
   const moved = removal
     ? await removeMember({
+        identity: alice.identity,
         group: parent,
         leafIndex: bob.handle.ownLeafIndex,
         ...(descendant ? {} : { hubHandover: handover }),
         yield: false,
       })
-    : await commitHubHandover({ group: parent, handover, yield: false })
+    : await commitHubHandover({ identity: alice.identity, group: parent, handover, yield: false })
   const rotation = await createRotationSigner({ parent, child: moved.newGroup }).signRotation({
     chainID,
     committerDID: alice.identity.id,
@@ -199,6 +200,7 @@ export async function mlsControllerHistory({
       },
     })
     const child = await commitHubHandover({
+      identity: alice.identity,
       group: alice.handle,
       handover: nextHandover,
       yield: false,

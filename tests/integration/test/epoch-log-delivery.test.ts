@@ -1,5 +1,5 @@
 import type { SignedEvent } from '@kokuin/controller'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -25,6 +25,7 @@ import {
   mintInvite,
 } from './app-lane-e2e.js'
 import { fixtureOptions, fixtureRecoveryBinding } from './fixtures/capability-tokens.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createGapHub } from './gap-hub.js'
 
 const members: Array<Member> = []
@@ -41,7 +42,7 @@ afterEach(async () => {
 const lifecycle = (await import('./fixtures/lifecycle.js')) as {
   inception: SignedEvent
   timedBinding(params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
   }): Promise<ControllerBinding>
@@ -56,8 +57,8 @@ async function setup(
 ) {
   const hub = createGapHub()
   const bodies = createEntryBodies()
-  const aliceID = randomIdentity()
-  const bobID = randomIdentity()
+  const aliceID = await deviceIdentity()
+  const bobID = await deviceIdentity()
   const aliceSlot = createLedgerEntrySlot()
   const bobSlot = createLedgerEntrySlot()
   for (const slot of [aliceSlot, bobSlot])
@@ -99,6 +100,7 @@ async function setup(
     : await mintInvite({ admin: group, adminIdentity: aliceID, invitee: bobID, bodies })
   bodies.publish(material.invite)
   const added = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group,
     keyPackage: material.bundle.publicPackage,
@@ -207,7 +209,11 @@ test.each([
               value,
             },
           })
-          const result = await commitLedgerEntries({ group: alice.handle(), tokens: [token] })
+          const result = await commitLedgerEntries({
+            identity: alice.identity,
+            group: alice.handle(),
+            tokens: [token],
+          })
           return {
             commit: result.commitMessage,
             tokens: [],

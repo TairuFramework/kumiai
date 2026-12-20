@@ -243,7 +243,7 @@ async function setup({
     const parent = alice.handle
     const leafIndex = parent.findMemberLeafIndex(carol.identity.id)
     if (leafIndex == null) throw new Error('Missing removed leaf')
-    const removed = await removeMember({ group: parent, leafIndex })
+    const removed = await removeMember({ identity: alice.identity, group: parent, leafIndex })
     const pending = withRotationSigner({
       parent,
       child: removed.newGroup,
@@ -289,6 +289,7 @@ async function setup({
     })
     real.bodies.set(ledgerEntryDigest(offlineRole), offlineRole)
     const offlineCommit = await commitLedgerEntries({
+      identity: alice.identity,
       group: alice.handle,
       tokens: [offlineRole],
       yield: false,
@@ -580,7 +581,7 @@ test('a refused rejoin leaves the other members able to commit', async () => {
   const parent = s.alice.handle
   const leafIndex = parent.findMemberLeafIndex(s.bob.identity.id)
   if (leafIndex == null) throw new Error('Missing removed leaf')
-  const removed = await removeMember({ group: parent, leafIndex })
+  const removed = await removeMember({ identity: s.alice.identity, group: parent, leafIndex })
   const pending = withRotationSigner({
     parent,
     child: removed.newGroup,

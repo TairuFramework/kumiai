@@ -72,6 +72,7 @@ for (const timing of ['before', 'landed'] as const) {
         await expect(
           bob.peer.commit({
             build: buildLedgerCommit({
+              identity: bob.identity,
               access: bob.access,
               tokens: [token],
               options: { serializeJournal: ({ result }) => encodeJournal(result.newGroup) },
