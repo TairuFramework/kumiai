@@ -329,7 +329,11 @@ test('a bootstrap whose host callback throws after the write still publishes the
     },
   })
   group.committer.handle = (
-    await commitLedgerEntries({ group: group.committer.handle, tokens: [note] })
+    await commitLedgerEntries({
+      identity: group.committer.identity,
+      group: group.committer.handle,
+      tokens: [note],
+    })
   ).newGroup
   const requester = createGroupMLS({
     access: simpleHandleAccess({

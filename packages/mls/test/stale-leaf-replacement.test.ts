@@ -1,5 +1,5 @@
-import { createAdd, digestOf, encodeKey, foldLog } from '@kokuin/controller'
-import { createIdentity, normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { createAdd, digestOf, foldLog } from '@kokuin/controller'
+import { encodePublicKey, type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import {
   type DefaultProposal,
   defaultProposalTypes,
@@ -42,6 +42,7 @@ import {
   fixtureHead,
   fixtureResolveControllerChain,
 } from './fixtures/controller-head.js'
+import { createFixtureIdentity, identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   bundleBytes,
   commitProposals,
@@ -87,9 +88,10 @@ test('assertNewerBinding orders a membership binding against a capability bindin
   )
 })
 
-async function staleGroup(bobIssuedAt = 100, bob = agent(51)) {
+async function staleGroup(bobIssuedAt = 100, providedBob?: MultiKeyIdentity) {
+  const bob = providedBob ?? (await agent(51))
   const setup = await pipelineGroup()
-  const carol = agent(52)
+  const carol = await agent(52)
   const bobBinding = await timedBinding({ identity: bob, iat: bobIssuedAt, exp: 200 })
   const withBob = await lowLevelWelcome({ group: setup.group, identity: bob, binding: bobBinding })
   const withCarol = await lowLevelWelcome({
@@ -130,9 +132,9 @@ function replacement(staleIndex: number, keyPackage: KeyPackage): Array<DefaultP
 
 type PackageForParams = {
   group: GroupHandle
-  holder: OwnIdentity
+  holder: MultiKeyIdentity
   binding: ControllerBinding
-  signer: OwnIdentity
+  signer: MultiKeyIdentity
 }
 
 async function packageFor({ group, holder, binding, signer }: PackageForParams) {
@@ -143,7 +145,7 @@ async function packageFor({ group, holder, binding, signer }: PackageForParams) 
     ),
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity: holder, controller: binding }),
-    signatureKeyPair: { signKey: signer.privateKey, publicKey: signer.publicKey },
+    signatureKeyPair: { signKey: signer.writeKey.privateKey, publicKey: signer.writeKey.publicKey },
     cipherSuite: engineContext(group).cipherSuite,
     capabilities: own?.nodeType === nodeTypes.leaf ? own.leaf.capabilities : undefined,
   })
@@ -157,6 +159,7 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
     binding: await timedBinding({ identity: bob, iat: 120, exp: 200 }),
   })
   const result = await commitInvite({
+    identity: identityForGroup(author),
     now: Date.now,
     group: author,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -223,6 +226,7 @@ test('the delivered input invite includes the stale replacement preservation clo
   })
   const before = [...f.invite.ledgerEntries]
   const result = await commitInvite({
+    identity: identityForGroup(f.author),
     now: Date.now,
     group: f.author,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -276,6 +280,7 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
     binding: await timedBinding({ identity: bob, iat: 120, exp: 200 }),
   })
   const result = await commitInvite({
+    identity: identityForGroup(author),
     now: Date.now,
     group: author,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -303,7 +308,12 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
     keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   const replaced = admissionsOf(carolGroup)
-  const path = await commitWithEntries({ group: bobGroup, proposals: [], enacted: [] })
+  const path = await commitWithEntries({
+    identity: identityForGroup(bobGroup),
+    group: bobGroup,
+    proposals: [],
+    enacted: [],
+  })
   await carolGroup.processMessage({
     resolveCarriedTokens: async () => fixtureCarriedTokens(path.commit),
     message: path.commit,
@@ -315,7 +325,7 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
 
 test('a Remove paired with an Add of a different DID stays unauthorised', async () => {
   const { author, carolGroup, staleIndex } = await staleGroup()
-  const dave = agent(53)
+  const dave = await agent(53)
   const bundle = await rawBundle({
     group: author,
     identity: dave,
@@ -324,6 +334,7 @@ test('a Remove paired with an Add of a different DID stays unauthorised', async 
   const proposals = replacement(staleIndex, bundle.publicPackage)
   await expect(
     commitWithEntries({
+      identity: identityForGroup(author),
       ratchetTreeExtension: true,
       group: author,
       proposals: commitProposals(proposals),
@@ -345,29 +356,29 @@ test('a Remove paired with an Add of a different DID stays unauthorised', async 
 test.each([
   {
     name: 'a key the DID does not hold',
-    build: async (group: GroupHandle, bob: OwnIdentity) =>
+    build: async (group: GroupHandle, bob: MultiKeyIdentity) =>
       packageFor({
         group,
         holder: bob,
         binding: await timedBinding({ identity: bob, iat: 120, exp: 200 }),
-        signer: agent(66),
+        signer: await agent(66),
       }),
     reason: 'identity-change',
   },
   {
     name: 'a controller binding for another DID',
-    build: async (group: GroupHandle, bob: OwnIdentity) =>
+    build: async (group: GroupHandle, bob: MultiKeyIdentity) =>
       packageFor({
         group,
         holder: bob,
-        binding: await timedBinding({ identity: agent(52), iat: 120, exp: 200 }),
+        binding: await timedBinding({ identity: await agent(52), iat: 120, exp: 200 }),
         signer: bob,
       }),
     reason: 'audience-mismatch',
   },
   {
     name: 'a binding older than the stale leaf',
-    build: async (group: GroupHandle, bob: OwnIdentity) =>
+    build: async (group: GroupHandle, bob: MultiKeyIdentity) =>
       packageFor({
         group,
         holder: bob,
@@ -382,6 +393,7 @@ test.each([
   const authorSnapshot = structuredClone(engineState(author))
   await expect(
     commitInvite({
+      identity: identityForGroup(author),
       now: Date.now,
       group: author,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -420,6 +432,7 @@ test("a key package under the live leaf's own binding cannot evict that leaf", a
   const authorSnapshot = structuredClone(engineState(author))
   await expect(
     commitInvite({
+      identity: identityForGroup(author),
       now: Date.now,
       group: author,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -456,8 +469,8 @@ test("a key package under the live leaf's own binding cannot evict that leaf", a
 })
 
 test('a group without a lifecycle controller still refuses re-adding a present DID', async () => {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -481,6 +494,7 @@ test('a group without a lifecycle controller still refuses re-adding a present D
   })
   for (const token of first.invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: (await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob })))
@@ -499,6 +513,7 @@ test('a group without a lifecycle controller still refuses re-adding a present D
   const snapshot = structuredClone(engineState(group))
   await expect(
     commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: (await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob })))
@@ -532,6 +547,7 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
   })
   await expect(
     commitInvite({
+      identity: identityForGroup(duplicated),
       now: Date.now,
       group: duplicated,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -542,6 +558,7 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
   })
   await expect(
     commitWithEntries({
+      identity: identityForGroup(duplicated),
       ratchetTreeExtension: true,
       group: duplicated,
       proposals: commitProposals(replacement(staleIndex, bundle.publicPackage)),
@@ -551,10 +568,7 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
 })
 
 async function staleMembership() {
-  const bob = await createIdentity({
-    didMethod: 'peer:4',
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(51) }],
-  })
+  const bob = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(51) })
   const f = await staleGroup(100, bob)
   const folded = await foldLog({ did: controllerID, input: { chain: [inception], events: [] } })
   if (!folded.ok) throw new Error(folded.reason)
@@ -566,7 +580,7 @@ async function staleMembership() {
     parents: [folded.head.epoch],
     member: {
       did: bob.longForm,
-      key: encodeKey({ publicKey: f.bob.publicKey, alg: 'EdDSA' }),
+      key: encodePublicKey({ publicKey: f.bob.writeKey.publicKey, alg: 'EdDSA' }),
       lease: 1000,
     },
   })
@@ -613,6 +627,7 @@ test('membership key package replaces a stale leaf only when newer', async () =>
       binding: { ...f.binding, iat },
     })
     const result = commitInvite({
+      identity: identityForGroup(f.author),
       now: Date.now,
       group: f.author,
       keyPackage: publicPackageBytes(bundle.publicPackage),

@@ -12,6 +12,7 @@ import type {
   CreateAdoptionCoordinatorParams,
   SecurityNotice,
 } from './adoption-types.js'
+import { CONTROLLER_KEY_ALGORITHM } from './adoption-types.js'
 import {
   canonicalID,
   protocol,
@@ -112,8 +113,10 @@ export async function checkAdoption({
       hubIndex: info.controllerIndex,
       localIndex: local?.index ?? 0,
       hubKey:
-        info.controllerKey == null ? null : { alg: 'Ed25519', bytes: info.controllerKey.slice() },
-      localKey: local == null ? null : { alg: 'Ed25519', bytes: local.key.slice() },
+        info.controllerKey == null
+          ? null
+          : { alg: CONTROLLER_KEY_ALGORITHM, bytes: info.controllerKey.slice() },
+      localKey: local == null ? null : { alg: CONTROLLER_KEY_ALGORITHM, bytes: local.key.slice() },
     })
     throw new ControllerMismatchError({
       hubIndex: info.controllerIndex,
@@ -395,7 +398,9 @@ export async function checkAdoption({
       record: structuredClone(record),
       chain,
       controllerKey:
-        info.controllerKey == null ? null : { alg: 'Ed25519', bytes: info.controllerKey.slice() },
+        info.controllerKey == null
+          ? null
+          : { alg: CONTROLLER_KEY_ALGORITHM, bytes: info.controllerKey.slice() },
       controllerIndex: info.controllerIndex,
       controllerSeq: info.controllerSeq,
       childState: child.state,

@@ -1,4 +1,4 @@
-import { createIdentity, createUnsignedToken, normalizeDID, stringifyToken } from '@kokuin/token'
+import { createUnsignedToken, normalizeDID, stringifyToken } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -10,9 +10,10 @@ import {
   type VerifiedLedgerEntry,
   verifyLedgerEntry,
 } from '../src/ledger.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 
 async function createSigner() {
-  return await createIdentity({ keys: [{ purpose: 'sig', alg: 'EdDSA' }], didMethod: 'key' })
+  return await createFixtureIdentity({})
 }
 
 function keepForGroup<TValue>(
@@ -107,7 +108,7 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
 
   test('returns null on a signed token whose payload omits groupID', async () => {
     const signer = await createSigner()
-    const signed = await signer.signToken({
+    const signed = await signer.signAuthorityToken({
       payload: { type: 'kumiai.role', subject: 'did:example:subject', value: 'admin' },
       embedLongForm: true,
     })
@@ -116,7 +117,7 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
 
   test('returns null on a signed token whose groupID is not a string', async () => {
     const signer = await createSigner()
-    const signed = await signer.signToken({
+    const signed = await signer.signAuthorityToken({
       payload: {
         type: 'kumiai.role',
         groupID: 123,
@@ -130,7 +131,7 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
 
   test('returns null on a signed token whose type is missing', async () => {
     const signer = await createSigner()
-    const signed = await signer.signToken({
+    const signed = await signer.signAuthorityToken({
       payload: { groupID: 'A', subject: 'did:example:subject', value: 'admin' },
       embedLongForm: true,
     })
@@ -139,7 +140,7 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
 
   test('returns null on a signed token whose ord is not a string', async () => {
     const signer = await createSigner()
-    const signed = await signer.signToken({
+    const signed = await signer.signAuthorityToken({
       payload: {
         type: 'kumiai.role',
         groupID: 'A',

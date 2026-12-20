@@ -9,6 +9,7 @@ import { isDeviceValue, registryForLog, revocationOf } from '../src/registry.js'
 import { rememberRawToken } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
 import { fixtureHead } from './fixtures/controller-head.js'
+import { createFixtureIdentity, identityForGroup } from './fixtures/device.js'
 import { belowGateWelcome } from './fixtures/lifecycle-pipeline.js'
 
 async function fixture(seedByte = 122) {
@@ -91,7 +92,7 @@ test('a receiver whose recorded log is newer resolves an exact cut of an older h
 
 import { audienceConfirmation, createCapability } from '@kokuin/capability'
 import { createControllerIdentity, keyTarget } from '@kokuin/controller'
-import { createIdentity, stringifyToken } from '@kokuin/token'
+import { stringifyToken } from '@kokuin/token'
 
 import {
   type ControllerBinding,
@@ -111,14 +112,8 @@ import { controllerLogSize, historySize } from '../src/history.js'
 
 async function groups(seedByte = 122) {
   const f = await fixture(seedByte)
-  const alice = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(41) }],
-    didMethod: 'key',
-  })
-  const bob = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(51) }],
-    didMethod: 'key',
-  })
+  const alice = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(41) })
+  const bob = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(51) })
   const controller = await createControllerIdentity({
     seed: new Uint8Array(32).fill(seedByte),
     profile: 0,
@@ -143,7 +138,7 @@ async function groups(seedByte = 122) {
           res: 'kumiai/mls-leaf',
           iat,
           exp: iat + 1000,
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
         },
       }),
     )
@@ -198,7 +193,7 @@ test.each([false, true])(
     await expect(
       verifyLeafCredential({
         credential: makeEngineCredential({ identity: f.alice, controller: f.bound }),
-        signaturePublicKey: f.alice.publicKey,
+        signaturePublicKey: f.alice.writeKey.publicKey,
         deps: {
           controllerHeadCache,
           tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
@@ -232,7 +227,7 @@ test.each([false, true])(
     await expect(
       verifyLeafCredential({
         credential: makeEngineCredential({ identity: f.bob, controller: old }),
-        signaturePublicKey: f.bob.publicKey,
+        signaturePublicKey: f.bob.writeKey.publicKey,
         deps: {
           controllerHeadCache,
           tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
@@ -272,7 +267,7 @@ test('verifyManagementCapability reports an unavailable head apart from a refusa
         res: 'kumiai/devices',
         iat: 100,
         exp: 200,
-        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.alice.publicKey }),
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.alice.writeKey.publicKey }),
       },
     }),
   )
@@ -281,7 +276,7 @@ test('verifyManagementCapability reports an unavailable head apart from a refusa
     head: f.bound.head,
     controllerID: f.controllerID,
     audience: f.alice.id,
-    leafKey: f.alice.publicKey,
+    leafKey: f.alice.writeKey.publicKey,
   }
   await expect(
     verifyManagementCapability({ ...params, resolveControllerChain: async () => null }),
@@ -301,7 +296,7 @@ test('public credential verification without a registry resolves through the res
   expect(
     await validateMemberCredential({
       identity: credential.identity,
-      signaturePublicKey: f.bob.publicKey,
+      signaturePublicKey: f.bob.writeKey.publicKey,
       tokens: f.tokens,
       resolveControllerChain: f.resolveControllerChain,
     }),
@@ -339,6 +334,7 @@ test('renewLeaf with a head ahead of the recorded log resolves it and records no
   f.answers.set(f.controllerID, chain)
   const before = structuredClone(f.own.registry)
   const renewed = await renewLeaf({
+    identity: identityForGroup(f.own),
     now: Date.now,
     group: f.own,
     binding: await f.binding(f.alice, chain),
@@ -371,10 +367,7 @@ async function inviteFixture(standard = false) {
     const other = await groups(123)
     foreignControllerID = other.controllerID
     f.answers.set(other.controllerID, other.chain)
-    const carol = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(61) }],
-      didMethod: 'key',
-    })
+    const carol = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(61) })
     const controller = await other.binding(carol)
     const bundle = await createKeyPackageBundle({
       now: Date.now,
@@ -390,6 +383,7 @@ async function inviteFixture(standard = false) {
       permission: 'member',
     })
     const admitted = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       invite,
@@ -428,6 +422,7 @@ async function inviteFixture(standard = false) {
         },
   )
   const committed = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     invite,
@@ -497,20 +492,18 @@ test('a reset survivor and a cascade use the resolved chain', async () => {
   const chain = [required(f.chain[0]), reset]
   f.answers.set(f.controllerID, chain)
   const renewed = await renewLeaf({
+    identity: identityForGroup(f.committed.newGroup),
     now: Date.now,
     group: f.committed.newGroup,
     binding: await f.binding(f.alice, chain),
     capabilityTokens: f.tokens.slice(-1),
   })
-  const child = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(61) }],
-    didMethod: 'key',
-  })
+  const child = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(61) })
   const parent = required(
     f.tokens.find((token) => capabilityDigest(token) === f.bound.capabilityDigest),
   )
   const childToken = stringifyToken(
-    await f.bob.signToken({
+    await f.bob.signAuthorityToken({
       payload: {
         sub: f.controllerID,
         aud: child.id,
@@ -518,7 +511,7 @@ test('a reset survivor and a cascade use the resolved chain', async () => {
         res: 'kumiai/mls-leaf',
         iat: Math.floor(Date.now() / 1000),
         exp: Math.floor(Date.now() / 1000) + 500,
-        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: child.publicKey }),
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: child.writeKey.publicKey }),
         capDigest: capabilityDigest(parent),
       },
       embedLongForm: true,
@@ -537,6 +530,7 @@ test('a reset survivor and a cascade use the resolved chain', async () => {
   expect(added.author.findMemberLeafIndex(child.id)).toBeDefined()
   const before = f.calls()
   const result = await revokeWithProof({
+    identity: identityForGroup(added.author),
     group: added.author,
     reset: true,
     log: { chain, events: [] },
@@ -579,6 +573,7 @@ test('stale-leaf replacement resolves the replacement and the old leaves', async
   const resolve = vi.spyOn(controllerHeads, 'resolveControllerHead')
   try {
     const replacement = await commitInvite({
+      identity: identityForGroup(f.committed.newGroup),
       now: Date.now,
       group: f.committed.newGroup,
       invite,
@@ -607,6 +602,7 @@ test('external recovery resolves through the source handle and the pending handl
   const chain = [...f.chain, rotation]
   f.answers.set(f.controllerID, chain)
   const renewed = await renewLeaf({
+    identity: identityForGroup(f.own),
     now: Date.now,
     group: f.own,
     binding: await f.binding(f.alice, chain),
@@ -672,7 +668,7 @@ test('a later event cannot supply the key for a committed older head', async () 
   await expect(
     verifyLeafCredential({
       credential: makeEngineCredential({ identity: f.alice, controller }),
-      signaturePublicKey: f.alice.publicKey,
+      signaturePublicKey: f.alice.writeKey.publicKey,
       deps: {
         tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
         resolveControllerChain: f.resolveControllerChain,
@@ -701,6 +697,7 @@ async function aheadReceiver() {
   const chain = [...f.admissionChain, rotation]
   f.answers.set(f.controllerID, chain)
   const renewed = await renewLeaf({
+    identity: identityForGroup(joined),
     now: Date.now,
     group: joined,
     binding: await f.binding(f.bob, chain),
@@ -713,6 +710,7 @@ async function aheadReceiver() {
     resolveCarriedTokens: async () => renewed.carriedTokens,
   })
   const committed = await commitWithEntries({
+    identity: identityForGroup(author),
     group: author,
     proposals: [],
     enacted: [],
@@ -808,18 +806,20 @@ test('restores and derives a reset-readmitted leaf renewed beyond the recorded h
   const clock = vi.spyOn(Date, 'now').mockReturnValue(150_000)
   try {
     const setup = await pipelineGroup()
-    const target = agent(51)
+    const target = await agent(51)
     const old = await timedBinding({ identity: target, iat: 100, exp: 200 })
     const admitted = await lowLevelWelcome({ group: setup.group, identity: target, binding: old })
     const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
     const survivor = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(admitted.author),
         now: Date.now,
         group: admitted.author,
         binding: await timedBinding({ identity: setup.identity, iat: 150, exp: 250, prefix: log }),
       }),
     )
     const reset = await revokeWithProof({
+      identity: identityForGroup(survivor.newGroup),
       group: survivor.newGroup,
       reset: true,
       log: asControllerLog(log),
@@ -834,6 +834,7 @@ test('restores and derives a reset-readmitted leaf renewed beyond the recorded h
       recipientDID: target.id,
     })
     const added = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -853,6 +854,7 @@ test('restores and derives a reset-readmitted leaf renewed beyond the recorded h
     clock.mockReturnValue(151_000)
     const renewed = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(joined),
         now: Date.now,
         group: joined,
         binding: await timedBinding({ identity: target, iat: 151, exp: 251, prefix: ahead }),
@@ -896,6 +898,7 @@ test('renewing a leaf shares one ahead-head resolution through validation and ha
   const binding = await f.binding(f.alice, chain)
   const before = f.calls()
   const renewed = await renewLeaf({
+    identity: identityForGroup(f.own),
     now: Date.now,
     group: f.own,
     binding,
@@ -916,6 +919,7 @@ test('rebinding a controller resolver preserves the checkpoint, context, listene
   ]
   f.answers.set(f.controllerID, chain)
   const renewed = await renewLeaf({
+    identity: identityForGroup(f.committed.newGroup),
     now: Date.now,
     group: f.committed.newGroup,
     binding: await f.binding(f.alice, chain),
@@ -926,6 +930,7 @@ test('rebinding a controller resolver preserves the checkpoint, context, listene
     revoked.push(event)
   })
   const reset = await revokeWithProof({
+    identity: identityForGroup(renewed.newGroup),
     group: renewed.newGroup,
     reset: true,
     log: { chain, events: [] },
@@ -979,13 +984,14 @@ test.each(['rebind', 'scoped clone'] as const)(
     f.answers.set(f.controllerID, chain)
     const binding = await f.binding(f.alice, chain)
     const { newGroup: group } = await renewLeaf({
+      identity: identityForGroup(f.own),
       now: Date.now,
       group: f.own,
       binding,
       capabilityTokens: f.tokens.slice(-1),
     })
     const credential = makeEngineCredential({ identity: f.alice, controller: binding })
-    const batches = [[{ credential, signaturePublicKey: f.alice.publicKey }]]
+    const batches = [[{ credential, signaturePublicKey: f.alice.writeKey.publicKey }]]
     const originalContext = engineContextFor(group)
     expect(
       await nativeContext(originalContext).authService.validateCredentialBatch(batches),
@@ -1397,6 +1403,7 @@ test.each([false, true])(
       return candidateClock(params)
     })
     const preserving = preservationClock({
+      identity: identityForGroup(f.own),
       group: f.own,
       candidateTree: f.own.members(),
       candidateRegistry: f.own.registry,

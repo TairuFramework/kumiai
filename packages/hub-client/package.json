@@ -37,6 +37,7 @@
     "@enkaku/client": "catalog:",
     "@enkaku/http-fetch": "catalog:",
     "@enkaku/protocol": "catalog:",
+    "@kokuin/crypto": "catalog:",
     "@kokuin/token": "catalog:",
     "@kumiai/hub-protocol": "workspace:^",
     "@kumiai/hub-tunnel": "workspace:^",

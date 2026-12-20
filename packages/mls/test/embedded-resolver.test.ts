@@ -10,6 +10,8 @@ import {
   keyTarget,
   snapshotOf,
 } from '@kokuin/controller'
+import { createNapiCrypto } from '@kokuin/crypto-napi'
+import type { ResolveIssuerHeader } from '@kokuin/token'
 import { normalizeDID } from '@kokuin/token'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
 
@@ -38,9 +40,9 @@ vi.mock('@kokuin/controller', async (importOriginal) => {
   }
 })
 
-function keyHeader(key: string | undefined): { kid: string } {
+function keyHeader(key: string | undefined): ResolveIssuerHeader {
   if (key == null) throw new Error('Missing controller key')
-  return { kid: keyTarget(key) }
+  return { keyPurpose: 'authority', kid: keyTarget(key) }
 }
 
 const seed = new Uint8Array(32).fill(7)
@@ -151,9 +153,9 @@ describe('createRegistryControllerResolver', () => {
 
   test('unknown DID never reaches an external source (loadLog returns undefined → Unknown DID)', async () => {
     const resolver = createRegistryControllerResolver({ controllerID: did, prefix: [inception] })
-    await expect(resolver.resolve({ did: 'did:kokuin:someoneElse', header: {} })).rejects.toThrow(
-      /Unknown DID/,
-    )
+    await expect(
+      resolver.resolve({ did: 'did:kokuin:someoneElse', header: { keyPurpose: 'authority' } }),
+    ).rejects.toThrow(/Unknown DID/)
   })
 
   test('still forwards resolveHistoric from the base controller resolver', async () => {
@@ -185,7 +187,11 @@ describe('createRegistryControllerResolver', () => {
         await expect(
           view.resolveMember?.({ subject: fixture.did, member: { did, add: member.add, gen: 0 } }),
         ).resolves.toEqual({
-          key: { alg: 'EdDSA', publicKey: member.identity.publicKey },
+          leafKey: { alg: 'EdDSA', publicKey: member.identity.writeKey.publicKey },
+          authorityKey: {
+            alg: 'ML-DSA-65-Ed25519',
+            publicKey: member.identity.authorityKey?.publicKey,
+          },
           lease: 2000,
         })
       }
@@ -391,8 +397,12 @@ describe('createRegistryControllerResolver', () => {
     expect(loads.dids.length).toBeGreaterThan(0)
     expect(new Set(loads.dids)).toEqual(new Set([fixture.did]))
     const other = 'did:kokuin:someoneElse'
-    await expect(view.resolve({ did: other, header: {} })).rejects.toThrow(/Unknown DID/)
-    await expect(view.resolveHistoric?.({ did: other, header: {} })).rejects.toThrow(/Unknown DID/)
+    await expect(view.resolve({ did: other, header: { keyPurpose: 'authority' } })).rejects.toThrow(
+      /Unknown DID/,
+    )
+    await expect(
+      view.resolveHistoric?.({ did: other, header: { keyPurpose: 'authority' } }),
+    ).rejects.toThrow(/Unknown DID/)
     await expect(view.resolveAgreementKey?.(other)).rejects.toThrow(/Unknown DID/)
     await expect(
       view.resolveMember?.({
@@ -420,12 +430,15 @@ describe('createRegistryControllerResolver', () => {
     if (key == null) throw new Error('Missing root key')
     for (const view of [resolver, resolver.frozen()]) {
       await expect(
-        view.resolve({ did: did, header: { kid: keyTarget(key) } }),
+        view.resolve({ did: did, header: { keyPurpose: 'authority', kid: keyTarget(key) } }),
       ).resolves.toMatchObject({
         alg: 'ML-DSA-65-Ed25519',
       })
       await expect(
-        view.resolveHistoric?.({ did: did, header: { kid: keyTarget(key) } }),
+        view.resolveHistoric?.({
+          did: did,
+          header: { keyPurpose: 'authority', kid: keyTarget(key) },
+        }),
       ).resolves.toMatchObject({
         alg: 'ML-DSA-65-Ed25519',
       })
@@ -456,6 +469,7 @@ describe('saturated recorded log', () => {
 
   test('resolveMember refuses on a saturated recorded log, while root-token historic resolution still answers from the prefix', async () => {
     const resolver = createRegistryControllerResolver({
+      crypto: createNapiCrypto(),
       controllerID: controller,
       prefix: log.chain,
       registry,
@@ -467,7 +481,7 @@ describe('saturated recorded log', () => {
       await expect(
         view.resolveHistoric?.({
           did: controller,
-          header: { kid },
+          header: { keyPurpose: 'authority', kid },
         }),
       ).resolves.toMatchObject({
         alg: 'ML-DSA-65-Ed25519',
@@ -477,6 +491,7 @@ describe('saturated recorded log', () => {
 
   test('refuses saturation before returning injected denials, including in a frozen view', async () => {
     const resolver = createRegistryControllerResolver({
+      crypto: createNapiCrypto(),
       controllerID: controller,
       prefix: log.chain,
       registry: withDenied(registry, 'did:key:zDenied'),

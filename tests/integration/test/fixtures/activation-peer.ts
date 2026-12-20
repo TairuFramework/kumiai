@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { OwnIdentity } from '@kokuin/token'
-import { createIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   decodeHubStatement,
   encodeSignedHubStatement,
@@ -60,6 +59,7 @@ import { createActivationHost } from './activation-host.js'
 import { fixtureOptions } from './capability-tokens.js'
 import { fixtureResolveControllerChain } from './controller-head.js'
 import { wireFixture } from './delegated-recovery.js'
+import { deviceIdentity } from './device.js'
 import { timedBinding } from './lifecycle.js'
 
 export type ActivationMetadata = {
@@ -101,21 +101,8 @@ type ActivationPeerStores = {
 }
 
 export async function activationDeviceIdentities() {
-  const identity = await createIdentity({
-    keys: [
-      { alg: 'EdDSA', purpose: 'sig' },
-      { alg: 'EdDSA', purpose: 'sig' },
-    ],
-  })
-  const second = identity.keys[1]
-  if (second == null) throw new Error('Missing second device key')
-  const device: OwnIdentity = {
-    ...identity,
-    privateKey: second.privateKey,
-    publicKey: second.publicKey,
-    signToken: (request) =>
-      identity.signToken({ ...request, kid: second.fragment, embedLongForm: true }),
-  }
+  const identity = await deviceIdentity()
+  const device = await deviceIdentity()
   const atTime = Math.floor(Date.now() / 1000)
   const keyPackageBundle = await createKeyPackageBundle(
     fixtureOptions({
@@ -129,7 +116,7 @@ export async function activationDeviceIdentities() {
 
 export async function activationScenario(params: {
   variant: ActivationVariant
-  identity?: OwnIdentity
+  identity?: MultiKeyIdentity
   cleanup: Array<() => Promise<unknown>>
   creatorHooks?: ActivationHooks
   approveController?: boolean
@@ -142,7 +129,7 @@ export async function activationScenario(params: {
 }) {
   const wire = wireFixture(params.cleanup)
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(63))
-  const creatorIdentity = params.identity ?? randomIdentity()
+  const creatorIdentity = params.identity ?? (await deviceIdentity())
   const creatorStores = createMemoryPeerStoresFixture()
   const metadata = new Map<string, Uint8Array>()
   const host = createActivationHost(
@@ -186,7 +173,7 @@ export async function activationScenario(params: {
   if (original == null) throw new Error('Creator did not persist MLS state')
   const genesis = await creatorStores.stores.registrationStore.get()
   const open = async (input: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     snapshot: SerializedGroupState
     stores?: ActivationPeerStores
     hooks?: ActivationHooks
@@ -462,18 +449,19 @@ export async function activationScenario(params: {
   })
   type AdmissionParams = {
     member: typeof creator
-    identity?: OwnIdentity
+    identity?: MultiKeyIdentity
     permission?: 'admin' | 'member'
     keyPackageBundle?: KeyPackageBundle
     hooks?: ActivationHooks
   }
   const prepareAdmission = async (input: AdmissionParams) => {
-    const identity = input.identity ?? randomIdentity()
+    const identity = input.identity ?? (await deviceIdentity())
     const bundle =
       input.keyPackageBundle ?? (await createKeyPackageBundle({ identity, now: Date.now }))
     let admission: { invite: Invite; welcome: Uint8Array } | undefined
     await input.member.peer.commit({
       build: buildInviteCommit({
+        identity: input.member.identity,
         access: input.member.access,
         now: Date.now,
         prepare: async ({ group }: { group: GroupHandle }) => {

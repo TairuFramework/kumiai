@@ -85,8 +85,20 @@ export type HubLikeEvent =
 
 export type HubLikeEvents = EventEmitter<{ status: HubLikeEvent }>
 
+export type HubConnectionRequestParams<Result> = {
+  client: Client<HubProtocol>
+  connection: number
+  request: () => Result | PromiseLike<Result>
+}
+
+export type RunHubConnectionRequest = <Result>(
+  params: HubConnectionRequestParams<Result>,
+) => Promise<Result>
+
 export type ReconnectingDeviceHub = Omit<LogHub & DeviceHub, 'events'> & {
+  readonly connected: boolean
   readonly events?: HubLikeEvents
+  pinStoreID: (storeID: string) => void
   retryNow: () => Promise<boolean>
   dispose: () => Promise<void>
 }

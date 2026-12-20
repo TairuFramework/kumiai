@@ -1,4 +1,5 @@
-import { randomIdentity } from '@kokuin/token'
+import { randomPrivateKey } from '@kokuin/expo'
+import { createMultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -10,8 +11,14 @@ import { useState } from 'react'
 import { Button, Text } from 'react-native'
 
 async function createGroupMessage(): Promise<string> {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const device = () =>
+    createMultiKeyIdentity({
+      writeSeed: randomPrivateKey(),
+      authoritySeed: randomPrivateKey(),
+      agreementSeed: randomPrivateKey(),
+    })
+  const alice = await device()
+  const bob = await device()
 
   const { group: aliceGroup } = await createGroup({
     now: Date.now,
@@ -31,6 +38,7 @@ async function createGroupMessage(): Promise<string> {
   const { welcomeMessage, newGroup } = await commitInvite({
     now: Date.now,
     group: aliceGroup,
+    identity: alice,
     keyPackage: bobKP.publicPackage,
     invite,
   })

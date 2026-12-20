@@ -41,7 +41,7 @@ test.each(['cited', 'uncited', 'tampered'] as const)(
                   ? fresh.capabilityTokens.map((token) => `${token}x`)
                   : [
                       ...fresh.capabilityTokens,
-                      await trustedGrant(agent(81), fixtureChain(fresh.binding.head)),
+                      await trustedGrant(await agent(81), fixtureChain(fresh.binding.head)),
                     ],
             }
       const held = f.member.capabilityTokens
@@ -105,7 +105,7 @@ test('recovery preparation requires renewal and join refuses a removed member', 
   const f = await createDelegatedGroup()
   const proposal = await proposeSelfRemoval(f.member, { persist: () => {} })
   await f.source.processMessage({ message: proposal.frame })
-  const removed = await commitSelfRemovals(f.source)
+  const removed = await commitSelfRemovals({ group: f.source, identity: f.creator })
   if (removed == null) throw new Error('Missing removal commit')
   await f.member.processMessage({ message: removed.commitMessage })
   for (const digest of [f.bound.binding.capabilityDigest, f.bound.binding.holderGrantDigest]) {

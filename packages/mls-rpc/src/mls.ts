@@ -1,5 +1,5 @@
 import type { SignedEvent } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { type HubKeyPair, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   confirmationKey,
@@ -74,7 +74,7 @@ export function createLedgerEntrySlot(): LedgerEntrySlot {
 export type GroupMLSParams = YieldOptions & {
   runtime?: Runtime
   access: HandleAccess
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   entrySlot: LedgerEntrySlot
   recoverySecret?: (handle: GroupHandle) => Promise<Uint8Array>
   recoveryBinding?: RecoveryBinding

@@ -1,5 +1,5 @@
-import { createRemove, encodeKey, epochHeads, foldLog, MAX_LOG_EVENTS } from '@kokuin/controller'
-import { normalizeDID, randomIdentity } from '@kokuin/token'
+import { createRemove, epochHeads, foldLog, MAX_LOG_EVENTS } from '@kokuin/controller'
+import { encodePublicKey, normalizeDID } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { RecoveryKnowledgeError } from '../src/errors.js'
 import { fixtureCarriedTokens, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { randomIdentity } from './fixtures/device.js'
 import { engineState } from './fixtures/engine.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -46,7 +47,10 @@ test.each(['missing', 'failed'] as const)(
           {
             ...projection,
             attestations: new Map([
-              [encodeKey({ publicKey: member.identity.publicKey, alg: 'EdDSA' }), 1200],
+              [
+                encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }),
+                1200,
+              ],
             ]),
           },
         ],
@@ -107,7 +111,7 @@ test('member-rooted signer judged on the candidate registry', async () => {
       iat: 9000,
     },
   })
-  own.leaf.signaturePublicKey = member.identity.publicKey
+  own.leaf.signaturePublicKey = member.identity.writeKey.publicKey
   const known = await registryForLog({
     resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
@@ -139,7 +143,7 @@ test('member-rooted signer judged on the candidate registry', async () => {
 })
 
 test('verdicts authenticate the signer and bind the signed request without consuming its key', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'verdict-crypto' }),
   )
@@ -189,7 +193,7 @@ test('verdicts authenticate the signer and bind the signed request without consu
 })
 
 test('exporter context frames every binding and tags authenticate the request', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'verdict-exporter' }),
   )
@@ -232,13 +236,13 @@ test('external replacement reports denied subjects as invalid and tree-time regr
   const { controllerSeed, controllerID, inception } = await import('./fixtures/lifecycle-ledger.js')
   const { signLedgerEntry } = await import('../src/ledger.js')
   const initial = await pipelineGroup()
-  const bob = agent(61)
+  const bob = await agent(61)
   const { author } = await lowLevelWelcome({
     group: initial.group,
     identity: bob,
     binding: await timedBinding({ identity: bob, iat: 110, exp: 200 }),
   })
-  const issuer = agent(81)
+  const issuer = await agent(81)
   const parent = fixtureToken(
     (await timedBinding({ identity: issuer, iat: 100, exp: 200 })).capabilityDigest,
   )
@@ -289,7 +293,7 @@ test('external replacement reports denied subjects as invalid and tree-time regr
 test('opening checks signature, token kind and signed bindings even inside a valid HPKE seal', async () => {
   const { stringifyToken } = await import('@kokuin/token')
   const { sealToRequest } = await import('../src/recovery.js')
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'verdict-open-bindings' }),
   )
@@ -317,7 +321,7 @@ test('opening checks signature, token kind and signed bindings even inside a val
     { position: 5 },
   ]) {
     const token = stringifyToken(
-      await identity.signToken({ payload: { ...base, ...change }, embedLongForm: true }),
+      await identity.signAuthorityToken({ payload: { ...base, ...change }, embedLongForm: true }),
     )
     const sealed = await sealToRequest({
       kind,
@@ -334,7 +338,9 @@ test('opening checks signature, token kind and signed bindings even inside a val
       }),
     ).rejects.toThrow()
   }
-  const signed = stringifyToken(await identity.signToken({ payload: base, embedLongForm: true }))
+  const signed = stringifyToken(
+    await identity.signAuthorityToken({ payload: base, embedLongForm: true }),
+  )
   const parts = signed.split('.')
   const signature = Buffer.from(parts[2] as string, 'base64url')
   signature[0] = (signature[0] as number) ^ 1
@@ -383,7 +389,7 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
   const projection = known.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')
   const attestations = new Map([
-    [encodeKey({ publicKey: a.identity.publicKey, alg: 'EdDSA' }), 1200],
+    [encodePublicKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }), 1200],
   ])
   const params = {
     group,
@@ -392,7 +398,10 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
     now: () => 500000,
   }
   expect(await recoverySignerEligible(params)).toBe(true)
-  attestations.set(encodeKey({ publicKey: b.identity.publicKey, alg: 'EdDSA' }), 1100)
+  attestations.set(
+    encodePublicKey({ publicKey: b.identity.writeKey.publicKey, alg: 'EdDSA' }),
+    1100,
+  )
   expect(await recoverySignerEligible(params)).toBe(false)
   expect(await recoverySignerEligible({ ...params, registry: known })).toBe(true)
 })
@@ -401,7 +410,7 @@ test('retained revocation knowledge rejects a signer without changing its tree o
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const { agent, timedBinding, lowLevelWelcome } = await import('./fixtures/lifecycle-pipeline.js')
   const { group } = await pipelineGroup()
-  const bob = agent(61)
+  const bob = await agent(61)
   const { author } = await lowLevelWelcome({
     group,
     identity: bob,
@@ -434,7 +443,7 @@ test('retained revocation knowledge rejects a signer without changing its tree o
 })
 
 test('a transition refusal survives sealing and opening', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'transition-verdict' }),
   )

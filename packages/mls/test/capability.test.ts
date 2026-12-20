@@ -1,5 +1,4 @@
 import { audienceConfirmation } from '@kokuin/capability'
-import { createIdentity } from '@kokuin/token'
 import { b64uToJSON } from '@sozai/json'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -8,6 +7,7 @@ import { makeEngineCredential as makeMLSCredential } from '../src/engine/credent
 import * as mls from '../src/index.js'
 import { fixtureLookup, rememberRawToken, rememberToken } from './fixtures/capability-tokens.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { agent } from './fixtures/lifecycle-pipeline.js'
 
@@ -28,14 +28,14 @@ describe('capability issuing', () => {
       signer: f.trusted,
       controllerID: f.controller.id,
       audience: f.device.id,
-      leafKey: f.device.publicKey,
+      leafKey: f.device.writeKey.publicKey,
       exp: 3000,
       member: { add: 'member-add', g: 0 },
     }
     for (const mint of [mls.mintLeafCapability, mls.mintTrustedGrant]) {
       const token = await mint(params)
       expect(payloadOf(token)).toMatchObject({
-        iss: f.trusted.id,
+        iss: f.trusted.longForm,
         sub: f.controller.id,
         aud: f.device.id,
         mbr: { add: 'member-add', g: 0 },
@@ -56,7 +56,7 @@ describe('capability issuing', () => {
       signer: f.controller,
       controllerID: f.controller.id,
       audience: f.device.id,
-      leafKey: f.device.publicKey,
+      leafKey: f.device.writeKey.publicKey,
       exp: 606800,
     })
     expect(payloadOf(token)).toMatchObject({
@@ -67,21 +67,21 @@ describe('capability issuing', () => {
       exp: 606800,
       act: 'authenticate',
       res: 'kumiai/mls-leaf',
-      cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.device.publicKey }),
+      cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.device.writeKey.publicKey }),
     })
     expect(payloadOf(token).cap).toBeUndefined()
     await expect(
       verifyLeafCredential({
         deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: makeMLSCredential({
-          identity: agent(41),
+          identity: await agent(41),
           controller: {
             id: f.controller.id,
             head: fixtureHead([f.inception]),
             capabilityDigest: rememberToken(token),
           },
         }),
-        signaturePublicKey: f.device.publicKey,
+        signaturePublicKey: f.device.writeKey.publicKey,
       }),
     ).resolves.toBeUndefined()
   })
@@ -95,7 +95,7 @@ describe('capability issuing', () => {
         signer: f.controller,
         controllerID: f.controller.id,
         audience: f.trusted.id,
-        leafKey: f.trusted.publicKey,
+        leafKey: f.trusted.writeKey.publicKey,
         exp: 31538000,
       }),
     )
@@ -107,7 +107,7 @@ describe('capability issuing', () => {
       exp: 31538000,
       act: 'authenticate',
       res: 'kumiai/mls-leaf',
-      cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.trusted.publicKey }),
+      cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.trusted.writeKey.publicKey }),
     })
     expect(payloadOf(parent).cap).toBeUndefined()
   })
@@ -120,12 +120,12 @@ describe('capability issuing', () => {
       signer: f.trusted,
       controllerID: f.controller.id,
       audience: f.device.id,
-      leafKey: f.device.publicKey,
+      leafKey: f.device.writeKey.publicKey,
       exp: 10000,
       parent: f.parent,
     })
     expect(payloadOf(token)).toMatchObject({
-      iss: f.trusted.id,
+      iss: f.trusted.longForm,
       sub: f.controller.id,
       aud: f.device.id,
       iat: 2000,
@@ -136,7 +136,7 @@ describe('capability issuing', () => {
       verifyLeafCredential({
         deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: f.credential(token),
-        signaturePublicKey: f.device.publicKey,
+        signaturePublicKey: f.device.writeKey.publicKey,
       }),
     ).resolves.toBeUndefined()
   })
@@ -162,7 +162,7 @@ describe('capability issuing', () => {
         signer: f.controller,
         controllerID: f.controller.id,
         audience: f.device.id,
-        leafKey: f.device.publicKey,
+        leafKey: f.device.writeKey.publicKey,
         exp,
       }),
     ).rejects.toMatchObject({
@@ -179,7 +179,7 @@ describe('capability issuing', () => {
       signer: f.trusted,
       controllerID: f.controller.id,
       audience: f.device.id,
-      leafKey: f.device.publicKey,
+      leafKey: f.device.writeKey.publicKey,
       exp: 10000,
       parent: f.parent,
     }
@@ -199,7 +199,7 @@ describe('capability issuing', () => {
       signer: f.trusted,
       controllerID: f.controller.id,
       audience: f.device.id,
-      leafKey: f.device.publicKey,
+      leafKey: f.device.writeKey.publicKey,
       exp: 3000,
     }
     await expect(mls.mintLeafCapability(params)).rejects.toMatchObject({
@@ -228,7 +228,7 @@ describe('capability issuing', () => {
         signer: f.trusted,
         controllerID: f.controller.id,
         audience: f.device.id,
-        leafKey: f.device.publicKey,
+        leafKey: f.device.writeKey.publicKey,
         exp: 3000,
         parent: f.parent,
       }),
@@ -237,10 +237,7 @@ describe('capability issuing', () => {
 
   test('supports a trusted peer identity without resolving its DID', async () => {
     const f = await leafCapabilityFixture()
-    const trusted = await createIdentity({
-      didMethod: 'peer:4',
-      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(91) }],
-    })
+    const trusted = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(91) })
     vi.spyOn(Date, 'now').mockReturnValue(2000000)
     const parent = rememberRawToken(
       await mls.mintTrustedGrant({
@@ -248,7 +245,7 @@ describe('capability issuing', () => {
         signer: f.controller,
         controllerID: f.controller.id,
         audience: trusted.id,
-        leafKey: trusted.publicKey,
+        leafKey: trusted.writeKey.publicKey,
         exp: 10000,
       }),
     )
@@ -258,7 +255,7 @@ describe('capability issuing', () => {
         signer: trusted,
         controllerID: f.controller.id,
         audience: f.device.id,
-        leafKey: f.device.publicKey,
+        leafKey: f.device.writeKey.publicKey,
         exp: 3000,
         parent,
       })
@@ -266,7 +263,7 @@ describe('capability issuing', () => {
         verifyLeafCredential({
           deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
           credential: f.credential(token),
-          signaturePublicKey: f.device.publicKey,
+          signaturePublicKey: f.device.writeKey.publicKey,
         }),
       ).resolves.toBeUndefined()
     }
@@ -279,7 +276,7 @@ test('injected clock stamps signed capability issuance', async () => {
     signer: f.controller,
     controllerID: f.controller.id,
     audience: f.device.id,
-    leafKey: f.device.publicKey,
+    leafKey: f.device.writeKey.publicKey,
     now: () => 1_700_000_000 * 1000,
     exp: 1_700_000_100,
   })

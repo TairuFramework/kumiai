@@ -19,6 +19,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 
 import { hubPlugin, KUMIAI_HUB } from '../src/plugin.js'
 import { type CreateHubServerParams, composeHubServer } from '../src/server.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 const TOPIC = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const PAYLOAD = 'aGVsbG8='
@@ -92,7 +93,7 @@ describe('hub HTTP server', () => {
   test.each([true, { cacheTTLMs: 0 }] as const)(
     'factory exposes access stores and accepts plugin options (%s)',
     async (grantOptions) => {
-      const identity = randomIdentity()
+      const identity = await deviceIdentity()
       const { server, hub } = await start({
         db: ':memory:',
         identity,
@@ -222,7 +223,7 @@ describe('hub HTTP server', () => {
   })
 
   test('denies a revoked delegated capability', async () => {
-    const identity = randomIdentity()
+    const identity = await deviceIdentity()
     const caller = randomIdentity()
     const jti = crypto.randomUUID()
     const capability = await createCapability({
@@ -288,7 +289,7 @@ describe('hub HTTP server', () => {
   })
 
   test('composeHubServer composes grant and revocation plugins', async () => {
-    const identity = randomIdentity()
+    const identity = await deviceIdentity()
     const { server } = await start({
       db: ':memory:',
       identity,

@@ -31,6 +31,7 @@ import { LeafBindingError, UnsupportedCiphersuiteError } from '../errors.js'
 import { buildLeafCapabilities, resolveMLSContext } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { JoinGroupExternalParams } from '../group-welcome.js'
+import { leafKeyPair } from '../identity.js'
 import { verifyLedgerEntry } from '../ledger.js'
 import { type PrepareLifecycleGateParams, prepareLifecycleGate } from '../lifecycle.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue, isDeviceValue } from '../registry.js'
@@ -180,10 +181,14 @@ export async function joinEngineExternal(
     }),
   }
 
+  const leafKey = leafKeyPair(identity)
   const keyPackage = await generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller }),
-    signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
+    signatureKeyPair: {
+      signKey: leafKey.privateKey,
+      publicKey: leafKey.publicKey,
+    },
     cipherSuite: nativeContext(context).cipherSuite,
     capabilities: toEngineCapabilities(
       buildLeafCapabilities(

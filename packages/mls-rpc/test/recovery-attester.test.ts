@@ -33,7 +33,7 @@ async function sealAttestedReply(opts: {
   ) as { groupID: string; requestID: string; ephemeralKey: string }
   const attestation = utf8.encode(
     stringifyToken(
-      await opts.attester.identity.signToken({
+      await opts.attester.identity.signAuthorityToken({
         payload: {
           type: 'kumiai.recovery-groupinfo',
           groupID: payload.groupID,

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Client } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
+import { decodeMessage } from '@enkaku/transport'
 import { HozonDB } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { randomIdentity } from '@kokuin/token'
@@ -51,9 +52,9 @@ async function setup(backoffBaseMs = 5) {
   let unsubscribeGate: Gate | undefined
   const transportFetch: Fetch = async (input, init) => {
     if (typeof init?.body === 'string') {
-      const message = JSON.parse(init.body) as {
+      const message = decodeMessage<{
         payload?: { prc?: string; prm?: { topicID?: string; retention?: number } }
-      }
+      }>(JSON.parse(init.body))
       const procedure = message.payload?.prc
       if (procedure != null) requests.push(procedure)
       if (procedure === 'hub/v1/subscribe') subscribeRequests.push(message.payload?.prm ?? {})
@@ -69,9 +70,9 @@ async function setup(backoffBaseMs = 5) {
     }
     const response = await fetch(input, init)
     if (typeof init?.body === 'string') {
-      const message = JSON.parse(init.body) as {
-        payload?: { prc?: string; prm?: { topicID?: string } }
-      }
+      const message = decodeMessage<{ payload?: { prc?: string; prm?: { topicID?: string } } }>(
+        JSON.parse(init.body),
+      )
       const id = message.payload?.prm?.topicID
       if (message.payload?.prc === 'hub/v1/unsubscribe' && id != null) {
         const held = responseGates.get(id)

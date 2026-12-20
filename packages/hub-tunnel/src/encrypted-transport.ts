@@ -226,6 +226,7 @@ function wrapHub({
         ...(inner.ack != null ? { ack: ackHandled } : {}),
       }
     },
+    publishSignal: hub.publishSignal,
     ...(hub.events != null ? { events: hub.events } : {}),
   }
   return wrapped

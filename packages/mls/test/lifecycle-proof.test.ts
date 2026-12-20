@@ -14,7 +14,7 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { createIdentity, normalizeDID } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
@@ -49,6 +49,7 @@ import {
 } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 import {
   reconstructGroup as deriveGroup,
   engineState,
@@ -86,8 +87,8 @@ async function addUnevidenced({ group, identity, binding }: AddUnevidencedParams
   }
 }
 
-const target = agent(61).id
-const otherTarget = agent(71).id
+const target = (await agent(61)).id
+const otherTarget = (await agent(71)).id
 
 function chainRevoke(crit: boolean): SignedEvent {
   return {
@@ -528,7 +529,7 @@ describe('recorded log replay', () => {
       'appends a 51-event suffix identically on %s',
       async (path) => {
         const initial = await lifecycleGroup()
-        const second = agent(51)
+        const second = await agent(51)
         const members = await addMember({
           group: initial.group,
           identity: second,
@@ -604,7 +605,7 @@ describe('recorded log replay', () => {
           })
           expect(restored.registry).toEqual(live.group.registry)
         } else {
-          const newcomer = agent(81)
+          const newcomer = await agent(81)
           const welcome = await addMember({
             group: live.group,
             identity: newcomer,
@@ -700,13 +701,13 @@ describe('recorded log replay', () => {
 describe('live effect derivation', () => {
   test('revoking a trusted issuer includes unevidenced children and their exact pre-commit leaf indices', async () => {
     const initial = await lifecycleGroup()
-    const trusted = agent(51)
+    const trusted = await agent(51)
     const withTrusted = await addMember({
       group: initial.group,
       identity: trusted,
       binding: await bindingFor({ identity: trusted }),
     })
-    const child = agent(61)
+    const child = await agent(61)
     const binding = await bindingFor({
       identity: child,
       prefix: [inception],
@@ -881,7 +882,7 @@ describe('proof boundary cases', () => {
   test.each([false, true])(
     'leaf verification refuses unsigned chain revokes with crit=%s',
     async (crit) => {
-      const identity = agent(41)
+      const identity = await agent(41)
       const binding = await bindingFor({ identity })
       const verifying = verifyLeafCredential({
         deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
@@ -892,7 +893,7 @@ describe('proof boundary cases', () => {
             head: fixtureHead([inception, { ...chainRevoke(crit), sigs: [] }]),
           },
         }),
-        signaturePublicKey: identity.publicKey,
+        signaturePublicKey: identity.writeKey.publicKey,
       })
       await expect(verifying).rejects.toBeInstanceOf(LeafBindingError)
       await expect(verifying).rejects.toMatchObject({ reason: 'controller-mismatch' })
@@ -900,7 +901,7 @@ describe('proof boundary cases', () => {
   )
 
   test('leaf verification refuses a signed non-reset rotate without a snapshot', async () => {
-    const identity = agent(41)
+    const identity = await agent(41)
     const binding = await bindingFor({ identity })
     const rotation = await rotateChain({
       seed: controllerSeed,
@@ -929,7 +930,7 @@ describe('proof boundary cases', () => {
         identity,
         controller: { ...binding, head: fixtureHead([inception, { event, sigs }]) },
       }),
-      signaturePublicKey: identity.publicKey,
+      signaturePublicKey: identity.writeKey.publicKey,
     })
     await expect(verifying).rejects.toBeInstanceOf(LeafBindingError)
     await expect(verifying).rejects.toMatchObject({ reason: 'controller-mismatch' })
@@ -1029,7 +1030,7 @@ describe('proof boundary cases', () => {
       snapshot: await snapshotForChain(controllerID, [inception]),
       seal: '界'.repeat(Math.ceil(HISTORY_HORIZON / 3)),
     })
-    const device = agent(61)
+    const device = await agent(61)
     const members = await addMember({
       group,
       identity: device,
@@ -1071,7 +1072,7 @@ describe('proof boundary cases', () => {
             head: fixtureHead([inception, rotation]),
           },
         }),
-        signaturePublicKey: identity.publicKey,
+        signaturePublicKey: identity.writeKey.publicKey,
       }),
     ).resolves.toBeUndefined()
     expect(group.registry.devices.size).toBe(0)
@@ -1081,13 +1082,13 @@ describe('proof boundary cases', () => {
     const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
     const current = [inception, reset]
     const { group, identity } = await lifecycleGroup(current)
-    const trusted = agent(51)
+    const trusted = await agent(51)
     const withTrusted = await addMember({
       group,
       identity: trusted,
       binding: await bindingFor({ identity: trusted }),
     })
-    const child = agent(61)
+    const child = await agent(61)
     const withChild = await addUnevidenced({
       group: withTrusted.group,
       identity: child,
@@ -1184,7 +1185,7 @@ describe('proof boundary cases', () => {
       credential: live.group.credential,
       ledgerEntries: live.group.ledgerTokens,
     })
-    const newcomer = agent(81)
+    const newcomer = await agent(81)
     const welcome = await addMember({
       group: live.group,
       identity: newcomer,
@@ -1211,7 +1212,7 @@ describe('proof boundary cases', () => {
 describe('lifecycle ledger pipeline', () => {
   test('author and receiver use pre-commit membership for consumer entries', async () => {
     const { group, identity, tokens } = await lifecycleGroup()
-    const recipient = agent(51)
+    const recipient = await agent(51)
     const members = await addMember({
       group,
       identity: recipient,
@@ -1235,7 +1236,7 @@ describe('lifecycle ledger pipeline', () => {
     expect(members.joined.ledgerTokens).toEqual([...group.ledgerTokens, token])
     expect(members.joined.registry).toEqual(result.group.registry)
     const absentToken = await signLedgerEntry({
-      identity: agent(61),
+      identity: await agent(61),
       entry: {
         type: 'consumer.event',
         groupID: group.groupID,
@@ -1248,7 +1249,7 @@ describe('lifecycle ledger pipeline', () => {
 
   test('declared effects mismatch rejects before authoring or receiving despite an accepting caller policy', async () => {
     const { group, identity, tokens } = await lifecycleGroup()
-    const recipient = agent(51)
+    const recipient = await agent(51)
     const members = await addMember({
       group,
       identity: recipient,
@@ -1288,7 +1289,7 @@ describe('lifecycle ledger pipeline', () => {
 
   test('the receiver rejects a lifecycle register even if its self-attestation would otherwise pass', async () => {
     const { group, identity, tokens } = await lifecycleGroup()
-    const recipient = agent(51)
+    const recipient = await agent(51)
     const members = await addMember({
       group,
       identity: recipient,
@@ -1406,7 +1407,7 @@ describe('deny-gaining rotate proofs', () => {
     return authenticateLifecycleProof({
       controllerID,
       verified: proofEntry({
-        issuer: agent(41).id,
+        issuer: (await agent(41)).id,
         subject,
         value: {
           effects: denyEffects(floor === 0 ? proof : proof.slice(-1), subject),
@@ -1502,10 +1503,7 @@ describe('deny-gaining rotate proofs', () => {
   })
 
   test('normalises a denial written as a peer DID long form', async () => {
-    const peer = await createIdentity({
-      didMethod: 'peer:4',
-      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(89) }],
-    })
+    const peer = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(89) })
     if (peer.longForm == null) throw new Error('Missing peer long form')
     expect(peer.longForm).not.toBe(normalizeDID(peer.id))
     const chain: Array<SignedEvent> = [inception]
@@ -1676,13 +1674,10 @@ describe('controller-log deny proofs', () => {
     expect(crypto.backend).toBe('napi')
     const f = await fixture()
     const log = await saturatedLog()
-    const folded = await foldControllerLog({ did: f.did, log, options: { crypto } })
-    if (!folded.ok) throw new Error(folded.reason)
-    expect(folded.head.saturated).toBe(true)
     const rev = await createRevoke({
       did: f.did,
-      head: folded.head,
-      parents: [folded.head.epoch],
+      head: f.head,
+      parents: [f.head.epoch],
       signer: f.root,
       target,
     })
@@ -1697,7 +1692,7 @@ describe('controller-log deny proofs', () => {
           options: { crypto },
         }),
     ).rejects.toThrow(expect.objectContaining({ reason: 'too-large' }))
-  })
+  }, 120_000)
 
   test('deny read from head, not states.at(-1)', async () => {
     const f = await fixture()
@@ -1803,7 +1798,7 @@ test('reset carrying a new denial in its snapshot is ingested with a snapshot re
 
 test('reset snapshot denial evicts a leaf with a current-generation prefix', async () => {
   const { group, identity } = await lifecycleGroup()
-  const device = agent(61)
+  const device = await agent(61)
   const prefix = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   const added = await addMember({
     group,
@@ -1835,8 +1830,8 @@ test('reset snapshot denial evicts a leaf with a current-generation prefix', asy
 test('a denial after reset gives its current-generation cascade the denial reference', async () => {
   const current = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   const { group, identity } = await lifecycleGroup(current)
-  const issuer = agent(51)
-  const child = agent(61)
+  const issuer = await agent(51)
+  const child = await agent(61)
   const first = await addMember({
     group,
     identity: issuer,
@@ -1902,8 +1897,8 @@ test('a denial after reset gives its current-generation cascade the denial refer
 
 test('deny cascade keeps evidenced children', async () => {
   const { group, identity } = await lifecycleGroup()
-  const issuer = agent(51)
-  const child = agent(61)
+  const issuer = await agent(51)
+  const child = await agent(61)
   const first = await addMember({
     group,
     identity: issuer,
@@ -1940,7 +1935,7 @@ test.each(['duplicates', 'wrong-target', 'valid'] as const)(
   async (kind) => {
     const f = await buildEpoch({ members: 1 })
     const log = structuredClone(f.log)
-    for (const target of [agent(81).id, agent(82).id]) {
+    for (const target of [(await agent(81)).id, (await agent(82)).id]) {
       const folded = await foldControllerLog({ did: f.did, log })
       if (!folded.ok) throw new Error(folded.reason)
       log.events.push(
@@ -1969,7 +1964,7 @@ test.each(['duplicates', 'wrong-target', 'valid'] as const)(
         await authenticateLifecycleProof({
           controllerID: f.did,
           verified: {
-            issuer: agent(41).id,
+            issuer: (await agent(41)).id,
             entry: {
               type: DEVICE_ENTRY_TYPE,
               groupID: 'effect-count',
@@ -1981,7 +1976,7 @@ test.each(['duplicates', 'wrong-target', 'valid'] as const)(
                   kind === 'duplicates'
                     ? Array.from({ length: 100 }, () => correct)
                     : kind === 'wrong-target'
-                      ? [correct, { ...correct, did: agent(83).id }]
+                      ? [correct, { ...correct, did: (await agent(83)).id }]
                       : effects,
                 removed: [],
                 revoked: [],

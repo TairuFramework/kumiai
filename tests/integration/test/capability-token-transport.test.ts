@@ -54,7 +54,7 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
   try {
     await alice.peer.resync()
     await bob.peer.resync()
-    const identity = agent(81)
+    const identity = await agent(81)
     const creator = alice.handle().bindingOfDID(f.creator.id)
     if (creator?.capabilityDigest == null || creator.head == null || creator.controller == null)
       throw new Error('Missing creator binding')
@@ -66,7 +66,7 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
       signer: f.creator,
       controllerID: creator.controller,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       parent,
       exp: Math.floor(Date.now() / 1000) + 1000,
     })
@@ -90,6 +90,7 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
       recipientDID: identity.id,
     })
     const added = await commitInvite({
+      identity: f.creator,
       now: Date.now,
       group: alice.handle(),
       invite,
@@ -129,11 +130,12 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
       signer: f.creator,
       controllerID: creator.controller,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       parent,
       exp: Math.floor(Date.now() / 1000) + 2000,
     })
     const renewed = await renewLeaf({
+      identity,
       now: Date.now,
       group: joined.group,
       binding: { ...binding, capabilityDigest: capabilityDigest(renewedToken) },

@@ -1,4 +1,8 @@
-import { createIdentity, getSignatureInfo, randomIdentity } from '@kokuin/token'
+import {
+  createIdentity as createWriteIdentity,
+  getSignatureInfo,
+  randomIdentity as randomWriteIdentity,
+} from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { defaultCredentialTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
@@ -10,6 +14,7 @@ import { LeafBindingError } from '../src/errors.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity, randomIdentity } from './fixtures/device.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 describe('createDIDAuthenticationService', () => {
@@ -19,31 +24,45 @@ describe('createDIDAuthenticationService', () => {
   })
 
   test('validates matching DID and public key from JSON credential', async () => {
-    const alice = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
+    const alice = await createWriteIdentity({
+      keys: [{ purpose: 'write', alg: 'EdDSA' }],
       didMethod: 'key',
     })
     const credential = makeMLSCredential({ identity: alice })
-    const result = await authService.validateCredential(credential, alice.publicKey)
+    const result = await authService.validateCredential(credential, alice.writeKey.publicKey)
     expect(result).toBe(true)
   })
 
+  test('an unrelated peer document cannot hide a denied did:key', async () => {
+    const key = randomWriteIdentity()
+    const peer = await createFixtureIdentity()
+    const params = {
+      tokens: [],
+      signaturePublicKey: getSignatureInfo(key.id)[1],
+      deviceDenySet: () => new Set([key.id]),
+    }
+    for (const longForm of [undefined, peer.longForm]) {
+      const identity = new TextEncoder().encode(JSON.stringify({ id: key.id, longForm }))
+      expect(await validateMemberCredential({ ...params, identity })).toBe(false)
+    }
+  })
+
   test('rejects mismatched public key with JSON credential', async () => {
-    const alice = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
+    const alice = await createWriteIdentity({
+      keys: [{ purpose: 'write', alg: 'EdDSA' }],
       didMethod: 'key',
     })
-    const bob = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
+    const bob = await createWriteIdentity({
+      keys: [{ purpose: 'write', alg: 'EdDSA' }],
       didMethod: 'key',
     })
     const credential = makeMLSCredential({ identity: alice })
-    const result = await authService.validateCredential(credential, bob.publicKey)
+    const result = await authService.validateCredential(credential, bob.writeKey.publicKey)
     expect(result).toBe(false)
   })
 
   test('returns false for non-basic credential type', async () => {
-    const alice = randomIdentity()
+    const alice = randomWriteIdentity()
     const [, expectedPublicKey] = getSignatureInfo(alice.id)
 
     const mlsCredential = {
@@ -59,7 +78,7 @@ describe('createDIDAuthenticationService', () => {
   })
 
   test('returns false for invalid DID in identity', async () => {
-    const alice = randomIdentity()
+    const alice = randomWriteIdentity()
     const [, expectedPublicKey] = getSignatureInfo(alice.id)
 
     const identity = new TextEncoder().encode('not-a-did')
@@ -70,7 +89,7 @@ describe('createDIDAuthenticationService', () => {
   })
 
   test('uses ed25519 public key derived from identity privateKey', async () => {
-    const alice = randomIdentity()
+    const alice = randomWriteIdentity()
     const publicKeyFromEd25519 = ed25519.getPublicKey(alice.privateKey)
     const [, publicKeyFromDID] = getSignatureInfo(alice.id)
 
@@ -84,78 +103,57 @@ describe('createDIDAuthenticationService', () => {
 
 describe('createDIDAuthenticationService — peer4', () => {
   test('accepts a peer4 single-sig leaf bound to the doc verification method', async () => {
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const identity = await createFixtureIdentity({})
     const credential = makeMLSCredential({ identity })
     const service = createDIDAuthenticationService({
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
-    const ok = await service.validateCredential(credential, identity.publicKey)
+    const ok = await service.validateCredential(credential, identity.writeKey.publicKey)
     expect(ok).toBe(true)
   })
 
-  test('accepts a peer4 multi-sig leaf bound to a non-primary key', async () => {
-    const identity = await createIdentity({
-      keys: [
-        { purpose: 'sig', alg: 'EdDSA' },
-        { purpose: 'sig', alg: 'EdDSA' },
-      ],
-      didMethod: 'peer:4',
-    })
+  test('rejects a peer4 leaf bound to the authority key', async () => {
+    const identity = await createFixtureIdentity({})
     const credential = makeMLSCredential({ identity })
     const service = createDIDAuthenticationService({
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
-    const sigKeys = identity.keys.filter((k) => k.purpose === 'sig')
-    const secondSigKey = sigKeys[1]
-    if (secondSigKey === undefined) throw new Error('expected at least 2 sig keys')
+    const sigKeys = identity.keys.filter((k) => k.purpose === 'authority')
+    const secondSigKey = sigKeys[0]
+    if (secondSigKey === undefined) throw new Error('expected an authority key')
     const ok = await service.validateCredential(credential, secondSigKey.publicKey)
-    expect(ok).toBe(true)
+    expect(ok).toBe(false)
   })
 
   test('rejects when peer4 credential is missing longForm', async () => {
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const identity = await createFixtureIdentity({})
     const bytes = new TextEncoder().encode(JSON.stringify({ id: identity.id }))
     const credential = { credentialType: defaultCredentialTypes.basic, identity: bytes }
     const service = createDIDAuthenticationService({
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
-    const ok = await service.validateCredential(credential, identity.publicKey)
+    const ok = await service.validateCredential(credential, identity.writeKey.publicKey)
     expect(ok).toBe(false)
   })
 
   test('rejects when longForm short form does not match id (hash-binding tamper)', async () => {
-    const a = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
-    const b = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const a = await createFixtureIdentity({})
+    const b = await createFixtureIdentity({})
     const bytes = new TextEncoder().encode(JSON.stringify({ id: a.id, longForm: b.longForm }))
     const credential = { credentialType: defaultCredentialTypes.basic, identity: bytes }
     const service = createDIDAuthenticationService({
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
-    const ok = await service.validateCredential(credential, a.publicKey)
+    const ok = await service.validateCredential(credential, a.writeKey.publicKey)
     expect(ok).toBe(false)
   })
 
   test('rejects when the leaf sig key is not in the doc', async () => {
-    const a = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const a = await createFixtureIdentity({})
     const wrongKey = new Uint8Array(32)
     const credential = makeMLSCredential({ identity: a })
     const service = createDIDAuthenticationService({
@@ -180,31 +178,22 @@ describe('createDIDAuthenticationService — peer4', () => {
   })
 
   test('accepts a peer4 identity with mixed sig + kem keys (sig key binds, kem key ignored)', async () => {
-    const identity = await createIdentity({
-      keys: [
-        { purpose: 'sig', alg: 'EdDSA' },
-        { purpose: 'kem', alg: 'X-Wing' },
-      ],
-      didMethod: 'peer:4',
-    })
+    const identity = await createFixtureIdentity({})
     const credential = makeMLSCredential({ identity })
     const service = createDIDAuthenticationService({
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
-    expect(await service.validateCredential(credential, identity.publicKey)).toBe(true)
+    expect(await service.validateCredential(credential, identity.writeKey.publicKey)).toBe(true)
     const kemKey = identity.keys.find((k) => k.purpose === 'kem')
     if (kemKey == null) throw new Error('expected a kem key')
     expect(await service.validateCredential(credential, kemKey.publicKey)).toBe(false)
   })
 
   test('rejects when peer4 doc has no authentication entries', async () => {
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const identity = await createFixtureIdentity({})
     const { encodePeer4 } = await import('@kokuin/token')
-    const sigKey = identity.keys.find((k) => k.purpose === 'sig')
+    const sigKey = identity.keys.find((k) => k.purpose === 'write')
     if (sigKey == null) throw new Error('expected a sig key')
     const tamperedDoc = {
       '@context': ['https://www.w3.org/ns/did/v1'],
@@ -221,10 +210,7 @@ describe('createDIDAuthenticationService — peer4', () => {
   })
 
   test('rejects non-basic credential type', async () => {
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const identity = await createFixtureIdentity({})
     const credential = {
       credentialType: 99 as unknown as typeof defaultCredentialTypes.basic,
       identity: (makeMLSCredential({ identity }) as { identity: Uint8Array }).identity,
@@ -233,7 +219,7 @@ describe('createDIDAuthenticationService — peer4', () => {
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
-    const ok = await service.validateCredential(credential, identity.publicKey)
+    const ok = await service.validateCredential(credential, identity.writeKey.publicKey)
     expect(ok).toBe(false)
   })
 })
@@ -243,7 +229,7 @@ describe('batch authentication', () => {
     const identity = await randomIdentity()
     const item = {
       credential: makeMLSCredential({ identity }),
-      signaturePublicKey: identity.publicKey,
+      signaturePublicKey: identity.writeKey.publicKey,
     }
     const rejected = { ...item, signaturePublicKey: new Uint8Array([2]) }
     const accepted = { ...item, signaturePublicKey: new Uint8Array([1]) }
@@ -264,7 +250,7 @@ describe('batch authentication', () => {
     const identity = await randomIdentity()
     const item = {
       credential: makeMLSCredential({ identity }),
-      signaturePublicKey: identity.publicKey,
+      signaturePublicKey: identity.writeKey.publicKey,
     }
     const error = new LeafBindingError('identity-change')
     const service = batchAuthService(async () => {
@@ -277,8 +263,8 @@ describe('batch authentication', () => {
 })
 
 test('DID batch authentication accepts valid credentials and exposes typed binding failures', async () => {
-  const identity = randomIdentity()
-  const other = randomIdentity()
+  const identity = await randomIdentity()
+  const other = await randomIdentity()
   const credential = makeMLSCredential({ identity })
   const service = createDIDAuthenticationService({
     resolveControllerChain: fixtureResolveControllerChain,
@@ -286,17 +272,19 @@ test('DID batch authentication accepts valid credentials and exposes typed bindi
   })
   expect(
     await service.validateCredentialBatch([
-      [{ credential, signaturePublicKey: identity.publicKey }],
+      [{ credential, signaturePublicKey: identity.writeKey.publicKey }],
     ]),
   ).toEqual({ kind: 'ok' })
   await expect(
-    service.validateCredentialBatch([[{ credential, signaturePublicKey: other.publicKey }]]),
+    service.validateCredentialBatch([
+      [{ credential, signaturePublicKey: other.writeKey.publicKey }],
+    ]),
   ).rejects.toMatchObject({ name: 'LeafBindingError', reason: 'identity-change' })
-  expect(await service.validateCredential(credential, other.publicKey)).toBe(false)
+  expect(await service.validateCredential(credential, other.writeKey.publicKey)).toBe(false)
 })
 
 test('DID batch authentication returns a rejection for unsupported credential types', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const service = createDIDAuthenticationService({
     resolveControllerChain: fixtureResolveControllerChain,
     tokens: fixtureLookup,
@@ -304,16 +292,16 @@ test('DID batch authentication returns a rejection for unsupported credential ty
   const credential = { credentialType: 99, data: new Uint8Array() }
   expect(
     await service.validateCredentialBatch([
-      [{ credential, signaturePublicKey: identity.publicKey }],
+      [{ credential, signaturePublicKey: identity.writeKey.publicKey }],
     ]),
   ).toEqual({ kind: 'error', error: 'Could not validate credential' })
 })
 
 test('credential fixture rejects binding failures and rethrows unexpected errors', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const item = {
     credential: makeMLSCredential({ identity }),
-    signaturePublicKey: identity.publicKey,
+    signaturePublicKey: identity.writeKey.publicKey,
   }
   const denied = batchAuthService(async () => {
     throw new LeafBindingError('denied-id')
@@ -327,14 +315,17 @@ test('credential fixture rejects binding failures and rethrows unexpected errors
 })
 
 test('validateMemberCredential matches the engine authentication service', async () => {
-  const identity = randomIdentity()
-  const other = randomIdentity()
+  const identity = await randomIdentity()
+  const other = await randomIdentity()
   const credential = makeMLSCredential({ identity })
   if (!('identity' in credential)) throw new Error('Expected basic credential')
   for (const params of [
-    { signaturePublicKey: identity.publicKey },
-    { signaturePublicKey: other.publicKey },
-    { signaturePublicKey: identity.publicKey, deviceDenySet: () => new Set([identity.id]) },
+    { signaturePublicKey: identity.writeKey.publicKey },
+    { signaturePublicKey: other.writeKey.publicKey },
+    {
+      signaturePublicKey: identity.writeKey.publicKey,
+      deviceDenySet: () => new Set([identity.id]),
+    },
   ]) {
     expect(
       await validateMemberCredential({
@@ -360,7 +351,7 @@ test('validateMemberCredential matches the engine authentication service', async
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: [...fixtureLookup().held.values()],
       identity: bound.identity,
-      signaturePublicKey: fixture.device.publicKey,
+      signaturePublicKey: fixture.device.writeKey.publicKey,
       ...params,
     }),
   ).toBe(false)
@@ -369,27 +360,27 @@ test('validateMemberCredential matches the engine authentication service', async
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       ...params,
-    }).validateCredential(bound, fixture.device.publicKey),
+    }).validateCredential(bound, fixture.device.writeKey.publicKey),
   ).toBe(false)
 })
 
 test('a LeafBindingError yields false', async () => {
-  const identity = randomIdentity()
-  const other = randomIdentity()
+  const identity = await randomIdentity()
+  const other = await randomIdentity()
   const credential = makeMLSCredential({ identity })
   if (!('identity' in credential)) throw new Error('Expected basic credential')
   await expect(
     createDIDAuthenticationService({
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
-    }).validateCredentialBatch([[{ credential, signaturePublicKey: other.publicKey }]]),
+    }).validateCredentialBatch([[{ credential, signaturePublicKey: other.writeKey.publicKey }]]),
   ).rejects.toBeInstanceOf(LeafBindingError)
   expect(
     await validateMemberCredential({
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: [...fixtureLookup().held.values()],
       identity: credential.identity,
-      signaturePublicKey: other.publicKey,
+      signaturePublicKey: other.writeKey.publicKey,
     }),
   ).toBe(false)
 })

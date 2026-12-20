@@ -43,7 +43,12 @@ export async function controllerDuties(
         controllerKey: successor.publicKey,
       },
     })
-    const child = await commitHubHandover({ group: alice.handle, handover, yield: false })
+    const child = await commitHubHandover({
+      identity: alice.identity,
+      group: alice.handle,
+      handover,
+      yield: false,
+    })
     const publishID = `duty-${index}`
     const rotation = await createRotationSigner({
       parent: alice.handle,

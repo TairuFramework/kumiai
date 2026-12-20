@@ -10,8 +10,8 @@ import { createTestHub, type TestHub } from './fixtures/hub.js'
 
 let hub: TestHub
 
-beforeEach(() => {
-  hub = createTestHub()
+beforeEach(async () => {
+  hub = await createTestHub()
 })
 
 afterEach(async () => {

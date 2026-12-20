@@ -15,6 +15,7 @@ import {
   type HubEpochKeyPair,
 } from '@kumiai/mls'
 import {
+  CONTROLLER_KEY_ALGORITHM,
   type ControllerSigner,
   commitTopic,
   type RegistrationStore,
@@ -43,9 +44,10 @@ export function createHubAnchoredGroupCreator(
       genesis = hubKeyPairFromSeed(seed)
       seed.fill(0)
       const controller = await controllerSigner.controllerKey({
-        genesisKey: { alg: 'Ed25519', bytes: genesis.publicKey.slice() },
+        genesisKey: { alg: CONTROLLER_KEY_ALGORITHM, bytes: genesis.publicKey.slice() },
       })
-      if (controller.alg !== 'Ed25519') throw new TypeError('Unsupported hub controller algorithm')
+      if (controller.alg !== CONTROLLER_KEY_ALGORITHM)
+        throw new TypeError('Unsupported hub controller algorithm')
       assertHubPublicKey(controller.bytes)
       const initialControllerKey = controller.bytes.slice()
       result = await createGroup({

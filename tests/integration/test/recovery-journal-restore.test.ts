@@ -1,5 +1,5 @@
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -15,6 +15,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import { makeMember, restoreMemberHandle } from './app-lane-e2e.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -61,7 +62,7 @@ async function setup() {
   const publications: Array<{ senderDID: string; topicID: string }> = []
   const observedHub = {
     ...hub,
-    connect: (identity: OwnIdentity) => {
+    connect: (identity: MultiKeyIdentity) => {
       const connection = hub.connect(identity)
       const subscribe = connection.subscribe.bind(connection)
       connection.subscribe = (...args) => {
@@ -78,8 +79,8 @@ async function setup() {
       return connection
     },
   }
-  const aliceID = randomIdentity({ crypto })
-  const bobID = randomIdentity({ crypto })
+  const aliceID = await deviceIdentity({ crypto })
+  const bobID = await deviceIdentity({ crypto })
   let aliceGroup = (
     await createGroup(
       fixtureOptions({ now: Date.now, identity: aliceID, groupID: 'confirmation', crypto }),
@@ -93,6 +94,7 @@ async function setup() {
     permission: 'member',
   })
   const added = await commitInvite({
+    identity: aliceID,
     now: Date.now,
     group: aliceGroup,
     keyPackage: bundle.publicPackage,

@@ -45,7 +45,11 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       },
     })
     f.bodies.set(ledgerEntryDigest(token), token)
-    const built = await commitLedgerEntries({ group: f.committer.handle, tokens: [token] })
+    const built = await commitLedgerEntries({
+      identity: f.committer.identity,
+      group: f.committer.handle,
+      tokens: [token],
+    })
     const params = {
       commit: built.commitMessage,
       entrySlot: self.slot,

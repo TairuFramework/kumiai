@@ -1,7 +1,7 @@
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { type MultiKeyIdentity, randomIdentity } from '@kokuin/token'
 import {
   createHubLike,
   createPeerScopedHubView,
@@ -61,6 +61,7 @@ import {
   mintInvite,
 } from './app-lane-e2e.js'
 import { createActivationHost, type SourceAssociation } from './fixtures/activation-host.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 const originalSource = { logSource: 'loopback:A' }
@@ -114,7 +115,7 @@ async function peerOn(params: {
   hub: LogHub
   cursors?: ReturnType<typeof createMemoryPeerStoresFixture>
   opened?: Array<string>
-  member?: { identity: OwnIdentity; group: GroupHandle }
+  member?: { identity: MultiKeyIdentity; group: GroupHandle }
   durable?: boolean
   recovery?: RecoveryJournal
   outbox?: AppOutbox
@@ -122,7 +123,7 @@ async function peerOn(params: {
   journal?: CommitJournal
   onAdopt?: () => void
 }) {
-  const identity = params.member?.identity ?? randomIdentity()
+  const identity = params.member?.identity ?? (await deviceIdentity())
   let group =
     params.member?.group ??
     (await createFoundingGroup({
@@ -221,7 +222,7 @@ async function peerOn(params: {
         identity,
         entry: { type: ROLE_ENTRY_TYPE, groupID, subject: identity.id, value: 'admin' },
       })
-      const committed = await commitLedgerEntries({ group, tokens: [token] })
+      const committed = await commitLedgerEntries({ identity, group, tokens: [token] })
       return {
         commit: committed.commitMessage,
         tokens: committed.carriedTokens,
@@ -240,11 +241,11 @@ async function peerOn(params: {
 
 async function journalledMember(params: {
   accepted: boolean
-  member?: { identity: OwnIdentity; group: GroupHandle }
+  member?: { identity: MultiKeyIdentity; group: GroupHandle }
   subject?: string
 }) {
   const { accepted, member, subject } = params
-  const identity = member?.identity ?? randomIdentity()
+  const identity = member?.identity ?? (await deviceIdentity())
   const group =
     member?.group ??
     (await createFoundingGroup({
@@ -256,7 +257,7 @@ async function journalledMember(params: {
     identity,
     entry: { type: ROLE_ENTRY_TYPE, groupID, subject: subject ?? identity.id, value: 'admin' },
   })
-  const committed = await commitLedgerEntries({ group, tokens: [token] })
+  const committed = await commitLedgerEntries({ identity, group, tokens: [token] })
   const entry: JournalEntry = {
     publishID: 'signed-publication',
     expectedHead: '100',
@@ -336,7 +337,7 @@ function hubServers() {
 }
 
 async function stoppedHubJournal(params: {
-  member: { identity: OwnIdentity; group: GroupHandle }
+  member: { identity: MultiKeyIdentity; group: GroupHandle }
   journal: CommitJournal
 }) {
   const { start, runtime, caller } = hubServers()
@@ -563,8 +564,8 @@ test('accepted journals prevent reassignment until original log clearance', asyn
   const journal = createMemoryCommitJournal()
   const cursors = createMemoryPeerStoresFixture()
   const oldOutbox = createMemoryAppOutbox()
-  const creator = randomIdentity()
-  const other = randomIdentity()
+  const creator = await deviceIdentity()
+  const other = await deviceIdentity()
   const bodies = createEntryBodies()
   const extraBodies = new Map<string, string>()
   const slot = createLedgerEntrySlot()
@@ -583,6 +584,7 @@ test('accepted journals prevent reassignment until original log clearance', asyn
     bodies,
   })
   const added = await commitInvite({
+    identity: creator,
     now: Date.now,
     group: founding,
     keyPackage: invite.bundle.publicPackage,
@@ -1006,7 +1008,7 @@ test('supported unanchored source switches never copy coverage', async () => {
   const originalIntent = new Uint8Array([7])
   const recovery = createMemoryRecoveryJournal()
   await recovery.putIntent(originalIntent)
-  const identity = randomIdentity()
+  const identity = await deviceIdentity()
   const group = await createFoundingGroup({
     creator: identity,
     groupID,

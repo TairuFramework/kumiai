@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { type ClientState, nodeTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -13,6 +12,7 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 const INFO = new TextEncoder().encode('sealed-reply')
@@ -70,8 +70,8 @@ async function openWithLeafKey({
 }
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const publish = (invite: Invite) => {
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
@@ -103,6 +103,7 @@ async function twoMemberGroup(groupID: string) {
     identity: bob,
   })
   const addBob = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bobBundle.publicPackage,
@@ -126,7 +127,7 @@ describe('leaf HPKE key rotation on commit', () => {
     const preCommitPublicKey = leafPublicKey(engineState(aliceGroup), 0)
     const preCommitPrivateKey = ownLeafPrivateKey(engineState(aliceGroup))
 
-    const carol = randomIdentity()
+    const carol = await randomIdentity()
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -140,6 +141,7 @@ describe('leaf HPKE key rotation on commit', () => {
       identity: carol,
     })
     const commit = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: carolBundle.publicPackage,
@@ -181,7 +183,7 @@ describe('leaf HPKE key rotation on commit', () => {
     const bobPreCommitPublicKey = leafPublicKey(engineState(bobGroup), 1)
     const bobPreCommitPrivateKey = ownLeafPrivateKey(engineState(bobGroup))
 
-    const carol = randomIdentity()
+    const carol = await randomIdentity()
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -195,6 +197,7 @@ describe('leaf HPKE key rotation on commit', () => {
       identity: carol,
     })
     const commit = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: carolBundle.publicPackage,

@@ -10,7 +10,6 @@ import {
   createRevoke,
   didFromInception,
   digestOf,
-  encodeKey,
   epochHeads,
   foldLog,
   type InceptionEvent,
@@ -18,11 +17,10 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import {
-  createFullIdentity,
-  createIdentity,
+  createMultiKeyIdentity,
   type DIDString,
+  encodePublicKey,
   type MultiKeyIdentity,
-  type OwnIdentity,
   stringifyToken,
 } from '@kokuin/token'
 import { type ControllerBinding, mintLeafCapability, mintTrustedGrant } from '@kumiai/mls'
@@ -33,15 +31,18 @@ import { fixtureHead } from './controller-head.js'
 const controllerSeed = new Uint8Array(32).fill(31)
 const inception = await createInception({ seed: controllerSeed, profile: 0 })
 const controllerID = didFromInception(inception.event)
-export function agent(seedByte: number): OwnIdentity {
-  const privateKey = new Uint8Array(32).fill(seedByte)
-  return { ...createFullIdentity({ privateKey }), privateKey }
+export async function agent(seedByte: number): Promise<MultiKeyIdentity> {
+  return await createMultiKeyIdentity({
+    writeSeed: new Uint8Array(32).fill(seedByte),
+    authoritySeed: new Uint8Array(32).fill((seedByte + 40) % 256),
+    agreementSeed: new Uint8Array(32).fill((seedByte + 80) % 256),
+  })
 }
-type BindingIssuer = { identity: OwnIdentity; parent: string }
+type BindingIssuer = { identity: MultiKeyIdentity; parent: string }
 export type EpochMember = {
   identity: MultiKeyIdentity
   did: DIDString
-  privateKey: Uint8Array
+  authorityPrivateKey: Uint8Array
   add: string
   event: SignedEvent<AddEvent>
 }
@@ -79,12 +80,8 @@ export async function buildEpoch({
   }
   const pins = []
   for (let index = 0; index < members; index++) {
-    const privateKey = new Uint8Array(32).fill(53 + index)
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey }],
-      didMethod: 'peer:4',
-    })
-    if (identity.longForm == null) throw new Error('Missing member long form')
+    const identity = await agent(53 + index)
+    if (identity.authorityKey == null) throw new Error('Missing member authority key')
     const add = await createAdd({
       seed,
       profile: 0,
@@ -93,7 +90,7 @@ export async function buildEpoch({
       parents: await epochHeads({ did: did, log: log }),
       member: {
         did: identity.longForm,
-        key: encodeKey({ publicKey: identity.publicKey, alg: 'EdDSA' }),
+        key: encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
         lease: renewEvery || 1000,
       },
     })
@@ -101,7 +98,7 @@ export async function buildEpoch({
     pins.push({
       identity,
       did: identity.longForm,
-      privateKey,
+      authorityPrivateKey: identity.authorityKey.privateKey,
       add: digestOf(add.event),
       event: add,
     })
@@ -130,7 +127,7 @@ export async function buildEpoch({
           signer:
             pins.length < 2 || author == null
               ? root
-              : { member: { privateKey: author.privateKey, add: author.add } },
+              : { member: { authorityPrivateKey: author.authorityPrivateKey, add: author.add } },
           add: pin.add,
           lease: at + renewEvery,
         })
@@ -143,7 +140,7 @@ export async function buildEpoch({
 }
 
 type GrantParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   pin?: EpochMember
   iat?: number
 }
@@ -154,14 +151,11 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
   const [member, unknown] = epoch.members
   if (member == null || unknown == null) throw new Error('Missing members')
   let log: ControllerLog = { chain: epoch.log.chain, events: [member.event] }
-  const newcomer = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(63) }],
-    didMethod: 'peer:4',
-  })
+  const newcomer = await agent(63)
   const newcomerLongForm = newcomer.longForm
   if (newcomerLongForm == null) throw new Error('Missing admission long form')
-  const alice = agent(41)
-  const bob = kind === 'membership' ? member.identity : agent(61)
+  const alice = await agent(41)
+  const bob = kind === 'membership' ? member.identity : await agent(61)
   const binding = async (iat: number, pin = member): Promise<ControllerBinding> => {
     if (kind === 'membership')
       return { id: epoch.did, head: fixtureHead(log.chain), member: { add: pin.add, g: 0 }, iat }
@@ -173,13 +167,13 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     head: fixtureHead(log.chain),
     capabilityDigest: rememberToken(
       stringifyToken(
-        await pin.identity.signToken({
+        await pin.identity.signAuthorityToken({
           payload: {
             sub: epoch.did,
             aud: identity.id,
             act: 'authenticate',
             res: 'kumiai/mls-leaf',
-            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
             iat,
             exp: now + 1000,
             mbr: { add: pin.add, g: 0 },
@@ -227,11 +221,11 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
 }
 
 export type TimedBindingParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   iat: number
   exp: number
   parent?: string
-  issuer?: OwnIdentity
+  issuer?: MultiKeyIdentity
   prefix?: Array<SignedEvent>
 }
 
@@ -256,13 +250,15 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
         }),
     capabilityDigest: rememberToken(
       stringifyToken(
-        await signer.signToken({
+        await ('signAuthorityToken' in signer
+          ? signer.signAuthorityToken.bind(signer)
+          : signer.signToken.bind(signer))({
           payload: {
             sub: controllerID,
             aud: identity.id,
             act: 'authenticate',
             res: 'kumiai/mls-leaf',
-            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.writeKey.publicKey }),
             iat,
             exp,
             ...(params.parent == null ? {} : { capDigest: rememberToken(params.parent) }),
@@ -274,7 +270,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
 }
 
 export type BindingForParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   prefix?: Array<SignedEvent>
   issuer?: BindingIssuer
 }
@@ -297,7 +293,7 @@ export async function bindingFor({
     signer,
     controllerID,
     audience: identity.id,
-    leafKey: identity.publicKey,
+    leafKey: identity.writeKey.publicKey,
     exp: now() + 3600,
     ...(issuer == null ? {} : { parent: issuer.parent }),
   })
@@ -310,7 +306,7 @@ export async function bindingFor({
 }
 
 export async function trustedGrant(
-  identity: OwnIdentity,
+  identity: MultiKeyIdentity,
   prefix: Array<SignedEvent> = [inception],
 ) {
   const token = await mintTrustedGrant({
@@ -322,7 +318,7 @@ export async function trustedGrant(
     }),
     controllerID,
     audience: identity.id,
-    leafKey: identity.publicKey,
+    leafKey: identity.writeKey.publicKey,
     exp: now() + 7200,
   })
   rememberToken(token)

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -13,6 +12,7 @@ import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -27,8 +27,8 @@ const utf8 = new TextEncoder()
 const text = new TextDecoder()
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -59,6 +59,7 @@ async function twoMemberGroup(groupID: string) {
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,

@@ -1,4 +1,4 @@
-import { normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -18,6 +18,7 @@ import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/le
 import type { Invite } from '../src/types.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -47,8 +48,8 @@ function createFixture(): Fixture {
 type InviteMemberParams = {
   fixture: Fixture
   admin: GroupHandle
-  adminIdentity: OwnIdentity
-  invitee: OwnIdentity
+  adminIdentity: MultiKeyIdentity
+  invitee: MultiKeyIdentity
   others?: Array<GroupHandle>
 }
 
@@ -68,6 +69,7 @@ async function inviteMember({
   fixture.publish(invite)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: invitee }))
   const commit = await commitInvite({
+    identity: identityForGroup(admin),
     now: Date.now,
     group: admin,
     keyPackage: bundle.publicPackage,
@@ -95,8 +97,8 @@ async function inviteMember({
 type CommitRoleParams = {
   fixture: Fixture
   admin: GroupHandle
-  adminIdentity: OwnIdentity
-  subject: OwnIdentity
+  adminIdentity: MultiKeyIdentity
+  subject: MultiKeyIdentity
   value: 'admin' | 'member'
   others?: Array<GroupHandle>
 }
@@ -119,7 +121,11 @@ async function commitRole({
     },
   })
   fixture.record(token)
-  const commit = await commitLedgerEntries({ group: admin, tokens: [token] })
+  const commit = await commitLedgerEntries({
+    identity: identityForGroup(admin),
+    group: admin,
+    tokens: [token],
+  })
   for (const other of others) {
     await other.processMessage({
       resolveCarriedTokens: async () => commit.carriedTokens,
@@ -131,7 +137,7 @@ async function commitRole({
 
 type RejoinParams = {
   fixture: Fixture
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   stale: GroupHandle
   live: GroupHandle
   others?: Array<GroupHandle>
@@ -171,9 +177,9 @@ async function rejoin({
 
 async function demotedAdminGroup(groupID: string) {
   const fixture = createFixture()
-  const alice = randomIdentity()
-  const bob = randomIdentity()
-  const carol = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const carol = await randomIdentity()
 
   const { group: created } = await createGroup(
     fixtureOptions({
@@ -322,8 +328,8 @@ describe('bootstrapping a ledger from an untrusted responder', () => {
 describe('bootstrapLedger surfaces what it brought in', () => {
   test('the host is told about entries enacted while it was away, once', async () => {
     const fixture = createFixture()
-    const alice = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await randomIdentity()
+    const carol = await randomIdentity()
     const groupID = 'bootstrap-surfaces'
 
     const { group: created } = await createGroup(
@@ -351,7 +357,11 @@ describe('bootstrapLedger surfaces what it brought in', () => {
       },
     })
     fixture.record(appToken)
-    const enacted = await commitLedgerEntries({ group: withCarol.admin, tokens: [appToken] })
+    const enacted = await commitLedgerEntries({
+      identity: identityForGroup(withCarol.admin),
+      group: withCarol.admin,
+      tokens: [appToken],
+    })
     const aliceGroup = enacted.newGroup
 
     const surfaced: Array<string> = []
@@ -432,9 +442,9 @@ describe('bootstrapLedger surfaces what it brought in', () => {
 
 async function promotedAdminWorld(groupID: string) {
   const fixture = createFixture()
-  const alice = randomIdentity()
-  const bob = randomIdentity()
-  const carol = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const carol = await randomIdentity()
 
   const { group: created } = await createGroup(
     fixtureOptions({
@@ -488,7 +498,11 @@ async function promotedAdminWorld(groupID: string) {
     },
   })
   fixture.record(bobToken)
-  const bobCommit = await commitLedgerEntries({ group: bobGroup, tokens: [bobToken] })
+  const bobCommit = await commitLedgerEntries({
+    identity: identityForGroup(bobGroup),
+    group: bobGroup,
+    tokens: [bobToken],
+  })
   await aliceGroup.processMessage({
     resolveCarriedTokens: async () => bobCommit.carriedTokens,
     message: bobCommit.commitMessage,
@@ -531,7 +545,7 @@ describe("a rejoined peer's empty ledger is a roster reset", () => {
 
 describe('the ledger-completeness invariant', () => {
   test('a genesis-only group is complete against a real, group-bound head', async () => {
-    const dave = randomIdentity()
+    const dave = await randomIdentity()
     const { group } = await createGroup(
       fixtureOptions({
         now: Date.now,
@@ -567,8 +581,8 @@ describe('the ledger-completeness invariant', () => {
       },
     }
 
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const { group: created } = await createGroup(
       fixtureOptions({
         now: Date.now,

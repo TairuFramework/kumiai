@@ -1,5 +1,4 @@
 import * as tokenModule from '@kokuin/token'
-import { randomIdentity } from '@kokuin/token'
 import {
   type AuthenticationResult,
   defaultKeyPackageEqualityConfig,
@@ -33,6 +32,7 @@ import {
   fixtureOptions,
 } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -51,8 +51,8 @@ const utf8 = new TextEncoder()
 afterEach(() => vi.restoreAllMocks())
 
 async function fixture() {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -81,6 +81,7 @@ async function fixture() {
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -241,7 +242,11 @@ describe('GroupHandle.clone', () => {
         },
       })
       tokens.set(ledgerEntryDigest(role), role)
-      const commit = await commitLedgerEntries({ group: sender, tokens: [role] })
+      const commit = await commitLedgerEntries({
+        identity: identityForGroup(sender),
+        group: sender,
+        tokens: [role],
+      })
       await advanced.processMessage({
         resolveCarriedTokens: async () => commit.carriedTokens,
         message: commit.commitMessage,
@@ -287,7 +292,7 @@ describe('GroupHandle.clone', () => {
     const cloneContext = engineContext(clone)
     if (cloneContext.clientConfig == null) throw new Error('Missing config')
     const bundle = await createKeyPackageBundle(
-      fixtureOptions({ now: Date.now, identity: randomIdentity() }),
+      fixtureOptions({ now: Date.now, identity: await randomIdentity() }),
     )
     const equality = cloneContext.clientConfig.keyPackageEqualityConfig
     expect(
@@ -473,7 +478,11 @@ test.each(['source', 'clone'])(
       identity: alice,
       entry: { type: 'app.record', groupID: changed.groupID, subject: alice.id, value: 'clone' },
     })
-    const commit = await commitLedgerEntries({ group: changed, tokens: [token] })
+    const commit = await commitLedgerEntries({
+      identity: identityForGroup(changed),
+      group: changed,
+      tokens: [token],
+    })
     expect(commit.newGroup.epoch).toBeGreaterThan(epoch)
     expect(held.epoch).toBe(epoch)
     expect(serializeGroupState(held).mlsState).toEqual(bytes)

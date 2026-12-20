@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { DuplicateFrameError, encodeEnvelope, type HubPublishParams } from '@kumiai/hub-tunnel'
 import {
   commitInvite,
@@ -8,7 +7,7 @@ import {
   ledgerEntryDigest,
   readMessageEpoch,
 } from '@kumiai/mls'
-import { buildRealCommit } from '@kumiai/mls-rpc-testing'
+import { buildRealCommit, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { toB64 } from '@sozai/codec'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
 
@@ -89,7 +88,7 @@ async function rotatedDialerWithEpochEvents() {
     }),
   })
   const startEpoch = Number(group.committer.handle.epoch)
-  const nextMember = randomIdentity()
+  const nextMember = await randomDeviceIdentity()
   const nextBundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -106,6 +105,7 @@ async function rotatedDialerWithEpochEvents() {
   for (const token of invite.ledgerEntries) group.bodies.set(ledgerEntryDigest(token), token)
   group.committer.handle = (
     await commitInvite({
+      identity: group.committer.identity,
       now: Date.now,
       group: group.committer.handle,
       keyPackage: nextBundle.publicPackage,

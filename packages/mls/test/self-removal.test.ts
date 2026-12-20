@@ -10,6 +10,7 @@ import {
   fixtureLookup,
   fixtureOptions,
 } from './fixtures/capability-tokens.js'
+import { identityForGroup } from './fixtures/device.js'
 import { reconstructGroup as deriveGroup, engineContext, engineState } from './fixtures/engine.js'
 import {
   agent,
@@ -24,7 +25,7 @@ afterEach(() => vi.restoreAllMocks())
 
 async function pair(peerIat = 100) {
   const setup = await pipelineGroup()
-  const peer = agent(51)
+  const peer = await agent(51)
   const fixture = await lowLevelWelcome({
     group: setup.group,
     identity: peer,
@@ -57,7 +58,7 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
   })
   expect(author.pendingProposals()).toEqual([expected])
   const snapshot = structuredClone(engineState(author))
-  const committing = commitSelfRemovals(author)
+  const committing = commitSelfRemovals({ group: author, identity: identityForGroup(author) })
   await expect(committing).resolves.toMatchObject({ epoch: epoch + 1n })
   const result = await committing
   expect(result).not.toBeNull()
@@ -99,7 +100,12 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
     name: 'CommitRejectedError',
     reason: 'invalid',
   })
-  expect(await commitSelfRemovals(result.newGroup)).toBeNull()
+  expect(
+    await commitSelfRemovals({
+      group: result.newGroup,
+      identity: identityForGroup(result.newGroup),
+    }),
+  ).toBeNull()
 })
 
 test('leaversCommitEachOthersSelfRemoval', async () => {
@@ -120,7 +126,7 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
   expect(author.pendingProposals()).toHaveLength(2)
   expect(joined.pendingProposals()).toHaveLength(2)
 
-  const result = await commitSelfRemovals(author)
+  const result = await commitSelfRemovals({ group: author, identity: identityForGroup(author) })
   if (result == null) throw new Error('Missing commit')
   expect(result.epoch).toBe(epoch + 1n)
   expect(result.newGroup.listMembers().map(({ id }) => id)).toEqual([author.credential.id])
@@ -159,7 +165,9 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
     },
   ])
   const snapshot = structuredClone(engineState(result.newGroup))
-  await expect(commitSelfRemovals(result.newGroup)).resolves.toBeNull()
+  await expect(
+    commitSelfRemovals({ group: result.newGroup, identity: identityForGroup(result.newGroup) }),
+  ).resolves.toBeNull()
   expect(engineState(result.newGroup)).toEqual(snapshot)
   expect(engineState(result.newGroup).groupActiveState.kind).toBe('active')
   await expect(result.newGroup.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
@@ -172,7 +180,9 @@ test('onlyOwnSelfRemovalReturnsNull', async () => {
   const { joined } = await pair()
   await proposeSelfRemoval(joined, { persist: () => {} })
   const snapshot = structuredClone(engineState(joined))
-  await expect(commitSelfRemovals(joined)).resolves.toBeNull()
+  await expect(
+    commitSelfRemovals({ group: joined, identity: identityForGroup(joined) }),
+  ).resolves.toBeNull()
   expect(engineState(joined)).toEqual(snapshot)
 })
 
@@ -224,7 +234,9 @@ test('forgedSelfRemovalRefused', async () => {
       sender: { kind: 'member', leafIndex: sender },
     },
   ])
-  expect(await commitSelfRemovals(forgedPending)).toBeNull()
+  expect(
+    await commitSelfRemovals({ group: forgedPending, identity: identityForGroup(forgedPending) }),
+  ).toBeNull()
   expect(engineState(forgedPending)).toEqual(pendingSnapshot)
 })
 
@@ -242,6 +254,7 @@ test('staleEpochProposalIgnored', async () => {
   })
   const advanced = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(author),
       now: Date.now,
       group: author,
       binding: await timedBinding({ identity, iat: 150, exp: 250 }),
@@ -262,13 +275,18 @@ test('staleEpochProposalIgnored', async () => {
   expect(engineState(advanced.newGroup)).toEqual(snapshot)
   expect(advanced.newGroup.epoch).toBe(proposal.epoch + 1n)
   expect(advanced.newGroup.pendingProposals()).toEqual([])
-  expect(await commitSelfRemovals(advanced.newGroup)).toBeNull()
+  expect(
+    await commitSelfRemovals({
+      group: advanced.newGroup,
+      identity: identityForGroup(advanced.newGroup),
+    }),
+  ).toBeNull()
   expect(advanced.newGroup.findMemberLeafIndex(peer.id)).toBe(joined.ownLeafIndex)
 })
 
 test('twoSelfRemovalsOneCommit', async () => {
   const first = await pair()
-  const third = agent(61)
+  const third = await agent(61)
   const second = await lowLevelWelcome({
     group: first.author,
     identity: third,
@@ -303,7 +321,10 @@ test('twoSelfRemovalsOneCommit', async () => {
   expect(
     expected.map(({ sender }) => (sender.kind === 'member' ? sender.leafIndex : undefined)).sort(),
   ).toEqual([first.joined.ownLeafIndex, second.joined.ownLeafIndex].sort())
-  const result = await commitSelfRemovals(second.author)
+  const result = await commitSelfRemovals({
+    group: second.author,
+    identity: identityForGroup(second.author),
+  })
   if (result == null) throw new Error('Missing commit')
   expect(result.epoch).toBe(epoch + 1n)
   expect(result.newGroup.listMembers().map(({ id }) => id)).toEqual([first.identity.id])
@@ -339,6 +360,7 @@ test('an unrelated commit excludes pending self-removal', async () => {
   })
   expect(author.pendingProposals()).toHaveLength(1)
   const result = await commitWithEntries({
+    identity: identityForGroup(author),
     group: author,
     proposals: [],
     enacted: [],

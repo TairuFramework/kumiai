@@ -40,9 +40,9 @@ test.each([
   'wrong',
   'short',
 ] as const)('commit companion head resolution: %s', async (phase) => {
-  const alice = agent(41)
-  const bob = agent(51)
-  const carol = agent(61)
+  const alice = await agent(41)
+  const bob = await agent(51)
+  const carol = await agent(61)
   const entrySlot = createLedgerEntrySlot()
   const { group: initial } = await createGroup({
     identity: alice,
@@ -58,6 +58,7 @@ test.each([
     permission: 'member',
   })
   const firstCommit = await commitInvite({
+    identity: alice,
     now: Date.now,
     group: initial,
     invite: firstInvite.invite,
@@ -89,6 +90,7 @@ test.each([
     permission: 'member',
   })
   const committed = await commitInvite({
+    identity: alice,
     now: Date.now,
     group,
     invite,

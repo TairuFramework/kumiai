@@ -1,4 +1,4 @@
-import { encodeMultibase, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { encodeMultibase, type MultiKeyIdentity } from '@kokuin/token'
 import { concatBytes } from '@sozai/bytes'
 import { type ClientState, nodeTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
@@ -28,6 +28,7 @@ import {
 import type { Invite } from '../src/types.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -53,8 +54,8 @@ function createFixture(): Fixture {
 type InviteMemberParams = {
   fixture: Fixture
   admin: GroupHandle
-  adminIdentity: OwnIdentity
-  invitee: OwnIdentity
+  adminIdentity: MultiKeyIdentity
+  invitee: MultiKeyIdentity
   others?: Array<GroupHandle>
 }
 
@@ -74,6 +75,7 @@ async function inviteMember({
   fixture.publish(invite)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: invitee }))
   const commit = await commitInvite({
+    identity: identityForGroup(admin),
     now: Date.now,
     group: admin,
     keyPackage: bundle.publicPackage,
@@ -100,9 +102,9 @@ async function inviteMember({
 
 async function threeMemberGroup(groupID: string) {
   const fixture = createFixture()
-  const alice = randomIdentity()
-  const bob = randomIdentity()
-  const carol = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const carol = await randomIdentity()
 
   const { group: created } = await createGroup(
     fixtureOptions({
@@ -367,7 +369,7 @@ describe('sealed GroupInfo recovery', () => {
   test('a request signed for another group is refused', async () => {
     const { alice, aliceGroup } = await threeMemberGroup('recovery-group-a')
 
-    const mallory = randomIdentity()
+    const mallory = await randomIdentity()
     const { group: otherGroup } = await createGroup(
       fixtureOptions({
         now: Date.now,
@@ -390,7 +392,7 @@ describe('sealed GroupInfo recovery', () => {
     const { alice, bob, carol, aliceGroup, bobGroup, carolGroup } =
       await threeMemberGroup('recovery-roster')
 
-    const outsider = randomIdentity()
+    const outsider = await randomIdentity()
     const { group: outsiderGroup } = await createGroup(
       fixtureOptions({
         now: Date.now,
@@ -413,7 +415,11 @@ describe('sealed GroupInfo recovery', () => {
 
     const carolLeaf = aliceGroup.findMemberLeafIndex(carol.id)
     expect(carolLeaf).toBeDefined()
-    const removal = await removeMember({ group: aliceGroup, leafIndex: carolLeaf as number })
+    const removal = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: carolLeaf as number,
+    })
     expect(removal.newGroup.findMemberLeafIndex(carol.id)).toBeUndefined()
 
     const carolRequest = await createRecoveryRequest({
@@ -471,7 +477,7 @@ describe('sealed GroupInfo recovery', () => {
       reason: 'unverified',
     })
 
-    const mallory = randomIdentity()
+    const mallory = await randomIdentity()
     const { group: malloryGroup } = await createGroup(
       fixtureOptions({
         now: Date.now,
@@ -543,9 +549,9 @@ describe('sealed GroupInfo recovery', () => {
 
   test('a peer whose own commit was accepted and then lost recovers from a sealed reply', async () => {
     const fixture = createFixture()
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const dave = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const dave = await randomIdentity()
 
     const { group: created } = await createGroup(
       fixtureOptions({
@@ -573,6 +579,7 @@ describe('sealed GroupInfo recovery', () => {
       fixtureOptions({ now: Date.now, identity: dave }),
     )
     const accepted = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: daveBundle.publicPackage,

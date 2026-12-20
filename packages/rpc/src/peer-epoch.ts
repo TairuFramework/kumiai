@@ -1,4 +1,3 @@
-import type { Client } from '@enkaku/client'
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ProcedureHandlers } from '@enkaku/server'
 import { normalizeDID } from '@kokuin/token'
@@ -21,6 +20,7 @@ import {
   createInboxAcceptor,
   createInboxPath,
   createUnroutedTagResponder,
+  type DirectedClient,
   type InboundPath,
 } from './directed.js'
 import { PeerDisposedError } from './errors.js'
@@ -37,7 +37,7 @@ type ProtocolRuntime = {
   client: BroadcastClient
   busServer: { dispose: () => Promise<void> }
   acceptor: { dispose: () => Promise<void> }
-  directed: Map<string, { client: Client<ProtocolDefinition>; dispose: () => Promise<void> }>
+  directed: Map<string, DirectedClient<ProtocolDefinition>>
 }
 
 export type SegmentFrame = { topicID: string; payload: Uint8Array; node?: string }
@@ -130,7 +130,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
   }
 
   let inboxLane: { topicID: string; path: InboundPath } | undefined
-  const deliveryHold = new DeliveryHold()
+  const deliveryHold = new DeliveryHold(isDisposed)
   let inboxPaths = new Map<string, InboundPath>()
   let appPaths = new Map<string, AppInboundPath>()
 
@@ -463,7 +463,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         await params.member?.prepare(tag)
         params.member?.assertPublishing()
         const cached = runtime.directed.get(member)
-        if (cached != null) return cached.client
+        if (cached != null && !cached.closed) return cached.client
         const lane = inboxLane
         if (lane == null) throw new Error('Peer is not started')
         const created = createDirectedClient<ProtocolDefinition>({

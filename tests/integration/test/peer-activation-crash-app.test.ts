@@ -201,6 +201,7 @@ for (const boundary of ['slot.pending', 'slot.capture', 'slot.keep'] as const) {
             boundary === 'slot.capture'
               ? f.creator.peer.commit({
                   build: buildRemoveCommit({
+                    identity: f.creator.identity,
                     access: f.creator.access,
                     memberDID: bob.identity.id,
                     prepare: async () => ({

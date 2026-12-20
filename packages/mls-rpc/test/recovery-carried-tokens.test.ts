@@ -7,7 +7,7 @@ import { agent, buildEpoch, trustedGrant } from './fixtures/controller.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 test('recovery GroupInfo carries the source tree capability token closure', async () => {
-  const identity = agent(41)
+  const identity = await agent(41)
   const epoch = await buildEpoch({ members: 0 })
   const capability = await trustedGrant(identity, epoch.log.chain)
   const { group } = await createGroup({

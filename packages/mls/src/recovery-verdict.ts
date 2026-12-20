@@ -22,6 +22,7 @@ import {
 import { treeView } from './engine/tree.js'
 import type { GroupHandle } from './group-handle.js'
 import { engineStateFor } from './group-handle.js'
+import { authorityIdentity } from './identity.js'
 import { attestedTreeTime, leafExpiry } from './lifecycle.js'
 import { effectiveAuthorityOf, memberRootStatus } from './member-root.js'
 import {
@@ -137,7 +138,7 @@ export async function sealRecoveryVerdict(params: SealRecoveryVerdictParams): Pr
     verdict.requestID !== verified.requestID
   )
     throw new Error('Recovery verdict does not bind the signed request')
-  const token = await identity.signToken({
+  const token = await authorityIdentity(identity).signAuthorityToken({
     payload: { ...verdict, type: VERDICT_TYPE },
     embedLongForm: true,
   })
@@ -162,6 +163,7 @@ export async function openRecoveryVerdict(
     ephemeralPrivateKey,
   })
   const token = await verifyToken({
+    keyPurpose: 'authority',
     crypto: group.crypto,
     token: new TextDecoder().decode(plaintext),
   })
@@ -253,8 +255,8 @@ export async function recoverySignerEligible(
       })
       if (
         status.status !== 'effective' ||
-        status.key.length !== binding.leafKey.length ||
-        status.key.some((byte, index) => byte !== binding.leafKey[index])
+        status.leafKey.length !== binding.leafKey.length ||
+        status.leafKey.some((byte, index) => byte !== binding.leafKey[index])
       )
         return false
     }

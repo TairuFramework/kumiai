@@ -1,4 +1,4 @@
-import { createIdentity, normalizeDID } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
   deriveChainID,
@@ -9,6 +9,7 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import { deriveHubEpochKey, type GroupHandle, readHubAnchorKeys } from '@kumiai/mls'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import type { CommitTransition, PendingCommit } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 import { expect } from 'vitest'
@@ -50,7 +51,7 @@ export async function createConformanceTransition({
   const delegate = hubKeyPairFromSeed(new Uint8Array(32).fill(24))
   expect(delegatedRequesterDID).not.toBe(committerDID)
   expect(normalizeDID(delegatedRequesterDID)).toBe(committerDID)
-  expect(new TextEncoder().encode(delegatedRequesterDID).length).toBeLessThanOrEqual(1024)
+  expect(new TextEncoder().encode(delegatedRequesterDID).length).toBeGreaterThan(1024)
   const key = await deriveHubEpochKey({ handle: parent })
   let delegation: SignedHubStatement
   try {
@@ -61,7 +62,7 @@ export async function createConformanceTransition({
         chainID,
         parent: deriveNodeID({ chainID, publicKey: key.publicKey }),
         delegateKey: delegate.publicKey,
-        requesterDID: delegatedRequesterDID,
+        requesterDID: normalizeDID(delegatedRequesterDID),
         notAfter: Math.floor(Date.now() / 1000) + 60,
         nonce: new Uint8Array(32).fill(25),
       },
@@ -71,7 +72,7 @@ export async function createConformanceTransition({
   }
   expect(decodeHubStatement(delegation.statement)).toMatchObject({
     kind: 'delegation',
-    requesterDID: delegatedRequesterDID,
+    requesterDID: normalizeDID(delegatedRequesterDID),
   })
   return {
     rotation: encodeSignedHubStatement(
@@ -86,14 +87,6 @@ export async function createConformanceTransition({
   }
 }
 
-export async function createConformanceCommitter(signingOnly: boolean) {
-  return await createIdentity({
-    keys: signingOnly
-      ? [{ purpose: 'sig', alg: 'EdDSA' }]
-      : [
-          { purpose: 'sig', alg: 'EdDSA' },
-          { purpose: 'kem', alg: 'X-Wing' },
-        ],
-    didMethod: 'peer:4',
-  })
+export async function createConformanceCommitter() {
+  return await randomDeviceIdentity()
 }

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { decode, mlsMessageDecoder, processMessage, wireformats } from 'ts-mls'
 import { expect, test } from 'vitest'
 
@@ -12,12 +11,13 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 async function threeMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
-  const carol = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const carol = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -48,6 +48,7 @@ async function threeMemberGroup(groupID: string) {
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bobBundle.publicPackage,
@@ -73,6 +74,7 @@ async function threeMemberGroup(groupID: string) {
     identity: carol,
   })
   const next = await commitInvite({
+    identity: identityForGroup(added.newGroup),
     now: Date.now,
     group: added.newGroup,
     keyPackage: carolBundle.publicPackage,

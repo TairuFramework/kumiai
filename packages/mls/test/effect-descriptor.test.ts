@@ -1,16 +1,16 @@
 import * as controller from '@kokuin/controller'
 import {
   type ControllerLog,
-  createDeviceRevoke,
   createRemove,
   createReset,
   createRevoke,
   createRotate,
-  deviceRevokeIndices,
+  createSubjectRevoke,
   digestOf,
   epochHeads,
   MAX_FAILED_SIGNATURES,
   snapshotOf,
+  subjectRevokeIndices,
 } from '@kokuin/controller'
 import { normalizeDID } from '@kokuin/token'
 import { expect, test, vi } from 'vitest'
@@ -19,6 +19,7 @@ import { foldControllerLog } from '../src/controller-log.js'
 import * as api from '../src/index.js'
 import type { EffectClaim } from '../src/member-root.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { agent } from './fixtures/lifecycle-ledger.js'
 
 vi.mock('@kokuin/controller', { spy: true })
 
@@ -250,7 +251,7 @@ test('reset snapshot refs authenticate the target, generation and signature', as
   })
   const log = { chain: [f.inception, reset], events: [] }
   const claim: EffectClaim = { kind: 'deny', did: denied.identity.id, ref: { snapshot: 1 } }
-  expect(await deviceRevokeIndices({ did: f.did, chain: log.chain, subject: denied.did })).toEqual(
+  expect(await subjectRevokeIndices({ did: f.did, chain: log.chain, subject: denied.did })).toEqual(
     [],
   )
   expect(
@@ -262,7 +263,7 @@ test('reset snapshot refs authenticate the target, generation and signature', as
       await api.effectOf({
         controller: f.did,
         log,
-        claim: { ...claim, did: 'did:key:other' },
+        claim: { ...claim, did: (await agent(181)).longForm },
         genFloor: 0,
       }),
   ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
@@ -292,7 +293,7 @@ test('reset snapshot refs authenticate the target, generation and signature', as
 test('re-revoke after reset is proved at gen 2', async () => {
   const f = await buildEpoch({ members: 0 })
   const target = 'did:key:edge'
-  const first = await createDeviceRevoke({
+  const first = await createSubjectRevoke({
     seed: f.seed,
     profile: 0,
     did: f.did,
@@ -302,7 +303,7 @@ test('re-revoke after reset is proved at gen 2', async () => {
   const reset = await createReset({ seed: f.seed, profile: 0, gen: 2 })
   const chain = [f.inception, first, reset]
   chain.push(
-    await createDeviceRevoke({ seed: f.seed, profile: 0, did: f.did, chain, subject: target }),
+    await createSubjectRevoke({ seed: f.seed, profile: 0, did: f.did, chain, subject: target }),
   )
   const log = { chain, events: [] }
   const claims = await api.claimsFor({
@@ -401,7 +402,7 @@ test('claimsFor orders denies by DID then removals by add digest', async () => {
 test('claimsFor proves a carried denial at the reset that introduces its generation', async () => {
   const f = await buildEpoch({ members: 0 })
   const target = 'did:key:edge'
-  const rev = await createDeviceRevoke({
+  const rev = await createSubjectRevoke({
     seed: f.seed,
     profile: 0,
     did: f.did,

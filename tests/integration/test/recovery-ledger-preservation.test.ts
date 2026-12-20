@@ -1,5 +1,5 @@
 import type { SignedEvent } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -66,20 +66,20 @@ import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: SignedEvent
-  agent: (byte: number) => OwnIdentity
+  agent: (byte: number) => Promise<MultiKeyIdentity>
   controllerID: string
   resetPrefix: () => Promise<Array<SignedEvent>>
   oversizedBinding: (params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
   }) => Promise<ControllerBinding>
   timedBinding: (params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
     parent?: string
-    issuer?: OwnIdentity
+    issuer?: MultiKeyIdentity
     prefix?: Array<SignedEvent>
   }) => Promise<ControllerBinding>
 }
@@ -95,8 +95,8 @@ async function setup(
   options: { bobIat?: number; clock?: number; aliceExp?: number } = {},
 ) {
   vi.spyOn(Date, 'now').mockReturnValue((options.clock ?? 150) * 1000)
-  const alice = fixture.agent(41)
-  const bob = fixture.agent(61)
+  const alice = await fixture.agent(41)
+  const bob = await fixture.agent(61)
   let aliceGroup = (
     await createGroup(
       fixtureOptions({
@@ -122,6 +122,7 @@ async function setup(
     recipientDID: bob.id,
   })
   const added = await commitInvite({
+    identity: alice,
     now: Date.now,
     group: aliceGroup,
     keyPackage: bundle.publicPackage,
@@ -184,7 +185,7 @@ async function setup(
 
 function recoveryPeer(params: {
   hub: WireHub
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   access: HandleAccess
   mls: GroupMLS
   onRecovery?: (event: RecoveryEvent) => void
@@ -248,7 +249,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     ).group,
   )
   const ledger = await import('./fixtures/lifecycle.js')
-  const revoked = fixture.agent(81)
+  const revoked = await fixture.agent(81)
   const rev = await revokeChain({
     seed: ledger.controllerSeed,
     profile: 0,
@@ -257,6 +258,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     subject: revoked.id,
   })
   const revoke = await revokeWithProof({
+    identity: s.alice,
     group: s.aliceGroup(),
     deny: [revoked.id],
     log: { chain: [ledger.inception, rev], events: [] },
@@ -300,6 +302,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     (
       await renewLeaf(
         fixtureOptions({
+          identity: s.alice,
           now: Date.now,
           group: s.aliceGroup(),
           binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }),
@@ -308,6 +311,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     ).newGroup,
   )
   const reset = await revokeWithProof({
+    identity: s.alice,
     group: s.aliceGroup(),
     reset: true,
     log: { chain: prefix, events: [] },
@@ -323,6 +327,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     (
       await renewLeaf(
         fixtureOptions({
+          identity: s.alice,
           now: Date.now,
           group: s.aliceGroup(),
           binding: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280, prefix }),
@@ -334,12 +339,13 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     source,
     await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280, prefix }),
   )
-  const trusted = fixture.agent(65)
+  const trusted = await fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 100, exp: 300, prefix })
   s.installAlice(
     (
       await renewLeaf(
         fixtureOptions({
+          identity: s.alice,
           now: Date.now,
           group: s.aliceGroup(),
           binding: await fixture.timedBinding({
@@ -473,8 +479,8 @@ test('peer recovery and restore retain authenticated revocations, reset history 
       for (const [identity, binding] of [
         [revoked, await fixture.timedBinding({ identity: revoked, iat: 180, exp: 280, prefix })],
         [
-          fixture.agent(82),
-          await fixture.timedBinding({ identity: fixture.agent(82), iat: 180, exp: 280 }),
+          await fixture.agent(82),
+          await fixture.timedBinding({ identity: await fixture.agent(82), iat: 180, exp: 280 }),
         ],
       ] as const) {
         const target = await independentPeer(
@@ -509,7 +515,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
         name: 'CommitRejectedError',
       })
     }
-    const admitted = fixture.agent(83)
+    const admitted = await fixture.agent(83)
     const target = await independentPeer(
       fixtureOptions({
         identity: admitted,

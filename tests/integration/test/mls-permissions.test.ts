@@ -1,7 +1,12 @@
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import {
+  type MultiKeyIdentity,
+  normalizeDID,
+  randomIdentity,
+  type SigningIdentity,
+} from '@kokuin/token'
 import { HubClient } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
@@ -27,6 +32,7 @@ import { describe, expect, test } from 'vitest'
 import { fixtureTopic } from './fixture-topic.js'
 import { fixtureExternalOptions, fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 const unb64 = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, 'base64'))
 
@@ -55,7 +61,7 @@ function createTestHub() {
   })
   let firstUsed = false
 
-  function connect(identity: OwnIdentity = randomIdentity()) {
+  function connect(identity: SigningIdentity = randomIdentity()) {
     let transports: HubTransports
     if (firstUsed) {
       transports = new DirectTransports()
@@ -103,8 +109,8 @@ function mapResolver(tokens: Map<string, string>): GroupOptions['resolveLedgerEn
 
 async function inviteAndJoin(params: {
   inviterGroup: GroupHandle
-  inviter: OwnIdentity
-  recipient: OwnIdentity
+  inviter: MultiKeyIdentity
+  recipient: MultiKeyIdentity
   permission: 'admin' | 'member'
   recipientOptions?: GroupOptions
 }): Promise<{ newGroup: GroupHandle; recipientGroup: GroupHandle; commitMessage: Uint8Array }> {
@@ -121,6 +127,7 @@ async function inviteAndJoin(params: {
     }),
   )
   const { commitMessage, welcomeMessage, newGroup } = await commitInvite({
+    identity: params.inviter,
     now: Date.now,
     group: params.inviterGroup,
     keyPackage: keyPackageBundle.publicPackage,
@@ -138,9 +145,9 @@ async function inviteAndJoin(params: {
 
 describe('an admin-authored Remove converges to every peer over the hub', () => {
   test('a receiver applies the removal from wire bytes and drops the removed peer', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await deviceIdentity()
+    const bob = await deviceIdentity()
+    const carol = await deviceIdentity()
     const groupID = `remove-${Math.random().toString(36).slice(2)}`
 
     const inviteTokens = new Map<string, string>()
@@ -166,6 +173,7 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
     }
     const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
+      identity: alice,
       now: Date.now,
       group: aliceWithBob,
       keyPackage: carolKP.publicPackage,
@@ -175,7 +183,11 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
 
     const carolLeaf = addCarol.newGroup.findMemberLeafIndex(carol.id)
     if (carolLeaf == null) throw new Error('expected carol to hold a leaf')
-    const removeCarol = await removeMember({ group: addCarol.newGroup, leafIndex: carolLeaf })
+    const removeCarol = await removeMember({
+      identity: alice,
+      group: addCarol.newGroup,
+      leafIndex: carolLeaf,
+    })
 
     const testHub = createTestHub()
     const { client: aliceHub } = testHub.connect(alice)
@@ -201,8 +213,8 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
   })
 
   test('a member cannot author a Remove', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await deviceIdentity()
+    const bob = await deviceIdentity()
     const groupID = `remove-guard-${Math.random().toString(36).slice(2)}`
 
     const { group: aliceGroup0 } = await createGroup(
@@ -218,15 +230,17 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
     const aliceLeaf = bobGroup.findMemberLeafIndex(alice.id)
     if (aliceLeaf == null) throw new Error('expected alice to hold a leaf')
 
-    await expect(removeMember({ group: bobGroup, leafIndex: aliceLeaf })).rejects.toThrow(/admin/)
+    await expect(
+      removeMember({ identity: bob, group: bobGroup, leafIndex: aliceLeaf }),
+    ).rejects.toThrow(/admin/)
   })
 })
 
 describe('a promotion travels with the commit that relies on it', () => {
   test('every peer folds the same roster after the promotion crosses the wire', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await deviceIdentity()
+    const bob = await deviceIdentity()
+    const carol = await deviceIdentity()
     const groupID = `promote-${Math.random().toString(36).slice(2)}`
     const promotionTokens = new Map<string, string>()
 
@@ -251,7 +265,11 @@ describe('a promotion travels with the commit that relies on it', () => {
       },
     })
     promotionTokens.set(ledgerEntryDigest(promoteBob), promoteBob)
-    const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
+    const promotion = await commitLedgerEntries({
+      identity: alice,
+      group: aliceGroup,
+      tokens: [promoteBob],
+    })
 
     const testHub = createTestHub()
     const { client: aliceHub } = testHub.connect(alice)
@@ -280,6 +298,7 @@ describe('a promotion travels with the commit that relies on it', () => {
     })
     const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
+      identity: bob,
       now: Date.now,
       group: bobGroup,
       keyPackage: carolKP.publicPackage,
@@ -301,8 +320,8 @@ describe('a promotion travels with the commit that relies on it', () => {
 
 describe('a missing ledger entry blocks a commit until it is resolved out of band', () => {
   test('processMessage rejects naming the missing entry, then a clean retry on the same handle succeeds', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await deviceIdentity()
+    const bob = await deviceIdentity()
     const groupID = `missing-entry-${Math.random().toString(36).slice(2)}`
     const promotionTokens = new Map<string, string>()
 
@@ -327,7 +346,11 @@ describe('a missing ledger entry blocks a commit until it is resolved out of ban
       },
     })
     const promoteID = ledgerEntryDigest(promoteBob)
-    const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
+    const promotion = await commitLedgerEntries({
+      identity: alice,
+      group: aliceGroup,
+      tokens: [promoteBob],
+    })
 
     const testHub = createTestHub()
     const { client: aliceHub } = testHub.connect(alice)
@@ -361,8 +384,8 @@ describe('a missing ledger entry blocks a commit until it is resolved out of ban
 
 describe('a roster member may resync; a stranger may not', () => {
   test('a legitimate member resync is accepted and converges', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await deviceIdentity()
+    const bob = await deviceIdentity()
     const groupID = `resync-${Math.random().toString(36).slice(2)}`
 
     const { group: aliceGroup0 } = await createGroup(
@@ -410,9 +433,9 @@ describe('a roster member may resync; a stranger may not', () => {
   })
 
   test('a stranger with a leaked groupInfo cannot construct a well-formed external commit', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const mallory = randomIdentity()
+    const alice = await deviceIdentity()
+    const bob = await deviceIdentity()
+    const mallory = await deviceIdentity()
     const groupID = `resync-stranger-${Math.random().toString(36).slice(2)}`
 
     const { group: aliceGroup0 } = await createGroup(

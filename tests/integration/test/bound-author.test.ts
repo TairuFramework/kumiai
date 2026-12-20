@@ -1,7 +1,6 @@
 import { capabilityDigest } from '@kokuin/capability'
 import { createControllerIdentity, createInception, didFromInception } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
-import { randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import type { ControllerBinding, HubAnchorKeys } from '@kumiai/mls'
 import { CAPABILITY_TOKENS_EXTENSION_TYPE, mintTrustedGrant, signLedgerEntry } from '@kumiai/mls'
 import { boundAuthor, independentPeer } from '@kumiai/mls-rpc-testing'
@@ -18,6 +17,7 @@ import {
 import { expect, test, vi } from 'vitest'
 
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 async function authorFixture(hub?: {
   anchor: HubAnchorKeys
@@ -28,13 +28,13 @@ async function authorFixture(hub?: {
   const controllerID = didFromInception(inception.event)
   const log = { chain: [inception], events: [] }
   const signer = await createControllerIdentity({ seed, profile: 0, log })
-  const credential = async (identity: OwnIdentity) => {
+  const credential = async (identity: MultiKeyIdentity) => {
     const token = await mintTrustedGrant({
       now: Date.now,
       signer,
       controllerID,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
     const binding: ControllerBinding = {
@@ -44,7 +44,7 @@ async function authorFixture(hub?: {
     }
     return { binding, token }
   }
-  const alice = randomIdentity()
+  const alice = await deviceIdentity()
   const root = await credential(alice)
   const author = await boundAuthor({
     identity: alice,
@@ -59,7 +59,7 @@ async function authorFixture(hub?: {
 
 test('an author retains an external replacement token closure for its next GroupInfo', async () => {
   const { root, author, credential } = await authorFixture()
-  const bob = randomIdentity()
+  const bob = await deviceIdentity()
   const replacement = await credential(bob)
   const joiner = await independentPeer({
     identity: bob,
@@ -81,8 +81,8 @@ test.each([false, true])(
   'Welcome and exported GroupInfo carry exact closure with ledger survivor %s',
   async (survivor) => {
     const { alice, root, author, credential, controllerID } = await authorFixture()
-    const bobID = randomIdentity()
-    const carolID = randomIdentity()
+    const bobID = await deviceIdentity()
+    const carolID = await deviceIdentity()
     const bobBinding = await credential(bobID)
     const carolBinding = await credential(carolID)
     const bob = await independentPeer({
@@ -190,7 +190,7 @@ test("an independent responder's delegated reply opens", async () => {
       }
     },
   })
-  const bob = randomIdentity()
+  const bob = await deviceIdentity()
   const grant = await credential(bob)
   const joiner = await independentPeer({
     identity: bob,
@@ -254,7 +254,7 @@ test('a delegated request verifies for an independent responder', async () => {
   const { createGroup, createRecoveryRequest } = await import('@kumiai/mls')
   const { verifyToken, isVerifiedToken, decodeMultibase } = await import('@kokuin/token')
   const { hubKeyPairFromSeed } = await import('@kumiai/hub-chain')
-  const identity = randomIdentity()
+  const identity = await deviceIdentity()
   const { group } = await createGroup({
     now: Date.now,
     identity,
@@ -268,7 +268,10 @@ test('a delegated request verifies for an independent responder', async () => {
     requestID: 'interop',
     delegateKey,
   })
-  const token = await verifyToken<{ delegateKey: string }>({ token: request })
+  const token = await verifyToken<{ delegateKey: string }>({
+    keyPurpose: 'authority',
+    token: request,
+  })
   expect(isVerifiedToken(token)).toBe(true)
   expect(decodeMultibase(token.payload.delegateKey)).toEqual(delegateKey)
 })
@@ -282,7 +285,7 @@ test('an independent responder refuses a non-member before deriving or signing',
     anchor: { genesisKey: key.publicKey, initialControllerKey: null },
     epochKey,
   })
-  const outsider = randomIdentity()
+  const outsider = await deviceIdentity()
   const { group } = await createGroup({
     now: Date.now,
     identity: outsider,
@@ -295,7 +298,7 @@ test('an independent responder refuses a non-member before deriving or signing',
     requestID: 'outsider',
     delegateKey: hubKeyPairFromSeed(new Uint8Array(32).fill(46)).publicKey,
   })
-  const sign = vi.spyOn(alice, 'signToken')
+  const sign = vi.spyOn(alice, 'signAuthorityToken')
   await expect(author.sealGroupInfo(new TextEncoder().encode(request))).rejects.toThrow(
     'not a member',
   )
@@ -308,7 +311,7 @@ test.each([new Uint8Array(31), new Uint8Array(32)])(
   async (delegateKey) => {
     const { createGroup, sealGroupInfo } = await import('@kumiai/mls')
     const { encodeMultibase, stringifyToken } = await import('@kokuin/token')
-    const identity = randomIdentity()
+    const identity = await deviceIdentity()
     const { group } = await createGroup({
       now: Date.now,
       identity,
@@ -319,7 +322,7 @@ test.each([new Uint8Array(31), new Uint8Array(32)])(
     const { hpke } = requester.context.cipherSuite
     const ephemeral = await hpke.generateKeyPair()
     const request = stringifyToken(
-      await identity.signToken({
+      await identity.signAuthorityToken({
         payload: {
           type: 'kumiai.recovery-request',
           groupID: group.groupID,
@@ -330,7 +333,7 @@ test.each([new Uint8Array(31), new Uint8Array(32)])(
         embedLongForm: true,
       }),
     )
-    const sign = vi.spyOn(identity, 'signToken')
+    const sign = vi.spyOn(identity, 'signAuthorityToken')
     const exporter = vi.spyOn(group, 'exportSecret')
     await expect(sealGroupInfo({ group, identity, request })).rejects.toMatchObject({
       reason: 'malformed',

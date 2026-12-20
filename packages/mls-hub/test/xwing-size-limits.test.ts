@@ -8,7 +8,7 @@ import { createMemoryKeyPackagePoolStore } from '../src/pool-store.js'
 import { createTestHub } from './fixtures/hub.js'
 
 test('poolProvisionsXWingPackages', async () => {
-  const hub = createTestHub()
+  const hub = await createTestHub()
   const store = createMemoryKeyPackagePoolStore()
   const pool = createKeyPackagePool({
     now: Date.now,

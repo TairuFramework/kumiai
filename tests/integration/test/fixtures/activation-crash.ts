@@ -1,4 +1,4 @@
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { commitLedgerEntries, signLedgerEntry } from '@kumiai/mls'
 import type { HandleAccess } from '@kumiai/mls-rpc'
 import { guardedReplace, withRotationSigner } from '@kumiai/mls-rpc'
@@ -128,7 +128,7 @@ afterEach(async () => {
 })
 
 type CommitMember = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   access: HandleAccess
   peer: Pick<GroupPeer<Protocols>, 'commit'>
 }
@@ -146,7 +146,12 @@ export async function advance(member: CommitMember): Promise<void> {
   await member.peer.commit({
     build: () =>
       member.access.read(async (parent) => {
-        const result = await commitLedgerEntries({ group: parent, tokens: [token], yield: false })
+        const result = await commitLedgerEntries({
+          identity: member.identity,
+          group: parent,
+          tokens: [token],
+          yield: false,
+        })
         return withRotationSigner({
           parent,
           child: result.newGroup,

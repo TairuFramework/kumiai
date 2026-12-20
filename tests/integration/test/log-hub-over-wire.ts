@@ -2,7 +2,7 @@ import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { randomIdentity, type SigningIdentity } from '@kokuin/token'
 import { HubClient, type ReceiveMessage } from '@kumiai/hub-client'
 import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
@@ -82,7 +82,7 @@ function receiveOverWire(client: HubClient): HubReceiveSubscription {
 export type WireConnection = LogHub & { disconnect: () => Promise<void> }
 
 export type WireHub = {
-  connect: (identity: OwnIdentity) => WireConnection
+  connect: (identity: SigningIdentity) => WireConnection
   dispose: () => Promise<void>
 }
 
@@ -116,7 +116,7 @@ export function createWireHub(
   let firstUsed = false
   const subscriptions: Array<HubReceiveSubscription> = []
 
-  function connect(identity: OwnIdentity): WireConnection {
+  function connect(identity: SigningIdentity): WireConnection {
     let transports: HubTransports
     if (firstUsed) {
       transports = new DirectTransports()

@@ -1,7 +1,7 @@
 import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { randomIdentity, type SigningIdentity } from '@kokuin/token'
 import {
   deriveBoundTopicID,
   deriveChainID,
@@ -40,7 +40,7 @@ function key(seed: number): HubKeyPair {
   return hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
 }
 
-function wireFixture(identities?: Array<OwnIdentity>) {
+function wireFixture(identities?: Array<SigningIdentity>) {
   const hubIdentity = randomIdentity()
   const transports: Array<
     DirectTransports<AnyServerMessageOf<HubProtocol>, AnyClientMessageOf<HubProtocol>>
@@ -333,6 +333,7 @@ test('a removal carrying a handover is adopted by the old controller and swaps t
       },
     })
     const pending = await buildRemoveCommit({
+      identity: alice.identity,
       access: simpleHandleAccess({
         handle: () => alice.handle,
         adopt: (next) => {

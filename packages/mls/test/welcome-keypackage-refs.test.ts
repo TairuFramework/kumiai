@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -6,12 +5,13 @@ import { keyPackageRef } from '../src/engine/key-package-codec.js'
 import { welcomeKeyPackageRefs } from '../src/engine/welcome-refs.js'
 import { commitInvite, createGroup, createInvite, createKeyPackageBundle } from '../src/group.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { welcomeBytes } from './fixtures/engine.js'
 
 describe('welcomeKeyPackageRefs', () => {
   test('names the ref of the package the Welcome was built for', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -31,6 +31,7 @@ describe('welcomeKeyPackageRefs', () => {
       identity: bob,
     })
     const added = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bundle.publicPackage,

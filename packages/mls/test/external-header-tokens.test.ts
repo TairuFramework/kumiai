@@ -21,6 +21,7 @@ import type { GroupHandle } from '../src/group-handle.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import type { DelegatedMember } from './fixtures/delegated-member.js'
 import { delegatedMember } from './fixtures/delegated-member.js'
+import { identityForGroup } from './fixtures/device.js'
 import { engineState } from './fixtures/engine.js'
 import { agent, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
@@ -42,10 +43,11 @@ async function externalFixture(): Promise<ExternalFixture> {
   })
   const { invite } = await createInvite({
     group,
-    identity: agent(41),
+    identity: await agent(41),
     recipientDID: original.identity.id,
   })
   const added = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     invite,
@@ -64,7 +66,10 @@ async function externalCommit(f: ExternalFixture, tokens: Array<string>): Promis
   const { identity, binding } = f.replacement
   const keys = await generateKeyPackageWithKey({
     cipherSuite: context.cipherSuite,
-    signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
+    signatureKeyPair: {
+      signKey: identity.writeKey.privateKey,
+      publicKey: identity.writeKey.publicKey,
+    },
     credential: makeEngineCredential({ identity, controller: binding }),
     capabilities: controlCapabilities(),
   })

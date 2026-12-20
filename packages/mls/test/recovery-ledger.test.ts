@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { concatBytes } from '@sozai/bytes'
 import type { ClientState } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
@@ -26,6 +26,7 @@ import {
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -51,8 +52,8 @@ function createFixture(): Fixture {
 type InviteMemberParams = {
   fixture: Fixture
   admin: GroupHandle
-  adminIdentity: OwnIdentity
-  invitee: OwnIdentity
+  adminIdentity: MultiKeyIdentity
+  invitee: MultiKeyIdentity
   others?: Array<GroupHandle>
 }
 
@@ -76,6 +77,7 @@ async function inviteMember({
     identity: invitee,
   })
   const commit = await commitInvite({
+    identity: identityForGroup(admin),
     now: Date.now,
     group: admin,
     keyPackage: bundle.publicPackage,
@@ -99,9 +101,9 @@ async function inviteMember({
 
 async function threeMemberGroup(groupID: string) {
   const fixture = createFixture()
-  const alice = randomIdentity()
-  const bob = randomIdentity()
-  const carol = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const carol = await randomIdentity()
 
   const { group: created } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
@@ -324,7 +326,7 @@ describe('sealed ledger gather', () => {
   test('a requester with no leaf in the current tree is refused the ledger', async () => {
     const { carol, aliceGroup, bobGroup, carolGroup } = await threeMemberGroup('ledger-roster')
 
-    const outsider = randomIdentity()
+    const outsider = await randomIdentity()
     const { group: outsiderGroup } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -345,7 +347,11 @@ describe('sealed ledger gather', () => {
 
     const carolLeaf = aliceGroup.findMemberLeafIndex(carol.id)
     expect(carolLeaf).toBeDefined()
-    const removal = await removeMember({ group: aliceGroup, leafIndex: carolLeaf as number })
+    const removal = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: carolLeaf as number,
+    })
     const carolRequest = await createRecoveryRequest({
       group: carolGroup,
       identity: carol,
@@ -417,7 +423,7 @@ describe('sealed ledger gather', () => {
   })
 
   test('an empty ledger seals and opens as an empty ledger', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const { group: aliceGroup } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -635,7 +641,9 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
         value: 'reply-ledger-entry',
       },
     })
-    const responder = (await commitLedgerEntries({ group, tokens: [token] })).newGroup
+    const responder = (
+      await commitLedgerEntries({ identity: identityForGroup(group), group, tokens: [token] })
+    ).newGroup
     const { request, ephemeralPrivateKey } = await createRecoveryRequest({
       group,
       identity,
@@ -735,10 +743,10 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
     const groupInfo = plaintext.slice(8 + tokenLength, 8 + tokenLength + groupInfoLength)
     const ledger = plaintext.slice(8 + tokenLength + groupInfoLength)
 
-    const other = randomIdentity()
+    const other = await randomIdentity()
     const token = utf8.encode(
       stringifyToken(
-        await other.signToken({
+        await other.signAuthorityToken({
           payload: {
             type: RECOVERY_GROUPINFO_TYPE,
             groupID: group.groupID,

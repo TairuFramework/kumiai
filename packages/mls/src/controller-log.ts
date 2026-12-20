@@ -1,11 +1,11 @@
 import {
   type ControllerLog,
-  deviceRevokeIndices,
   digestOf,
   type FoldResult,
   foldLog,
   pruneLog,
   type SignedEvent,
+  subjectRevokeIndices,
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
@@ -75,7 +75,7 @@ export async function revokeIndices({
   subject,
   options,
 }: RevokeIndicesParams): Promise<Array<number>> {
-  return deviceRevokeIndices({
+  return subjectRevokeIndices({
     ...options,
     foldScope: options?.controllerHeadCache,
     did: did,

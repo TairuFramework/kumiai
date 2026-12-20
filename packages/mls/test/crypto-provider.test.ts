@@ -8,7 +8,7 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { type CryptoProvider, nobleCrypto, type VerifyItem } from '@kokuin/crypto'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import { fromUTF } from '@sozai/codec'
 import type { AuthenticationService } from 'ts-mls'
@@ -53,6 +53,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
@@ -121,7 +122,7 @@ describe('controller fold', () => {
   })
 
   test('createGroup refuses a controller log its provider refuses', async () => {
-    const identity = agent(81)
+    const identity = await agent(81)
     const options = {
       controller: await bindingFor({ identity }),
       controllerLog: asControllerLog([inception]),
@@ -152,7 +153,10 @@ describe('ledger entry verification', () => {
   })
 
   test('verifyLedgerEntry judges with the given provider', async () => {
-    const token = await signLedgerEntry({ identity: randomIdentity(), entry: entry('ledger') })
+    const token = await signLedgerEntry({
+      identity: await randomIdentity(),
+      entry: entry('ledger'),
+    })
     expect(await verifyLedgerEntry({ token })).not.toBeNull()
     expect(await verifyLedgerEntry({ token, crypto: refusing() })).toBeNull()
   })
@@ -178,7 +182,7 @@ describe('ledger entry verification', () => {
     }
 
     test('verifyLedgerEntry rejects instead of calling the token invalid', async () => {
-      const identity = randomIdentity()
+      const identity = await randomIdentity()
       const tokens = await Promise.all(
         ['one', 'two'].map((groupID) => signLedgerEntry({ identity, entry: entry(groupID) })),
       )
@@ -197,7 +201,7 @@ describe('ledger entry verification', () => {
     })
 
     test('applyLedgerEntries keeps an authentic entry through the failure', async () => {
-      const identity = randomIdentity()
+      const identity = await randomIdentity()
       const { group, credential } = await createGroup(
         fixtureOptions({
           now: Date.now,
@@ -221,7 +225,7 @@ describe('ledger entry verification', () => {
   })
 
   test('a token another provider accepted is not reused from either ledger cache', async () => {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const { group, credential } = await createGroup(
       fixtureOptions({
         now: Date.now,
@@ -249,13 +253,13 @@ describe('ledger entry verification', () => {
   })
 })
 
-describe('capability check', () => {
-  const manager = agent(82)
+describe('capability check', async () => {
+  const manager = await agent(82)
 
   test('a management capability is refused on the token signature alone', async () => {
     const cap = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
     })
     const params = {
       resolveControllerChain: fixtureResolveControllerChain,
@@ -263,7 +267,7 @@ describe('capability check', () => {
       head: fixtureHead(cap.prefix),
       controllerID: cap.controllerID,
       audience: manager.id,
-      leafKey: manager.publicKey,
+      leafKey: manager.writeKey.publicKey,
     }
     expect(await verifyManagementCapability(params)).toBe(true)
     const crypto = refusingToken(cap.capability)
@@ -275,8 +279,8 @@ describe('capability check', () => {
   })
 })
 
-describe('leaf authentication', () => {
-  const leaf = agent(83)
+describe('leaf authentication', async () => {
+  const leaf = await agent(83)
 
   test('verifyLeafCredential judges a direct capability with the given provider', async () => {
     const binding = await bindingFor({ identity: leaf })
@@ -285,13 +289,13 @@ describe('leaf authentication', () => {
       verifyLeafCredential({
         deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential,
-        signaturePublicKey: leaf.publicKey,
+        signaturePublicKey: leaf.writeKey.publicKey,
       }),
     ).resolves.toBeUndefined()
     await expect(
       verifyLeafCredential({
         credential,
-        signaturePublicKey: leaf.publicKey,
+        signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
@@ -302,7 +306,7 @@ describe('leaf authentication', () => {
     await expect(
       verifyLeafCredential({
         credential,
-        signaturePublicKey: leaf.publicKey,
+        signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
@@ -313,7 +317,7 @@ describe('leaf authentication', () => {
   })
 
   test('the delegated signature check uses the given provider', async () => {
-    const issuer = agent(84)
+    const issuer = await agent(84)
     const binding = await bindingFor({
       identity: leaf,
       prefix: [inception],
@@ -327,13 +331,13 @@ describe('leaf authentication', () => {
       verifyLeafCredential({
         deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential,
-        signaturePublicKey: leaf.publicKey,
+        signaturePublicKey: leaf.writeKey.publicKey,
       }),
     ).resolves.toBeUndefined()
     await expect(
       verifyLeafCredential({
         credential,
-        signaturePublicKey: leaf.publicKey,
+        signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
@@ -344,7 +348,7 @@ describe('leaf authentication', () => {
   })
 
   test('the delegated parent grant is checked with the given provider', async () => {
-    const issuer = agent(85)
+    const issuer = await agent(85)
     const parent = await trustedGrant(issuer)
     const binding = await bindingFor({
       identity: leaf,
@@ -355,7 +359,7 @@ describe('leaf authentication', () => {
     await expect(
       verifyLeafCredential({
         credential,
-        signaturePublicKey: leaf.publicKey,
+        signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
@@ -366,7 +370,7 @@ describe('leaf authentication', () => {
     await expect(
       verifyLeafCredential({
         credential,
-        signaturePublicKey: leaf.publicKey,
+        signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
@@ -383,7 +387,7 @@ describe('leaf authentication', () => {
       controller: await bindingFor({ identity: leaf }),
     })
     const validate = async (service: AuthenticationService) =>
-      await acceptsCredential(service, { credential, signaturePublicKey: leaf.publicKey })
+      await acceptsCredential(service, { credential, signaturePublicKey: leaf.writeKey.publicKey })
     expect(
       await validate(
         createDIDAuthenticationService({
@@ -469,8 +473,8 @@ describe('leaf authentication', () => {
 })
 
 describe('lifecycle proof', () => {
-  const seedEntry = () => ({
-    issuer: agent(86).id,
+  const seedEntry = async () => ({
+    issuer: (await agent(86)).id,
     entry: {
       type: DEVICE_ENTRY_TYPE,
       groupID: 'lifecycle',
@@ -481,12 +485,16 @@ describe('lifecycle proof', () => {
 
   test('authenticateLifecycleProof judges with the given provider', async () => {
     await expect(
-      authenticateLifecycleProof({ controllerID, verified: seedEntry(), registry: registrySeed() }),
+      authenticateLifecycleProof({
+        controllerID,
+        verified: await seedEntry(),
+        registry: registrySeed(),
+      }),
     ).resolves.toBeDefined()
     await expect(
       authenticateLifecycleProof({
         controllerID,
-        verified: seedEntry(),
+        verified: await seedEntry(),
         registry: registrySeed(),
         options: {
           resolveControllerChain: fixtureResolveControllerChain,
@@ -498,7 +506,7 @@ describe('lifecycle proof', () => {
 
   test('a handle judges a fresh controller log with its own provider, and passes it on', async () => {
     const run = async (refuse: boolean) => {
-      const identity = agent(87)
+      const identity = await agent(87)
       const { state, provider } = switchable()
       const { group } = await createGroup(
         fixtureOptions({
@@ -519,6 +527,7 @@ describe('lifecycle proof', () => {
       })
       state.refuse = refuse
       const published = await publishControllerLog({
+        identity: identityForGroup(group),
         group,
         log: asControllerLog([inception, rotation]),
       })
@@ -535,7 +544,7 @@ describe('lifecycle proof', () => {
 
 describe('recovery', () => {
   test('a request is verified with the given provider, and the handle provider when sealing', async () => {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const { group } = await createGroup(
       fixtureOptions({ now: Date.now, identity, groupID: 'recovery-request' }),
     )
@@ -565,7 +574,7 @@ describe('recovery', () => {
   })
 
   const sealedVerdict = async (refuse: boolean) => {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const { state, provider } = switchable()
     const { group } = await createGroup(
       fixtureOptions({
@@ -605,7 +614,7 @@ describe('recovery', () => {
   })
 
   const sealedAttestation = async (refuse: boolean) => {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const { state, provider } = switchable()
     const { group } = await createGroup(
       fixtureOptions({
@@ -675,21 +684,21 @@ describe('default provider', () => {
         profile: 0,
         log: asControllerLog([first]),
       })
-      const grant = async (identity: OwnIdentity) =>
+      const grant = async (identity: MultiKeyIdentity) =>
         rememberRawToken(
           await mintTrustedGrant({
             now: Date.now,
             signer,
             controllerID: did,
             audience: identity.id,
-            leafKey: identity.publicKey,
+            leafKey: identity.writeKey.publicKey,
             exp: now() + 7200,
           }),
         )
 
-      const author = randomIdentity()
-      const issuer = randomIdentity()
-      const joiner = randomIdentity()
+      const author = await randomIdentity()
+      const issuer = await randomIdentity()
+      const joiner = await randomIdentity()
       const tokens = new Map<string, string>()
       const shared = {
         crypto,
@@ -711,7 +720,7 @@ describe('default provider', () => {
                 signer,
                 controllerID: did,
                 audience: author.id,
-                leafKey: author.publicKey,
+                leafKey: author.writeKey.publicKey,
                 exp: now() + 3600,
               }),
             ),
@@ -734,7 +743,7 @@ describe('default provider', () => {
                 signer: issuer,
                 controllerID: did,
                 audience: joiner.id,
-                leafKey: joiner.publicKey,
+                leafKey: joiner.writeKey.publicKey,
                 exp: now() + 3600,
                 parent: await grant(issuer),
               }),
@@ -749,6 +758,7 @@ describe('default provider', () => {
         recipientDID: joiner.id,
       })
       const added = await commitInvite({
+        identity: identityForGroup(group),
         now: Date.now,
         group,
         keyPackage: bundle.publicPackage,
@@ -767,6 +777,7 @@ describe('default provider', () => {
 
       const settled = await rotation({ seed, did, chain: [first], crypto })
       const published = await publishControllerLog({
+        identity: identityForGroup(added.newGroup),
         group: added.newGroup,
         log: asControllerLog([first, settled]),
       })
@@ -777,9 +788,10 @@ describe('default provider', () => {
         message: published.commitMessage,
       })
 
-      const target = randomIdentity().id
+      const target = (await randomIdentity()).id
       const denied = await rotation({ seed, did, chain: [first, settled], crypto, deny: [target] })
       const built = await revokeWithProof({
+        identity: identityForGroup(published.newGroup),
         group: published.newGroup,
         log: asControllerLog([first, settled, denied]),
         deny: [target],

@@ -1,10 +1,10 @@
 import {
   createControllerIdentity,
-  createDeviceRevoke,
   createInception,
+  createSubjectRevoke,
   didFromInception,
 } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import * as mls from '@kumiai/mls'
 import {
   type ControllerBinding,
@@ -94,7 +94,11 @@ async function setup(options: { emptyLedger?: boolean } = {}) {
         value: 'transaction',
       },
     })
-    const built = await mls.commitLedgerEntries({ group: fresh, tokens: [token] })
+    const built = await mls.commitLedgerEntries({
+      identity: creator.identity,
+      group: fresh,
+      tokens: [token],
+    })
     serialized = serializeGroupState(built.newGroup)
   }
   if (options.emptyLedger === true) {
@@ -1212,7 +1216,7 @@ async function boundGroup(s: BoundGroupParams) {
   const alice = s.group.real.members[0]
   const bob = s.group.real.members[1]
   if (alice == null || bob == null) throw new Error('missing identities')
-  const binding = async (identity: OwnIdentity): Promise<ControllerBinding> => ({
+  const binding = async (identity: MultiKeyIdentity): Promise<ControllerBinding> => ({
     id: controllerID,
     head: fixtureHead([inception]),
     capabilityDigest: rememberToken(
@@ -1221,7 +1225,7 @@ async function boundGroup(s: BoundGroupParams) {
         signer,
         controllerID,
         audience: identity.id,
-        leafKey: identity.publicKey,
+        leafKey: identity.writeKey.publicKey,
         exp: Math.floor(Date.now() / 1000) + 3600,
       }),
     ),
@@ -1258,6 +1262,7 @@ async function boundGroup(s: BoundGroupParams) {
   })
   for (const token of invite.ledgerEntries) tokens.set(mls.ledgerEntryDigest(token), token)
   const added = await commitInvite({
+    identity: alice.identity,
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,
@@ -1276,6 +1281,7 @@ async function boundGroup(s: BoundGroupParams) {
     original: added.newGroup,
     bob: joined.group,
     bobIdentity: bob.identity,
+    aliceIdentity: alice.identity,
     seed,
     inception,
     controllerID,
@@ -1302,6 +1308,7 @@ test('admission changes only after the transactional replace commits', async () 
   try {
     const renewed = await renewLeaf(
       fixtureOptions({
+        identity: bound.bobIdentity,
         now: Date.now,
         group: bound.bob,
         binding: await bound.binding(bound.bobIdentity),
@@ -1367,7 +1374,7 @@ test.each(['replacement', 'private mutation', 'seed'] as const)(
     })
     const log = [
       bound.inception,
-      await createDeviceRevoke({
+      await createSubjectRevoke({
         seed: new Uint8Array(32).fill(73),
         profile: 0,
         did: bound.controllerID,
@@ -1376,6 +1383,7 @@ test.each(['replacement', 'private mutation', 'seed'] as const)(
       }),
     ]
     const built = await revokeWithProof({
+      identity: bound.aliceIdentity,
       group: original,
       log: { chain: log, events: [] },
       deny: [bound.bobIdentity.id],

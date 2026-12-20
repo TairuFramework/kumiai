@@ -6,12 +6,7 @@ import {
   isControllerLog,
   type SignedEvent,
 } from '@kokuin/controller'
-import {
-  createSigningIdentity,
-  createUnsignedToken,
-  normalizeDID,
-  stringifyToken,
-} from '@kokuin/token'
+import { createUnsignedToken, normalizeDID, stringifyToken } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
@@ -36,6 +31,7 @@ import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureCarriedTokens, fixtureToken, rememberToken } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
+import { createSigningIdentity, identityForGroup } from './fixtures/device.js'
 import {
   buildBoundKeyPackageBundle,
   joinBoundDevice,
@@ -63,7 +59,7 @@ describe('attack: thief holds only an authenticate capability', () => {
     const attackerSeed = new Uint8Array(32).fill(71)
     const attackerLeaf = await buildBoundLeaf({ deviceSeed: attackerSeed })
     const attackerBundle = await buildBoundKeyPackageBundle(attackerLeaf, attackerSeed)
-    const attackerIdentity = createSigningIdentity({ privateKey: attackerSeed })
+    const attackerIdentity = await createSigningIdentity({ privateKey: attackerSeed })
 
     const { newGroup: withAttacker } = await addDevice({
       now: Date.now,
@@ -81,12 +77,22 @@ describe('attack: thief holds only an authenticate capability', () => {
       throw new Error('test setup: expected a bound leaf carrying an authenticate capability')
     }
 
+    const token = await signLedgerEntry({
+      identity: attackerIdentity,
+      entry: {
+        type: DEVICE_ENTRY_TYPE,
+        groupID: withAttacker.groupID,
+        subject: targetDeviceID,
+        value: { op: 'revoke', capability: attackerAuthCap },
+      },
+    })
     await expect(
-      revokeDevice({
+      commitWithEntries({
         group: withAttacker,
-        identity: attackerIdentity,
-        device: targetDeviceID,
-        capability: attackerAuthCap,
+        identity: managerIdentity,
+        enacted: [token],
+        proposals: [],
+        requireAdmin: false,
       }),
     ).rejects.toThrow(/proof verification failed/)
   })
@@ -154,7 +160,11 @@ describe('attack: admin-as-controller', () => {
         value: 'admin',
       },
     })
-    const grant = await commitLedgerEntries({ group: creatorGroup, tokens: [roleToken] })
+    const grant = await commitLedgerEntries({
+      identity: identityForGroup(creatorGroup),
+      group: creatorGroup,
+      tokens: [roleToken],
+    })
     creatorGroup = grant.newGroup
     publishTokens(tokens, creatorGroup)
     await deviceGroup.processMessage({
@@ -171,7 +181,11 @@ describe('attack: admin-as-controller', () => {
         value: 'admin',
       },
     })
-    const byDevice = await commitLedgerEntries({ group: deviceGroup, tokens: [grantToken] })
+    const byDevice = await commitLedgerEntries({
+      identity: identityForGroup(deviceGroup),
+      group: deviceGroup,
+      tokens: [grantToken],
+    })
     publishTokens(tokens, byDevice.newGroup)
 
     await expect(
@@ -201,7 +215,11 @@ describe('attack: admin-as-controller', () => {
       },
     })
     await expect(
-      commitLedgerEntries({ group: selfReg.newGroup, tokens: [grantToken] }),
+      commitLedgerEntries({
+        identity: identityForGroup(selfReg.newGroup),
+        group: selfReg.newGroup,
+        tokens: [grantToken],
+      }),
     ).rejects.toThrow(/admin/)
   })
 })
@@ -251,7 +269,10 @@ describe('attack: unsigned management capability', () => {
           act: MLS_DEVICES_ACT,
           res: MLS_DEVICES_RES,
           exp: now() + 3600,
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: managerIdentity.publicKey }),
+          cnf: audienceConfirmation({
+            alg: 'EdDSA',
+            publicKey: managerIdentity.writeKey.publicKey,
+          }),
         },
       }),
     )
@@ -278,8 +299,8 @@ describe('attack: history hidden in advisory or clock entries', async () => {
   })
   const fields = [
     { proof: [inception, oversized] },
-    { revoked: [{ did: agent(61).id }] },
-    { proof: [inception, oversized], revoked: [{ did: agent(61).id }] },
+    { revoked: [{ did: (await agent(61)).id }] },
+    { proof: [inception, oversized], revoked: [{ did: (await agent(61)).id }] },
   ]
 
   test.each(['clock', 'beacon'] as const)('author rejects hidden history on %s', async (op) => {
@@ -308,7 +329,13 @@ describe('attack: history hidden in advisory or clock entries', async () => {
         },
       })
       await expect(
-        commitWithEntries({ group, proposals: [], enacted: [token], requireAdmin: false }),
+        commitWithEntries({
+          identity: identityForGroup(group),
+          group,
+          proposals: [],
+          enacted: [token],
+          requireAdmin: false,
+        }),
       ).rejects.toThrow()
       expect(group.ledgerTokens).toEqual([seed.token])
       expect(group.ledger).toEqual([seed])
@@ -321,7 +348,7 @@ describe('attack: history hidden in advisory or clock entries', async () => {
     async (op) => {
       for (const extra of fields) {
         const { group, identity, tokens } = await lifecycleGroup()
-        const recipient = agent(51)
+        const recipient = await agent(51)
         const members = await addMember({
           group,
           identity: recipient,
@@ -368,8 +395,8 @@ async function authorityRevoke(subject: string, chain: Array<SignedEvent> = [inc
 }
 
 describe('attack: invalid lifecycle proofs keep their classifications', async () => {
-  const target = agent(61).id
-  const firstSubject = agent(71).id
+  const target = (await agent(61)).id
+  const firstSubject = (await agent(71)).id
   const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
   const oversized = await createRotate({
     seed: controllerSeed,
@@ -512,6 +539,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
         },
       })
       const rejection = await commitWithEntries({
+        identity: identityForGroup(group),
         group,
         proposals: [],
         enacted: [token],
@@ -537,7 +565,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
     'receiver rejects $attack with $reason',
     async ({ reason, recorded, floor, proof, controller, revoked }) => {
       const setup = await lifecycleGroup(floor ? [inception, reset] : [inception])
-      const recipient = agent(51)
+      const recipient = await agent(51)
       const members = await addMember({
         group: setup.group,
         identity: recipient,
@@ -637,7 +665,7 @@ describe('attack: reserved lifecycle entries', () => {
     'author and receiver reject %s despite an accepting caller policy',
     async (type) => {
       const { group, identity, tokens } = await lifecycleGroup()
-      const recipient = agent(51)
+      const recipient = await agent(51)
       const members = await addMember({
         group,
         identity: recipient,
@@ -658,6 +686,7 @@ describe('attack: reserved lifecycle entries', () => {
       })
       await expect(
         commitWithEntries({
+          identity: identityForGroup(members.group),
           group: members.group,
           proposals: [],
           enacted: [token],

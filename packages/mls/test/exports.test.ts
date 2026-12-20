@@ -90,7 +90,7 @@ test('member authority and effect helpers are available through the package entr
   })
   const leaf: LeafRef = {
     did: member.did,
-    leafKey: member.identity.publicKey,
+    leafKey: member.identity.writeKey.publicKey,
     binding: { id: did, head: fixtureHead(log.chain), member: { add: member.add, g: 0 }, iat: 100 },
   }
   const status: MemberRootStatus = await memberRootStatus({
@@ -172,7 +172,9 @@ test('registry controller resolution is available through the package entry poin
   const key = (inception as InceptionEvent).k[0]
   if (key == null) throw new Error('Missing controller key')
   await expect(
-    resolver.frozen().resolve({ did: did, header: { kid: keyTarget(key) } }),
+    resolver
+      .frozen()
+      .resolve({ did: did, header: { keyPurpose: 'authority', kid: keyTarget(key) } }),
   ).resolves.toMatchObject({
     alg: 'ML-DSA-65-Ed25519',
   })

@@ -1,4 +1,4 @@
-import { createFullIdentity, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { defaultCredentialTypes, generateKeyPackageWithKey } from 'ts-mls'
 
 import { controlCapabilities } from '../../src/anchor.js'
@@ -23,6 +23,7 @@ import {
   fixtureTokenExtensions,
 } from './capability-tokens.js'
 import { fixtureResolveControllerChain } from './controller-head.js'
+import { createFullIdentity, identityForGroup, randomIdentity } from './device.js'
 import { bundleBytes } from './engine.js'
 import { buildManagementCapability } from './management-capability.js'
 
@@ -66,16 +67,16 @@ export async function buildBoundKeyPackageBundle(
 
 export async function joinBoundDevice(): Promise<{
   deviceGroup: GroupHandle
-  deviceIdentity: OwnIdentity
+  deviceIdentity: MultiKeyIdentity
   deviceID: string
   controllerID: string
   leaf: BoundLeaf
-  creatorIdentity: OwnIdentity
+  creatorIdentity: MultiKeyIdentity
   creatorGroup: GroupHandle
   tokens: Map<string, string>
 }> {
   const tokens = new Map<string, string>()
-  const creator = randomIdentity()
+  const creator = await randomIdentity()
   const { group: creatorGroup } = await createGroup(
     fixtureOptions({
       now: Date.now,
@@ -87,9 +88,8 @@ export async function joinBoundDevice(): Promise<{
 
   const deviceSeed = new Uint8Array(32).fill(41)
   const leaf = await buildBoundLeaf({ deviceSeed })
-  const deviceIdentity: OwnIdentity = {
-    ...createFullIdentity({ privateKey: deviceSeed }),
-    privateKey: deviceSeed,
+  const deviceIdentity: MultiKeyIdentity = {
+    ...(await createFullIdentity({ privateKey: deviceSeed })),
   }
 
   const { invite } = await createInvite({
@@ -102,6 +102,7 @@ export async function joinBoundDevice(): Promise<{
   const keyPackageBundle = await buildBoundKeyPackageBundle(leaf, deviceSeed)
 
   const { welcomeMessage, newGroup: updatedCreatorGroup } = await commitInvite({
+    identity: identityForGroup(creatorGroup),
     now: Date.now,
     group: creatorGroup,
     keyPackage: keyPackageBundle.publicPackage,
@@ -134,11 +135,11 @@ export async function joinBoundDevice(): Promise<{
 
 export async function twoDeviceProfileGroup(): Promise<{
   managerGroup: GroupHandle
-  managerIdentity: OwnIdentity
+  managerIdentity: MultiKeyIdentity
   controllerID: string
   targetDeviceID: string
   capability: string
-  creatorIdentity: OwnIdentity
+  creatorIdentity: MultiKeyIdentity
   creatorGroup: GroupHandle
   addCommitMessage: Uint8Array
   tokens: Map<string, string>
@@ -154,13 +155,12 @@ export async function twoDeviceProfileGroup(): Promise<{
   } = await joinBoundDevice()
   const { capability } = await buildManagementCapability({
     managerDID: deviceID,
-    managerKey: deviceIdentity.publicKey,
+    managerKey: deviceIdentity.writeKey.publicKey,
   })
 
   const targetSeed = new Uint8Array(32).fill(43)
-  const targetIdentity: OwnIdentity = {
-    ...createFullIdentity({ privateKey: targetSeed }),
-    privateKey: targetSeed,
+  const targetIdentity: MultiKeyIdentity = {
+    ...(await createFullIdentity({ privateKey: targetSeed })),
   }
   const targetLeaf = await buildBoundLeaf({ deviceSeed: targetSeed })
   const targetKeyPackageBundle = await buildBoundKeyPackageBundle(targetLeaf, targetSeed)

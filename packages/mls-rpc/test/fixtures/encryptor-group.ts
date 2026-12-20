@@ -39,6 +39,7 @@ export async function readmit(group: RealGroup, member: RealMember): Promise<Uin
     fixtureOptions({ now: Date.now, identity: member.identity }),
   )
   const added = await commitInvite({
+    identity: group.committer.identity,
     now: Date.now,
     group: group.committer.handle,
     keyPackage: bundle.publicPackage,

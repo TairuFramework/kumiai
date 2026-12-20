@@ -1,4 +1,4 @@
-import { encodeMultibase, randomIdentity, stringifyToken } from '@kokuin/token'
+import { encodeMultibase, stringifyToken } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import { createGroup, exportGroupInfo } from '../src/group.js'
@@ -16,9 +16,10 @@ import {
   verifyRecoveryRequest,
 } from '../src/recovery.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { randomIdentity } from './fixtures/device.js'
 
 test('recoveryRoundTripOnXWing', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ identity, now: Date.now, groupID: 'recovery-xwing' }),
   )
@@ -51,8 +52,8 @@ test('recoveryRoundTripOnXWing', async () => {
 })
 
 test('recoveryRefusesClassicalKey', async () => {
-  const identity = randomIdentity()
-  const signed = await identity.signToken<RecoveryRequest>({
+  const identity = await randomIdentity()
+  const signed = await identity.signAuthorityToken<RecoveryRequest>({
     payload: {
       type: RECOVERY_REQUEST_TYPE,
       groupID: 'recovery-classical',
@@ -68,7 +69,7 @@ test('recoveryRefusesClassicalKey', async () => {
 })
 
 test('recoveryRefusesShortEnc', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ identity, now: Date.now, groupID: 'recovery-short-enc' }),
   )

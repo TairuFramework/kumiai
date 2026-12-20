@@ -1,5 +1,5 @@
 import { capabilityDigest } from '@kokuin/capability'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import type { ControllerBinding, GroupHandle } from '@kumiai/mls'
 import {
   commitInvite,
@@ -21,15 +21,15 @@ export type BoundIdentity = {
 export type DelegatedGroup = {
   source: GroupHandle
   member: GroupHandle
-  creator: OwnIdentity
-  identity: OwnIdentity
+  creator: MultiKeyIdentity
+  identity: MultiKeyIdentity
   bound: BoundIdentity
   replacement: () => Promise<BoundIdentity>
 }
 
 export async function createDelegatedGroup(): Promise<DelegatedGroup> {
-  const creator = agent(41)
-  const identity = agent(61)
+  const creator = await agent(41)
+  const identity = await agent(61)
   const epoch = { did: controllerID, log: { chain: [inception], events: [] } }
   const parent = await trustedGrant(creator, epoch.log.chain)
   const root = {
@@ -44,7 +44,7 @@ export async function createDelegatedGroup(): Promise<DelegatedGroup> {
       signer: creator,
       controllerID: epoch.did,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: Math.floor(Date.now() / 1000) + 1000,
       parent,
     })
@@ -77,6 +77,7 @@ export async function createDelegatedGroup(): Promise<DelegatedGroup> {
   })
   const { invite } = await createInvite({ group, identity: creator, recipientDID: identity.id })
   const added = await commitInvite({
+    identity: creator,
     now: Date.now,
     group,
     invite,

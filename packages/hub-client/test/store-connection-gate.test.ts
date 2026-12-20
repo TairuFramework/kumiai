@@ -1,7 +1,7 @@
 import { Client } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import { randomIdentity } from '@kokuin/token'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import { type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import { createSharedHub } from '@kumiai/hub-tunnel'
 import { defer, sleep } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
@@ -320,7 +320,11 @@ test('checked identity precedes retained replay and chain pacing after reconnect
   if (old == null) throw new Error('missing transport')
   await old.dispose()
   await started.promise
-  await adapter.subscribe({ subscriberDID: identity.id, topicID: 'B'.repeat(43), proof })
+  await adapter.subscribe({
+    subscriberDID: identity.id,
+    topicID: 'B'.repeat(43),
+    proof,
+  })
   const paceCount = pacer.acquire.mock.calls.length
   const chain = adapter.chain?.info({ chainID: 'A'.repeat(43) }).catch(() => {})
   expect(calls).toEqual(['info'])
@@ -806,3 +810,385 @@ for (const suspension of ['pacer', 'proof'] as const) {
     expect(proof.mock.calls.length).toBeGreaterThan(factoryCount)
   })
 }
+
+test.each(['connected', 'opening', 'reconnecting'] as const)(
+  'late pin checks the current %s connection before new operations',
+  async (phase) => {
+    const relay = await startTestRelay({ signReply: true })
+    cleanup.push(relay.close)
+    const identity = randomIdentity()
+    const clients: Array<Client<HubProtocol>> = []
+    const dialStarted = defer<void>()
+    const dialHeld = defer<void>()
+    const checkStarted = defer<void>()
+    const checkHeld = defer<void>()
+    cleanup.push(async () => {
+      dialHeld.resolve()
+      checkHeld.resolve()
+    })
+    let holdDial = phase === 'opening'
+    let holdCheck = false
+    const requests: Array<string> = []
+    const adapter = createHubLike({
+      runtime: createRuntime(),
+      localDID: identity.id,
+      backoffBaseMs: 1,
+      backoffMaxMs: 1,
+      backoffJitter: 0,
+      createClient: async () => {
+        if (holdDial) {
+          dialStarted.resolve()
+          await dialHeld.promise
+        }
+        const client = new Client<HubProtocol>({
+          identity,
+          serverID: relay.identity.id,
+          transport: new ClientTransport<HubProtocol>({
+            url: relay.url,
+            fetch: async (input, init) => {
+              if (holdCheck) {
+                checkStarted.resolve()
+                await checkHeld.promise
+              }
+              return fetch(input, init)
+            },
+          }),
+          verifyReply: isVerifiableHubProcedure,
+        })
+        const request = client.request.bind(client)
+        vi.spyOn(client, 'request').mockImplementation((procedure, options) => {
+          requests.push(procedure)
+          const pending = request(procedure, options)
+          if (procedure === 'hub/v1/info') {
+            void pending.then(() => requests.push('info-succeeded')).catch(() => {})
+          }
+          return pending
+        })
+        clients.push(client)
+        return client
+      },
+    })
+    cleanup.push(adapter.dispose)
+    const topicID = 'L'.repeat(43)
+    const subscription = adapter.subscribe({ subscriberDID: identity.id, topicID })
+    if (phase === 'opening') await dialStarted.promise
+    else await subscription
+    const receives = clients.map((client) => vi.spyOn(client, 'createChannel'))
+    if (phase === 'reconnecting') {
+      holdDial = true
+      await clients[0]?.dispose()
+      await dialStarted.promise
+    }
+    holdCheck = true
+    adapter.pinStoreID(await relay.store.storeID())
+    expect(adapter.connectionGate?.expectedStoreID).toBe(await relay.store.storeID())
+    const ready = adapter.connectionGate?.ready()
+    const additional = Promise.resolve(
+      adapter.subscribe({ subscriberDID: identity.id, topicID: 'N'.repeat(43) }),
+    )
+    const publish = adapter.publish({
+      senderDID: identity.id,
+      topicID,
+      payload: new Uint8Array([1]),
+    })
+    holdDial = false
+    dialHeld.resolve()
+    await checkStarted.promise
+    expect(requests).not.toContain('hub/v1/publish')
+    expect(adapter.connected).toBe(phase === 'connected')
+    await Promise.resolve()
+    if (phase === 'reconnecting') {
+      expect(requests.slice(requests.indexOf('hub/v1/info'))).toEqual(['hub/v1/info'])
+    }
+    checkHeld.resolve()
+    holdCheck = false
+    await ready
+    await subscription
+    await publish
+    await additional
+    if (phase === 'reconnecting') {
+      const current = requests.slice(requests.indexOf('hub/v1/info'))
+      expect(current.indexOf('hub/v1/subscribe')).toBeGreaterThan(current.indexOf('info-succeeded'))
+      expect(current).toContain('info-succeeded')
+    }
+    expect(requests.filter((procedure) => procedure === 'hub/v1/info')).toHaveLength(1)
+    for (const receive of receives) expect(receive).not.toHaveBeenCalled()
+    adapter.pinStoreID(await relay.store.storeID())
+    await adapter.connectionGate?.ready()
+    expect(requests.filter((procedure) => procedure === 'hub/v1/info')).toHaveLength(1)
+    expect(() => adapter.pinStoreID('conflicting-store')).toThrow()
+    const beforeReconnect = clients.length
+    await clients.at(-1)?.dispose()
+    await vi.waitFor(() => expect(clients.length).toBeGreaterThan(beforeReconnect))
+    await adapter.connectionGate?.ready()
+    expect(requests.filter((procedure) => procedure === 'hub/v1/info')).toHaveLength(2)
+    await expect(
+      adapter.fetchTopic({ subscriberDID: identity.id, topicID }),
+    ).resolves.toHaveProperty('messages')
+  },
+)
+
+test('pinning after disposal fails without opening a connection', async () => {
+  const createClient = vi.fn()
+  const adapter = createHubLike({
+    runtime: createRuntime(),
+    localDID: 'did:key:disposed',
+    createClient,
+  })
+  await adapter.dispose()
+  expect(() => adapter.pinStoreID('store')).toThrow('disposed')
+  expect(adapter.connectionGate).toBeUndefined()
+  expect(createClient).not.toHaveBeenCalled()
+})
+
+test.each(['publish', 'subscribe', 'fetch', 'chain'] as const)(
+  'late pin fences %s work already suspended before dispatch',
+  async (operation) => {
+    const relay = await startTestRelay({ signReply: true })
+    cleanup.push(relay.close)
+    const identity = randomIdentity()
+    const held = defer<void>()
+    const started = defer<void>()
+    const checking = defer<void>()
+    const checked = defer<void>()
+    cleanup.push(async () => {
+      held.resolve()
+      checked.resolve()
+    })
+    let pinning = false
+    let suspended = false
+    const calls: Array<string> = []
+    const adapter = createHubLike({
+      runtime: createRuntime(),
+      localDID: identity.id,
+      authenticatedHub: {
+        identity,
+        getHubDID: () => relay.identity.id,
+        createTransport: () =>
+          new ClientTransport<HubProtocol>({
+            url: relay.url,
+            fetch: async (input, init) => {
+              if (pinning) {
+                checking.resolve()
+                await checked.promise
+              }
+              return fetch(input, init)
+            },
+          }),
+      },
+      pacer: {
+        acquire: async () => {
+          if (suspended) {
+            started.resolve()
+            await held.promise
+            calls.push('paced')
+          }
+        },
+      },
+    })
+    cleanup.push(adapter.dispose)
+    const topicID = 'P'.repeat(43)
+    await adapter.subscribe({ subscriberDID: identity.id, topicID })
+    suspended = true
+    const requests = vi.spyOn(Client.prototype, 'request')
+    const pending =
+      operation === 'publish'
+        ? adapter.publish({ senderDID: identity.id, topicID, payload: new Uint8Array([2]) })
+        : operation === 'subscribe'
+          ? adapter.subscribe({ subscriberDID: identity.id, topicID: 'Q'.repeat(43) })
+          : operation === 'fetch'
+            ? adapter.fetchTopic({ subscriberDID: identity.id, topicID })
+            : adapter.chain?.info({ chainID: 'C'.repeat(43) })
+    const result = Promise.resolve(pending).catch(() => {})
+    await started.promise
+    pinning = true
+    adapter.pinStoreID(await relay.store.storeID())
+    await checking.promise
+    expect(requests.mock.calls.map(([procedure]) => procedure)).toEqual(['hub/v1/info'])
+    let finished = false
+    void result.then(() => {
+      finished = true
+    })
+    held.resolve()
+    await vi.waitFor(() => expect(calls).toContain('paced'))
+    expect(finished).toBe(false)
+    expect(requests.mock.calls.map(([procedure]) => procedure)).toEqual(['hub/v1/info'])
+    checked.resolve()
+    await result
+    if (operation !== 'chain') await pending
+    await adapter.connectionGate?.ready()
+    expect(requests.mock.calls.length).toBeGreaterThan(1)
+  },
+)
+
+test('a late pin mismatch closes existing receivers and remains terminal', async () => {
+  const relay = await startTestRelay({ signReply: true })
+  cleanup.push(relay.close)
+  const identity = randomIdentity()
+  const createClient = vi.fn(
+    () =>
+      new Client<HubProtocol>({
+        identity,
+        serverID: relay.identity.id,
+        verifyReply: isVerifiableHubProcedure,
+        transport: new ClientTransport<HubProtocol>({ url: relay.url }),
+      }),
+  )
+  const adapter = createHubLike({ runtime: createRuntime(), localDID: identity.id, createClient })
+  cleanup.push(adapter.dispose)
+  const inbox = adapter.receive({ subscriberDID: identity.id })[Symbol.asyncIterator]()
+  await adapter.subscribe({ subscriberDID: identity.id, topicID: 'M'.repeat(43) })
+  expect(adapter.connected).toBe(true)
+  const states: Array<boolean> = []
+  adapter.events?.on('status', (event) => {
+    if (event.type === 'disconnected') states.push(adapter.connected)
+  })
+  adapter.pinStoreID('missing-store')
+  expect(adapter.connected).toBe(true)
+  await expect(adapter.connectionGate?.ready()).rejects.toBeInstanceOf(HubStoreChangedError)
+  expect(adapter.connected).toBe(false)
+  expect(states).toEqual([false])
+  await expect(inbox.next()).resolves.toMatchObject({ done: true })
+  await expect(adapter.retryNow()).rejects.toBeInstanceOf(HubStoreChangedError)
+  expect(createClient).toHaveBeenCalledOnce()
+})
+
+test.each(['construction', 'late'] as const)(
+  '%s pin retains offline subscriptions while publish and fetch reject promptly',
+  async (pin) => {
+    const relay = await startTestRelay({ signReply: true })
+    cleanup.push(relay.close)
+    const identity = randomIdentity()
+    const hubStoreID = await relay.store.storeID()
+    const dialStarted = defer<void>()
+    const dialHeld = defer<void>()
+    const checkStarted = defer<void>()
+    const checkHeld = defer<void>()
+    let offline = true
+    let attempts = 0
+    const requests: Array<string> = []
+    const adapter = createHubLike({
+      runtime: createRuntime(),
+      localDID: identity.id,
+      ...(pin === 'construction' ? { hubStoreID } : {}),
+      backoffBaseMs: 1,
+      backoffMaxMs: 1,
+      backoffJitter: 0,
+      createClient: async () => {
+        if (++attempts > 1) {
+          dialStarted.resolve()
+          await dialHeld.promise
+        }
+        if (offline) throw new Error('offline dial')
+        const client = new Client<HubProtocol>({
+          identity,
+          serverID: relay.identity.id,
+          verifyReply: isVerifiableHubProcedure,
+          transport: new ClientTransport<HubProtocol>({
+            url: relay.url,
+            fetch: async (input, init) => {
+              checkStarted.resolve()
+              await checkHeld.promise
+              return fetch(input, init)
+            },
+          }),
+        })
+        const request = client.request.bind(client)
+        vi.spyOn(client, 'request').mockImplementation((procedure, options) => {
+          requests.push(procedure)
+          return request(procedure, options)
+        })
+        return client
+      },
+    })
+    cleanup.push(adapter.dispose)
+    cleanup.push(async () => {
+      dialHeld.resolve()
+      checkHeld.resolve()
+    })
+    const topicID = 'O'.repeat(43)
+    await expect(adapter.info?.()).rejects.toThrow('offline dial')
+    await dialStarted.promise
+    if (pin === 'late') adapter.pinStoreID(hubStoreID)
+    await expect(
+      adapter.publish({ senderDID: identity.id, topicID, payload: new Uint8Array() }),
+    ).rejects.toThrow('hub not connected: a reconnect is in progress')
+    await expect(adapter.fetchTopic({ subscriberDID: identity.id, topicID })).rejects.toThrow(
+      'hub not connected: a reconnect is in progress',
+    )
+    await adapter.subscribe({ subscriberDID: identity.id, topicID })
+    expect(requests).toEqual([])
+    const reconnected = adapter.retryNow()
+    offline = false
+    dialHeld.resolve()
+    await checkStarted.promise
+    expect(requests).toEqual(['hub/v1/info'])
+    checkHeld.resolve()
+    expect(await reconnected).toBe(true)
+    await adapter.connectionGate?.ready()
+    expect(requests).toEqual(['hub/v1/info', 'hub/v1/subscribe'])
+    await expect(
+      adapter.fetchTopic({ subscriberDID: identity.id, topicID }),
+    ).resolves.toMatchObject({ messages: [] })
+  },
+)
+
+test('connected agrees with lifecycle events across open drop reconnect and disposal', async () => {
+  const relay = await startTestRelay({ signReply: true })
+  cleanup.push(relay.close)
+  const identity = randomIdentity()
+  const clients: Array<Client<HubProtocol>> = []
+  const dialStarted = defer<void>()
+  const dialHeld = defer<void>()
+  const disconnected = defer<void>()
+  const reconnected = defer<void>()
+  const adapter = createHubLike({
+    runtime: createRuntime(),
+    localDID: identity.id,
+    hubStoreID: await relay.store.storeID(),
+    backoffBaseMs: 1,
+    backoffMaxMs: 1,
+    backoffJitter: 0,
+    createClient: async () => {
+      if (clients.length > 0) {
+        dialStarted.resolve()
+        await dialHeld.promise
+      }
+      const client = new Client<HubProtocol>({
+        identity,
+        serverID: relay.identity.id,
+        verifyReply: isVerifiableHubProcedure,
+        transport: new ClientTransport<HubProtocol>({ url: relay.url }),
+      })
+      clients.push(client)
+      return client
+    },
+  })
+  cleanup.push(adapter.dispose)
+  cleanup.push(async () => dialHeld.resolve())
+  const statuses: Array<{ type: string; connected: boolean }> = []
+  adapter.events?.on('status', (event) => {
+    statuses.push({ type: event.type, connected: adapter.connected })
+    if (event.type === 'disconnected') disconnected.resolve()
+    if (event.type === 'connected' && clients.length > 1) reconnected.resolve()
+  })
+  expect(adapter.connected).toBe(false)
+  await adapter.connectionGate?.ready()
+  expect(adapter.connected).toBe(true)
+  await clients[0]?.dispose()
+  await disconnected.promise
+  expect(adapter.connected).toBe(false)
+  await dialStarted.promise
+  expect(adapter.connected).toBe(false)
+  dialHeld.resolve()
+  await reconnected.promise
+  expect(adapter.connected).toBe(true)
+  expect(statuses).toEqual([
+    { type: 'connected', connected: true },
+    { type: 'disconnected', connected: false },
+    { type: 'reconnecting', connected: false },
+    { type: 'connected', connected: true },
+  ])
+  await adapter.dispose()
+  expect(adapter.connected).toBe(false)
+})

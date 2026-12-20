@@ -1,5 +1,5 @@
 import { nobleCrypto } from '@kokuin/crypto'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { describe, expect, test } from 'vitest'
 
@@ -20,14 +20,15 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 
 const LABEL = 'kumiai/app-topic/v1'
 const CONTEXT = new TextEncoder().encode('room')
 
 async function threeMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
-  const carol = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const carol = await randomIdentity()
   const tokens = new Map<string, string>()
   const publish = (invite: Invite) => {
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
@@ -49,7 +50,7 @@ async function threeMemberGroup(groupID: string) {
 
   const join = async (
     admin: GroupHandle,
-    identity: OwnIdentity,
+    identity: MultiKeyIdentity,
   ): Promise<{ adminGroup: GroupHandle; joined: GroupHandle; commit: Uint8Array }> => {
     const { invite } = await createInvite({
       group: admin,
@@ -64,6 +65,7 @@ async function threeMemberGroup(groupID: string) {
       identity,
     })
     const added = await commitInvite({
+      identity: identityForGroup(admin),
       now: Date.now,
       group: admin,
       keyPackage: bundle.publicPackage,
@@ -104,7 +106,11 @@ describe('MLS exporter secret', () => {
     expect(await carolGroup.exportSecret({ label: LABEL, context: CONTEXT })).toEqual(fromAlice)
     expect(fromAlice.length).toBe(32)
 
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: 1,
+    })
     await carolGroup.processMessage({ message: removed.commitMessage })
     expect(removed.newGroup.epoch).toBe(3n)
     expect(carolGroup.epoch).toBe(3n)
@@ -216,7 +222,11 @@ describe('hub epoch key', () => {
     expect(await deriveHubEpochKey({ handle: bobGroup })).toEqual(alice)
     expect(await deriveHubEpochKey({ handle: carolGroup })).toEqual(alice)
 
-    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const removed = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: 1,
+    })
     const speculative = await deriveHubEpochKey({ handle: removed.newGroup })
 
     expect(speculative.epoch).toBe(3)

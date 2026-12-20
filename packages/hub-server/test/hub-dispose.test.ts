@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { createHub } from '../src/hub.js'
 import { createMemoryStore } from '../src/memoryStore.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 type HubTransports = DirectTransports<
   AnyServerMessageOf<HubProtocol>,
@@ -151,7 +152,7 @@ describe('createHub dispose', () => {
   test('verifyToken is applied to delegated capabilities', async () => {
     vi.useRealTimers()
     const hubIdentity = randomIdentity()
-    const delegator = randomIdentity()
+    const delegator = await deviceIdentity()
     const client = randomIdentity()
     const verifyToken = vi.fn()
     const transports: HubTransports = new DirectTransports()

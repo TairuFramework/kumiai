@@ -1,4 +1,5 @@
 import {
+  type AuthorityIdentity,
   type EffectClaim,
   type GroupHandle,
   type RevokeBuildResult,
@@ -20,6 +21,7 @@ export type PublishRevokeResult =
   | Exclude<RevokeBuildResult, { status: 'built' }>
 
 export type PublishRevokeProofParams = {
+  identity: AuthorityIdentity
   peer: CommitDriverPeer
   mls: GroupMLS
   input: RevokeProofInput
@@ -38,7 +40,7 @@ export async function publishRevokeProof(
     await peer.commit({
       build: async () => {
         const built = await access.read(async (group) => {
-          const result = await revokeWithProof({ group, ...input })
+          const result = await revokeWithProof({ group, ...input, identity: params.identity })
           return { parent: group, result, priorTokens: new Set(group.ledgerTokens) }
         })
         if (built.result.status !== 'built') {

@@ -1,4 +1,4 @@
-import { createIdentity, normalizeDID, randomIdentity } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import type { KeyPackage } from 'ts-mls'
 import { defaultCredentialTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
@@ -16,6 +16,7 @@ import {
 import { signLedgerEntry } from '../src/ledger.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity, identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineKeyPackage, publicPackageBytes } from './fixtures/engine.js'
 
 describe('InviteRecipientMismatchError', () => {
@@ -51,9 +52,9 @@ describe('InviteRecipientMismatchError', () => {
 
 describe('commitInvite binds the key package to the invite recipient', () => {
   test('refuses a key package belonging to someone other than the invite recipient', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const mallory = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const mallory = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -76,6 +77,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     })
 
     const thrown: unknown = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: malloryBundle.publicPackage,
@@ -91,9 +93,9 @@ describe('commitInvite binds the key package to the invite recipient', () => {
   })
 
   test('the refusal leaves the roster clean and the handle usable for an honest retry', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const mallory = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const mallory = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -115,7 +117,13 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     })
 
     await expect(
-      commitInvite({ now: Date.now, group, keyPackage: malloryBundle.publicPackage, invite }),
+      commitInvite({
+        identity: identityForGroup(group),
+        now: Date.now,
+        group,
+        keyPackage: malloryBundle.publicPackage,
+        invite,
+      }),
     ).rejects.toThrow(InviteRecipientMismatchError)
 
     const bobBundle = await createKeyPackageBundle({
@@ -125,6 +133,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
       capabilities: controlCapabilities(),
     })
     const { newGroup } = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bobBundle.publicPackage,
@@ -135,8 +144,8 @@ describe('commitInvite binds the key package to the invite recipient', () => {
   })
 
   test('the honest path still commits and the recipient joins', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -158,6 +167,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     })
 
     const { welcomeMessage, newGroup } = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bobBundle.publicPackage,
@@ -179,8 +189,8 @@ describe('commitInvite binds the key package to the invite recipient', () => {
 
 describe('commitInvite refuses an invite it cannot bind', () => {
   test('refuses an invite that enacts no role entry for this group', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -212,14 +222,20 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     }
 
     await expect(
-      commitInvite({ now: Date.now, group, keyPackage: bobBundle.publicPackage, invite }),
+      commitInvite({
+        identity: identityForGroup(group),
+        now: Date.now,
+        group,
+        keyPackage: bobBundle.publicPackage,
+        invite,
+      }),
     ).rejects.toThrow(/enacts no kumiai\.role entry for this group/)
   })
 
   test('an invite carrying a promotion binds to the grant that comes last, not the promotion', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const carol = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const carol = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -240,6 +256,7 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       permission: 'member',
     })
     const { newGroup: withBob } = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bobBundle.publicPackage,
@@ -277,6 +294,7 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       capabilities: controlCapabilities(),
     })
     const thrown: unknown = await commitInvite({
+      identity: identityForGroup(withBob),
       now: Date.now,
       group: withBob,
       keyPackage: bobSecondBundle.publicPackage,
@@ -296,6 +314,7 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       capabilities: controlCapabilities(),
     })
     const { newGroup } = await commitInvite({
+      identity: identityForGroup(withBob),
       now: Date.now,
       group: withBob,
       keyPackage: carolBundle.publicPackage,
@@ -306,8 +325,8 @@ describe('commitInvite refuses an invite it cannot bind', () => {
   })
 
   test("refuses an invite whose ledger entries exactly equal the committer's own log", async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -330,14 +349,20 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     }
 
     await expect(
-      commitInvite({ now: Date.now, group, keyPackage: bobBundle.publicPackage, invite }),
+      commitInvite({
+        identity: identityForGroup(group),
+        now: Date.now,
+        group,
+        keyPackage: bobBundle.publicPackage,
+        invite,
+      }),
     ).rejects.toThrow(/enacts no kumiai\.role entry for this group/)
   })
 
   test('the explicit recipient must match the standard invite role grant', async () => {
-    const alice = randomIdentity()
-    const carol = randomIdentity()
-    const dave = randomIdentity()
+    const alice = await randomIdentity()
+    const carol = await randomIdentity()
+    const dave = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -377,13 +402,20 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     })
 
     await expect(
-      commitInvite({ now: Date.now, group, keyPackage: daveBundle.publicPackage, invite }),
+      commitInvite({
+        identity: identityForGroup(group),
+        now: Date.now,
+        group,
+        keyPackage: daveBundle.publicPackage,
+        invite,
+      }),
     ).rejects.toMatchObject({
       name: 'InviteRecipientMismatchError',
       expectedDID: carol.id,
       actualDID: dave.id,
     })
     const { newGroup } = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: daveBundle.publicPackage,
@@ -398,8 +430,8 @@ describe('commitInvite refuses an invite it cannot bind', () => {
   })
 
   test('refuses a key package whose credential is not a basic credential', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -429,21 +461,21 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     }
 
     await expect(
-      commitInvite({ now: Date.now, group, keyPackage: publicPackageBytes(x509Package), invite }),
+      commitInvite({
+        identity: identityForGroup(group),
+        now: Date.now,
+        group,
+        keyPackage: publicPackageBytes(x509Package),
+        invite,
+      }),
     ).rejects.toThrow(/non-basic credential, which names no DID to bind/)
   })
 })
 
 describe('commitInvite normalizes both DIDs before comparing', () => {
   test('a did:peer:4 recipient invited by long form still commits', async () => {
-    const alice = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
-    const bob = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const alice = await createFixtureIdentity({})
+    const bob = await createFixtureIdentity({})
 
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
@@ -467,6 +499,7 @@ describe('commitInvite normalizes both DIDs before comparing', () => {
     })
 
     const { welcomeMessage, newGroup } = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bobBundle.publicPackage,
@@ -486,8 +519,8 @@ describe('commitInvite normalizes both DIDs before comparing', () => {
 })
 
 test('commitInvite refuses an empty recipient credential ID', async () => {
-  const identity = randomIdentity()
-  const recipient = randomIdentity()
+  const identity = await randomIdentity()
+  const recipient = await randomIdentity()
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -511,6 +544,12 @@ test('commitInvite refuses an empty recipient credential ID', async () => {
     identity: new TextEncoder().encode(JSON.stringify({ id: '' })),
   }
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: publicPackageBytes(altered), invite }),
+    commitInvite({
+      identity: identityForGroup(group),
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(altered),
+      invite,
+    }),
   ).rejects.toThrow('recipient credential names no DID')
 })

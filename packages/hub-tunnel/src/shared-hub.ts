@@ -263,6 +263,7 @@ export function createSharedHub({
     get chain() {
       return 'fetchTopic' in hub ? hub.chain : undefined
     },
+    ...('publishSignal' in hub ? { publishSignal: hub.publishSignal } : {}),
     events: hub.events,
     receive: (subscription) => receive({ subscription }),
   }

@@ -34,6 +34,7 @@ import {
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup } from './fixtures/device.js'
 import { controllerID, controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import { agent, pipelineGroup, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
@@ -119,10 +120,11 @@ for (const retain of [false, true]) {
         ? (
             await renewLeaf(
               fixtureOptions({
+                identity: identityForGroup(group),
                 now: Date.now,
                 group,
                 binding: await timedBinding({
-                  identity: agent(41),
+                  identity: await agent(41),
                   iat: 150,
                   exp: 250,
                   prefix: [f.inception, next],
@@ -132,6 +134,7 @@ for (const retain of [false, true]) {
           ).newGroup
         : group
       const result = await revokeWithProof({
+        identity: identityForGroup(authorGroup),
         group: authorGroup,
         log,
         ...(resetAgain ? { reset: true } : { deny: [member.did] }),
@@ -210,7 +213,7 @@ test('compact and retained folds preserve current denials, members and epoch ver
   const f = await restoredMember()
   const initial = await foldLog({ did: f.did, input: f.compact })
   if (!initial.ok) throw new Error(initial.reason)
-  const target = agent(61).id
+  const target = (await agent(61)).id
   const revoke = await createRevoke({
     did: f.did,
     head: initial.head,
@@ -223,9 +226,9 @@ test('compact and retained folds preserve current denials, members and epoch ver
     head: initial.head,
     parents: [digestOf('missing-parent')],
     signer: f.root,
-    target: agent(62).id,
+    target: (await agent(62)).id,
   })
-  const invalid = { ...revoke, event: { ...revoke.event, x: agent(63).id } }
+  const invalid = { ...revoke, event: { ...revoke.event, x: (await agent(63)).id } }
   const events = [revoke, pending, invalid, ...f.log.events]
   const retained = await foldLog({ did: f.did, input: { ...f.retained, events } })
   const compact = await foldLog({ did: f.did, input: { ...f.compact, events } })
@@ -267,6 +270,7 @@ for (const resetAgain of [false, true]) {
       ? (
           await renewLeaf(
             fixtureOptions({
+              identity: identityForGroup(group),
               now: Date.now,
               group,
               binding: await timedBinding({
@@ -280,6 +284,7 @@ for (const resetAgain of [false, true]) {
         ).newGroup
       : group
     const result = await revokeWithProof({
+      identity: identityForGroup(author),
       group: author,
       log: { chain: resetAgain ? [f.inception, next] : [...f.compact.chain, next], events: [] },
       ...(resetAgain ? { reset: true } : { deny: [member.did] }),
@@ -442,9 +447,12 @@ for (const retiredBytes of [32, 390_000]) {
       controllerLog: { chain: compact, events: [] },
     })
     const binding = await timedBinding({ identity, iat: 150, exp: 250, prefix: compact })
-    const expected = await renewLeaf(fixtureOptions({ now: Date.now, group, binding }))
+    const expected = await renewLeaf(
+      fixtureOptions({ identity: identityForGroup(group), now: Date.now, group, binding }),
+    )
     const renewed = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(group),
         now: Date.now,
         group,
         binding: { ...binding, head: fixtureHead(retained) },

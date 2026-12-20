@@ -1,5 +1,3 @@
-import type { OwnIdentity } from '@kokuin/token'
-import { createIdentity } from '@kokuin/token'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -8,7 +6,6 @@ import {
   type GroupHandle,
   ledgerEntryDigest,
   MissingLedgerEntriesError,
-  processWelcome,
   removeMember,
   signLedgerEntry,
 } from '@kumiai/mls'
@@ -18,15 +15,13 @@ import {
   createRealGroupFactory,
   type RealGroup,
   type RealMember,
+  randomDeviceIdentity,
 } from '@kumiai/mls-rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
 import { createGroupMLS } from '../src/mls.js'
-import { fixtureOptions } from './fixtures/capability-tokens.js'
-import { timedBinding } from './fixtures/controller.js'
-import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -51,7 +46,11 @@ async function noteCommit(group: RealGroup, values: Array<string>): Promise<Uint
     group.bodies.set(ledgerEntryDigest(token), token)
     tokens.push(token)
   }
-  const authored = await commitLedgerEntries({ group: group.committer.handle, tokens })
+  const authored = await commitLedgerEntries({
+    identity: group.committer.identity,
+    group: group.committer.handle,
+    tokens,
+  })
   group.committer.handle = authored.newGroup
   return authored.commitMessage
 }
@@ -161,7 +160,9 @@ test('an own authenticated commit is refused and names its committer', async () 
     },
   })
   group.bodies.set(ledgerEntryDigest(token), token)
-  const own = (await commitLedgerEntries({ group: self.handle, tokens: [token] })).commitMessage
+  const own = (
+    await commitLedgerEntries({ identity: self.identity, group: self.handle, tokens: [token] })
+  ).commitMessage
   const resolve = vi.fn(group.resolveLedgerEntries)
   const before = self.handle.epoch
   const persist = vi.fn(async () => {})
@@ -352,6 +353,7 @@ test('a commit removing this member surfaces the entries it appended', async () 
   const leaf = group.committer.handle.findMemberLeafIndex(self.identity.id)
   if (leaf == null) throw new Error('missing leaf')
   const removed = await removeMember({
+    identity: group.committer.identity,
     group: group.committer.handle,
     leafIndex: leaf,
     ledgerEntries: [token],
@@ -442,88 +444,30 @@ test('unanchored commits keep optional metadata refusal semantics', async () => 
   expect(persist).toHaveBeenCalledOnce()
 })
 
-test('a same-DID sibling leaf commit applies without accepting an own-leaf commit', async () => {
-  const identity = await createIdentity({
-    keys: [
-      { alg: 'EdDSA', purpose: 'sig' },
-      { alg: 'EdDSA', purpose: 'sig' },
-    ],
-  })
-  const second = identity.keys[1]
-  if (second == null) throw new Error('Missing sibling key')
-  const sibling: OwnIdentity = {
-    ...identity,
-    publicKey: second.publicKey,
-    privateKey: second.privateKey,
-    signToken: (request) =>
-      identity.signToken({ ...request, kid: second.fragment, embedLongForm: true }),
-  }
-  const group = await createRealGroupFactory(createLedgerEntrySlot, {
+test('a same-DID leaf with another device write key is refused', async () => {
+  const identity = await randomDeviceIdentity()
+  const other = await randomDeviceIdentity()
+  const sibling = { ...identity, writeKey: other.writeKey }
+  const real = await createRealGroupFactory(createLedgerEntrySlot, {
     committerIdentity: identity,
   })(0, 'apply-commit-sibling')
-  const author = group.committer
-  author.handle = author.handle.clone({ resolveControllerChain: fixtureResolveControllerChain })
-  const at = Math.floor(Date.now() / 1000)
-  const bundle = await createKeyPackageBundle(
-    fixtureOptions({
-      identity: sibling,
-      now: Date.now,
-      controller: await timedBinding({ identity: sibling, iat: at, exp: at + 3600 }),
-    }),
-  )
+  const author = real.committer
+  const bundle = await createKeyPackageBundle({ identity: sibling, now: Date.now })
   const { invite } = await createInvite({
     group: author.handle,
-    identity: author.identity,
-    recipientDID: author.identity.id,
+    identity,
+    recipientDID: identity.id,
     permission: 'admin',
   })
-  const admitted = await commitInvite({
-    group: author.handle,
-    invite,
-    keyPackage: bundle.publicPackage,
-    now: Date.now,
-  })
-  author.handle = admitted.newGroup
-  const slot = createLedgerEntrySlot()
-  const { group: handle } = await processWelcome({
-    identity: sibling,
-    invite,
-    welcome: admitted.welcomeMessage,
-    keyPackageBundle: bundle,
-    options: {
-      resolveLedgerEntries: slot.resolve,
-      resolveControllerChain: fixtureResolveControllerChain,
-    },
-  })
-  expect(handle.ownLeafIndex).not.toBe(author.handle.ownLeafIndex)
-  const commit = await noteCommit(group, ['sibling'])
-  const port = createGroupMLS({
-    access: simpleHandleAccess({
-      handle: () => handle,
-      adopt: async () => {
-        throw new Error('Unexpected header replacement')
-      },
+  await expect(
+    commitInvite({
+      identity,
+      group: author.handle,
+      invite,
+      keyPackage: bundle.publicPackage,
+      now: Date.now,
     }),
-    identity: sibling,
-    entrySlot: slot,
-  })
-  expect(await port.readCommitHeader(commit)).toEqual({
-    epoch: Number(handle.epoch),
-    committerDID: author.identity.id,
-  })
-  const resolve = vi.fn(group.resolveLedgerEntries)
-  const persist = vi.fn(async () => {})
-  const result = await applyCommit({
-    handle,
-    commit,
-    entrySlot: slot,
-    ownDID: author.identity.id,
-    senderDID: author.identity.id,
-    resolveLedgerEntries: resolve,
-    persist,
-  })
-  expect(result.advanced).toBe(true)
-  expect(handle.epoch).toBe(author.handle.epoch)
-  expect(resolve).toHaveBeenCalled()
-  expect(persist).toHaveBeenCalledOnce()
+  ).rejects.toThrow()
+  expect(author.handle.memberCount).toBe(1)
+  expect(author.handle.epoch).toBe(0n)
 })

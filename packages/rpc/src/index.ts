@@ -19,6 +19,7 @@ export type {
   AdoptionState,
   AdoptionTrigger,
   ControllerKey,
+  ControllerKeyAlgorithm,
   ControllerSignature,
   ControllerSigner,
   ControllerSignRequest,
@@ -28,6 +29,7 @@ export type {
   SecurityNotice,
   SecurityNoticeContext,
 } from './adoption-types.js'
+export { CONTROLLER_KEY_ALGORITHM } from './adoption-types.js'
 export type { Anchor, AnchorSlot, AnchorStore } from './anchor.js'
 export { type AppAAD, decodeAppAAD, encodeAppAAD } from './app-aad.js'
 export type {

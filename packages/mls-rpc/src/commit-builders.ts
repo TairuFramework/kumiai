@@ -1,5 +1,6 @@
 import type { SignedHubStatement } from '@kumiai/hub-chain'
 import {
+  type AuthorityIdentity,
   type CommitInviteParams,
   type CommitInviteResult,
   type CommitLedgerEntriesResult,
@@ -31,6 +32,7 @@ export type PendingCommitOptions<TResult> = {
 }
 
 export type BuildLedgerCommitParams = {
+  identity: AuthorityIdentity
   access: HandleAccess
   tokens: Array<string>
   options: PendingCommitOptions<CommitLedgerEntriesResult>
@@ -45,6 +47,7 @@ export type PreparedInviteCommit = {
 }
 
 export type BuildInviteCommitParams = {
+  identity: AuthorityIdentity
   access: HandleAccess
   now: CommitInviteParams['now']
   prepare: (params: { group: GroupHandle }) => Promise<PreparedInviteCommit>
@@ -57,6 +60,7 @@ export type PreparedRemoveCommit = {
 }
 
 export type BuildRemoveCommitParams = {
+  identity: AuthorityIdentity
   access: HandleAccess
   memberDID: string
   prepare: (params: { group: GroupHandle; leafIndex: number }) => Promise<PreparedRemoveCommit>
@@ -66,7 +70,11 @@ export function buildLedgerCommit(params: BuildLedgerCommitParams): CommitBuild 
   return async () => {
     const access = params.access
     return await access.read(async (group) => {
-      const result = await commitLedgerEntries({ group, tokens: params.tokens })
+      const result = await commitLedgerEntries({
+        identity: params.identity,
+        group,
+        tokens: params.tokens,
+      })
       const journal = await params.options.serializeJournal({ result })
       return withRotationSigner({
         parent: group,
@@ -95,7 +103,13 @@ export function buildInviteCommit(params: BuildInviteCommitParams): CommitBuild 
       const { invite, keyPackage, options } = await params.prepare({ group })
       const addedTokens = invite.ledgerEntries.filter((token) => !held.has(token))
       const result: InviteCommitResult = {
-        ...(await commitInvite({ now: params.now, group, invite, keyPackage })),
+        ...(await commitInvite({
+          identity: params.identity,
+          now: params.now,
+          group,
+          invite,
+          keyPackage,
+        })),
         addedTokens,
       }
       const journal = await options.serializeJournal({ result })
@@ -125,7 +139,13 @@ export function buildRemoveCommit(params: BuildRemoveCommitParams): CommitBuild 
       const leafIndex = group.findMemberLeafIndex(params.memberDID)
       if (leafIndex == null) throw new Error(`Member ${params.memberDID} not found in MLS group`)
       const { ledgerEntries, options, hubHandover } = await params.prepare({ group, leafIndex })
-      const result = await removeMember({ group, leafIndex, ledgerEntries, hubHandover })
+      const result = await removeMember({
+        identity: params.identity,
+        group,
+        leafIndex,
+        ledgerEntries,
+        hubHandover,
+      })
       const journal = await options.serializeJournal({ result })
       return withRotationSigner({
         parent: group,
@@ -163,6 +183,7 @@ export type LapseRemovalCommitResult = DeviceWriteResult & {
 }
 
 export type PublishLapseRemovalParams = {
+  identity: AuthorityIdentity
   access: HandleAccess
   commit: LifecycleCommit
   prepareHandover?: (params: {
@@ -216,19 +237,23 @@ export async function publishLapseRemoval(
 ): Promise<Array<string>> {
   class NoLapsedLeaves extends Error {}
   const { access, options } = params
-  if ((await access.read(removeLapsedLeaves)).result == null) return []
+  if (
+    (await access.read((group) => removeLapsedLeaves({ group, identity: params.identity })))
+      .result == null
+  )
+    return []
   let removed: Array<string> | undefined
   try {
     await params.commit(async () => {
       await params.beforeBuild?.()
       return access.read(async (group) => {
         const prior = new Set(group.ledgerTokens)
-        let built = await removeLapsedLeaves(group)
+        let built = await removeLapsedLeaves({ group, identity: params.identity })
         if (built.result == null) throw new NoLapsedLeaves()
         const hubHandover = await params.prepareHandover?.({ group, removedDIDs: built.removed })
         if (hubHandover != null) {
           const prepared = new Set(built.removed)
-          built = await removeLapsedLeaves(group, { hubHandover })
+          built = await removeLapsedLeaves({ group, identity: params.identity, hubHandover })
           if (
             prepared.size !== new Set(built.removed).size ||
             built.removed.some((did) => !prepared.has(did))

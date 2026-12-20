@@ -1,11 +1,12 @@
 import { audienceConfirmation, createCapability, now } from '@kokuin/capability'
 import { createControllerIdentity, createInception, didFromInception } from '@kokuin/controller'
-import { createIdentity, createSigningIdentity, stringifyToken } from '@kokuin/token'
+import { createSigningIdentity as createWriteIdentity, stringifyToken } from '@kokuin/token'
 
 import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding, MLSCredentialIdentity } from '../../src/credential.js'
 import { rememberToken } from './capability-tokens.js'
 import { fixtureHead } from './controller-head.js'
+import { createFixtureIdentity } from './device.js'
 
 export type BoundLeaf = {
   identity: Uint8Array
@@ -17,8 +18,8 @@ export type BoundLeaf = {
 export type BuildBoundLeafOptions = {
   controllerSeed?: Uint8Array
   deviceSeed?: Uint8Array
-  profile?: number
   deviceMethod?: 'key' | 'peer:4'
+  profile?: number
   mutate?: (identity: MLSCredentialIdentity, binding: ControllerBinding) => MLSCredentialIdentity
   capabilityOverrides?: Record<string, unknown>
 }
@@ -30,14 +31,11 @@ async function buildDevice(
   method: 'key' | 'peer:4',
 ): Promise<DeviceIdentity> {
   if (method === 'key') {
-    const signing = createSigningIdentity({ privateKey: deviceSeed })
+    const signing = createWriteIdentity({ privateKey: deviceSeed })
     return { id: signing.id, publicKey: signing.publicKey }
   }
-  const identity = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: deviceSeed }],
-    didMethod: 'peer:4',
-  })
-  return { id: identity.id, longForm: identity.longForm, publicKey: identity.publicKey }
+  const identity = await createFixtureIdentity({ writeSeed: deviceSeed })
+  return { id: identity.id, longForm: identity.longForm, publicKey: identity.writeKey.publicKey }
 }
 
 export async function buildBoundLeaf(options: BuildBoundLeafOptions = {}): Promise<BoundLeaf> {
@@ -52,7 +50,7 @@ export async function buildBoundLeaf(options: BuildBoundLeafOptions = {}): Promi
     profile,
     log: asControllerLog([inception]),
   })
-  const device = await buildDevice(deviceSeed, options.deviceMethod ?? 'key')
+  const device = await buildDevice(deviceSeed, options.deviceMethod ?? 'peer:4')
 
   const capabilityToken = await createCapability({
     signer: controller,

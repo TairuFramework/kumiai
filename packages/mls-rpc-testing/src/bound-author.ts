@@ -1,5 +1,5 @@
 import type { ControllerLog } from '@kokuin/controller'
-import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { encodeMultibase, type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import {
   deriveChainID,
   deriveNodeID,
@@ -58,7 +58,7 @@ type CommitParams = {
 }
 
 export async function boundAuthor(params: {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   binding: ControllerBinding
   capabilityTokens?: Array<string>
   log: ControllerLog
@@ -359,7 +359,7 @@ export async function boundAuthor(params: {
           key.secretKey.fill(0)
         }
       }
-      const signed = await identity.signToken({
+      const signed = await identity.signAuthorityToken({
         payload: {
           type: 'kumiai.recovery-groupinfo',
           ...delegationFields,

@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -14,6 +13,7 @@ import { deviceDenyHolderFor } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   decodeEngine,
   encodeEngine,
@@ -26,8 +26,8 @@ import {
 const utf8 = new TextEncoder()
 
 async function fixture(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -58,6 +58,7 @@ async function fixture(groupID: string) {
     identity: bob,
   })
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,

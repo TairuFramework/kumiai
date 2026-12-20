@@ -1,3 +1,4 @@
+import { isControllerDID } from '@kokuin/token'
 import { assertHubPublicKey } from '@kumiai/hub-chain'
 import { fromB64U, toB64U } from '@sozai/codec'
 
@@ -86,7 +87,7 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
   }
   if (
     'controller' in record &&
-    (typeof record.controller !== 'string' || !record.controller.startsWith('did:kokuin:'))
+    (typeof record.controller !== 'string' || !isControllerDID(record.controller))
   ) {
     return null
   }

@@ -4,7 +4,7 @@ import {
   didFromInception,
   type SignedEvent,
 } from '@kokuin/controller'
-import { createFullIdentity, createIdentity } from '@kokuin/token'
+import { createFullIdentity, type MultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -16,6 +16,7 @@ import { deriveEntryKey, sealEntries } from '@kumiai/mls-rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
 
 import { snapshotForChain } from './controller-chain.js'
+import { deviceIdentity } from './device.js'
 
 export const seed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: seed, profile: 0 })
@@ -25,10 +26,7 @@ export const historyBytes = (log: Array<SignedEvent>) =>
   log.reduce((n, event) => n + jsonBytes(event).length, 0)
 
 export async function peer(byte: number) {
-  return createIdentity({
-    didMethod: 'peer:4',
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(byte) }],
-  })
+  return deviceIdentity({ seed: byte })
 }
 
 export type BuildLogParams = {
@@ -55,10 +53,12 @@ export async function buildLog({ count, target, mixed = false }: BuildLogParams)
 }
 
 export async function buildCommit({
+  identity,
   group,
   bundle,
   tokens,
 }: {
+  identity: MultiKeyIdentity
   group: GroupHandle
   bundle: KeyPackageBundle
   tokens: Array<string>
@@ -76,8 +76,10 @@ export async function buildCommit({
     )
       proofs.push(token)
   }
-  if (proofs.length > 0) group = (await commitLedgerEntries({ group, tokens: proofs })).newGroup
+  if (proofs.length > 0)
+    group = (await commitLedgerEntries({ identity, group, tokens: proofs })).newGroup
   const result = await commitInvite({
+    identity,
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,

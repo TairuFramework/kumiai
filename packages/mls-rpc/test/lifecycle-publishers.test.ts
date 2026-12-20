@@ -48,8 +48,8 @@ import { createMemoryCommitJournal } from './fixtures/journal.js'
 
 async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolean } = {}) {
   const time = Math.floor(Date.now() / 1000) - 160
-  const identity = agent(41)
-  const target = agent(51)
+  const identity = await agent(41)
+  const target = await agent(51)
   const binding = await timedBinding({ identity, iat: time + 100, exp: time + 200 })
   let handle = (
     await createGroup(
@@ -81,6 +81,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
     const { invite } = await createInvite({ group: handle, identity, recipientDID: target.id })
     handle = (
       await commitInvite({
+        identity: identity,
         now: () => (time + 100) * 1000,
         group: handle,
         invite,
@@ -90,6 +91,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
     handle = (
       await renewLeaf(
         fixtureOptions({
+          identity: identity,
           group: handle,
           now: () => (time + 150) * 1000,
           binding: await timedBinding({ identity, iat: time + 150, exp: time + 250 }),
@@ -105,6 +107,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
   })
   const replace = vi.spyOn(access, 'replace')
   const input = fixtureOptions({
+    identity,
     now: () => (time + 160) * 1000,
     binding: await timedBinding({ identity, iat: time + 160, exp: time + 260 }),
   })
@@ -120,7 +123,8 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
     })
     await guardedReplace({
       access,
-      next: (await commitLedgerEntries({ group: handle, tokens: [token] })).newGroup,
+      next: (await commitLedgerEntries({ identity: identity, group: handle, tokens: [token] }))
+        .newGroup,
     })
   }
   return { access, replace, input, target, advance, identity, time }
@@ -188,6 +192,7 @@ test('renewal diffs new ledger bodies from an updated controller log', async () 
   await publishLeafRenewal({
     access,
     input: fixtureOptions({
+      identity: management.alice,
       now: Date.now,
       binding: await timedBinding({
         identity: management.alice,
@@ -261,6 +266,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
     const f = await fixture({ lapsed: kind === 'lapse' })
     const before = await f.access.read((group) => serializeGroupState(group))
     const params = {
+      identity: f.identity,
       access: f.access,
       commit: async (build: CommitBuild) => {
         await build()
@@ -282,6 +288,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
     const f = await fixture({ lapsed: kind === 'lapse' })
     const fault = new Error('serialization failed')
     const params = {
+      identity: f.identity,
       access: f.access,
       commit: async (build: CommitBuild) => {
         await (await build()).onAccepted()
@@ -317,6 +324,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
       },
     )
     const params = {
+      identity: f.identity,
       access: f.access,
       commit: async (build: CommitBuild) => {
         await (await build()).onAccepted()
@@ -337,6 +345,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
     const f = await fixture({ lapsed: kind === 'lapse' })
     const fault = new Error('adoption failed')
     const params = {
+      identity: f.identity,
       access: f.access,
       commit: async (build: CommitBuild) => {
         await (await build()).onAccepted()
@@ -360,6 +369,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
     const f = await fixture({ lapsed: kind === 'lapse' })
     const fault = new Error('adoption failed')
     const params = {
+      identity: f.identity,
       access: f.access,
       commit: async (build: CommitBuild) => {
         await expect((await build()).onAccepted()).rejects.toBe(fault)
@@ -385,7 +395,12 @@ test('lapse preflight skips the commit when no leaves have lapsed', async () => 
   const f = await fixture()
   const commit = vi.fn()
   await expect(
-    publishLapseRemoval({ access: f.access, commit, options: { serializeJournal: () => journal } }),
+    publishLapseRemoval({
+      identity: f.identity,
+      access: f.access,
+      commit,
+      options: { serializeJournal: () => journal },
+    }),
   ).resolves.toEqual([])
   expect(commit).not.toHaveBeenCalled()
 })
@@ -393,14 +408,21 @@ test('lapse preflight skips the commit when no leaves have lapsed', async () => 
 test('lapse returns no work when removal disappears after preflight', async () => {
   const f = await fixture({ lapsed: true })
   const commit = vi.fn(async (build: CommitBuild) => {
-    const built = await f.access.read(removeLapsedLeaves)
+    const built = await f.access.read((group) =>
+      removeLapsedLeaves({ group, identity: f.identity }),
+    )
     if (built.result == null) throw new Error('Missing removal')
     await guardedReplace({ access: f.access, next: built.result.newGroup })
     await build()
   })
   const serializeJournal = vi.fn(() => journal)
   await expect(
-    publishLapseRemoval({ access: f.access, commit, options: { serializeJournal } }),
+    publishLapseRemoval({
+      identity: f.identity,
+      access: f.access,
+      commit,
+      options: { serializeJournal },
+    }),
   ).resolves.toEqual([])
   expect(commit).toHaveBeenCalledTimes(1)
   expect(serializeJournal).not.toHaveBeenCalled()
@@ -419,6 +441,7 @@ test('lapse retries preparation and supplies the pre-removal handle before seria
     },
   )
   const removed = await publishLapseRemoval({
+    identity: f.identity,
     access: f.access,
     beforeBuild: async () => {
       events.push('build')
@@ -480,6 +503,7 @@ test('lapse retries preparation and supplies the pre-removal handle before seria
   expect(await f.access.read((group) => group.findMemberLeafIndex(f.target.id))).toBeUndefined()
   await expect(
     publishLapseRemoval({
+      identity: f.identity,
       access: f.access,
       commit: async () => {
         throw new Error('Unexpected commit')
@@ -496,6 +520,7 @@ for (const hook of ['beforeBuild', 'beforeJournal'] as const) {
     const serializeJournal = vi.fn(() => journal)
     await expect(
       publishLapseRemoval({
+        identity: f.identity,
         access: f.access,
         [hook]: async () => {
           throw fault
@@ -539,6 +564,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
     })
     try {
       const params = {
+        identity: f.identity,
         access: f.access,
         commit: async (build: CommitBuild) => {
           await peer.commit({ build })
@@ -584,7 +610,12 @@ for (const kind of ['renewal', 'lapse removal'] as const) {
       ).toBeDefined()
       await pending.onAccepted()
     }
-    const params = { access: f.access, commit, options: { serializeJournal: () => journal } }
+    const params = {
+      identity: f.identity,
+      access: f.access,
+      commit,
+      options: { serializeJournal: () => journal },
+    }
     if (kind === 'renewal') await publishLeafRenewal({ ...params, input: f.input })
     else await publishLapseRemoval(params)
     if (rotation == null) throw new Error('Missing rotation')
@@ -596,7 +627,7 @@ for (const kind of ['renewal', 'lapse removal'] as const) {
 
 test('lapse removal rebuilds its handover and removal when another leaf expires', async () => {
   const f = await fixture({ lapsed: true, hub: true })
-  const additional = agent(61)
+  const additional = await agent(61)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       identity: additional,
@@ -618,6 +649,7 @@ test('lapse removal rebuilds its handover and removal when another leaf expires'
     access: f.access,
     next: (
       await commitInvite({
+        identity: f.identity,
         now: () => (f.time + 150) * 1000,
         group,
         invite,
@@ -631,6 +663,7 @@ test('lapse removal rebuilds its handover and removal when another leaf expires'
   const preparations: Array<{ epoch: bigint; removedDIDs: Array<string> }> = []
   const results: Array<LapseRemovalCommitResult> = []
   const removed = await publishLapseRemoval({
+    identity: f.identity,
     access: f.access,
     prepareHandover: async ({ group, removedDIDs }) => {
       expect(group.findMemberLeafIndex(f.target.id)).toBeDefined()
@@ -654,6 +687,7 @@ test('lapse removal rebuilds its handover and removal when another leaf expires'
         next: (
           await renewLeaf(
             fixtureOptions({
+              identity: f.identity,
               group: await f.access.read((group) => group),
               now: () => (f.time + 180) * 1000,
               binding: await timedBinding({
@@ -708,7 +742,7 @@ test('lapse removal rebuilds its handover and removal when another leaf expires'
 
 test('lapse removal refuses a changed removal set before journalling and rebuilds', async () => {
   const f = await fixture({ lapsed: true, hub: true })
-  const additional = agent(61)
+  const additional = await agent(61)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       identity: additional,
@@ -730,6 +764,7 @@ test('lapse removal refuses a changed removal set before journalling and rebuild
     access: f.access,
     next: (
       await commitInvite({
+        identity: f.identity,
         now: () => (f.time + 150) * 1000,
         group,
         invite,
@@ -743,6 +778,7 @@ test('lapse removal refuses a changed removal set before journalling and rebuild
   const preparations: Array<{ epoch: bigint; removedDIDs: Array<string> }> = []
   const results: Array<LapseRemovalCommitResult> = []
   const removed = await publishLapseRemoval({
+    identity: f.identity,
     access: f.access,
     prepareHandover: async ({ group, removedDIDs }) => {
       expect(group.findMemberLeafIndex(f.target.id)).toBeDefined()

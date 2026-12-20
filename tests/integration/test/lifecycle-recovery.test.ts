@@ -1,5 +1,5 @@
 import type { SignedEvent } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -60,20 +60,20 @@ import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: SignedEvent
-  agent: (byte: number) => OwnIdentity
+  agent: (byte: number) => Promise<MultiKeyIdentity>
   controllerID: string
   resetPrefix: () => Promise<Array<SignedEvent>>
   oversizedBinding: (params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
   }) => Promise<ControllerBinding>
   timedBinding: (params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
     parent?: string
-    issuer?: OwnIdentity
+    issuer?: MultiKeyIdentity
     prefix?: Array<SignedEvent>
   }) => Promise<ControllerBinding>
 }
@@ -84,8 +84,8 @@ afterEach(() => {
 })
 
 type Setup = {
-  alice: OwnIdentity
-  bob: OwnIdentity
+  alice: MultiKeyIdentity
+  bob: MultiKeyIdentity
   cached: ControllerBinding
   mls: GroupMLS
   responder: GroupMLS
@@ -104,8 +104,8 @@ async function setup(
   options: { bobIat?: number; clock?: number; aliceExp?: number } = {},
 ): Promise<Setup> {
   vi.spyOn(Date, 'now').mockReturnValue((options.clock ?? 150) * 1000)
-  const alice = fixture.agent(41)
-  const bob = fixture.agent(61)
+  const alice = await fixture.agent(41)
+  const bob = await fixture.agent(61)
   let aliceGroup = (
     await createGroup(
       fixtureOptions({
@@ -131,6 +131,7 @@ async function setup(
     recipientDID: bob.id,
   })
   const added = await commitInvite({
+    identity: alice,
     now: Date.now,
     group: aliceGroup,
     keyPackage: bundle.publicPackage,
@@ -190,12 +191,13 @@ async function setup(
 async function installFloor(s: Setup, time: number): Promise<GroupHandle> {
   const elevated = await renewLeaf(
     fixtureOptions({
+      identity: s.alice,
       now: Date.now,
       group: s.aliceGroup(),
       binding: await fixture.timedBinding({ identity: s.alice, iat: time, exp: time + 100 }),
     }),
   )
-  const trusted = fixture.agent(65)
+  const trusted = await fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 90, exp: time + 200 })
   const delegated = await fixture.timedBinding({
     identity: s.alice,
@@ -205,7 +207,12 @@ async function installFloor(s: Setup, time: number): Promise<GroupHandle> {
     issuer: trusted,
   })
   const lowered = await renewLeaf(
-    fixtureOptions({ now: Date.now, group: elevated.newGroup, binding: delegated }),
+    fixtureOptions({
+      identity: s.alice,
+      now: Date.now,
+      group: elevated.newGroup,
+      binding: delegated,
+    }),
   )
   expect(lowered.newGroup.registry.controllers.get(fixture.controllerID)?.timeFloor).toBe(time)
   return lowered.newGroup
@@ -213,7 +220,7 @@ async function installFloor(s: Setup, time: number): Promise<GroupHandle> {
 
 function recoveryPeer(params: {
   hub: WireHub
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   access: HandleAccess
   mls: GroupMLS
   onRecovery?: (event: RecoveryEvent) => void
@@ -359,6 +366,7 @@ test('a tree-lapsed present leaf can external-renew with a fresh binding', async
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: s.alice,
       now: Date.now,
       group: s.aliceGroup(),
       binding: await fixture.timedBinding({ identity: s.alice, iat: 250, exp: 350 }),
@@ -373,6 +381,7 @@ test('a tree-lapsed present leaf can external-renew with a fresh binding', async
   fresh = await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
   await expect(
     commitLedgerEntries({
+      identity: s.bob,
       group: s.bobGroup(),
       tokens: [
         await signLedgerEntry({
@@ -512,8 +521,13 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
       value: 'first',
     },
   })
-  const first = await commitLedgerEntries({ group: s.aliceGroup(), tokens: [firstToken] })
+  const first = await commitLedgerEntries({
+    identity: s.alice,
+    group: s.aliceGroup(),
+    tokens: [firstToken],
+  })
   const second = await commitLedgerEntries({
+    identity: s.alice,
     group: first.newGroup,
     tokens: [
       await signLedgerEntry({
@@ -530,10 +544,10 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
   s.installAlice(second.newGroup)
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
   const alicePeer = recoveryPeer({ hub, identity: s.alice, access: aliceAccess, mls: aliceMLS })
-  const connection = hub.connect(fixture.agent(75))
+  const connection = hub.connect(await fixture.agent(75))
   const topicID = commitTopic(await s.mls.exportRecoverySecret())
   await connection.publish({
-    senderDID: fixture.agent(75).id,
+    senderDID: (await fixture.agent(75)).id,
     topicID,
     payload: encodeHandshakeFrame({
       kind: HANDSHAKE_KIND.commit,
@@ -573,6 +587,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
       ).advanced,
     ).toBe(true)
     const third = await commitLedgerEntries({
+      identity: s.alice,
       group: s.aliceGroup(),
       tokens: [
         await signLedgerEntry({
@@ -588,7 +603,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
     })
     await guardedReplace({ access: aliceAccess, next: third.newGroup })
     await connection.publish({
-      senderDID: fixture.agent(75).id,
+      senderDID: (await fixture.agent(75)).id,
       topicID,
       payload: encodeHandshakeFrame({
         kind: HANDSHAKE_KIND.commit,
@@ -632,7 +647,10 @@ test('a correctly signed reply with a ledger that misses the GroupInfo head retu
       value: 'authenticated-ledger',
     },
   })
-  s.installAlice((await commitLedgerEntries({ group: s.aliceGroup(), tokens: [entry] })).newGroup)
+  s.installAlice(
+    (await commitLedgerEntries({ identity: s.alice, group: s.aliceGroup(), tokens: [entry] }))
+      .newGroup,
+  )
   expect(await s.mls.prepareRecovery()).toBe('ready')
   vi.spyOn(s.aliceGroup(), 'getLedger').mockResolvedValue([])
   expect(await buildRecovery(s)).toBeNull()
@@ -640,7 +658,7 @@ test('a correctly signed reply with a ledger that misses the GroupInfo head retu
 })
 
 test('standard group preparation never calls the lifecycle binding host', async () => {
-  const identity = fixture.agent(44)
+  const identity = await fixture.agent(44)
   const group = (
     await createGroup(fixtureOptions({ now: Date.now, identity, groupID: 'standard-recovery' }))
   ).group
@@ -675,15 +693,15 @@ test('a delegated replacement that lowers tree time requires renewal before requ
   let replacement: ControllerBinding | null = null
   const host = vi.fn(async () => replacement)
   const s = await setup(host, { bobIat: 180, clock: 190 })
-  const trusted = fixture.agent(65)
+  const trusted = await fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 90, exp: 400 })
   const pipeline = (await import('./fixtures/lifecycle.js')) as {
     timedBinding: (params: {
-      identity: OwnIdentity
+      identity: MultiKeyIdentity
       iat: number
       exp: number
       parent: string
-      issuer: OwnIdentity
+      issuer: MultiKeyIdentity
     }) => Promise<ControllerBinding>
   }
   if (fixtureToken(parent.capabilityDigest) == null) throw new Error('Missing parent capability')
@@ -719,6 +737,7 @@ test('a generation floor in the reply ledger prevents publication of a cached pr
     (
       await renewLeaf(
         fixtureOptions({
+          identity: s.alice,
           now: Date.now,
           group: s.aliceGroup(),
           binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }),
@@ -727,6 +746,7 @@ test('a generation floor in the reply ledger prevents publication of a cached pr
     ).newGroup,
   )
   const reset = await revokeWithProof({
+    identity: s.alice,
     group: s.aliceGroup(),
     reset: true,
     log: { chain: prefix, events: [] },
@@ -766,7 +786,7 @@ test.each(['expired', 'future', 'malformed'] as const)(
 
 test('a lifecycle GroupInfo reply requires a requester leaf in the responder tree', async () => {
   const s = await setup()
-  const outsider = fixture.agent(66)
+  const outsider = await fixture.agent(66)
   const group = (
     await createGroup(
       fixtureOptions({
@@ -797,6 +817,7 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
   s.installAlice(await installFloor(s, 250))
   const ahead = await commitLedgerEntries({
+    identity: s.alice,
     group: s.aliceGroup(),
     tokens: [
       await signLedgerEntry({
@@ -842,7 +863,7 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
     mls: s.mls,
     onRecovery: (event) => events.push(event),
   })
-  const identity = fixture.agent(75)
+  const identity = await fixture.agent(75)
   const connection = hub.connect(identity)
   const topicID = commitTopic(await s.mls.exportRecoverySecret())
   await connection.subscribe({ subscriberDID: identity.id, topicID })
@@ -889,13 +910,13 @@ async function ineligibleReply(s: Setup, kind: 'leafless' | 'revoked' | 'issuer'
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
   s.installAlice(await installFloor(s, 250))
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
-  const identity = kind === 'leafless' ? fixture.agent(81) : s.alice
+  const identity = kind === 'leafless' ? await fixture.agent(81) : s.alice
   if (kind !== 'leafless') {
     const devices = s.bobGroup().registry.devices as Map<
       string,
       { controller: string; status: 'revoked' }
     >
-    devices.set(kind === 'issuer' ? fixture.agent(65).id : s.alice.id, {
+    devices.set(kind === 'issuer' ? (await fixture.agent(65)).id : s.alice.id, {
       controller: fixture.controllerID,
       status: 'revoked',
     })
@@ -933,6 +954,7 @@ test('an ineligible attestation cannot impose a renewal-required peer hold', asy
   const s = await setup(host)
   const responder = await ineligibleReply(s, 'leafless')
   const ahead = await commitLedgerEntries({
+    identity: s.alice,
     group: s.aliceGroup(),
     tokens: [
       await signLedgerEntry({
@@ -976,9 +998,9 @@ test('an ineligible attestation cannot impose a renewal-required peer hold', asy
     ).not.toContain('renewal-required')
     expect(host).not.toHaveBeenCalled()
     const previous = requests.mock.calls.length
-    const connection = hub.connect(fixture.agent(75))
+    const connection = hub.connect(await fixture.agent(75))
     await connection.publish({
-      senderDID: fixture.agent(75).id,
+      senderDID: (await fixture.agent(75)).id,
       topicID: commitTopic(await s.mls.exportRecoverySecret()),
       payload: encodeHandshakeFrame({
         kind: HANDSHAKE_KIND.commit,

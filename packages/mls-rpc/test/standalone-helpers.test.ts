@@ -1,7 +1,6 @@
-import { randomIdentity } from '@kokuin/token'
 import { createGroup, GroupHandle } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
-import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { createRealGroupFactory, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha512 } from '@noble/hashes/sha2.js'
@@ -53,7 +52,7 @@ test('standalone entry helpers preserve the factory blob format in both directio
   const { group: handle } = await createGroup(
     fixtureOptions({
       now: Date.now,
-      identity: randomIdentity(),
+      identity: await randomDeviceIdentity(),
       groupID: 'standalone-entry-format',
     }),
   )
@@ -91,7 +90,7 @@ test('factory seals after releasing access and wipes the derived key on a seal e
   const { group: handle } = await createGroup(
     fixtureOptions({
       now: Date.now,
-      identity: randomIdentity(),
+      identity: await randomDeviceIdentity(),
       groupID: 'entry-key-seal-error',
     }),
   )

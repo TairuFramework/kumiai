@@ -1,4 +1,4 @@
-import type { SigningIdentity } from '@kokuin/token'
+import type { AuthorityIdentity } from '@kumiai/mls'
 import {
   commitLedgerEntries,
   type GroupHandle,
@@ -60,12 +60,12 @@ async function generation(peer: IndependentPeer, frame: Uint8Array): Promise<num
     })
   ).generation
 }
-async function buildCheckpoint(group: GroupHandle, identity: SigningIdentity) {
+async function buildCheckpoint(group: GroupHandle, identity: AuthorityIdentity) {
   const token = await signLedgerEntry({
     identity,
     entry: { type: 'test.advance', groupID: group.groupID, subject: identity.id, value: 'advance' },
   })
-  return { ...(await commitLedgerEntries({ group, tokens: [token] })), token }
+  return { ...(await commitLedgerEntries({ identity: identity, group, tokens: [token] })), token }
 }
 
 for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as const) {
@@ -182,7 +182,11 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
       const frames: Array<{ epoch: bigint; generation: number; commit: Uint8Array }> = []
       const build = async () => {
         const source = author.handle
-        const built = await commitLedgerEntries({ group: source, tokens: [token] })
+        const built = await commitLedgerEntries({
+          identity: author.identity,
+          group: source,
+          tokens: [token],
+        })
         frames.push({
           epoch: source.epoch,
           generation: await generation(

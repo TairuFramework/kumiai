@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -13,10 +12,11 @@ import {
 } from '../src/group.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 
 describe('inspectGroupInfo', () => {
   test('round-trips epoch and treeHash matching the source handle', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const { group } = await createGroup(
       fixtureOptions({ now: Date.now, identity: alice, groupID: 'inspect-rt' }),
     )
@@ -30,8 +30,8 @@ describe('inspectGroupInfo', () => {
   })
 
   test('epoch and treeHash both change when the tree advances', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group: aliceGroup } = await createGroup(
       fixtureOptions({
@@ -50,6 +50,7 @@ describe('inspectGroupInfo', () => {
     })
     const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { newGroup: aliceAfterBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,
@@ -67,8 +68,8 @@ describe('inspectGroupInfo', () => {
   })
 
   test('throws on wrong wireformat (non-GroupInfo MLS message)', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
 
     const { group: aliceGroup } = await createGroup(
       fixtureOptions({
@@ -85,6 +86,7 @@ describe('inspectGroupInfo', () => {
     })
     const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage, newGroup: aliceAfterBob } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,

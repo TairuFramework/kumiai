@@ -6,10 +6,12 @@ import {
 } from '@kokuin/capability'
 import { tryDecodeKey } from '@kokuin/controller'
 import {
+  isControllerDID,
   isSignedToken,
   normalizeDID,
   type SignedToken,
   type SigningIdentity,
+  signingKeysOf,
   stringifyToken,
 } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
@@ -18,6 +20,7 @@ import type { Now } from '@sozai/runtime'
 
 import { MLS_LEAF_KEY_ALGORITHM } from './engine/suites.js'
 import { LeafBindingError } from './errors.js'
+import { authorityIdentity } from './identity.js'
 
 export const MLS_LEAF_ACT = 'authenticate'
 export const MLS_LEAF_RES = 'kumiai/mls-leaf'
@@ -133,7 +136,7 @@ export type MintLeafCapabilityParams = {
 export type MintTrustedGrantParams = Omit<MintLeafCapabilityParams, 'parent'>
 
 function issuingPayload(params: MintTrustedGrantParams, maximum: number) {
-  if (!params.controllerID.startsWith('did:kokuin:')) {
+  if (!isControllerDID(params.controllerID)) {
     throw new LeafBindingError('controller-mismatch')
   }
   const iat = Math.floor(params.now() / 1000)
@@ -157,6 +160,12 @@ function issuingPayload(params: MintTrustedGrantParams, maximum: number) {
     exp: params.exp,
     ...(params.member == null ? {} : { mbr: params.member }),
   }
+}
+
+function capabilitySigner(signer: SigningIdentity) {
+  return isControllerDID(signer.id)
+    ? signer.signToken
+    : authorityIdentity(signer).signAuthorityToken
 }
 
 export async function mintLeafCapability(params: MintLeafCapabilityParams): Promise<string> {
@@ -186,7 +195,15 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
       throw new LeafBindingError('issuer-mismatch')
     }
     const key = capabilityKey(parent.payload)
-    if (!equalBytes(key.publicKey, params.signer.publicKey)) {
+    const [write] =
+      signingKeysOf({
+        did:
+          'longForm' in params.signer && typeof params.signer.longForm === 'string'
+            ? params.signer.longForm
+            : params.signer.id,
+        relationship: 'authentication',
+      }) ?? []
+    if (write == null || !equalBytes(key.publicKey, write.publicKey)) {
       throw new LeafBindingError('issuer-mismatch')
     }
     if (payload.exp > parent.payload.exp) throw new LeafBindingError('child-outlives-parent')
@@ -198,12 +215,18 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
       throw new Error('Parent capability is not valid at issuance')
     }
     return stringifyToken(
-      await params.signer.signToken({
+      await capabilitySigner(params.signer)({
+        embedLongForm: true,
         payload: { ...payload, capDigest: capabilityDigest(params.parent) },
       }),
     )
   }
-  return stringifyToken(await params.signer.signToken({ payload: payload }))
+  return stringifyToken(
+    await capabilitySigner(params.signer)({
+      payload: payload,
+      embedLongForm: true,
+    }),
+  )
 }
 
 export async function mintTrustedGrant(params: MintTrustedGrantParams): Promise<string> {
@@ -214,5 +237,10 @@ export async function mintTrustedGrant(params: MintTrustedGrantParams): Promise<
   if (params.member == null) {
     assertControllerGrant({ ...payload, iss: params.signer.id }, params.controllerID)
   }
-  return stringifyToken(await params.signer.signToken({ payload: payload }))
+  return stringifyToken(
+    await capabilitySigner(params.signer)({
+      payload: payload,
+      embedLongForm: true,
+    }),
+  )
 }

@@ -5,6 +5,7 @@ import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import { asHubError, isPermanentSubscribeFailure } from './hub-errors.js'
+import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
 
@@ -28,6 +29,7 @@ export type TopicSubscriptionsParams = {
   getConnection: () => number
   isDisposed: () => boolean
   logger?: Logger
+  runOnConnection?: RunHubConnectionRequest
 }
 
 type Retain = { options: HubSubscribeOptions; held: boolean; detach: () => void }
@@ -39,6 +41,7 @@ export class TopicSubscriptions {
   #getClient: () => Client<HubProtocol> | null
   #getConnection: () => number
   #isDisposed: () => boolean
+  #runOnConnection?: RunHubConnectionRequest
   #logger?: Logger
   #activeTopics = new Map<string, number>()
   #legacyRecovery = new Map<string, HubSubscribeOptions>()
@@ -58,6 +61,7 @@ export class TopicSubscriptions {
     this.#getConnection = params.getConnection
     this.#isDisposed = params.isDisposed
     this.#logger = params.logger
+    this.#runOnConnection = params.runOnConnection
     this.resubscribe = this.#tracked(this.resubscribe.bind(this))
     this.subscribe = this.#tracked(this.subscribe.bind(this))
     this.remove = this.#tracked(this.remove.bind(this))
@@ -87,6 +91,16 @@ export class TopicSubscriptions {
     ) {
       throw new Error('hub-like connection replaced during subscribe')
     }
+  }
+
+  #request<Result>(params: HubConnectionRequestParams<Result>): Promise<Result> {
+    const request = () => {
+      this.#assertCurrent(params.client, params.connection)
+      return params.request()
+    }
+    return this.#runOnConnection == null
+      ? Promise.resolve(request())
+      : this.#runOnConnection({ ...params, request })
   }
 
   topics(): Array<string> {
@@ -254,15 +268,24 @@ export class TopicSubscriptions {
       this.#pendingRemovals.delete(topicID)
       try {
         if (removal.generation == null) {
-          const { generation } = await client.request('hub/v1/subscribe', { param: { topicID } })
+          const { generation } = await this.#request({
+            client,
+            connection,
+            request: () => client.request('hub/v1/subscribe', { param: { topicID } }),
+          })
           this.#assertCurrent(client, connection)
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
           if (!(await this.#acquire())) return
           this.#assertCurrent(client, connection)
         }
-        await client.request('hub/v1/unsubscribe', {
-          param: { topicID, expectedGeneration: removal.generation },
+        await this.#request({
+          client,
+          connection,
+          request: () =>
+            client.request('hub/v1/unsubscribe', {
+              param: { topicID, expectedGeneration: removal.generation },
+            }),
         })
         this.#assertCurrent(client, connection)
         if (
@@ -409,13 +432,18 @@ export class TopicSubscriptions {
       throw { type: PROOF_FAILURE, error } satisfies SubscriptionProofFailure
     }
     this.#assertCurrent(client, connection)
-    const { generation } = await client.request('hub/v1/subscribe', {
-      param: {
-        topicID,
-        requireBound: options?.requireBound,
-        retention: options?.retention,
-        ...(proof != null ? { proof } : {}),
-      },
+    const { generation } = await this.#request({
+      client,
+      connection,
+      request: () =>
+        client.request('hub/v1/subscribe', {
+          param: {
+            topicID,
+            requireBound: options?.requireBound,
+            retention: options?.retention,
+            ...(proof != null ? { proof } : {}),
+          },
+        }),
     })
     this.#assertCurrent(client, connection)
     this.#topicGenerations.set(topicID, generation)

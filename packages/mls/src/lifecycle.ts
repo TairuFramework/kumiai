@@ -1,5 +1,5 @@
 import { decodeKey } from '@kokuin/controller'
-import { type CryptoOptions, normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
 
@@ -47,6 +47,7 @@ import { engineStateFor, type GroupHandle, registryAt } from './group-handle.js'
 import { decodeLedgerHead } from './head.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
 import { HUB_CONTROLLER_EXTENSION_TYPE } from './hub-controller.js'
+import type { MLSIdentity } from './identity.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { isEvidencedChild, verifyLifecycleProof } from './lifecycle-proof.js'
 import {
@@ -1233,7 +1234,7 @@ export type AssertRecoveryBindingParams = YieldOptions & {
   capabilityTokens?: Array<string>
   now: Now
   group: GroupHandle
-  identity: OwnIdentity
+  identity: MLSIdentity
   controller: ControllerBinding
 }
 

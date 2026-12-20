@@ -1,7 +1,7 @@
-import { randomIdentity } from '@kokuin/token'
 import { expect, test, vi } from 'vitest'
 
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { randomIdentity } from './fixtures/device.js'
 
 const fault = vi.hoisted(() => ({ encode: false }))
 
@@ -21,7 +21,7 @@ const { createRecoveryRequest, openSealedGroupInfo, SealedGroupInfoError, sealGr
   await import('../src/recovery.js')
 
 test('an encoder fault while checking the GroupInfo is a typed malformed refusal', async () => {
-  const alice = randomIdentity()
+  const alice = await randomIdentity()
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,

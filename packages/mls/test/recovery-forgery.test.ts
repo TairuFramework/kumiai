@@ -1,10 +1,4 @@
-import {
-  encodeMultibase,
-  normalizeDID,
-  type OwnIdentity,
-  randomIdentity,
-  stringifyToken,
-} from '@kokuin/token'
+import { encodeMultibase, type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@sozai/bytes'
 import {
@@ -60,6 +54,7 @@ import {
   fixtureTokenExtensions,
 } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   constructFromEngine,
   engineContext,
@@ -92,8 +87,8 @@ function createFixture(): Fixture {
 type InviteMemberParams = {
   fixture: Fixture
   admin: GroupHandle
-  adminIdentity: OwnIdentity
-  invitee: OwnIdentity
+  adminIdentity: MultiKeyIdentity
+  invitee: MultiKeyIdentity
   others?: Array<GroupHandle>
 }
 
@@ -113,6 +108,7 @@ async function inviteMember({
   fixture.publish(invite)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: invitee }))
   const commit = await commitInvite({
+    identity: identityForGroup(admin),
     now: Date.now,
     group: admin,
     keyPackage: bundle.publicPackage,
@@ -139,9 +135,9 @@ async function inviteMember({
 
 async function threeMemberGroup(groupID: string) {
   const fixture = createFixture()
-  const alice = randomIdentity()
-  const bob = randomIdentity()
-  const carol = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const carol = await randomIdentity()
 
   const { group: created } = await createGroup(
     fixtureOptions({
@@ -195,7 +191,7 @@ function recoveryAAD({ groupID, requesterDID, requestID }: RecoveryAADParams): U
 }
 
 async function forgeGroupState(opts: {
-  creator: OwnIdentity
+  creator: MultiKeyIdentity
   groupID: string
   anchorExtension: GroupExtension
   context: MlsContext
@@ -205,7 +201,10 @@ async function forgeGroupState(opts: {
   const creatorPackage = await generateKeyPackageWithKey({
     extensions: fixtureTokenExtensions(makeMLSCredential({ identity: opts.creator })),
     credential: makeMLSCredential({ identity: opts.creator }),
-    signatureKeyPair: { signKey: opts.creator.privateKey, publicKey: opts.creator.publicKey },
+    signatureKeyPair: {
+      signKey: opts.creator.writeKey.privateKey,
+      publicKey: opts.creator.writeKey.publicKey,
+    },
     cipherSuite: opts.context.cipherSuite,
     capabilities: controlCapabilities(),
   })
@@ -227,14 +226,14 @@ async function forgeGroupState(opts: {
 
 async function sealForgedReply(opts: {
   requesterGroup: GroupHandle
-  signer: OwnIdentity
+  signer: MultiKeyIdentity
   ephemeralPublicKey: Uint8Array
   groupID: string
   requesterDID: string
   requestID: string
   groupInfo: Uint8Array
 }): Promise<Uint8Array> {
-  const signed = await opts.signer.signToken({
+  const signed = await opts.signer.signAuthorityToken({
     payload: {
       type: RECOVERY_GROUPINFO_TYPE,
       groupID: opts.groupID,
@@ -271,7 +270,7 @@ async function sealForgedReply(opts: {
 
 type ExportForgedParams = {
   state: ClientState
-  creator: OwnIdentity
+  creator: MultiKeyIdentity
   groupID: string
   context: MlsContext
 }
@@ -293,7 +292,7 @@ async function exportForged({
 describe('a forged GroupInfo reply is refused', () => {
   test('(b) an observer with no group state cannot answer: not in the requester tree', async () => {
     const { bob, bobGroup, carolGroup } = await threeMemberGroup('forgery-never-member')
-    const mallory = randomIdentity()
+    const mallory = await randomIdentity()
 
     const { request, ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
       group: bobGroup,
@@ -384,7 +383,11 @@ describe('a forged GroupInfo reply is refused', () => {
 
     const carolLeaf = aliceGroup.findMemberLeafIndex(carol.id)
     expect(carolLeaf).toBeDefined()
-    const removal = await removeMember({ group: aliceGroup, leafIndex: carolLeaf as number })
+    const removal = await removeMember({
+      identity: identityForGroup(aliceGroup),
+      group: aliceGroup,
+      leafIndex: carolLeaf as number,
+    })
     await bobGroup.processMessage({
       resolveCarriedTokens: async () => removal.carriedTokens,
       message: removal.commitMessage,
@@ -441,9 +444,9 @@ describe('a forged GroupInfo reply is refused', () => {
 
   test('an honest heal still works, and names the responders the fix now refuses', async () => {
     const fixture = createFixture()
-    const alice = randomIdentity()
-    const bob = randomIdentity()
-    const dave = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
+    const dave = await randomIdentity()
 
     const { group: created } = await createGroup(
       fixtureOptions({

@@ -28,7 +28,7 @@ async function deviceFixture(members = 1) {
     }
     return fixtureOptions({
       now: Date.now,
-      identity: { ...member.identity, privateKey: member.privateKey },
+      identity: member.identity,
       controller,
       controllerLog: epoch.log,
     })
@@ -41,7 +41,7 @@ test('controllerBoundKeyPackageFitsUploadLimit', async () => {
   const bundle = await createKeyPackageBundle(device)
   const keyPackage = toB64(bundle.publicPackage)
 
-  expect(keyPackage.length).toBeLessThanOrEqual(
+  expect(keyPackage.length * 1.25).toBeLessThanOrEqual(
     hubProtocol['hub/v1/keypackage/upload'].param.properties.keyPackages.items.maxLength,
   )
 })
@@ -70,7 +70,7 @@ test('fullKeyPackageUploadAccepted', async () => {
 })
 
 test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
-  const creator = agent(41)
+  const creator = await agent(41)
   const epoch = await buildEpoch({ members: 0 })
   const parent = await trustedGrant(creator, epoch.log.chain)
   const root: ControllerBinding = {
@@ -79,14 +79,14 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
     capabilityDigest: rememberToken(parent),
   }
   const delegatedDevice = async (seed: number) => {
-    const identity = agent(seed)
+    const identity = await agent(seed)
     const holder = await trustedGrant(identity, epoch.log.chain)
     const capability = await mintLeafCapability({
       now: Date.now,
       signer: creator,
       controllerID: epoch.did,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: Math.floor(Date.now() / 1000) + 1000,
       parent,
     })
@@ -124,6 +124,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
       recipientDID: device.identity.id,
     })
     const added = await commitInvite({
+      identity: creator,
       now: Date.now,
       group,
       invite,
@@ -133,6 +134,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   }
   expect(group.memberCount).toBe(64)
   const renewed = await renewLeaf({
+    identity: creator,
     now: Date.now,
     group,
     binding: root,
@@ -141,7 +143,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   })
   const commit = toB64(renewed.commitMessage)
   const limit = hubProtocol['hub/v1/publish'].param.properties.payload.maxLength
-  expect(commit.length).toBeLessThanOrEqual(limit)
+  expect(commit.length * 1.25).toBeLessThanOrEqual(limit)
   group = renewed.newGroup
 
   const newcomer = await delegatedDevice(124)
@@ -152,13 +154,14 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
     recipientDID: newcomer.identity.id,
   })
   const added = await commitInvite({
+    identity: creator,
     now: Date.now,
     group,
     invite,
     keyPackage: bundle.publicPackage,
   })
   const welcome = toB64(added.welcomeMessage)
-  expect(welcome.length).toBeLessThanOrEqual(limit)
+  expect(welcome.length * 1.25).toBeLessThanOrEqual(limit)
   const joined = await processWelcome({
     options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: newcomer.identity,
@@ -167,4 +170,13 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
     keyPackageBundle: bundle,
   })
   expect(joined.group.memberCount).toBe(65)
+  console.info(
+    JSON.stringify({
+      members: 64,
+      renewalCommitBytes: renewed.commitMessage.length,
+      renewalCommitBase64Characters: commit.length,
+      welcomeBytes: added.welcomeMessage.length,
+      welcomeBase64Characters: welcome.length,
+    }),
+  )
 }, 40_000)

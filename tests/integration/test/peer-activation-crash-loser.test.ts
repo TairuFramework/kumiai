@@ -151,6 +151,7 @@ for (const caller of ['normal', 'replay', 'refused replay'] as const) {
               })
             }
             const build = buildRemoveCommit({
+              identity: f.creator.identity,
               access: f.creator.access,
               memberDID: bob.identity.id,
               prepare: async () => ({

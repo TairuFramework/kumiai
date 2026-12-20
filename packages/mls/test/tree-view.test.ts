@@ -1,4 +1,4 @@
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { leafNodeSources, nodeTypes } from 'ts-mls'
 import { expect, test } from 'vitest'
 
@@ -11,10 +11,11 @@ import {
   removeMember,
 } from '../src/group.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { constructFromEngine, engineContext, engineState } from './fixtures/engine.js'
 
 async function initial() {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -24,8 +25,8 @@ async function initial() {
   return { group, identity }
 }
 
-async function add(group: GroupHandle, identity: OwnIdentity) {
-  const member = randomIdentity()
+async function add(group: GroupHandle, identity: MultiKeyIdentity) {
+  const member = await randomIdentity()
   const { invite } = await createInvite({
     group,
     identity,
@@ -37,14 +38,22 @@ async function add(group: GroupHandle, identity: OwnIdentity) {
     now: Date.now,
     identity: member,
   })
-  return (await commitInvite({ now: Date.now, group, invite, keyPackage: bundle.publicPackage }))
-    .newGroup
+  return (
+    await commitInvite({
+      identity: identityForGroup(group),
+      now: Date.now,
+      group,
+      invite,
+      keyPackage: bundle.publicPackage,
+    })
+  ).newGroup
 }
 
 async function withBlank() {
   const { group, identity } = await initial()
   const three = await add(await add(group, identity), identity)
-  return (await removeMember({ group: three, leafIndex: 1 })).newGroup
+  return (await removeMember({ identity: identityForGroup(three), group: three, leafIndex: 1 }))
+    .newGroup
 }
 
 test('leafCount includes blank leaves', async () => {

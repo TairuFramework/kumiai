@@ -7,12 +7,12 @@ import {
   createRevoke,
   createRotate,
   digestOf,
-  encodeKey,
   epochHeads,
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
-import { createIdentity, type OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
+import { encodePublicKey } from '@kokuin/token'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { mintTrustedGrant } from '../src/capability.js'
@@ -42,6 +42,7 @@ import {
 import { revokeChain, rotateChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity, identityForGroup } from './fixtures/device.js'
 import { bundleBytes, engineState, publicPackageBytes } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
@@ -113,6 +114,7 @@ describe('leaf renewal', () => {
     vi.spyOn(Date, 'now').mockReturnValue(250_000)
     const result = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(group),
         now: Date.now,
         group,
         binding: await timedBinding({ identity, iat: 250, exp: 350 }),
@@ -134,6 +136,7 @@ describe('leaf renewal', () => {
     await expect(
       renewLeaf(
         fixtureOptions({
+          identity: identityForGroup(group),
           now: Date.now,
           group,
           binding: await timedBinding({ identity, iat: 99, exp: 200 }),
@@ -145,6 +148,7 @@ describe('leaf renewal', () => {
     await expect(
       renewLeaf(
         fixtureOptions({
+          identity: identityForGroup(group),
           now: Date.now,
           group,
           binding: await timedBinding({ identity, iat: 151, exp: 201 }),
@@ -154,6 +158,7 @@ describe('leaf renewal', () => {
     await expect(
       renewLeaf(
         fixtureOptions({
+          identity: identityForGroup(group),
           now: Date.now,
           group,
           binding: await timedBinding({ identity, iat: 100, exp: 150 }),
@@ -164,7 +169,7 @@ describe('leaf renewal', () => {
 
   test('old epoch messages still decrypt after renewal', async () => {
     const { group, identity } = await pipelineGroup()
-    const peer = agent(51)
+    const peer = await agent(51)
     const fixture = await lowLevelWelcome({
       group,
       identity: peer,
@@ -173,6 +178,7 @@ describe('leaf renewal', () => {
     const delayed = await rawApplication(fixture.joined)
     const result = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(fixture.author),
         now: Date.now,
         group: fixture.author,
         binding: await timedBinding({ identity, iat: 150, exp: 250 }),
@@ -185,12 +191,14 @@ describe('leaf renewal', () => {
 describe('lapse removal', () => {
   test('returns no result when nothing has lapsed', async () => {
     const { group } = await pipelineGroup()
-    expect(await removeLapsedLeaves(group)).toEqual({ removed: [] })
+    expect(await removeLapsedLeaves({ group: group, identity: identityForGroup(group) })).toEqual({
+      removed: [],
+    })
   })
 
   test('any active member removes every lapsed leaf in one epoch', async () => {
     const { group, identity } = await pipelineGroup()
-    const peer = agent(51)
+    const peer = await agent(51)
     const fixture = await lowLevelWelcome({
       group,
       identity: peer,
@@ -198,13 +206,17 @@ describe('lapse removal', () => {
     })
     const advanced = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(fixture.author),
         now: Date.now,
         group: fixture.author,
         binding: await timedBinding({ identity, iat: 150, exp: 250 }),
       }),
     )
     const snapshot = structuredClone(engineState(advanced.newGroup))
-    const removed = await removeLapsedLeaves(advanced.newGroup)
+    const removed = await removeLapsedLeaves({
+      group: advanced.newGroup,
+      identity: identityForGroup(advanced.newGroup),
+    })
     expect(removed.removed).toEqual([peer.id])
     expect(removed.result?.epoch).toBe(advanced.epoch + 1n)
     expect(removed.result?.newGroup.listMembers()).toHaveLength(1)
@@ -215,7 +227,7 @@ describe('lapse removal', () => {
 describe('proof builders', () => {
   test('evicts a leaf once, records a leafless subject and returns already-revoked for a winning proof', async () => {
     const { group, identity, tokens } = await pipelineGroup()
-    const target = agent(51)
+    const target = await agent(51)
     const fixture = await lowLevelWelcome({
       group,
       identity: target,
@@ -224,6 +236,7 @@ describe('proof builders', () => {
     const log = [inception, await revoke([inception], target.id)]
     const snapshot = structuredClone(engineState(fixture.author))
     const built = await revokeWithProof({
+      identity: identityForGroup(fixture.author),
       group: fixture.author,
       deny: [target.id],
       log: asControllerLog(log),
@@ -244,6 +257,7 @@ describe('proof builders', () => {
     expect(engineState(fixture.joined).groupActiveState.kind).toBe('removedFromGroup')
     expect(
       await revokeWithProof({
+        identity: identityForGroup(built.result.newGroup),
         group: built.result.newGroup,
         deny: [target.id],
         log: asControllerLog(log),
@@ -251,9 +265,10 @@ describe('proof builders', () => {
     ).toEqual({
       status: 'already-revoked',
     })
-    const absent = agent(61).id
+    const absent = (await agent(61)).id
     const full = [...log, await revoke(log, absent)]
     const next = await revokeWithProof({
+      identity: identityForGroup(built.result.newGroup),
       group: built.result.newGroup,
       deny: [absent],
       log: asControllerLog(full),
@@ -272,13 +287,19 @@ describe('proof builders', () => {
   test('returns typed no-rev and self-affected outcomes', async () => {
     const { group, identity } = await pipelineGroup()
     expect(
-      await revokeWithProof({ group, deny: [agent(51).id], log: asControllerLog([inception]) }),
+      await revokeWithProof({
+        identity: identityForGroup(group),
+        group,
+        deny: [(await agent(51)).id],
+        log: asControllerLog([inception]),
+      }),
     ).toEqual({
       status: 'not-provable',
       reason: 'no-rev',
     })
     expect(
       await revokeWithProof({
+        identity: identityForGroup(group),
         group,
         deny: [identity.id],
         log: asControllerLog([inception, await revoke([inception], identity.id)]),
@@ -286,6 +307,7 @@ describe('proof builders', () => {
     ).toEqual({ status: 'self-affected', subject: identity.id })
     expect(
       await revokeWithProof({
+        identity: identityForGroup(group),
         group,
         reset: true,
         log: asControllerLog([
@@ -301,12 +323,14 @@ describe('proof builders', () => {
     const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
     const renewal = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(group),
         now: Date.now,
         group,
         binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: log }),
       }),
     )
     const reset = await revokeWithProof({
+      identity: identityForGroup(renewal.newGroup),
       group: renewal.newGroup,
       reset: true,
       log: asControllerLog(log),
@@ -324,7 +348,7 @@ test('leaf renewal leaves history unchanged and ledger proof growth enforces the
     tree: group.members(),
     entries: group.ledger.map(({ verified }) => verified),
   })
-  const target = agent(51).id
+  const target = (await agent(51)).id
   const probe = [inception, await rotation([inception])]
   const revokeBytes = controllerLogSize([await revoke(probe, target)])
   const remaining = HISTORY_HORIZON - base
@@ -333,7 +357,12 @@ test('leaf renewal leaves history unchanged and ledger proof growth enforces the
     await rotation([inception], remaining - revokeBytes),
   ]
   chain.push(await revoke(chain, target))
-  const result = await revokeWithProof({ group, deny: [target], log: asControllerLog(chain) })
+  const result = await revokeWithProof({
+    identity: identityForGroup(group),
+    group,
+    deny: [target],
+    log: asControllerLog(chain),
+  })
   expect(result.status).toBe('built')
   if (result.status !== 'built') throw new Error('Missing proof')
   expect(
@@ -347,12 +376,20 @@ test('leaf renewal leaves history unchanged and ledger proof growth enforces the
     await rotation([inception], remaining - revokeBytes + 1),
   ]
   over.push(await revoke(over, target))
-  expect(await revokeWithProof({ group, deny: [target], log: asControllerLog(over) })).toEqual({
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(group),
+      group,
+      deny: [target],
+      log: asControllerLog(over),
+    }),
+  ).toEqual({
     status: 'not-provable',
     reason: 'too-large',
   })
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: chain }),
@@ -367,7 +404,7 @@ test('leaf renewal leaves history unchanged and ledger proof growth enforces the
 })
 
 type ParentGrantParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   prefix: Array<SignedEvent>
   iat: number
 }
@@ -384,7 +421,7 @@ async function parentGrant({ identity, prefix, iat }: ParentGrantParams) {
       }),
       controllerID,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: 1000,
     }),
   )
@@ -394,7 +431,7 @@ async function parentGrant({ identity, prefix, iat }: ParentGrantParams) {
 
 test('direct-to-chain renewal installs a clock and child renewal cannot lower iat', async () => {
   const { group, identity, tokens } = await pipelineGroup()
-  const trusted = agent(61)
+  const trusted = await agent(61)
   const fixture = await lowLevelWelcome({
     group,
     identity: trusted,
@@ -403,6 +440,7 @@ test('direct-to-chain renewal installs a clock and child renewal cannot lower ia
   const parent = await parentGrant({ identity: trusted, prefix: [inception], iat: 90 })
   const renewal = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(fixture.author),
       now: Date.now,
       group: fixture.author,
       binding: await timedBinding({ identity, iat: 110, exp: 210, issuer: trusted, parent }),
@@ -419,6 +457,7 @@ test('direct-to-chain renewal installs a clock and child renewal cannot lower ia
   await expect(
     renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(renewal.newGroup),
         now: Date.now,
         group: renewal.newGroup,
         binding: await timedBinding({ identity, iat: 109, exp: 220, issuer: trusted, parent }),
@@ -429,7 +468,7 @@ test('direct-to-chain renewal installs a clock and child renewal cannot lower ia
 
 test('a lapsed member can renew itself and resume sending', async () => {
   const { group } = await pipelineGroup()
-  const child = agent(61)
+  const child = await agent(61)
   const fixture = await lowLevelWelcome({
     group,
     identity: child,
@@ -440,6 +479,7 @@ test('a lapsed member can renew itself and resume sending', async () => {
   expect(await isLapsed({ group: fixture.joined, leaf: ownedLeaf(old) })).toBe(true)
   const renewal = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(fixture.joined),
       now: Date.now,
       group: fixture.joined,
       binding: await timedBinding({ identity: child, iat: 100, exp: 200 }),
@@ -458,14 +498,14 @@ test('a lapsed member can renew itself and resume sending', async () => {
 test('reset identifies the author through a cascade from an older trusted issuer', async () => {
   const { group } = await pipelineGroup()
   const reset = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
-  const child = agent(61)
-  const parent = await parentGrant({ identity: agent(41), prefix: reset, iat: 100 })
+  const child = await agent(61)
+  const parent = await parentGrant({ identity: await agent(41), prefix: reset, iat: 100 })
   const binding = await timedBinding({
     identity: child,
     iat: 110,
     exp: 210,
     prefix: reset,
-    issuer: agent(41),
+    issuer: await agent(41),
     parent,
   })
   const unevidenced = await belowGateWelcome({
@@ -474,13 +514,19 @@ test('reset identifies the author through a cascade from an older trusted issuer
     binding: withoutHolderEvidence(binding),
   })
   expect(
-    await revokeWithProof({ group: unevidenced.joined, reset: true, log: asControllerLog(reset) }),
+    await revokeWithProof({
+      identity: identityForGroup(unevidenced.joined),
+      group: unevidenced.joined,
+      reset: true,
+      log: asControllerLog(reset),
+    }),
   ).toEqual({
     status: 'self-affected',
     subject: child.id,
   })
   const evidenced = await lowLevelWelcome({ group, identity: child, binding })
   const built = await revokeWithProof({
+    identity: identityForGroup(evidenced.joined),
     group: evidenced.joined,
     reset: true,
     log: asControllerLog(reset),
@@ -492,7 +538,7 @@ test('reset identifies the author through a cascade from an older trusted issuer
 
 test('strips skipped events, and rejects wrong-controller, detached and higher-generation proofs', async () => {
   const { group } = await pipelineGroup()
-  const target = agent(61).id
+  const target = (await agent(61)).id
   const rev = await revoke([inception], target)
   const skipped = {
     ...rev,
@@ -507,7 +553,12 @@ test('strips skipped events, and rejects wrong-controller, detached and higher-g
     },
   } satisfies SignedEvent
   const padded = [inception, skipped, rev]
-  const built = await revokeWithProof({ group, deny: [target], log: asControllerLog(padded) })
+  const built = await revokeWithProof({
+    identity: identityForGroup(group),
+    group,
+    deny: [target],
+    log: asControllerLog(padded),
+  })
   expect(built.status).toBe('built')
   expect(padded).toHaveLength(3)
   if (built.status !== 'built') throw new Error('Missing proof')
@@ -516,15 +567,21 @@ test('strips skipped events, and rejects wrong-controller, detached and higher-g
     events: [],
   })
   const foreign = await createInception({ seed: new Uint8Array(32).fill(99), profile: 0 })
-  expect(await revokeWithProof({ group, deny: [target], log: asControllerLog([foreign]) })).toEqual(
-    {
-      status: 'not-provable',
-      reason: 'wrong-controller',
-    },
-  )
-  const other = agent(71).id
   expect(
     await revokeWithProof({
+      identity: identityForGroup(group),
+      group,
+      deny: [target],
+      log: asControllerLog([foreign]),
+    }),
+  ).toEqual({
+    status: 'not-provable',
+    reason: 'wrong-controller',
+  })
+  const other = (await agent(71)).id
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(built.result.newGroup),
       group: built.result.newGroup,
       deny: [other],
       log: asControllerLog([inception, await revoke([inception], other)]),
@@ -533,6 +590,7 @@ test('strips skipped events, and rejects wrong-controller, detached and higher-g
   const reset = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   expect(
     await revokeWithProof({
+      identity: identityForGroup(built.result.newGroup),
       group: built.result.newGroup,
       deny: [other],
       log: asControllerLog([...reset, await revoke(reset, other)]),
@@ -542,7 +600,7 @@ test('strips skipped events, and rejects wrong-controller, detached and higher-g
 
 test('Add and external replacement resolve large heads without growing leaf history', async () => {
   const { group, identity } = await pipelineGroup()
-  const peer = agent(51)
+  const peer = await agent(51)
   const chain = [inception, await rotation([inception], HISTORY_HORIZON + 1)]
   const added = await lowLevelWelcome({
     group,
@@ -567,13 +625,14 @@ test('Add and external replacement resolve large heads without growing leaf hist
 
 test('a proof removing the newest leaf preserves tree time for the removed receiver', async () => {
   const { group, tokens } = await pipelineGroup()
-  const target = agent(61)
+  const target = await agent(61)
   const fixture = await lowLevelWelcome({
     group,
     identity: target,
     binding: await timedBinding({ identity: target, iat: 150, exp: 250 }),
   })
   const built = await revokeWithProof({
+    identity: identityForGroup(fixture.author),
     group: fixture.author,
     deny: [target.id],
     log: asControllerLog([inception, await revoke([inception], target.id)]),
@@ -595,6 +654,7 @@ test('renewal does not count a large resolved controller chain', async () => {
   const prefix = [inception, await rotation([inception], HISTORY_HORIZON + 2048)]
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
@@ -610,16 +670,18 @@ test('a deny after a recorded reset uses an attached suffix', async () => {
     inception,
     await createReset({ seed: controllerSeed, profile: 0, gen: 1 }),
   ]
-  const target = agent(61).id
+  const target = (await agent(61)).id
 
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: current }),
     }),
   )
   const reset = await revokeWithProof({
+    identity: identityForGroup(renewed.newGroup),
     group: renewed.newGroup,
     reset: true,
     log: asControllerLog(current),
@@ -627,6 +689,7 @@ test('a deny after a recorded reset uses an attached suffix', async () => {
   if (reset.status !== 'built') throw new Error('Missing reset')
   current.push(await revoke(current, target))
   const built = await revokeWithProof({
+    identity: identityForGroup(reset.result.newGroup),
     group: reset.result.newGroup,
     deny: [target],
     log: asControllerLog(current),
@@ -643,19 +706,38 @@ test('a deny after a recorded reset uses an attached suffix', async () => {
 
 test('invalid signatures, missing resets and old generations return proof reasons', async () => {
   const { group, identity } = await pipelineGroup()
-  const target = agent(61).id
-  expect(await revokeWithProof({ group, deny: [target], log: asControllerLog([]) })).toEqual({
+  const target = (await agent(61)).id
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(group),
+      group,
+      deny: [target],
+      log: asControllerLog([]),
+    }),
+  ).toEqual({
     status: 'not-provable',
     reason: 'no-rev',
   })
-  expect(await revokeWithProof({ group, reset: true, log: asControllerLog([inception]) })).toEqual({
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(group),
+      group,
+      reset: true,
+      log: asControllerLog([inception]),
+    }),
+  ).toEqual({
     status: 'not-provable',
     reason: 'no-rev',
   })
   const invalid = await revoke([inception], target)
   invalid.sigs = []
   expect(
-    await revokeWithProof({ group, deny: [target], log: asControllerLog([inception, invalid]) }),
+    await revokeWithProof({
+      identity: identityForGroup(group),
+      group,
+      deny: [target],
+      log: asControllerLog([inception, invalid]),
+    }),
   ).toEqual({
     status: 'not-provable',
     reason: 'not-authority-signed',
@@ -663,12 +745,14 @@ test('invalid signatures, missing resets and old generations return proof reason
   const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: log }),
     }),
   )
   const reset = await revokeWithProof({
+    identity: identityForGroup(renewed.newGroup),
     group: renewed.newGroup,
     reset: true,
     log: asControllerLog(log),
@@ -676,6 +760,7 @@ test('invalid signatures, missing resets and old generations return proof reason
   if (reset.status !== 'built') throw new Error('Missing reset')
   expect(
     await revokeWithProof({
+      identity: identityForGroup(reset.result.newGroup),
       group: reset.result.newGroup,
       deny: [target],
       log: asControllerLog([inception, await revoke([inception], target)]),
@@ -685,7 +770,7 @@ test('invalid signatures, missing resets and old generations return proof reason
 
 test('a member without a role builds a cascading proof and observes another member winning', async () => {
   const { group, identity, tokens } = await pipelineGroup()
-  const child = agent(61)
+  const child = await agent(61)
   const parent = await parentGrant({ identity, prefix: [inception], iat: 100 })
   const first = await belowGateWelcome({
     group,
@@ -694,13 +779,13 @@ test('a member without a role builds a cascading proof and observes another memb
       await timedBinding({ identity: child, iat: 110, exp: 210, issuer: identity, parent }),
     ),
   })
-  const publisher = agent(71)
+  const publisher = await agent(71)
   const second = await belowGateWelcome({
     group: first.author,
     identity: publisher,
     binding: await timedBinding({ identity: publisher, iat: 100, exp: 200 }),
   })
-  const competitor = agent(81)
+  const competitor = await agent(81)
   const third = await belowGateWelcome({
     group: second.author,
     identity: competitor,
@@ -714,6 +799,7 @@ test('a member without a role builds a cascading proof and observes another memb
   expect(second.joined.roster.roles.has(publisher.id)).toBe(false)
   const before = structuredClone(engineState(second.joined))
   const built = await revokeWithProof({
+    identity: identityForGroup(second.joined),
     group: second.joined,
     deny: [identity.id],
     log: asControllerLog(log),
@@ -735,17 +821,19 @@ test('a member without a role builds a cascading proof and observes another memb
     message: built.result.commitMessage,
   })
   expect(
-    await revokeWithProof({ group: competing, deny: [identity.id], log: asControllerLog(log) }),
+    await revokeWithProof({
+      identity: identityForGroup(competing),
+      group: competing,
+      deny: [identity.id],
+      log: asControllerLog(log),
+    }),
   ).toEqual({
     status: 'already-revoked',
   })
 })
 
 test('peer:4 members sign self-verifying proof entries using their leaf long form', async () => {
-  const identity = await createIdentity({
-    didMethod: 'peer:4',
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(121) }],
-  })
+  const identity = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(121) })
   const { group } = await createGroup(
     fixtureOptions({
       now: Date.now,
@@ -755,8 +843,9 @@ test('peer:4 members sign self-verifying proof entries using their leaf long for
       controllerLog: { chain: [inception], events: [] },
     }),
   )
-  const target = agent(61).id
+  const target = (await agent(61)).id
   const built = await revokeWithProof({
+    identity: identityForGroup(group),
     group,
     deny: [target],
     log: asControllerLog([inception, await revoke([inception], target)]),
@@ -770,7 +859,7 @@ test.each(['revoke', 'reset'] as const)(
   'the first %s proof selects the latest reset segment for a repeated subject',
   async (op) => {
     const { group, identity } = await pipelineGroup()
-    const target = agent(61).id
+    const target = (await agent(61)).id
     const oldRevoke = await revoke([inception], target)
     const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
     const current = [inception, reset]
@@ -778,6 +867,7 @@ test.each(['revoke', 'reset'] as const)(
     const log = [inception, oldRevoke, reset, currentRevoke]
     const renewed = await renewLeaf(
       fixtureOptions({
+        identity: identityForGroup(group),
         now: Date.now,
         group,
         binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: current }),
@@ -786,6 +876,7 @@ test.each(['revoke', 'reset'] as const)(
     let proofGroup = renewed.newGroup
     if (op === 'revoke') {
       const recordedReset = await revokeWithProof({
+        identity: identityForGroup(proofGroup),
         group: proofGroup,
         reset: true,
         log: asControllerLog(current),
@@ -799,6 +890,7 @@ test.each(['revoke', 'reset'] as const)(
     expect(proofGroup.ledger[0]?.verified.entry.value).toMatchObject({ op: 'seed' })
     const originalLog = structuredClone(log)
     const built = await revokeWithProof({
+      identity: identityForGroup(proofGroup),
       group: proofGroup,
       ...(op === 'reset'
         ? { reset: true, log: asControllerLog(log) }
@@ -841,9 +933,16 @@ test('a first proof cannot use a subject revoke before the latest reset', async 
     proof: asControllerLog([inception, reset]),
   })
   expect(group.ledger).toEqual([seed])
-  const target = agent(61).id
+  const target = (await agent(61)).id
   const log = [inception, await revoke([inception], target), reset]
-  expect(await revokeWithProof({ group, deny: [target], log: asControllerLog(log) })).toEqual({
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(group),
+      group,
+      deny: [target],
+      log: asControllerLog(log),
+    }),
+  ).toEqual({
     status: 'not-provable',
     reason: 'no-rev',
   })
@@ -852,13 +951,18 @@ test('a first proof cannot use a subject revoke before the latest reset', async 
 
 test('proof construction carries the retaining rotate after a deny gain', async () => {
   const { group } = await pipelineGroup()
-  const subject = agent(61).id
+  const subject = (await agent(61)).id
   const chain: Array<SignedEvent> = [inception]
   chain.push(
     await revokeChain({ seed: controllerSeed, profile: 0, did: controllerID, chain, subject }),
   )
   chain.push(await rotateChain({ seed: controllerSeed, profile: 0, did: controllerID, chain }))
-  const built = await revokeWithProof({ group, deny: [subject], log: asControllerLog(chain) })
+  const built = await revokeWithProof({
+    identity: identityForGroup(group),
+    group,
+    deny: [subject],
+    log: asControllerLog(chain),
+  })
   expect(built.status).toBe('built')
   if (built.status !== 'built') throw new Error('Missing proof')
   expect(revocationOf({ group: built.result.newGroup, did: subject })?.proofRef).toEqual({
@@ -870,7 +974,7 @@ test('proof construction carries the retaining rotate after a deny gain', async 
 })
 
 test('proof construction refuses a reset snapshot denial as a revoke', async () => {
-  const subject = agent(61).id
+  const subject = (await agent(61)).id
   const log = [
     inception,
     await createReset({
@@ -883,7 +987,14 @@ test('proof construction refuses a reset snapshot denial as a revoke', async () 
   const { group } = await pipelineGroup({
     controllerLog: asControllerLog([inception]),
   })
-  expect(await revokeWithProof({ group, deny: [subject], log: asControllerLog(log) })).toEqual({
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(group),
+      group,
+      deny: [subject],
+      log: asControllerLog(log),
+    }),
+  ).toEqual({
     status: 'not-provable',
     reason: 'needs-reset',
   })
@@ -891,30 +1002,54 @@ test('proof construction refuses a reset snapshot denial as a revoke', async () 
 
 test('replayed deny is already-revoked', async () => {
   const { group } = await pipelineGroup()
-  const target = agent(51).id
+  const target = (await agent(51)).id
   const log = asControllerLog([inception, await revoke([inception], target)])
   const snapshot = structuredClone(log)
-  const built = await revokeWithProof({ group, log, deny: [target] })
+  const built = await revokeWithProof({
+    identity: identityForGroup(group),
+    group,
+    log,
+    deny: [target],
+  })
   expect(built.status).toBe('built')
   if (built.status !== 'built') throw new Error('Missing proof')
   expect(log).toEqual(snapshot)
-  expect(await revokeWithProof({ group: built.result.newGroup, log, deny: [target] })).toEqual({
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(built.result.newGroup),
+      group: built.result.newGroup,
+      log,
+      deny: [target],
+    }),
+  ).toEqual({
     status: 'already-revoked',
   })
 })
 
 test('a recorded deny with an unrelated retaining rotate is already-revoked', async () => {
   const { group } = await pipelineGroup()
-  const target = agent(51).id
+  const target = (await agent(51)).id
   const chain = [inception, await revoke([inception], target)]
-  const built = await revokeWithProof({ group, log: asControllerLog(chain), deny: [target] })
+  const built = await revokeWithProof({
+    identity: identityForGroup(group),
+    group,
+    log: asControllerLog(chain),
+    deny: [target],
+  })
   if (built.status !== 'built') throw new Error('Missing proof')
   const recorded = built.result.newGroup
   const ledger = [...recorded.ledger]
   const state = structuredClone(engineState(recorded))
   const log = asControllerLog([...chain, await rotation(chain)])
   const snapshot = structuredClone(log)
-  expect(await revokeWithProof({ group: recorded, log, deny: [target] })).toEqual({
+  expect(
+    await revokeWithProof({
+      identity: identityForGroup(recorded),
+      group: recorded,
+      log,
+      deny: [target],
+    }),
+  ).toEqual({
     status: 'already-revoked',
   })
   expect(recorded.registry.controllers.get(controllerID)?.recordedLog).toEqual(
@@ -923,7 +1058,11 @@ test('a recorded deny with an unrelated retaining rotate is already-revoked', as
   expect(recorded.ledger).toEqual(ledger)
   expect(engineState(recorded)).toEqual(state)
   expect(log).toEqual(snapshot)
-  const published = await publishControllerLog({ group: recorded, log })
+  const published = await publishControllerLog({
+    identity: identityForGroup(recorded),
+    group: recorded,
+    log,
+  })
   expect(published?.newGroup.registry.controllers.get(controllerID)?.recordedLog).toEqual(log)
 })
 
@@ -933,7 +1072,7 @@ test('revokeWithProof declares both denials carried by the closure', async () =>
   const a = f.members[0]
   const b = f.members[1]
   if (a == null || b == null) throw new Error('Missing members')
-  const targets = [agent(61).id, agent(71).id].sort()
+  const targets = [(await agent(61)).id, (await agent(71)).id].sort()
   const first = await createRevoke({
     did: f.did,
     head: f.head,
@@ -953,7 +1092,12 @@ test('revokeWithProof declares both denials carried by the closure', async () =>
   })
   log.events.push(second)
   const copy = structuredClone(log)
-  const built = await revokeWithProof({ group, log, deny: [targets[0] as string] })
+  const built = await revokeWithProof({
+    identity: identityForGroup(group),
+    group,
+    log,
+    deny: [targets[0] as string],
+  })
   expect(built.status).toBe('built')
   if (built.status !== 'built') throw new Error('Missing proof')
   expect(built.result.newGroup.ledger.at(-1)?.verified.entry).toMatchObject({
@@ -988,7 +1132,9 @@ test('revokeWithProof deny of a member DID by a member is not provable', async (
     target: b.did,
   })
   const log = { chain: f.log.chain, events: [...f.log.events, rev] }
-  expect(await revokeWithProof({ group, log, deny: [b.did] })).toEqual({
+  expect(
+    await revokeWithProof({ identity: identityForGroup(group), group, log, deny: [b.did] }),
+  ).toEqual({
     status: 'not-provable',
     reason: 'no-rev',
   })
@@ -1000,6 +1146,7 @@ test('revokeWithProof deny of a member DID by a member is not provable', async (
     snapshot: { ...snapshotOf({ state: f.head }), deny: [b.did] },
   })
   const built = await revokeWithProof({
+    identity: identityForGroup(group),
     group,
     log: asControllerLog([f.inception, settle]),
     deny: [b.did],
@@ -1013,8 +1160,9 @@ test('revokeWithProof deny of a member DID by a member is not provable', async (
 
 test('re-revoke after reset accepted at gen 2', async () => {
   const { group, identity } = await pipelineGroup()
-  const target = agent(61).id
+  const target = (await agent(61)).id
   const first = await revokeWithProof({
+    identity: identityForGroup(group),
     group,
     log: asControllerLog([inception, await revoke([inception], target)]),
     deny: [target],
@@ -1023,19 +1171,26 @@ test('re-revoke after reset accepted at gen 2', async () => {
   const prefix = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 2 })]
   const renewed = await renewLeaf(
     fixtureOptions({
+      identity: identityForGroup(first.result.newGroup),
       now: Date.now,
       group: first.result.newGroup,
       binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
     }),
   )
   const reset = await revokeWithProof({
+    identity: identityForGroup(renewed.newGroup),
     group: renewed.newGroup,
     reset: true,
     log: asControllerLog(prefix),
   })
   if (reset.status !== 'built') throw new Error('Missing reset')
   const log = asControllerLog([...prefix, await revoke(prefix, target)])
-  const built = await revokeWithProof({ group: reset.result.newGroup, log, deny: [target] })
+  const built = await revokeWithProof({
+    identity: identityForGroup(reset.result.newGroup),
+    group: reset.result.newGroup,
+    log,
+    deny: [target],
+  })
   expect(built.status).toBe('built')
   if (built.status !== 'built') throw new Error('Missing repeated denial')
   expect(built.result.newGroup.ledger.at(-1)?.verified.entry.value).toMatchObject({
@@ -1046,10 +1201,7 @@ test('re-revoke after reset accepted at gen 2', async () => {
 
 test('deny of a long-form did:peer:4 matches the short-form leaf', async () => {
   const { group } = await pipelineGroup()
-  const peer = await createIdentity({
-    didMethod: 'peer:4',
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(122) }],
-  })
+  const peer = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(122) })
   if (peer.longForm == null) throw new Error('Missing peer long form')
   const fixture = await lowLevelWelcome({
     group,
@@ -1057,6 +1209,7 @@ test('deny of a long-form did:peer:4 matches the short-form leaf', async () => {
     binding: await timedBinding({ identity: peer, iat: 100, exp: 200 }),
   })
   const built = await revokeWithProof({
+    identity: identityForGroup(fixture.author),
     group: fixture.author,
     log: asControllerLog([inception, await revoke([inception], peer.longForm)]),
     deny: [peer.longForm],
@@ -1117,22 +1270,38 @@ test('membership-only group advances through attest clocks from two members', as
       iat: 100,
     },
   })
-  expect(await attestTreeTime({ group: peer.author, now: () => 0 })).toBeNull()
-  const first = await attestTreeTime({ group: peer.author, now: () => 100000 })
+  expect(
+    await attestTreeTime({
+      identity: identityForGroup(peer.author),
+      group: peer.author,
+      now: () => 0,
+    }),
+  ).toBeNull()
+  const first = await attestTreeTime({
+    identity: identityForGroup(peer.author),
+    group: peer.author,
+    now: () => 100000,
+  })
   if (first == null) throw new Error('Missing attestation')
   expect(await treeTime({ group: first.newGroup, controllerID: f.did })).toBe(0)
   expect(first.newGroup.registry.controllers.get(f.did)?.timeFloor).toBe(0)
   expect(
     first.newGroup.registry.controllers
       .get(f.did)
-      ?.attestations.get(encodeKey({ publicKey: f.a.identity.publicKey, alg: 'EdDSA' })),
+      ?.attestations.get(
+        encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      ),
   ).toBe(100)
   rememberClocks(first.newGroup, f.tokens)
   await peer.joined.processMessage({
     resolveCarriedTokens: async () => first.carriedTokens,
     message: first.commitMessage,
   })
-  const second = await attestTreeTime({ group: peer.joined, now: () => 120000 })
+  const second = await attestTreeTime({
+    identity: identityForGroup(peer.joined),
+    group: peer.joined,
+    now: () => 120000,
+  })
   if (second == null) throw new Error('Missing second attestation')
   expect(await treeTime({ group: second.newGroup, controllerID: f.did })).toBe(100)
   rememberClocks(second.newGroup, f.tokens)
@@ -1141,19 +1310,37 @@ test('membership-only group advances through attest clocks from two members', as
     message: second.commitMessage,
   })
   expect(first.newGroup.registry).toEqual(second.newGroup.registry)
-  expect(await attestTreeTime({ group: first.newGroup, now: () => 100000 })).toBeNull()
-  const fractional = await attestTreeTime({ group: first.newGroup, now: () => 100250 })
+  expect(
+    await attestTreeTime({
+      identity: identityForGroup(first.newGroup),
+      group: first.newGroup,
+      now: () => 100000,
+    }),
+  ).toBeNull()
+  const fractional = await attestTreeTime({
+    identity: identityForGroup(first.newGroup),
+    group: first.newGroup,
+    now: () => 100250,
+  })
   expect(
     fractional?.newGroup.registry.controllers
       .get(f.did)
-      ?.attestations.get(encodeKey({ publicKey: f.a.identity.publicKey, alg: 'EdDSA' })),
+      ?.attestations.get(
+        encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      ),
   ).toBe(100.25)
   vi.spyOn(Date, 'now').mockReturnValue(150_125)
-  const newer = await attestTreeTime({ group: first.newGroup, now: Date.now })
+  const newer = await attestTreeTime({
+    identity: identityForGroup(first.newGroup),
+    group: first.newGroup,
+    now: Date.now,
+  })
   expect(
     newer?.newGroup.registry.controllers
       .get(f.did)
-      ?.attestations.get(encodeKey({ publicKey: f.a.identity.publicKey, alg: 'EdDSA' })),
+      ?.attestations.get(
+        encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      ),
   ).toBe(150.125)
 })
 
@@ -1178,7 +1365,9 @@ test('preservation clock cannot exceed attestedTreeTime', async () => {
 test('attest clock from a non-member device is refused', async () => {
   const f = await buildEpoch({ members: 2 })
   const { group, identity } = await pipelineGroup({ controllerLog: f.log })
-  expect(await attestTreeTime({ group, now: () => 100000 })).toBeNull()
+  expect(
+    await attestTreeTime({ identity: identityForGroup(group), group, now: () => 100000 }),
+  ).toBeNull()
   await expect(
     verifyLifecycleProof({
       group,
@@ -1199,7 +1388,9 @@ test("attest clock past the member's lease is refused", async () => {
   const f = await clockGroup(1)
   const state = engineState(f.group)
   const ledger = f.group.ledgerTokens
-  await expect(attestTreeTime({ group: f.group, now: () => 1001000 })).resolves.toBeNull()
+  await expect(
+    attestTreeTime({ identity: identityForGroup(f.group), group: f.group, now: () => 1001000 }),
+  ).resolves.toBeNull()
   expect(engineState(f.group)).toBe(state)
   expect(f.group.ledgerTokens).toEqual(ledger)
   await expect(
@@ -1220,9 +1411,17 @@ test("attest clock past the member's lease is refused", async () => {
 
 test('adding a second effective key keeps tree time', async () => {
   const f = await clockGroup(2, true)
-  const attested = await attestTreeTime({ group: f.group, now: () => 100000 })
+  const attested = await attestTreeTime({
+    identity: identityForGroup(f.group),
+    group: f.group,
+    now: () => 100000,
+  })
   if (attested == null) throw new Error('Missing attestation')
-  const published = await publishControllerLog({ group: attested.newGroup, log: f.log })
+  const published = await publishControllerLog({
+    identity: identityForGroup(attested.newGroup),
+    group: attested.newGroup,
+    log: f.log,
+  })
   if (published == null) throw new Error('Missing log commit')
   expect(
     published.newGroup.ledger.slice(-2).map(({ verified }) => verified.entry.value),
@@ -1237,7 +1436,11 @@ test("commitInvite bundling a second member's add keeps tree time", async () => 
   const f = await clockGroup(2, true)
   const b = f.members[1]
   if (b == null) throw new Error('Missing member')
-  const attested = await attestTreeTime({ group: f.group, now: () => 100000 })
+  const attested = await attestTreeTime({
+    identity: identityForGroup(f.group),
+    group: f.group,
+    now: () => 100000,
+  })
   if (attested == null) throw new Error('Missing attestation')
   const group = attested.newGroup
   const { invite } = await createInvite({
@@ -1258,6 +1461,7 @@ test("commitInvite bundling a second member's add keeps tree time", async () => 
     },
   })
   const result = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: publicPackageBytes(bundle.publicPackage),
@@ -1292,14 +1496,22 @@ test('removing an attestor keeps tree time', async () => {
       iat: 100,
     },
   })
-  const first = await attestTreeTime({ group: peer.author, now: () => 100000 })
+  const first = await attestTreeTime({
+    identity: identityForGroup(peer.author),
+    group: peer.author,
+    now: () => 100000,
+  })
   if (first == null) throw new Error('Missing attestation')
   rememberClocks(first.newGroup, f.tokens)
   await peer.joined.processMessage({
     resolveCarriedTokens: async () => first.carriedTokens,
     message: first.commitMessage,
   })
-  const second = await attestTreeTime({ group: peer.joined, now: () => 120000 })
+  const second = await attestTreeTime({
+    identity: identityForGroup(peer.joined),
+    group: peer.joined,
+    now: () => 120000,
+  })
   if (second == null) throw new Error('Missing attestation')
   rememberClocks(second.newGroup, f.tokens)
   await first.newGroup.processMessage({
@@ -1314,6 +1526,7 @@ test('removing an attestor keeps tree time', async () => {
     add: b.add,
   })
   const built = await revokeWithProof({
+    identity: identityForGroup(first.newGroup),
     group: first.newGroup,
     log: { chain: f.log.chain, events: [...f.log.events, removal] },
     remove: [{ did: b.did, add: b.add }],

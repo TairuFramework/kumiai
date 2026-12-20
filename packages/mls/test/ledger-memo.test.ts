@@ -1,4 +1,4 @@
-import { randomIdentity, stringifyToken } from '@kokuin/token'
+import { stringifyToken } from '@kokuin/token'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
@@ -12,6 +12,7 @@ import {
 } from '../src/group.js'
 import * as ledger from '../src/ledger.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   decodeEngine,
   reconstructGroup as deriveGroup,
@@ -22,7 +23,7 @@ import {
 } from './fixtures/engine.js'
 
 async function fixture(groupID = 'ledger-memo') {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup({
     resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
@@ -97,7 +98,8 @@ describe('verified ledger replay', () => {
     const now = Math.floor(Date.now() / 1000)
     const tokens = [
       stringifyToken(
-        await identity.signToken({
+        await identity.signAuthorityToken({
+          embedLongForm: true,
           payload: {
             type: 'app.value',
             groupID: group.groupID,
@@ -133,7 +135,7 @@ describe('verified ledger replay', () => {
     const original = await sign('one')
     const tokens = [original]
     await restore(tokens)
-    const other = randomIdentity()
+    const other = await randomIdentity()
     const replacement = await ledger.signLedgerEntry({
       identity: other,
       entry: {
@@ -197,7 +199,7 @@ describe('verified ledger replay', () => {
 
   test('re-enacting a token cannot memoise a mutated public claim', async () => {
     const { identity, group, sign } = await fixture()
-    const bob = randomIdentity()
+    const bob = await randomIdentity()
     const { invite } = await createInvite({
       group,
       identity,
@@ -210,6 +212,7 @@ describe('verified ledger replay', () => {
       identity: bob,
     })
     const added = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bundle.publicPackage,
@@ -233,13 +236,21 @@ describe('verified ledger replay', () => {
     })
     const token = await sign('signed-value')
     bodies.set(ledger.ledgerEntryDigest(token), token)
-    const first = await commitLedgerEntries({ group: added.newGroup, tokens: [token] })
+    const first = await commitLedgerEntries({
+      identity: identityForGroup(added.newGroup),
+      group: added.newGroup,
+      tokens: [token],
+    })
     await receiver.processMessage({ message: first.commitMessage })
     const held = receiver.ledger.find((entry) => entry.token === token)
     if (held == null) throw new Error('missing entry')
     held.verified.entry.value = 'forged-value'
 
-    const second = await commitLedgerEntries({ group: first.newGroup, tokens: [token] })
+    const second = await commitLedgerEntries({
+      identity: identityForGroup(first.newGroup),
+      group: first.newGroup,
+      tokens: [token],
+    })
     await receiver.processMessage({ message: second.commitMessage })
     const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(receiver)))
     if (checkpoint == null) throw new Error('invalid stored state')
@@ -260,7 +271,8 @@ describe('verified ledger replay', () => {
     const now = Math.floor(Date.now() / 1000)
     const tokens = [
       stringifyToken(
-        await identity.signToken({
+        await identity.signAuthorityToken({
+          embedLongForm: true,
           payload: {
             type: 'app.value',
             groupID: group.groupID,

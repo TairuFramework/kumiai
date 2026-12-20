@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import { ErrorCodes } from '@enkaku/protocol'
+import { decodeMessage } from '@enkaku/transport'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   AuthorizationDeniedError,
@@ -236,7 +237,7 @@ describe('createHubLike — round-trip against a real relay', () => {
     let failPublish = false
     const aliceFetch: Fetch = async (input, init) => {
       if (failPublish && typeof init?.body === 'string') {
-        const message = JSON.parse(init.body) as { payload?: { prc?: string } }
+        const message = decodeMessage<{ payload?: { prc?: string } }>(JSON.parse(init.body))
         if (message.payload?.prc === 'hub/v1/publish') {
           failPublish = false
           throw new TypeError('fetch failed')
@@ -3253,6 +3254,7 @@ describe('denial and reconnect scheduling', () => {
         first.endChannel()
         await vi.advanceTimersByTimeAsync(20)
         expect(handler).toHaveBeenCalledTimes(1)
+        expect(adapter.connected).toBe(false)
         const outcomes: Array<string> = []
         const publish = adapter
           .publish({ senderDID: 'device', topicID: 'kept', payload: new Uint8Array([1]) })

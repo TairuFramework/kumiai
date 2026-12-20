@@ -1,5 +1,5 @@
 import type { SignedEvent } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   deriveChainID,
   deriveRendezvousKeyPair,
@@ -36,10 +36,10 @@ import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
-  agent(byte: number): OwnIdentity
+  agent(byte: number): Promise<MultiKeyIdentity>
   inception: SignedEvent
   timedBinding(params: {
-    identity: OwnIdentity
+    identity: MultiKeyIdentity
     iat: number
     exp: number
   }): Promise<ControllerBinding>
@@ -53,8 +53,8 @@ afterEach(() => vi.restoreAllMocks())
 
 async function setup(anchored = false) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
-  const identity = fixture.agent(41)
-  const subjectIdentity = fixture.agent(61)
+  const identity = await fixture.agent(41)
+  const subjectIdentity = await fixture.agent(61)
   const subject = subjectIdentity.id
   const entrySlot = createLedgerEntrySlot()
   let group = (
@@ -87,13 +87,14 @@ async function setup(anchored = false) {
   const subjectInvite = await createInvite({ group, identity, recipientDID: subject })
   group = (
     await commitInvite({
+      identity,
       now: Date.now,
       group,
       keyPackage: subjectBundle.publicPackage,
       invite: subjectInvite.invite,
     })
   ).newGroup
-  const carol = fixture.agent(81)
+  const carol = await fixture.agent(81)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
       now: Date.now,
@@ -103,6 +104,7 @@ async function setup(anchored = false) {
   )
   const { invite } = await createInvite({ group, identity, recipientDID: carol.id })
   const added = await commitInvite({
+    identity,
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,
@@ -193,6 +195,7 @@ test('publisher lands one proof commit and a duplicate is already revoked', asyn
   try {
     const epoch = Number(s.member.handle().epoch)
     const result = await adapter.publishRevokeProof({
+      identity: s.member.identity,
       peer: s.member.peer,
       mls: s.mls,
       input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -207,6 +210,7 @@ test('publisher lands one proof commit and a duplicate is already revoked', asyn
     expect(s.member.handle().findMemberLeafIndex(s.subject)).toBeUndefined()
     expect(
       await adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: s.mls,
         input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -249,6 +253,7 @@ test('restart adopts the journalled derived state with its proof ledger entries'
     })
     await expect(
       adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: mls,
         input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -286,7 +291,7 @@ test('restart adopts the journalled derived state with its proof ledger entries'
 
 test('a lost epoch race rebuilds and serialises the proof against the winning recorded log', async () => {
   const s = await setup()
-  const target = fixture.agent(71).id
+  const target = (await fixture.agent(71)).id
   const prior = s.log[1]
   if (prior == null) throw new Error('Missing revoke event')
   const nextRev = await revokeChain({
@@ -300,6 +305,7 @@ test('a lost epoch race rebuilds and serialises the proof against the winning re
   try {
     const epoch = Number(s.member.handle().epoch)
     const result = await adapter.publishRevokeProof({
+      identity: s.member.identity,
       peer: s.member.peer,
       mls: s.mls,
       input: { deny: [target], log: { chain: [...s.log, nextRev], events: [] } },
@@ -308,6 +314,7 @@ test('a lost epoch race rebuilds and serialises the proof against the winning re
           derived.push(candidate)
           if (derived.length === 1) {
             await adapter.publishRevokeProof({
+              identity: s.other.identity,
               peer: s.other.peer,
               mls: s.other.mls,
               input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -347,6 +354,7 @@ test('a winning duplicate proof returns already revoked after the race', async (
   try {
     expect(
       await adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: s.mls,
         input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -354,6 +362,7 @@ test('a winning duplicate proof returns already revoked after the race', async (
           serializeJournal: async (candidate) => {
             builds++
             await adapter.publishRevokeProof({
+              identity: s.other.identity,
               peer: s.other.peer,
               mls: s.other.mls,
               input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -392,6 +401,7 @@ test('non-building outcomes do not serialize or advance', async () => {
     const epoch = s.member.handle().epoch
     expect(
       await adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: s.mls,
         input: { deny: [s.subject], log: { chain: [fixture.inception], events: [] } },
@@ -407,6 +417,7 @@ test('non-building outcomes do not serialize or advance', async () => {
     })
     expect(
       await adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: s.mls,
         input: {
@@ -421,6 +432,7 @@ test('non-building outcomes do not serialize or advance', async () => {
     expect(s.member.journal.slot()).toBeNull()
     await expect(
       adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: { ...s.mls },
         input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -442,6 +454,7 @@ test('a serializer failure publishes nothing and the caller can rerun', async ()
     const epoch = s.member.handle().epoch
     await expect(
       adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: s.mls,
         input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -456,6 +469,7 @@ test('a serializer failure publishes nothing and the caller can rerun', async ()
     expect(s.member.handle().epoch).toBe(epoch)
     expect(
       await adapter.publishRevokeProof({
+        identity: s.member.identity,
         peer: s.member.peer,
         mls: s.mls,
         input: { deny: [s.subject], log: { chain: s.log, events: [] } },
@@ -490,6 +504,7 @@ test('the revoke commit signs a rotation from the live epoch key to the adopted 
     let first: SignedRotation | undefined
     let second: SignedRotation | undefined
     const result = await adapter.publishRevokeProof({
+      identity: s.member.identity,
       peer: {
         commit: async (params) =>
           await s.member.peer.commit({

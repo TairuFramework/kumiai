@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { createIdentity, type OwnIdentity } from '@kokuin/token'
+import { randomIdentity as randomWriteIdentity } from '@kokuin/token'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -8,8 +8,18 @@ import {
   parseMLSCredentialIdentity,
 } from '../src/credential.js'
 import { makeMLSCredential } from '../src/group.js'
+import { createFixtureIdentity } from './fixtures/device.js'
 
 describe('parseMLSCredentialIdentity', () => {
+  it('rejects a long form belonging to a different peer', async () => {
+    const peer = await createFixtureIdentity()
+    const other = await createFixtureIdentity()
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ id: peer.id, longForm: other.longForm }),
+    )
+    expect(() => parseMLSCredentialIdentity(bytes)).toThrow(/longForm/)
+  })
+
   it('accepts a minimal did:key credential', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ id: 'did:key:z6MkABC' }))
     const parsed = parseMLSCredentialIdentity(bytes)
@@ -77,10 +87,7 @@ describe('makeMLSCredential', () => {
   })
 
   it('emits JSON { id } for a did:key identity', async () => {
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'key',
-    })
+    const identity = randomWriteIdentity()
     const credential = makeMLSCredential({ identity })
     const parsed = parseMLSCredentialIdentity(credential)
     expect(parsed.id).toBe(identity.id)
@@ -91,10 +98,7 @@ describe('makeMLSCredential', () => {
   })
 
   it('emits JSON { id, longForm } for a did:peer:4 identity', async () => {
-    const identity = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
+    const identity = await createFixtureIdentity({})
     const credential = makeMLSCredential({ identity })
     const parsed = parseMLSCredentialIdentity(credential)
     expect(parsed.id).toBe(identity.id)
@@ -102,16 +106,13 @@ describe('makeMLSCredential', () => {
   })
 
   it('throws when a peer4 identity has no longForm', async () => {
-    const generated = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-      didMethod: 'peer:4',
-    })
-    const identity: OwnIdentity = {
+    const generated = await createFixtureIdentity({})
+    const identity = {
       alg: generated.alg,
       id: generated.id,
-      publicKey: generated.publicKey,
-      privateKey: generated.privateKey,
-      signToken: (params) => generated.signToken(params),
+      publicKey: generated.writeKey.publicKey,
+      privateKey: generated.writeKey.privateKey,
+      signToken: generated.signToken,
     }
     expect(() => makeMLSCredential({ identity })).toThrow(/longForm/i)
   })
@@ -169,10 +170,7 @@ describe('didFromCredential', () => {
 })
 
 it('makeMLSCredential returns identity bytes and didFromCredential reads them', async () => {
-  const identity = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA' }],
-    didMethod: 'key',
-  })
+  const identity = await createFixtureIdentity({})
   const bytes = makeMLSCredential({ identity })
   expect(bytes).toBeInstanceOf(Uint8Array)
   expect(didFromCredential(bytes)).toBe(identity.id)

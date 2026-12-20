@@ -1,15 +1,10 @@
-import {
-  type CryptoOptions,
-  createSigningIdentityForDID,
-  type DIDString,
-  type OwnIdentity,
-} from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 
 import { CAPABILITY_TOKENS_EXTENSION_TYPE } from '../anchor.js'
 import { decodeCapabilityTokens } from '../capability-tokens.js'
-import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
+import type { ControllerBinding } from '../credential.js'
 import { LeafBindingError, UnsupportedCiphersuiteError } from '../errors.js'
+import { leafKeyPair, type MLSIdentity } from '../identity.js'
 import type { GroupExtension } from '../types.js'
 import { type VerifyLeafCredentialParams, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential } from './credential.js'
@@ -145,7 +140,7 @@ export function replacedTreeView({ tree, index, leaf }: ReplacedTreeViewParams):
 export type CandidateIdentityParams = {
   state: EngineState
   index: number
-  identity: OwnIdentity
+  identity: MLSIdentity
   controller: ControllerBinding
 }
 
@@ -154,7 +149,7 @@ export function candidateIdentity({ state, index, identity, controller }: Candid
   if (old == null) throw new LeafBindingError('identity-change')
   const leaf = {
     ...old,
-    signaturePublicKey: identity.publicKey,
+    signaturePublicKey: leafKeyPair(identity).publicKey,
     credential: makeEngineCredential({ identity, controller }),
   }
   return {
@@ -162,19 +157,6 @@ export function candidateIdentity({ state, index, identity, controller }: Candid
     leaf: ownedLeaf(leaf),
     preview: () => treeView(stateWithLeaf({ state: nativeState(state), index, leaf })),
   }
-}
-
-export function ownSigningIdentity(state: EngineState, options: CryptoOptions) {
-  const leaf = ownLeaf(nativeState(state))
-  if (leaf?.identity == null) throw new LeafBindingError('identity-change')
-  const parsed = parseMLSCredentialIdentity(leaf.identity)
-  return createSigningIdentityForDID({
-    id: (parsed.longForm ?? parsed.id) as DIDString,
-    alg: 'EdDSA',
-    publicKey: leaf.signaturePublicKey,
-    privateKey: nativeState(state).signaturePrivateKey,
-    crypto: options.crypto,
-  })
 }
 
 export type ApplicationSenderFactsParams = {

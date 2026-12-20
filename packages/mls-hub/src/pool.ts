@@ -1,4 +1,3 @@
-import type { OwnIdentity } from '@kokuin/token'
 import type { HubClient } from '@kumiai/hub-client'
 import { MAX_KEY_PACKAGES_PER_UPLOAD, MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
 import {
@@ -6,6 +5,7 @@ import {
   type GroupOptions,
   type KeyPackageBundle,
   keyPackageRef,
+  type MLSIdentity,
   readKeyPackageInfo,
 } from '@kumiai/mls'
 import { toB64 } from '@sozai/codec'
@@ -24,7 +24,7 @@ const DEFAULT_RETAIN_AFTER_EXPIRY_DAYS = 7
 
 export type KeyPackagePoolParams = {
   now: Now
-  identity: OwnIdentity
+  identity: MLSIdentity
   client: Pick<HubClient, 'uploadKeyPackages' | 'keyPackageStatus'>
   store: KeyPackagePoolStore
   options?: GroupOptions

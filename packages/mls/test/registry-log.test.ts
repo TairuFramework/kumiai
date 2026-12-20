@@ -7,13 +7,12 @@ import {
   createRevoke,
   createRotate,
   digestOf,
-  encodeKey,
   epochHeads,
   MAX_EPOCH_EVENTS,
   MAX_EVENT_PARENTS,
   snapshotOf,
 } from '@kokuin/controller'
-import { normalizeDID } from '@kokuin/token'
+import { encodePublicKey, normalizeDID } from '@kokuin/token'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { foldControllerLog } from '../src/controller-log.js'
@@ -26,6 +25,7 @@ import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead } from './fixtures/controller-head.js'
 import { countingProvider } from './fixtures/counting-provider.js'
+import { identityForGroup } from './fixtures/device.js'
 import { engineState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
@@ -95,7 +95,7 @@ test.each(['re-added', 'concurrent'] as const)(
     const f = await buildEpoch({ members: 1 })
     const member = f.members[0]
     if (member == null) throw new Error('Missing member')
-    const key = encodeKey({ publicKey: member.identity.publicKey, alg: 'EdDSA' })
+    const key = encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' })
     const removal = await createRemove({
       did: f.did,
       head: f.head,
@@ -166,7 +166,7 @@ test('the recorded log refuses another pin for the same member DID', async () =>
     parents: [f.head.epoch],
     member: {
       did: a.did,
-      key: encodeKey({ publicKey: b.identity.publicKey, alg: 'EdDSA' }),
+      key: encodePublicKey({ publicKey: b.identity.writeKey.publicKey, alg: 'EdDSA' }),
       lease: 1100,
     },
   })
@@ -178,7 +178,7 @@ test('the recorded log refuses another pin for the same member DID', async () =>
   if (recorded == null) throw new Error('Missing recorded log')
   expect((await folded(f.did, recorded)).head.members.has(digestOf(add.event))).toBe(false)
   expect((await folded(f.did, recorded)).head.members.get(a.add)?.key).toBe(
-    encodeKey({ publicKey: a.identity.publicKey, alg: 'EdDSA' }),
+    encodePublicKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }),
   )
 })
 
@@ -811,7 +811,9 @@ test('attestTreeTime does not author a clock beyond the member lease', async () 
   })
   const state = engineState(joined)
   const ledger = joined.ledgerTokens
-  await expect(attestTreeTime({ group: joined, now: () => 1001000 })).resolves.toBeNull()
+  await expect(
+    attestTreeTime({ identity: identityForGroup(joined), group: joined, now: () => 1001000 }),
+  ).resolves.toBeNull()
   expect(engineState(joined)).toBe(state)
   expect(joined.ledgerTokens).toEqual(ledger)
 })

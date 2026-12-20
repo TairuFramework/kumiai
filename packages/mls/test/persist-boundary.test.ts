@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   createCommit,
   createProposal,
@@ -23,6 +22,7 @@ import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
@@ -69,8 +69,8 @@ test('restored handle takes its own admission from the replayed ledger', async (
 
 describe('received commit persistence boundary', () => {
   test('rolls back a failed persist, then applies once; persistence sees the new state before notification', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const bodies = new Map<string, string>()
     const resolveLedgerEntries = async (ids: Array<string>) =>
       ids.map((id) => {
@@ -95,6 +95,7 @@ describe('received commit persistence boundary', () => {
     for (const token of bobInvite.invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
     const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const addedBob = await commitInvite({
+      identity: identityForGroup(created),
       now: Date.now,
       group: created,
       keyPackage: bobBundle.publicPackage,
@@ -122,7 +123,11 @@ describe('received commit persistence boundary', () => {
       },
     })
     bodies.set(ledgerEntryDigest(note), note)
-    const addedNote = await commitLedgerEntries({ group: addedBob.newGroup, tokens: [note] })
+    const addedNote = await commitLedgerEntries({
+      identity: identityForGroup(addedBob.newGroup),
+      group: addedBob.newGroup,
+      tokens: [note],
+    })
     const controlEvents = vi.spyOn(receiver, 'emitControlEvents')
     const before = {
       state: engineState(receiver),
@@ -175,8 +180,8 @@ describe('received commit persistence boundary', () => {
   })
 
   test('persists a public member commit and rolls it back on failure', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const { group: original } = await createGroup(
       fixtureOptions({
         now: Date.now,
@@ -192,6 +197,7 @@ describe('received commit persistence boundary', () => {
     })
     const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const added = await commitInvite({
+      identity: identityForGroup(original),
       now: Date.now,
       group: original,
       keyPackage: bundle.publicPackage,
@@ -225,8 +231,8 @@ describe('received commit persistence boundary', () => {
   })
 
   test('persists an accepted standalone proposal and rolls it back on failure', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const { group: original } = await createGroup(
       fixtureOptions({
         now: Date.now,
@@ -242,6 +248,7 @@ describe('received commit persistence boundary', () => {
     })
     const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const added = await commitInvite({
+      identity: identityForGroup(original),
       now: Date.now,
       group: original,
       keyPackage: bundle.publicPackage,
@@ -279,8 +286,8 @@ describe('received commit persistence boundary', () => {
   })
 
   test('failed persist does not retain a newly resolved entry body', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const bodies = new Map<string, string>()
     const resolveLedgerEntries = async (ids: Array<string>) =>
       ids.flatMap((id) => {
@@ -304,6 +311,7 @@ describe('received commit persistence boundary', () => {
     for (const token of invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
     const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const added = await commitInvite({
+      identity: identityForGroup(original),
       now: Date.now,
       group: original,
       keyPackage: bundle.publicPackage,
@@ -327,7 +335,11 @@ describe('received commit persistence boundary', () => {
     })
     const id = ledgerEntryDigest(note)
     bodies.set(id, note)
-    const committed = await commitLedgerEntries({ group: added.newGroup, tokens: [note] })
+    const committed = await commitLedgerEntries({
+      identity: identityForGroup(added.newGroup),
+      group: added.newGroup,
+      tokens: [note],
+    })
     await expect(
       receiver.processMessage({
         resolveCarriedTokens: async () => committed.carriedTokens,

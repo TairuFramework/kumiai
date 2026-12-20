@@ -1,4 +1,4 @@
-import { normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import {
   advanceTokenSet,
   assertRecoveryBinding,
@@ -59,7 +59,7 @@ export type RecoveryCandidate = PendingRecovery & {
 }
 
 export type CreateRecoveryBindingStateParams = {
-  identity: OwnIdentity
+  identity: MultiKeyIdentity
   host: RecoveryBinding | undefined
   now: Now
 }

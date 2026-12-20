@@ -22,6 +22,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { frameMeasurements } from './fixtures/history-frames.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -115,7 +116,7 @@ test('ceiling exploration reports transport ceilings beyond the history horizon 
 
 test('a final frame one byte above the hub cap is rejected before journalling or publication', async () => {
   const hub = createWireHub()
-  const identity = randomIdentity()
+  const identity = await deviceIdentity()
   let group = (
     await createGroup(
       fixtureOptions({ now: Date.now, identity, groupID: 'frame-cap-side-effects' }),
@@ -162,7 +163,7 @@ test('a final frame one byte above the hub cap is rejected before journalling or
         value: 'cap',
       },
     })
-    const built = await commitLedgerEntries({ group, tokens: [token] })
+    const built = await commitLedgerEntries({ identity, group, tokens: [token] })
     vi.spyOn(crypto, 'sealEntries').mockResolvedValue({
       sealed: new Uint8Array(
         Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) + 1 - built.commitMessage.length - 9,

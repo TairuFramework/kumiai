@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { randomIdentity } from '@kokuin/token'
 import { readSenderData } from '@kumiai/mls-testing'
 import {
   type ClientConfig,
@@ -50,6 +49,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { createClientPolicyContext } from './fixtures/client-policy.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -76,8 +76,8 @@ const defaultClientConfig = {
 }
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -106,6 +106,7 @@ async function twoMemberGroup(groupID: string) {
   publish(invite)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -148,7 +149,7 @@ test('test contexts and restored handles use an isolated supplied client configu
   const { group } = await createGroup(
     fixtureOptions({
       now: Date.now,
-      identity: randomIdentity(),
+      identity: await randomIdentity(),
       groupID: 'configured-receiver',
     }),
   )
@@ -178,13 +179,13 @@ function senderGeneration(group: GroupHandle): number {
 async function lapsedSender(): Promise<GroupHandle> {
   vi.spyOn(Date, 'now').mockReturnValue(100_000)
   const { group } = await pipelineGroup()
-  const bob = agent(61)
+  const bob = await agent(61)
   const first = await lowLevelWelcome({
     group,
     identity: bob,
     binding: await timedBinding({ identity: bob, iat: 90, exp: 99 }),
   })
-  const carol = agent(71)
+  const carol = await agent(71)
   const second = await lowLevelWelcome({
     group: first.author,
     identity: carol,
@@ -347,6 +348,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         setup: async () => {
           const { aliceGroup, bobGroup } = await twoMemberGroup('advance-refuse-removed')
           const removed = await removeMember({
+            identity: identityForGroup(aliceGroup),
             group: aliceGroup,
             leafIndex: bobGroup.ownLeafIndex,
           })

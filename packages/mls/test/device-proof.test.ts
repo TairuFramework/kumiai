@@ -1,11 +1,12 @@
 import { createInception, didFromInception, type SignedEvent } from '@kokuin/controller'
-import { createSigningIdentity, normalizeDID } from '@kokuin/token'
+import { normalizeDID } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import type { DeviceProofContext, LeafBinding } from '../src/device-proof.js'
 import { verifyDeviceEntry } from '../src/device-proof.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue } from '../src/registry.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createSigningIdentity } from './fixtures/device.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 const GROUP = 'g'
@@ -14,8 +15,8 @@ const inception = await createInception({ seed: CONTROLLER_SEED, profile: 0 })
 const PROFILE = didFromInception(inception.event)
 const PREFIX: Array<SignedEvent> = [inception]
 
-const manager = createSigningIdentity({ privateKey: new Uint8Array(32).fill(51) })
-const other = createSigningIdentity({ privateKey: new Uint8Array(32).fill(61) })
+const manager = await createSigningIdentity({ privateKey: new Uint8Array(32).fill(51) })
+const other = await createSigningIdentity({ privateKey: new Uint8Array(32).fill(61) })
 
 type EntryParams = {
   issuer: string
@@ -43,7 +44,7 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
     })
@@ -61,7 +62,7 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
   })
 
   test('rejects when the issuer leaf is floating (no controller)', async () => {
-    const c = ctx({ bindings: { [manager.id]: { leafKey: manager.publicKey } } })
+    const c = ctx({ bindings: { [manager.id]: { leafKey: manager.writeKey.publicKey } } })
     expect(
       await verifyDeviceEntry({
         options: { resolveControllerChain: fixtureResolveControllerChain },
@@ -81,7 +82,7 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
         [manager.id]: {
           controller: 'did:kokuin:someoneElse',
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
     })
@@ -103,7 +104,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
   test('accepts a co-device register by a manager device holding the grant', async () => {
     const cap = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
       controllerSeed: CONTROLLER_SEED,
     })
     const c = ctx({
@@ -111,7 +112,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
     })
@@ -131,7 +132,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
     })
@@ -151,7 +152,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
   test('revoke is authorized against controllerOf(subject)', async () => {
     const cap = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
       controllerSeed: CONTROLLER_SEED,
     })
     const c = ctx({
@@ -159,7 +160,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
       controllerOf: (did) => (did === 'did:key:zTarget' ? PROFILE : undefined),
@@ -177,7 +178,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
   test('rejects a revoke by a device of a DIFFERENT profile (thief holds only authenticate)', async () => {
     const cap = await buildManagementCapability({
       managerDID: other.id,
-      managerKey: other.publicKey,
+      managerKey: other.writeKey.publicKey,
       controllerSeed: CONTROLLER_SEED,
     })
     const c = ctx({
@@ -185,7 +186,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
         [other.id]: {
           controller: 'did:kokuin:otherProfile',
           head: fixtureHead(PREFIX),
-          leafKey: other.publicKey,
+          leafKey: other.writeKey.publicKey,
         },
       },
       controllerOf: () => PROFILE,
@@ -213,7 +214,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
       controllerOf,
@@ -223,7 +224,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
   test('rejects a co-device register whose subject is already bound to a DIFFERENT controller', async () => {
     const cap = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
       controllerSeed: CONTROLLER_SEED,
     })
     const c = await managerCtx((did) => (did === normalizeDID(victim) ? profileQ : undefined))
@@ -240,7 +241,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
   test('rejects a co-device add over a subject already bound to a DIFFERENT controller', async () => {
     const cap = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
       controllerSeed: CONTROLLER_SEED,
     })
     const c = await managerCtx((did) => (did === normalizeDID(victim) ? profileQ : undefined))
@@ -257,7 +258,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
   test('accepts a co-device register re-binding the subject to the SAME controller', async () => {
     const cap = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
       controllerSeed: CONTROLLER_SEED,
     })
     const c = await managerCtx((did) =>
@@ -276,7 +277,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
   test('accepts a co-device register over a brand-new (unbound) subject', async () => {
     const cap = await buildManagementCapability({
       managerDID: manager.id,
-      managerKey: manager.publicKey,
+      managerKey: manager.writeKey.publicKey,
       controllerSeed: CONTROLLER_SEED,
     })
     const c = await managerCtx(() => undefined)
@@ -300,7 +301,7 @@ describe('verifyDeviceEntry — beacon (self-scoped, no capability)', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
     })
@@ -320,7 +321,7 @@ describe('verifyDeviceEntry — beacon (self-scoped, no capability)', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
     })
@@ -354,7 +355,7 @@ describe('registry and current-tree agreement', () => {
         [manager.id]: {
           controller: PROFILE,
           head: fixtureHead(PREFIX),
-          leafKey: manager.publicKey,
+          leafKey: manager.writeKey.publicKey,
         },
       },
       controllerOf: () => 'did:kokuin:otherProfile',
@@ -380,7 +381,7 @@ describe('registry and current-tree agreement', () => {
     async (op) => {
       const cap = await buildManagementCapability({
         managerDID: manager.id,
-        managerKey: manager.publicKey,
+        managerKey: manager.writeKey.publicKey,
         controllerSeed: CONTROLLER_SEED,
       })
       const c = ctx({
@@ -388,12 +389,12 @@ describe('registry and current-tree agreement', () => {
           [manager.id]: {
             controller: PROFILE,
             head: fixtureHead(PREFIX),
-            leafKey: manager.publicKey,
+            leafKey: manager.writeKey.publicKey,
           },
           [other.id]: {
             controller: 'did:kokuin:otherProfile',
             head: fixtureHead(PREFIX),
-            leafKey: other.publicKey,
+            leafKey: other.writeKey.publicKey,
           },
         },
         controllerOf: () => PROFILE,
@@ -421,7 +422,7 @@ describe('registry and current-tree agreement', () => {
     async (op) => {
       const cap = await buildManagementCapability({
         managerDID: manager.id,
-        managerKey: manager.publicKey,
+        managerKey: manager.writeKey.publicKey,
         controllerSeed: CONTROLLER_SEED,
       })
       const c = ctx({
@@ -429,9 +430,9 @@ describe('registry and current-tree agreement', () => {
           [manager.id]: {
             controller: PROFILE,
             head: fixtureHead(PREFIX),
-            leafKey: manager.publicKey,
+            leafKey: manager.writeKey.publicKey,
           },
-          [other.id]: { leafKey: other.publicKey },
+          [other.id]: { leafKey: other.writeKey.publicKey },
         },
         controllerOf: () => PROFILE,
       })

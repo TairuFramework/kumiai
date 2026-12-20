@@ -8,8 +8,8 @@ import {
   joinFromWelcome,
   makeMember,
   mintInvite,
-  newIdentity,
 } from './app-lane-e2e.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -19,8 +19,8 @@ describe('directed RPC over real MLS, end to end', () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -45,6 +45,7 @@ describe('directed RPC over real MLS, end to end', () => {
       bodies,
     })
     const addBob = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,
@@ -91,8 +92,8 @@ describe('directed RPC over real MLS, end to end', () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -117,6 +118,7 @@ describe('directed RPC over real MLS, end to end', () => {
       bodies,
     })
     const addBob = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,
@@ -161,8 +163,8 @@ describe('a member that reconnects while its old connection is still up', () => 
     const hub = createWireHub()
     const bodies = createEntryBodies()
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
+    const aliceID = await deviceIdentity()
+    const bobID = await deviceIdentity()
     const aliceSlot = createLedgerEntrySlot()
     const bobSlot = createLedgerEntrySlot()
     for (const slot of [aliceSlot, bobSlot]) {
@@ -187,6 +189,7 @@ describe('a member that reconnects while its old connection is still up', () => 
       bodies,
     })
     const addBob = await commitInvite({
+      identity: aliceID,
       now: Date.now,
       group: aliceHandle,
       keyPackage: material.bundle.publicPackage,

@@ -1,5 +1,5 @@
 import { createControllerIdentity, createInception, didFromInception } from '@kokuin/controller'
-import { createFullIdentity, type OwnIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import {
   deriveChainID,
   hubKeyPairFromSeed,
@@ -28,6 +28,7 @@ import { expect, test } from 'vitest'
 
 import { rememberToken } from './fixtures/capability-tokens.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 test('a commit with 64 controller handovers and its welcome fit a hub publish', async () => {
   const filled = (seed: number) => new Uint8Array(32).fill(seed)
@@ -51,25 +52,22 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
     )
     current = next
   }
-  const agent = (seed: number) => {
-    const privateKey = new Uint8Array(32).fill(seed)
-    return { ...createFullIdentity({ privateKey }), privateKey }
-  }
+  const agent = (seed: number) => deviceIdentity({ seed })
   const seed = new Uint8Array(32).fill(31)
   const inception = await createInception({ seed, profile: 0 })
   const epoch = { did: didFromInception(inception.event), log: { chain: [inception], events: [] } }
   const signer = await createControllerIdentity({ seed, profile: 0, log: epoch.log })
-  const trustedGrant = async (identity: OwnIdentity) => {
+  const trustedGrant = async (identity: MultiKeyIdentity) => {
     return await mintTrustedGrant({
       now: Date.now,
       signer,
       controllerID: epoch.did,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: Math.floor(Date.now() / 1000) + 7200,
     })
   }
-  const creator = agent(41)
+  const creator = await agent(41)
   const parent = await trustedGrant(creator)
   const root: ControllerBinding = {
     id: epoch.did,
@@ -77,14 +75,14 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
     capabilityDigest: rememberToken(parent),
   }
   const delegatedDevice = async (seed: number) => {
-    const identity = agent(seed)
+    const identity = await agent(seed)
     const holder = await trustedGrant(identity)
     const capability = await mintLeafCapability({
       now: Date.now,
       signer: creator,
       controllerID: epoch.did,
       audience: identity.id,
-      leafKey: identity.publicKey,
+      leafKey: identity.writeKey.publicKey,
       exp: Math.floor(Date.now() / 1000) + 1000,
       parent,
     })
@@ -127,6 +125,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
       recipientDID: device.identity.id,
     })
     const added = await commitInvite({
+      identity: creator,
       now: Date.now,
       group,
       invite,
@@ -160,7 +159,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
   entries.push(handover)
   const controllerData = encodeHubControllerChain(entries)
   expect(controllerData.byteLength).toBe(10_945)
-  const moved = await commitHubHandover({ group, handover })
+  const moved = await commitHubHandover({ identity: creator, group, handover })
   const limit = hubProtocol['hub/v1/publish'].param.properties.payload.maxLength
   expect(toB64(moved.commitMessage).length).toBeLessThanOrEqual(limit)
   group = moved.newGroup
@@ -172,6 +171,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
     group.extensions().find((ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE)?.data,
   ).toEqual(controllerData)
   const renewed = await renewLeaf({
+    identity: creator,
     now: Date.now,
     group,
     binding: root,
@@ -190,6 +190,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
     recipientDID: newcomer.identity.id,
   })
   const added = await commitInvite({
+    identity: creator,
     now: Date.now,
     group,
     invite,

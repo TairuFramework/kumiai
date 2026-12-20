@@ -1,4 +1,3 @@
-import { createIdentity, randomIdentity } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { fromB64U, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
@@ -28,10 +27,11 @@ import { type HubAnchorKeys, readHubAnchorKeys } from '../src/index.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { createFixtureIdentity, identityForGroup, randomIdentity } from './fixtures/device.js'
 
 describe('group anchor', () => {
   test('an anchor with a structured app survives createGroup → readGroupAnchor', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const app = {
       recoverySecret: 'c2VjcmV0',
       peers: ['did:example:a', 'did:example:b'],
@@ -58,7 +58,7 @@ describe('group anchor', () => {
   })
 
   test('an anchor with no app round-trips and reads back with app undefined', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 2 }
 
     const { group } = await createGroup(
@@ -78,7 +78,7 @@ describe('group anchor', () => {
   })
 
   test('a future-version anchor carrying an app joins but reads back with app withheld', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const app = { recoverySecret: 'v2-seed', shape: 'unknown-to-v1' }
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 2, app }
 
@@ -99,7 +99,7 @@ describe('group anchor', () => {
   })
 
   test('createGroup without extensions auto-anchors with the default creator anchor', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const { group } = await createGroup(
       fixtureOptions({ now: Date.now, identity: alice, groupID: 'plain' }),
     )
@@ -111,7 +111,7 @@ describe('group anchor', () => {
   })
 
   test('createGroup fails closed when the anchor extension is present but undecodable', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const corrupt = {
       type: GROUP_ANCHOR_EXTENSION_TYPE,
       data: new Uint8Array([0xff, 0xff, 0xff]),
@@ -130,8 +130,8 @@ describe('group anchor', () => {
   })
 
   test('createGroup rejects a caller-supplied anchor whose creatorDID is not the creating identity', async () => {
-    const alice = randomIdentity()
-    const mallory = randomIdentity()
+    const alice = await randomIdentity()
+    const mallory = await randomIdentity()
     const anchor: GroupAnchor = { creatorDID: mallory.id, version: 1 }
 
     await expect(
@@ -215,8 +215,8 @@ describe('group anchor', () => {
   })
 
   test('an anchored group invites and admits a member who reads the same anchor', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const app = { recoverySecret: 'seed', epoch0Admin: 'alice' }
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1, app }
 
@@ -246,6 +246,7 @@ describe('group anchor', () => {
     })
 
     const { welcomeMessage, commitMessage } = await commitInvite({
+      identity: identityForGroup(aliceGroup),
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobBundle.publicPackage,
@@ -268,7 +269,7 @@ describe('group anchor', () => {
   })
 
   test('a GCE builder copies the anchor extension verbatim, never a re-encode', async () => {
-    const alice = randomIdentity()
+    const alice = await randomIdentity()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1, app: { recoverySecret: 's' } }
     const { group } = await createGroup(
       fixtureOptions({
@@ -331,10 +332,7 @@ test('strictLifecycleAnchorNumbers', () => {
 
 async function suppliedAnchorFixture() {
   const leaf = await buildBoundLeaf()
-  const identity = await createIdentity({
-    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(41) }],
-    didMethod: 'key',
-  })
+  const identity = await createFixtureIdentity({ writeSeed: new Uint8Array(32).fill(41) })
   const controller = parseMLSCredentialIdentity(leaf.identity).controller
   if (controller == null) throw new Error('fixture has no controller binding')
   return { identity, controller }
@@ -468,7 +466,7 @@ test('a supplied controller refuses creation without a binding', async () => {
 })
 
 test('a supplied standard anchor keeps its exact bytes without a binding', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const bytes = new TextEncoder().encode(
     JSON.stringify(
       { app: { recoverySecret: 'seed' }, version: 1, creatorDID: identity.id },
@@ -495,8 +493,8 @@ const SMALL_ORDER = Uint8Array.from([1, ...new Array(31).fill(0)])
 test.each([CONTROLLER, null])(
   'createGroup writes the hub keys into the anchor and a Welcome joiner reads them: %j',
   async (initialControllerKey) => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const hub: HubAnchorKeys = { genesisKey: GENESIS, initialControllerKey }
     const { group } = await createGroup(
       fixtureOptions({
@@ -514,6 +512,7 @@ test.each([CONTROLLER, null])(
       permission: 'member',
     })
     const { welcomeMessage } = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bundle.publicPackage,
@@ -538,7 +537,7 @@ test.each([CONTROLLER, null])(
 )
 
 test('creation without hub keys preserves the default anchor bytes', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'no-hub' }),
   )
@@ -556,7 +555,7 @@ for (const field of ['genesisKey', 'initialControllerKey'] as const) {
         createGroup(
           fixtureOptions({
             now: Date.now,
-            identity: randomIdentity(),
+            identity: await randomIdentity(),
             groupID: 'invalid-hub',
             hub: { genesisKey: GENESIS, initialControllerKey: CONTROLLER, [field]: key },
           }),
@@ -614,7 +613,7 @@ for (const version of [1, 2]) {
 }
 
 test('the hub genesis key is part of the recovery secret', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const secrets: Array<string> = []
   for (const genesisKey of [
     GENESIS,
@@ -641,7 +640,7 @@ test.each([
   { hubGenesis: toB64U(CONTROLLER) },
   { hubGenesis: toB64U(GENESIS), hubInitialController: toB64U(CONTROLLER) },
 ])('a supplied anchor must carry exactly the hub keys it is created with: %j', async (fields) => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   await expect(
     createGroup(
       fixtureOptions({
@@ -656,7 +655,7 @@ test.each([
 })
 
 test('a supplied anchor with matching hub keys keeps its bytes', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const supplied = buildGroupAnchorExtension({
     creatorDID: identity.id,
     version: 1,

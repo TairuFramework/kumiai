@@ -13,8 +13,8 @@ test('measures holder-grant KeyPackage uploads against the upload limit', async 
     renewEvery: Math.floor(Date.now() / 1000) + 10_000,
   })
   const snapshot = snapshotOf({ state: epoch.head })
-  const holder = agent(41)
-  const device = agent(62)
+  const holder = await agent(41)
+  const device = await agent(62)
   for (let count = 1; count <= 50; count++) {
     const prior = epoch.log.chain.at(-1)
     if (prior == null) throw new Error('Missing prior')
@@ -49,9 +49,9 @@ test('measures holder-grant KeyPackage uploads against the upload limit', async 
           0,
         ),
         limit: MAX_KEY_PACKAGE_LENGTH,
-        fits: item.length <= MAX_KEY_PACKAGE_LENGTH,
+        fitsWithMargin: item.length * 1.25 <= MAX_KEY_PACKAGE_LENGTH,
       }),
     )
-    expect(item.length <= MAX_KEY_PACKAGE_LENGTH).toBe(true)
+    expect(item.length * 1.25).toBeLessThanOrEqual(MAX_KEY_PACKAGE_LENGTH)
   }
 }, 120_000)

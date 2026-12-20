@@ -45,6 +45,7 @@ import {
   withholdCommitTraffic,
 } from './fixtures/activation-peer.js'
 import { wireFixture } from './fixtures/delegated-recovery.js'
+import { deviceIdentity } from './fixtures/device.js'
 import { drainUntil } from './fixtures/drain.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -53,7 +54,7 @@ afterEach(async () => {
 })
 
 test('anchored crypto without an MLS lane fails before topic use', async () => {
-  const identity = randomIdentity()
+  const identity = await deviceIdentity()
   const { group } = await createGroup({
     identity,
     groupID: 'crypto-only-anchor',
@@ -481,16 +482,19 @@ test.each(['ordinary', 'registry'] as const)(
         },
       })
       const offlineFirst = await commitLedgerEntries({
+        identity: unresolved.creator.identity,
         group: offlineRoot,
         tokens: [token],
         yield: false,
       })
       const offlineParent = await commitLedgerEntries({
+        identity: unresolved.creator.identity,
         group: offlineFirst.newGroup,
         tokens: [token],
         yield: false,
       })
       const offlineChild = await commitLedgerEntries({
+        identity: unresolved.creator.identity,
         group: offlineParent.newGroup,
         tokens: [token],
         yield: false,

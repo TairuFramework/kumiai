@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   contentTypes,
   createApplicationMessage,
@@ -21,11 +20,12 @@ import {
   processWelcome,
 } from '../src/index.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 async function oracleGroup(groupID: string) {
-  const creator = randomIdentity()
-  const identity = randomIdentity()
+  const creator = await randomIdentity()
+  const identity = await randomIdentity()
   const bodies = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -53,6 +53,7 @@ async function oracleGroup(groupID: string) {
     identity,
   })
   const added = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,

@@ -5,7 +5,7 @@ import { DirectTransports } from '@enkaku/transport'
 import { HozonDB } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { PostgresAdapter } from '@hozon/postgres'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { randomIdentity, type SigningIdentity } from '@kokuin/token'
 import {
   deriveBoundTopicID,
   deriveChainID,
@@ -84,7 +84,7 @@ async function fixture(backend: 'memory' | 'sqlite' | 'postgres') {
     await Promise.all(transports.map((transport) => transport.dispose()))
     await db?.close()
   })
-  function connect(member: OwnIdentity) {
+  function connect(member: SigningIdentity) {
     let current: WireTransport = new DirectTransports()
     transports.push(current)
     accept(current.server)
@@ -215,7 +215,11 @@ async function setup(backend: 'memory' | 'sqlite' | 'postgres') {
       },
     })
     real.bodies.set(ledgerEntryDigest(token), token)
-    const next = await commitLedgerEntries({ group: params.parent, tokens: [token] })
+    const next = await commitLedgerEntries({
+      identity: alice.identity,
+      group: params.parent,
+      tokens: [token],
+    })
     const pending = withRotationSigner({
       parent: params.parent,
       child: next.newGroup,

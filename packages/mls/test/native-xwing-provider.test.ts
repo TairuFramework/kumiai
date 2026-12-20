@@ -1,5 +1,4 @@
 import { nobleCrypto } from '@kokuin/crypto'
-import { randomIdentity } from '@kokuin/token'
 import { expect, test, vi } from 'vitest'
 
 import { createNobleCryptoProvider } from '../src/engine/crypto.js'
@@ -16,6 +15,7 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { nativeXWingCrypto } from './fixtures/native-xwing.js'
 
 const ikm = Uint8Array.from({ length: 64 }, (_, index) => index)
@@ -102,8 +102,8 @@ test.each(['noble', 'native'] as const)(
 
 test('native X-Wing provider creates a group and joins a member through Welcome', async () => {
   const crypto = nativeXWingCrypto()
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -131,6 +131,7 @@ test('native X-Wing provider creates a group and joins a member through Welcome'
     fixtureOptions({ now: Date.now, identity: bob, crypto }),
   )
   const added = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     keyPackage: bundle.publicPackage,

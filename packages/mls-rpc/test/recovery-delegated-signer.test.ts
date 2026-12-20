@@ -169,7 +169,7 @@ for (const exit of [
           exit === 'signing failure'
             ? {
                 ...member.identity,
-                signToken: async () => {
+                signAuthorityToken: async () => {
                   throw new Error('Signing failed')
                 },
               }

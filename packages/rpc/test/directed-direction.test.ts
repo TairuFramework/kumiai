@@ -117,3 +117,179 @@ test.each(['client', 'acceptor'] as const)(
     }
   },
 )
+
+test.each([true, false])(
+  'drops delayed calls while end is held (handler pending=%s)',
+  async (pending) => {
+    const hub = new FakeHub()
+    const mux = createHubMux({ hub, localDID: 'alice' })
+    mux.start()
+    const end = Promise.withResolvers<{ sequenceID: string }>()
+    const started = Promise.withResolvers<void>()
+    const handler = Promise.withResolvers<void>()
+    let runs = 0
+    let deliver!: (message: OpenedInbound) => void
+    const acceptor = createInboxAcceptor({
+      mux,
+      localDID: 'alice',
+      selfInboxTopic: 'in',
+      inbound: (listener) => {
+        deliver = listener
+        return () => {}
+      },
+      resolveSendTopic: () => 'out',
+      protocol,
+      protocolName: 'rpc',
+      handlers: {
+        ping: async () => {
+          if (++runs === 1 && pending) await handler.promise
+          return {}
+        },
+        notice: () => {},
+      },
+      wrap: async ({ bytes }) => bytes,
+    })
+    vi.spyOn(hub, 'publish')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(() => {
+        started.resolve()
+        return end.promise
+      })
+    const { encodeFrame } = hubTunnel
+    const send = (seq: number, senderDID = 'bob') => {
+      const payload = encodeFrame({
+        v: 1,
+        sessionID: 'old',
+        seq,
+        kind: 'message',
+        body: {
+          header: { typ: 'JWT', alg: 'none' },
+          payload: { typ: 'request', rid: String(seq), prc: 'ping', prm: {} },
+        },
+      })
+      deliver({
+        sequenceID: String(seq),
+        senderDID,
+        topicID: 'in',
+        protocol: 'rpc',
+        payload,
+      })
+    }
+    try {
+      if (pending) send(0)
+      send(1)
+      await started.promise
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const stamp = vi.spyOn(hubTunnel, 'encodeFrame')
+      send(2)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(runs).toBe(pending ? 2 : 1)
+      expect(stamp).not.toHaveBeenCalled()
+      send(0, 'carol')
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(runs).toBe(pending ? 3 : 2)
+    } finally {
+      handler.resolve()
+      end.resolve({ sequenceID: 'end' })
+      await acceptor.dispose()
+      await mux.dispose()
+    }
+  },
+)
+
+function directedFixture() {
+  const closed = Promise.withResolvers<void>()
+  const hub = new FakeHub()
+  const mux = createHubMux({ hub, localDID: 'alice' })
+  mux.start()
+  let deliver!: (message: OpenedInbound) => void
+  const directed = createDirectedClient<typeof protocol>({
+    mux,
+    localDID: 'alice',
+    memberDID: 'bob',
+    sendTopicID: 'out',
+    receiveTopicID: 'in',
+    inbound: (listener) => {
+      deliver = listener
+      return () => closed.resolve()
+    },
+    wrap: async ({ bytes }) => bytes,
+    protocol: 'rpc',
+    runtime: createRuntime({ getRandomID: () => 'session' }),
+  })
+  return {
+    hub,
+    closed: closed.promise,
+    directed,
+    client: directed.client,
+    send(frame: hubTunnel.HubFrame) {
+      deliver({
+        senderDID: 'bob',
+        topicID: 'in',
+        protocol: 'rpc',
+        sequenceID: String(frame.seq),
+        payload: hubTunnel.encodeFrame(frame),
+      })
+    },
+    async dispose() {
+      await directed.dispose()
+      await mux.dispose()
+    },
+  }
+}
+
+test('a failed publish rejects the writer and reports the cause to earlier callers', async () => {
+  const { client, hub, dispose } = directedFixture()
+  try {
+    const errors: Array<Error> = []
+    client.events.on('transportError', ({ error }) => {
+      errors.push(error)
+    })
+
+    const offline = new Error('offline')
+    const publish = hub.publish.bind(hub)
+    vi.spyOn(hub, 'publish').mockImplementationOnce(publish).mockRejectedValueOnce(offline)
+    const results = await Promise.allSettled([
+      client.request('ping', { param: {} }),
+      client.request('ping', { param: {} }),
+    ])
+    await client.disposed
+    expect(errors).toHaveLength(1)
+    const failure = errors[0]?.cause
+    expect(failure instanceof Error && failure.cause).toBe(offline)
+    expect(results[0].status === 'rejected' && results[0].reason).toBe(errors[0])
+    expect(results[1].status === 'rejected' && results[1].reason).toBe(offline)
+  } finally {
+    await dispose()
+  }
+})
+
+test('drains a burst of replies before session end', async () => {
+  const { client, send, dispose, closed, directed } = directedFixture()
+  try {
+    const values = Array.from({ length: 8 }, (_, n) => ({ n }))
+    const pending = Promise.all(
+      values.map((param, n) => client.request('ping', { id: String(n), param })),
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    for (const [seq, val] of values.entries()) {
+      send({
+        v: 1,
+        sessionID: 'session',
+        seq,
+        kind: 'message',
+        body: {
+          header: { typ: 'JWT', alg: 'none' },
+          payload: { typ: 'result', rid: String(seq), val },
+        },
+      })
+    }
+    send({ v: 1, sessionID: 'session', seq: values.length, kind: 'session-end' })
+    await closed
+    expect(directed.closed).toBe(true)
+    expect(client.signal.aborted).toBe(false)
+    expect(await pending).toEqual(values)
+  } finally {
+    await dispose()
+  }
+})

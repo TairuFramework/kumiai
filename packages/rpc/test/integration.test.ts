@@ -1,9 +1,11 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import type { MailboxHubEvent } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
-import { describe, expect, test } from 'vitest'
+import { EventEmitter } from '@sozai/event'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createGroupPeer } from '../src/index.js'
-import { createFakeCrypto } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, type FakeCrypto } from './fixtures/fake-crypto.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 40))
 
@@ -30,14 +32,15 @@ type Protocols = { app: typeof app }
 type PeerParams = {
   hub: FakeHub
   localDID: string
+  crypto?: FakeCrypto
   handlers: Record<string, unknown>
 }
 
-function peer({ hub, localDID, handlers }: PeerParams) {
+function peer({ hub, localDID, handlers, crypto }: PeerParams) {
   return createGroupPeer<Protocols>({
     logSource: 'loopback:test',
     hub,
-    crypto: createFakeCrypto({ epoch: 1, localDID }),
+    crypto: crypto ?? createFakeCrypto({ epoch: 1, localDID }),
     localDID,
     protocols: { app },
     handlers: { app: handlers } as never,
@@ -127,3 +130,126 @@ describe('group-rpc end-to-end (3 members over one hub)', () => {
     await alice.dispose()
   })
 })
+
+test('directed calls get a fresh session after a failed reply', async () => {
+  const hub = new FakeHub()
+  const alice = peer({ hub, localDID: 'alice', handlers: {} })
+  const bob = peer({ hub, localDID: 'bob', handlers: { 'app/who': () => ({ id: 'bob' }) } })
+  try {
+    await bob.protocol('app').to('alice')
+    const appPeer = alice.protocol('app')
+    const first = await appPeer.to('bob')
+    const publish = hub.publish.bind(hub)
+    let fail = true
+    vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
+      if (fail && params.senderDID === 'bob') {
+        fail = false
+        throw new Error('offline')
+      }
+      return publish(params)
+    })
+    await expect(first.request('app/who', { param: {} })).rejects.toBe('TransportDisposed')
+    const fresh = await appPeer.to('bob')
+    expect(fresh).not.toBe(first)
+    expect(await fresh.request('app/who', { param: {} })).toEqual({ id: 'bob' })
+  } finally {
+    await Promise.all([alice.dispose(), bob.dispose()])
+  }
+})
+
+test('session end aborts both calls before the second publish drains', async () => {
+  const hub = new FakeHub()
+  const alice = peer({ hub, localDID: 'alice', handlers: {} })
+  const reply = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const bob = peer({
+    hub,
+    localDID: 'bob',
+    handlers: {
+      'app/who': async () => {
+        await reply.promise
+        return { id: 'bob' }
+      },
+    },
+  })
+  try {
+    await bob.protocol('app').to('alice')
+    const appPeer = alice.protocol('app')
+    const first = await appPeer.to('bob')
+    const publish = hub.publish.bind(hub)
+    let sent = 0
+    let fail = true
+    vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
+      if (params.senderDID === 'alice' && ++sent === 2) {
+        started.resolve()
+        await held.promise
+      }
+      if (params.senderDID === 'bob' && fail) {
+        fail = false
+        throw new Error('offline')
+      }
+      return publish(params)
+    })
+    const failures: Array<unknown> = []
+    const request = () =>
+      first.request('app/who', { param: {} }).catch((error: unknown) => failures.push(error))
+    const pending = [request(), request()]
+    await started.promise
+    reply.resolve()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const fresh = await appPeer.to('bob')
+    expect.soft(fresh).not.toBe(first)
+    expect(failures).toEqual(['TransportDisposed', 'TransportDisposed'])
+    held.resolve()
+    await Promise.all(pending)
+    await first.disposed
+    expect(await appPeer.to('bob')).toBe(fresh)
+    expect(await fresh.request('app/who', { param: {} })).toEqual({ id: 'bob' })
+  } finally {
+    reply.resolve()
+    held.resolve()
+    await Promise.all([alice.dispose(), bob.dispose()])
+  }
+})
+
+test.each([false, true])(
+  'peer disposal cancels end watches (already waiting=%s)',
+  async (waiting) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const events = new EventEmitter<{ status: MailboxHubEvent }>()
+    const hub = Object.assign(new FakeHub(), { events })
+    const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
+    const wrap = vi.spyOn(crypto, 'wrap')
+    const alice = peer({ hub, localDID: 'alice', crypto, handlers: {} })
+    const bob = peer({ hub, localDID: 'bob', handlers: {} })
+    try {
+      const survivor = await bob.protocol('app').to('alice')
+      const client = await alice.protocol('app').to('bob')
+      const publish = vi.spyOn(hub, 'publish').mockRejectedValue(new Error('offline'))
+      await survivor.dispose()
+      await vi.advanceTimersByTimeAsync(0)
+      const baseline = vi.getTimerCount()
+      expect(events.listenerCount('status')).toBe(1)
+      if (waiting) {
+        await client.dispose()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(events.listenerCount('status')).toBe(2)
+      }
+      wrap.mockClear()
+      await alice.dispose()
+      await vi.advanceTimersByTimeAsync(0)
+      expect.soft(events.listenerCount('status')).toBe(1)
+      expect.soft(vi.getTimerCount()).toBe(baseline)
+      publish.mockClear()
+      await events.emit('status', { type: 'connected' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrap).not.toHaveBeenCalled()
+      expect(publish).toHaveBeenCalledTimes(1)
+      expect(events.listenerCount('status')).toBe(0)
+    } finally {
+      await Promise.all([alice.dispose(), bob.dispose()])
+      vi.useRealTimers()
+    }
+  },
+)

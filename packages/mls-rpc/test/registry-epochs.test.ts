@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -21,7 +20,7 @@ import {
   MissingGroupMLSStateError,
   MLSEncryptor,
 } from '@kumiai/mls-rpc'
-import { buildRealCommit, type MemoryScope } from '@kumiai/mls-rpc-testing'
+import { buildRealCommit, type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -72,7 +71,7 @@ test.each(['staged open', 'transaction refresh', 'receiver drain'] as const)(
     const s = await setup()
     const base = s.group.real.committer.handle
     const branch = async () => {
-      const identity = randomIdentity()
+      const identity = await randomDeviceIdentity()
       const bundle = await createKeyPackageBundle(
         fixtureOptions({
           now: Date.now,
@@ -88,7 +87,13 @@ test.each(['staged open', 'transaction refresh', 'receiver drain'] as const)(
       })
       for (const token of invite.ledgerEntries)
         s.group.real.bodies.set(ledgerEntryDigest(token), token)
-      return commitInvite({ now: Date.now, group: base, keyPackage: bundle.publicPackage, invite })
+      return commitInvite({
+        identity: s.group.real.committer.identity,
+        now: Date.now,
+        group: base,
+        keyPackage: bundle.publicPackage,
+        invite,
+      })
     }
     const advanced = await branch()
     const forked = await branch()
@@ -178,6 +183,7 @@ test('a commit received during a merged save drops the incompatible live handle'
   const token = s.group.real.committer.handle.ledgerTokens.at(-1)
   if (token == null) throw new Error('missing ledger token')
   const { commitMessage: nextCommit } = await commitLedgerEntries({
+    identity: s.group.real.committer.identity,
     group: s.group.real.committer.handle,
     tokens: [token],
   })
@@ -216,7 +222,7 @@ test('a commit received during a merged save drops the incompatible live handle'
 async function rosterSetup() {
   const s = await setup()
   const admin = s.group.real.committer.identity
-  const member = randomIdentity()
+  const member = await randomDeviceIdentity()
   const created = await createGroup(
     fixtureOptions({
       now: Date.now,
@@ -242,6 +248,7 @@ async function rosterSetup() {
       permission: 'member',
     })
     const added = await commitInvite({
+      identity: admin,
       now: Date.now,
       group,
       keyPackage: bundle.publicPackage,
@@ -262,7 +269,7 @@ test('epoch events carry the committed roster across removal and re-add', async 
   await s.registry.replaceHandle({ groupID: s.groupID, handle: admitted.newGroup })
   const leafIndex = admitted.newGroup.findMemberLeafIndex(s.member.id)
   if (leafIndex == null) throw new Error('missing member leaf')
-  const removed = await removeMember({ group: admitted.newGroup, leafIndex })
+  const removed = await removeMember({ identity: s.admin, group: admitted.newGroup, leafIndex })
   await s.registry.replaceHandle({ groupID: s.groupID, handle: removed.newGroup })
   const readmitted = await s.invite(removed.newGroup)
   await s.registry.replaceHandle({ groupID: s.groupID, handle: readmitted.newGroup })
@@ -319,7 +326,7 @@ test('a newer Welcome seeds over a removed row with one save', async () => {
   })
   const leafIndex = admitted.newGroup.findMemberLeafIndex(s.member.id)
   if (leafIndex == null) throw new Error('phone leaf missing before removal')
-  const removal = await removeMember({ group: admitted.newGroup, leafIndex })
+  const removal = await removeMember({ identity: s.admin, group: admitted.newGroup, leafIndex })
   await phoneHandle.processMessage({ message: removal.commitMessage })
   expect(phoneHandle.findMemberLeafIndex(s.member.id)).toBeUndefined()
   const readmitted = await s.invite(removal.newGroup)

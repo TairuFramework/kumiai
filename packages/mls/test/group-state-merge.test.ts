@@ -1,4 +1,4 @@
-import { randomIdentity, type SigningIdentity } from '@kokuin/token'
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
@@ -21,6 +21,7 @@ import { GroupStateMismatchError, type GroupStateMismatchField } from '../src/in
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import {
   decodeEngine,
   encodeEngine,
@@ -30,8 +31,8 @@ import {
 } from './fixtures/engine.js'
 
 async function twoMemberGroup(groupID: string) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const tokens = new Map<string, string>()
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => {
@@ -56,6 +57,7 @@ async function twoMemberGroup(groupID: string) {
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
+    identity: identityForGroup(created),
     now: Date.now,
     group: created,
     keyPackage: bundle.publicPackage,
@@ -73,7 +75,7 @@ async function twoMemberGroup(groupID: string) {
 
 async function soloGroup(groupID: string) {
   const { group } = await createGroup(
-    fixtureOptions({ now: Date.now, identity: randomIdentity(), groupID }),
+    fixtureOptions({ now: Date.now, identity: await randomIdentity(), groupID }),
   )
   return group
 }
@@ -112,8 +114,8 @@ function expectMismatch({ durable, volatile, field }: ExpectMismatchParams) {
   )
 }
 
-async function inviteAnother(group: GroupHandle, identity: SigningIdentity) {
-  const recipient = randomIdentity()
+async function inviteAnother(group: GroupHandle, identity: MultiKeyIdentity) {
+  const recipient = await randomIdentity()
   const { invite } = await createInvite({
     group,
     identity,
@@ -123,7 +125,13 @@ async function inviteAnother(group: GroupHandle, identity: SigningIdentity) {
   const bundle = await createKeyPackageBundle(
     fixtureOptions({ now: Date.now, identity: recipient }),
   )
-  return await commitInvite({ now: Date.now, group, invite, keyPackage: bundle.publicPackage })
+  return await commitInvite({
+    identity: identityForGroup(group),
+    now: Date.now,
+    group,
+    invite,
+    keyPackage: bundle.publicPackage,
+  })
 }
 
 test('a consumption that failed to persist stays consumed after merge', async () => {
@@ -328,7 +336,7 @@ test('states of different groups are refused', async () => {
 })
 
 test('forked states of the same epoch are refused', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   const { group: alice } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'merge-fork' }),
   )

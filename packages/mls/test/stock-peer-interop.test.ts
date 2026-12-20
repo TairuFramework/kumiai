@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import {
   contentTypes,
   createApplicationMessage,
@@ -39,6 +38,7 @@ import {
   signLedgerEntry,
 } from '../src/index.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineState } from './fixtures/engine.js'
 
 const text = (value: string) => new TextEncoder().encode(value)
@@ -57,8 +57,8 @@ function framed(bytes: Uint8Array) {
 }
 
 async function stockPeerRoundTrip({ updatePath }: { updatePath: boolean }) {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const context = await stockContext()
   const bobKeys = await generateKeyPackageWithKey({
     cipherSuite: context.cipherSuite,
@@ -66,7 +66,7 @@ async function stockPeerRoundTrip({ updatePath }: { updatePath: boolean }) {
       credentialType: defaultCredentialTypes.basic,
       identity: makeMLSCredential({ identity: bob }),
     },
-    signatureKeyPair: { signKey: bob.privateKey, publicKey: bob.publicKey },
+    signatureKeyPair: { signKey: bob.writeKey.privateKey, publicKey: bob.writeKey.publicKey },
     capabilities: controlCapabilities(),
   })
   const { group } = await createGroup({
@@ -82,6 +82,7 @@ async function stockPeerRoundTrip({ updatePath }: { updatePath: boolean }) {
     permission: 'member',
   })
   const { newGroup, welcomeMessage } = await commitInvite({
+    identity: identityForGroup(group),
     now: Date.now,
     group,
     invite,
@@ -142,8 +143,8 @@ test('stockPeerJoinsXWingGroupWithUpdatePath', async () => {
 })
 
 test('a kumiai member joins a group created by a stock ts-mls peer from Welcome bytes', async () => {
-  const alice = randomIdentity()
-  const bob = randomIdentity()
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
   const groupID = 'kumiai-join-stock'
   const context = await stockContext()
   const aliceKeys = await generateKeyPackageWithKey({
@@ -152,7 +153,7 @@ test('a kumiai member joins a group created by a stock ts-mls peer from Welcome 
       credentialType: defaultCredentialTypes.basic,
       identity: makeMLSCredential({ identity: alice }),
     },
-    signatureKeyPair: { signKey: alice.privateKey, publicKey: alice.publicKey },
+    signatureKeyPair: { signKey: alice.writeKey.privateKey, publicKey: alice.writeKey.publicKey },
     capabilities: controlCapabilities(),
   })
   const role = await signLedgerEntry({

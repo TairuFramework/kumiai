@@ -1,4 +1,3 @@
-import { randomIdentity } from '@kokuin/token'
 import { decode, encode, greaseValues, keyPackageDecoder, keyPackageEncoder } from 'ts-mls'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -16,11 +15,12 @@ import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { identityForGroup, randomIdentity } from './fixtures/device.js'
 import { engineKeyPackage } from './fixtures/engine.js'
 
 describe('createLastResortKeyPackageBundle', () => {
   test('stamps the last_resort extension, carrying no data', async () => {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const bundle = await createLastResortKeyPackageBundle(
       fixtureOptions({ now: Date.now, identity }),
     )
@@ -35,7 +35,7 @@ describe('createLastResortKeyPackageBundle', () => {
 
   test('an ordinary bundle carries no last_resort extension', async () => {
     const bundle = await createKeyPackageBundle(
-      fixtureOptions({ now: Date.now, identity: randomIdentity() }),
+      fixtureOptions({ now: Date.now, identity: await randomIdentity() }),
     )
     expect(
       engineKeyPackage(bundle.publicPackage).extensions.some(
@@ -45,7 +45,7 @@ describe('createLastResortKeyPackageBundle', () => {
   })
 
   test('keeps the GREASE extensions ts-mls would otherwise have added', async () => {
-    const identity = randomIdentity()
+    const identity = await randomIdentity()
     const seen = new Set<number>()
     for (let i = 0; i < 30; i++) {
       const bundle = await createLastResortKeyPackageBundle(
@@ -61,8 +61,8 @@ describe('createLastResortKeyPackageBundle', () => {
   })
 
   test('a peer that knows nothing about the extension still admits the member', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const tokens = new Map<string, string>()
     const publish = (invite: Invite) => {
       for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
@@ -94,6 +94,7 @@ describe('createLastResortKeyPackageBundle', () => {
       fixtureOptions({ now: Date.now, identity: bob }),
     )
     const added = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bundle.publicPackage,
@@ -111,9 +112,9 @@ describe('createLastResortKeyPackageBundle', () => {
   })
 
   test('the same last-resort bundle joins two different groups', async () => {
-    const alice = randomIdentity()
-    const carol = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const carol = await randomIdentity()
+    const bob = await randomIdentity()
 
     const tokens = new Map<string, string>()
     const publish = (invite: Invite) => {
@@ -146,6 +147,7 @@ describe('createLastResortKeyPackageBundle', () => {
     })
     publish(inviteA)
     const addedA = await commitInvite({
+      identity: identityForGroup(groupA),
       now: Date.now,
       group: groupA,
       keyPackage: bundle.publicPackage,
@@ -175,6 +177,7 @@ describe('createLastResortKeyPackageBundle', () => {
     })
     publish(inviteB)
     const addedB = await commitInvite({
+      identity: identityForGroup(groupB),
       now: Date.now,
       group: groupB,
       keyPackage: bundle.publicPackage,
@@ -200,7 +203,7 @@ describe('last-resort key package lifetime', () => {
     const bundle = await createLastResortKeyPackageBundle(
       fixtureOptions({
         now: Date.now,
-        identity: randomIdentity(),
+        identity: await randomIdentity(),
       }),
     )
     const { notBefore, notAfter } = engineKeyPackage(bundle.publicPackage).leafNode.lifetime
@@ -210,7 +213,7 @@ describe('last-resort key package lifetime', () => {
 
   test('an ordinary bundle carries the pinned ordinary lifetime', async () => {
     const bundle = await createKeyPackageBundle(
-      fixtureOptions({ now: Date.now, identity: randomIdentity() }),
+      fixtureOptions({ now: Date.now, identity: await randomIdentity() }),
     )
     const { notBefore, notAfter } = engineKeyPackage(bundle.publicPackage).leafNode.lifetime
     const days = Number(notAfter - notBefore) / 86400
@@ -218,8 +221,8 @@ describe('last-resort key package lifetime', () => {
   })
 
   test('is still addable 60 days after it was generated', async () => {
-    const alice = randomIdentity()
-    const bob = randomIdentity()
+    const alice = await randomIdentity()
+    const bob = await randomIdentity()
     const tokens = new Map<string, string>()
     const resolveLedgerEntries = async (ids: Array<string>) =>
       ids.map((id) => {
@@ -251,6 +254,7 @@ describe('last-resort key package lifetime', () => {
     vi.setSystemTime(Date.now() + 60 * 86400 * 1000)
 
     const added = await commitInvite({
+      identity: identityForGroup(group),
       now: Date.now,
       group,
       keyPackage: bundle.publicPackage,
@@ -261,7 +265,7 @@ describe('last-resort key package lifetime', () => {
 })
 
 test('early injected clocks cannot wrap package lifetime bounds on the wire', async () => {
-  const identity = randomIdentity()
+  const identity = await randomIdentity()
   for (const create of [createKeyPackageBundle, createLastResortKeyPackageBundle]) {
     const bundle = await create({ identity, now: () => 150_000 })
     const decoded = decode(

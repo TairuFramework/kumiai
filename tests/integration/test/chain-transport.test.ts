@@ -115,7 +115,11 @@ async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setu
       },
     })
     real.bodies.set(ledgerEntryDigest(token), token)
-    const promoted = await commitLedgerEntries({ group: alice.handle, tokens: [token] })
+    const promoted = await commitLedgerEntries({
+      identity: alice.identity,
+      group: alice.handle,
+      tokens: [token],
+    })
     alice.handle = promoted.newGroup
     for (const member of [bob, carol])
       await member.handle.processMessage({
@@ -233,7 +237,12 @@ async function removal({
         secretKey: s.controller.secretKey,
       })
     : undefined
-  const result = await removeMember({ group: parent, leafIndex, hubHandover })
+  const result = await removeMember({
+    identity: member.identity,
+    group: parent,
+    leafIndex,
+    hubHandover,
+  })
   const pending = withRotationSigner({
     parent,
     child: result.newGroup,
