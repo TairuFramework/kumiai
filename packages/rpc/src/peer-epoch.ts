@@ -463,7 +463,11 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         await params.member?.prepare(tag)
         params.member?.assertPublishing()
         const cached = runtime.directed.get(member)
-        if (cached != null) return cached.client
+        if (cached != null && !cached.client.signal.aborted) return cached.client
+        if (cached != null) {
+          runtime.directed.delete(member)
+          void cached.dispose().catch(() => {})
+        }
         const lane = inboxLane
         if (lane == null) throw new Error('Peer is not started')
         const created = createDirectedClient<ProtocolDefinition>({

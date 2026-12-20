@@ -207,6 +207,7 @@ export function createHubTunnelTransport<R, W>(
     onEvent,
     onSessionEnd,
   } = params
+  const preAborted = signal?.aborted === true
   const inboxCapacity = params.inboxCapacity ?? DEFAULT_INBOX_CAPACITY
 
   let lockedSessionID: string | null = typeof sessionID === 'string' ? sessionID : null
@@ -243,7 +244,7 @@ export function createHubTunnelTransport<R, W>(
     }
   }
 
-  const sendSessionEnd = (): void => {
+  const sendSessionEnd = async (): Promise<void> => {
     if (lockedSessionID == null) return
     const frame: HubFrame = {
       v: 1,
@@ -251,13 +252,49 @@ export function createHubTunnelTransport<R, W>(
       kind: 'session-end',
       seq: outboundSeq,
     }
-    void hub
-      .publish({
+    const publish = () =>
+      hub.publish({
         senderDID: localDID,
         topicID: sendTopicID,
         payload: encodeFrame(frame),
       })
-      .catch(() => {})
+    if (preAborted || hub.events == null) {
+      await publish()
+      return
+    }
+
+    // Recovery can race the rejection of the first publish.
+    const connected = Promise.withResolvers<boolean>()
+    const limit = reconnectTimeoutMs ?? idleTimeoutMs ?? 30_000
+    let expired = false
+    let unsubscribe: (() => void) | undefined
+    const cleanup = () => {
+      clearTimeout(timer)
+      const off = unsubscribe
+      unsubscribe = undefined
+      try {
+        off?.()
+      } catch {}
+    }
+    const timer = setTimeout(() => {
+      expired = true
+      cleanup()
+      connected.resolve(false)
+    }, limit)
+    try {
+      unsubscribe = hub.events.on('status', (event) => {
+        if (event.type === 'connected') connected.resolve(true)
+      })
+      try {
+        await publish()
+        return
+      } catch {
+        if (!(await connected.promise) || expired) return
+      }
+    } finally {
+      cleanup()
+    }
+    await publish()
   }
 
   const releaseResources = (): void => {
@@ -287,7 +324,7 @@ export function createHubTunnelTransport<R, W>(
   const teardown = (error?: unknown): void => {
     if (torndown) return
     releaseResources()
-    sendSessionEnd()
+    void sendSessionEnd().catch(() => {})
     if (error !== undefined && readableController != null) {
       try {
         readableController.error(error)
@@ -440,11 +477,16 @@ export function createHubTunnelTransport<R, W>(
         seq: outboundSeq++,
         body: value as unknown as Extract<HubFrame, { kind: 'message' }>['body'],
       }
-      await hub.publish({
-        senderDID: localDID,
-        topicID: sendTopicID,
-        payload: encodeFrame(frame),
-      })
+      try {
+        await hub.publish({
+          senderDID: localDID,
+          topicID: sendTopicID,
+          payload: encodeFrame(frame),
+        })
+      } catch (cause) {
+        teardown(new Error('Hub tunnel write failed', { cause }))
+        throw cause
+      }
       markActivity()
     },
     close() {

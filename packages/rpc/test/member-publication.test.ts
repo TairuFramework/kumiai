@@ -450,7 +450,9 @@ test.each(['room', 'missing'])(
       await entered.promise
       f.gate()
       release.resolve()
-      await vi.waitFor(() => expect(f.member.assertPublishing).toHaveBeenCalledTimes(2))
+      // Only a routed request has a tunnel whose session-end must also pass the gate.
+      const checks = protocol === 'room' ? 3 : 2
+      await vi.waitFor(() => expect(f.member.assertPublishing).toHaveBeenCalledTimes(checks))
       await completed.promise
       expect(sent.mock.calls).toEqual([])
     } finally {

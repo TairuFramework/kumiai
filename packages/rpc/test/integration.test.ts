@@ -1,6 +1,6 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { FakeHub } from '@kumiai/rpc-testing'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createGroupPeer } from '../src/index.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
@@ -126,4 +126,30 @@ describe('group-rpc end-to-end (3 members over one hub)', () => {
 
     await alice.dispose()
   })
+})
+
+test('directed calls get a fresh session after a failed reply', async () => {
+  const hub = new FakeHub()
+  const alice = peer({ hub, localDID: 'alice', handlers: {} })
+  const bob = peer({ hub, localDID: 'bob', handlers: { 'app/who': () => ({ id: 'bob' }) } })
+  try {
+    await bob.protocol('app').to('alice')
+    const appPeer = alice.protocol('app')
+    const first = await appPeer.to('bob')
+    const publish = hub.publish.bind(hub)
+    let fail = true
+    vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
+      if (fail && params.senderDID === 'bob') {
+        fail = false
+        throw new Error('offline')
+      }
+      return publish(params)
+    })
+    await expect(first.request('app/who', { param: {} })).rejects.toBe('TransportDisposed')
+    const fresh = await appPeer.to('bob')
+    expect(fresh).not.toBe(first)
+    expect(await fresh.request('app/who', { param: {} })).toEqual({ id: 'bob' })
+  } finally {
+    await Promise.all([alice.dispose(), bob.dispose()])
+  }
 })

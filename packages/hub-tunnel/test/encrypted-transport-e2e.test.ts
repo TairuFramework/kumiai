@@ -1,7 +1,7 @@
 import { Client } from '@enkaku/client'
 import { serve } from '@enkaku/server'
 import { randomIdentity } from '@kokuin/token'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createEncryptedHubTunnelTransport } from '../src/encrypted-transport.js'
 import {
@@ -27,9 +27,7 @@ type E2ESetup = {
   >
 }
 
-function createE2ESetup(): E2ESetup {
-  const hub = new FakeHub()
-  const sessionID = 's1'
+function createE2ESetup(hub = new FakeHub(), sessionID = 's1'): E2ESetup {
   const groupID = 'g1'
   const serverDID = 'did:peer:server'
   const clientDID = 'did:peer:client'
@@ -142,4 +140,44 @@ describe('createEncryptedHubTunnelTransport e2e', () => {
       hub.disconnect(clientDID)
     }
   })
+})
+
+test('encrypted session-end rejects the pending call before its deadline and allows a fresh session', async () => {
+  const hub = new FakeHub()
+  const publish = hub.publish.bind(hub)
+  const offline = Promise.withResolvers<void>()
+  let failures = 0
+  vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
+    if (params.senderDID === 'did:peer:server' && failures < 2) {
+      failures++
+      if (failures === 2) offline.resolve()
+      throw new Error('offline')
+    }
+    return publish(params)
+  })
+  for (const sessionID of ['failed', 'fresh']) {
+    const { serverTransport, clientTransport } = createE2ESetup(hub, sessionID)
+    const server = serve<EchoProtocol>({
+      handlers: echoHandlers,
+      requireAuth: false,
+      transport: serverTransport,
+    })
+    const client = new Client<EchoProtocol>({
+      transport: clientTransport,
+      identity: randomIdentity(),
+      requestTimeoutMs: 27000,
+    })
+    try {
+      const pending = client.request('echo/ping', { param: { msg: 'hi' } })
+      if (sessionID === 'failed') {
+        await offline.promise
+        hub.simulateConnected()
+        await expect(pending).rejects.toBe('TransportDisposed')
+      } else {
+        await expect(pending).resolves.toEqual({ msg: 'hi' })
+      }
+    } finally {
+      await Promise.allSettled([client.dispose(), server.dispose()])
+    }
+  }
 })

@@ -104,6 +104,7 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   const sessionID = getRandomID()
   let unsubscribe: (() => void) | undefined
   const hub: MailboxHub = {
+    ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
     async publish(publishParams) {
       const tagged = encodeDirectedPayload(protocol, publishParams.payload)
       const sealed =
@@ -263,11 +264,12 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
   })
   const sessions = new Map<string, ServerSession>()
 
-  const createSession = (senderDID: string): ServerSession => {
+  const createSession = (senderDID: string, sessionID: string): ServerSession => {
     const queue: Array<StoredMessage> = []
     let resolveNext: ((result: IteratorResult<StoredMessage>) => void) | undefined
     let closed = false
     const sessionHub: MailboxHub = {
+      ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
       async publish(publishParams) {
         const tagged = encodeDirectedPayload(protocolName, publishParams.payload)
         const sealed =
@@ -327,8 +329,7 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
       sendTopicID: resolveSendTopic(senderDID),
       receiveTopicID: selfInboxTopic,
     })
-    void server.handle(tunnel as ServerTransportOf<Protocol>)
-    return {
+    const session: ServerSession = {
       senderDID,
       feed: (frameBytes) => {
         const message: StoredMessage = {
@@ -355,6 +356,11 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
         await tunnel.dispose()
       },
     }
+    const retire = () => {
+      if (sessions.get(sessionID) === session) sessions.delete(sessionID)
+    }
+    void server.handle(tunnel as ServerTransportOf<Protocol>).then(retire, retire)
+    return session
   }
 
   const unsubscribe = inbound((message) => {
@@ -382,7 +388,7 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
       existing.feed(stamped)
       return
     }
-    const session = createSession(senderDID)
+    const session = createSession(senderDID, frame.sessionID)
     sessions.set(frame.sessionID, session)
     session.feed(stamped)
   })

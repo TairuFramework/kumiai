@@ -516,6 +516,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   const mailbox: HubMux['mailbox'] = {
+    ...(hub.events == null ? {} : { events: hub.events }),
     ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish: async (publishParams) => {
       if (suspended.signal.aborted) throw new PeerDisposedError('mux: publish after dispose')
