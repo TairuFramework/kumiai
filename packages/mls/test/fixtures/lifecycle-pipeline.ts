@@ -10,7 +10,12 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import type { CryptoProvider } from '@kokuin/crypto'
-import { type FullIdentity, type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
+import {
+  type FullIdentity,
+  isControllerDID,
+  type MultiKeyIdentity,
+  stringifyToken,
+} from '@kokuin/token'
 import {
   createApplicationMessage,
   createCommit,
@@ -180,7 +185,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
       profile: 0,
       log: asControllerLog(prefix),
     }))
-  const sign = signer.id.startsWith('did:kokuin:')
+  const sign = isControllerDID(signer.id)
     ? signer.signToken
     : authorityIdentity(signer).signAuthorityToken
   return {

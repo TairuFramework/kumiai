@@ -22,6 +22,7 @@ import type {
   AdoptionResult,
   AdoptionTrigger,
 } from './adoption-types.js'
+import { CONTROLLER_KEY_ALGORITHM } from './adoption-types.js'
 import {
   protocol,
   requestedNodes,
@@ -186,7 +187,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
           protocol('Signed handover differs from rotation')
         handover = {
           index: statement.index,
-          successorKey: { alg: 'Ed25519', bytes: statement.controllerKey },
+          successorKey: { alg: CONTROLLER_KEY_ALGORITHM, bytes: statement.controllerKey },
         }
       }
       if (handover != null && !pending.hubWitness.needsController)
@@ -198,7 +199,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
           parentNodeID: position.nodeID,
           childNodeID: toB64U(signed.child),
           parentEpoch: epoch,
-          signerKey: local == null ? null : { alg: 'Ed25519', bytes: local.key },
+          signerKey: local == null ? null : { alg: CONTROLLER_KEY_ALGORITHM, bytes: local.key },
           signerIndex: local?.index ?? 0,
           handover,
         }

@@ -1,5 +1,5 @@
-import { createRemove, encodeKey, epochHeads, foldLog, MAX_LOG_EVENTS } from '@kokuin/controller'
-import { normalizeDID } from '@kokuin/token'
+import { createRemove, epochHeads, foldLog, MAX_LOG_EVENTS } from '@kokuin/controller'
+import { encodePublicKey, normalizeDID } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -47,7 +47,10 @@ test.each(['missing', 'failed'] as const)(
           {
             ...projection,
             attestations: new Map([
-              [encodeKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }), 1200],
+              [
+                encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }),
+                1200,
+              ],
             ]),
           },
         ],
@@ -386,7 +389,7 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
   const projection = known.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')
   const attestations = new Map([
-    [encodeKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }), 1200],
+    [encodePublicKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }), 1200],
   ])
   const params = {
     group,
@@ -395,7 +398,10 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
     now: () => 500000,
   }
   expect(await recoverySignerEligible(params)).toBe(true)
-  attestations.set(encodeKey({ publicKey: b.identity.writeKey.publicKey, alg: 'EdDSA' }), 1100)
+  attestations.set(
+    encodePublicKey({ publicKey: b.identity.writeKey.publicKey, alg: 'EdDSA' }),
+    1100,
+  )
   expect(await recoverySignerEligible(params)).toBe(false)
   expect(await recoverySignerEligible({ ...params, registry: known })).toBe(true)
 })

@@ -1,4 +1,4 @@
-import { encodeKey } from '@kokuin/controller'
+import { encodePublicKey } from '@kokuin/token'
 import { gcm } from '@noble/ciphers/aes.js'
 import { expand, extract } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -100,7 +100,7 @@ test('names one leaf key algorithm for every shipped suite', () => {
 })
 
 test('refuses a confirmation key outside the leaf key policy', () => {
-  const kid = encodeKey({ alg: 'X-Wing', publicKey: new Uint8Array(1216).fill(1) })
+  const kid = encodePublicKey({ alg: 'X-Wing', publicKey: new Uint8Array(1216).fill(1) })
   expect(() =>
     capabilityKey({
       iss: 'issuer',

@@ -1,7 +1,7 @@
 import {
   createControllerIdentity,
-  createDeviceRevoke,
   createInception,
+  createSubjectRevoke,
   didFromInception,
 } from '@kokuin/controller'
 import type { MultiKeyIdentity } from '@kokuin/token'
@@ -339,7 +339,7 @@ async function boundSetup(lifetime = 3600) {
   const denialLog = async (did: string) => ({
     chain: [
       inception,
-      await createDeviceRevoke({
+      await createSubjectRevoke({
         seed,
         profile: 0,
         did: controllerID,

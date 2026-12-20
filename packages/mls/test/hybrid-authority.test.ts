@@ -3,11 +3,10 @@ import {
   createControllerIdentity,
   createInception,
   createRevoke,
-  encodeKey,
   keyTarget,
 } from '@kokuin/controller'
 import { compositeSign } from '@kokuin/crypto'
-import { createDeviceIdentity, encodePeer4, stringifyToken } from '@kokuin/token'
+import { createMultiKeyIdentity, encodePeer4, encodePublicKey, stringifyToken } from '@kokuin/token'
 import { fromUTF, toB64U } from '@sozai/codec'
 import { b64uFromJSON } from '@sozai/json'
 import { expect, test } from 'vitest'
@@ -41,7 +40,7 @@ import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 async function device(value: number) {
-  return createDeviceIdentity({
+  return createMultiKeyIdentity({
     writeSeed: new Uint8Array(32).fill(value),
     authoritySeed: new Uint8Array(32).fill(value + 1),
     agreementSeed: new Uint8Array(32).fill(value + 2),
@@ -203,7 +202,7 @@ test('a document sharing the victim leaf key cannot sign a child for the victim 
     log: asControllerLog([inception]),
   })
   const victim = await device(51)
-  const attacker = await createDeviceIdentity({
+  const attacker = await createMultiKeyIdentity({
     writeSeed: victim.writeKey.privateKey,
     authoritySeed: new Uint8Array(32).fill(222),
     agreementSeed: new Uint8Array(32).fill(224),
@@ -280,7 +279,7 @@ test.each(['write', 'kem', 'authority'] as const)(
       head: epoch.head,
       parents: [member.add],
       signer: epoch.root,
-      target: keyTarget(encodeKey(key)),
+      target: keyTarget(encodePublicKey(key)),
     })
     const registry = await registryForLog({
       controller: epoch.did,

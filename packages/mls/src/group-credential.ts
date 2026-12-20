@@ -1,4 +1,4 @@
-import { isPeer4, type MultiKeyIdentity, type OwnIdentity } from '@kokuin/token'
+import { isPeer4DID, type MultiKeyIdentity, type OwnIdentity } from '@kokuin/token'
 
 import type { ControllerBinding, MLSCredentialIdentity } from './credential.js'
 
@@ -22,7 +22,7 @@ export type MakeMLSCredentialParams = {
 
 export function makeMLSCredential({ identity, controller }: MakeMLSCredentialParams): Uint8Array {
   const id = identity.id
-  const isPeer = isPeer4(id)
+  const isPeer = isPeer4DID(id)
   const payload: MLSCredentialIdentity = { v: 1, id }
   if (controller != null) payload.controller = controller
   if (isPeer) {

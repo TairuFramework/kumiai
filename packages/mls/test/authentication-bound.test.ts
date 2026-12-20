@@ -5,14 +5,13 @@ import {
   createRotate,
   digestOf,
   EPOCH_SATURATED,
-  encodeKey,
   epochHeads,
   foldLog,
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { normalizeDID, stringifyToken } from '@kokuin/token'
+import { encodePublicKey, normalizeDID, stringifyToken } from '@kokuin/token'
 import { type Credential, defaultCredentialTypes, nodeTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -255,7 +254,7 @@ describe('offline leaf credential verification', () => {
       parents: [initial.head.epoch],
       member: {
         did: trusted.longForm,
-        key: encodeKey({ publicKey: trusted.writeKey.publicKey, alg: 'EdDSA' }),
+        key: encodePublicKey({ publicKey: trusted.writeKey.publicKey, alg: 'EdDSA' }),
         lease: 10000,
       },
     })
@@ -278,7 +277,7 @@ describe('offline leaf credential verification', () => {
     expect(rotate.event.m).toEqual([
       {
         did: trusted.longForm,
-        key: encodeKey({ publicKey: trusted.writeKey.publicKey, alg: 'EdDSA' }),
+        key: encodePublicKey({ publicKey: trusted.writeKey.publicKey, alg: 'EdDSA' }),
         add: digestOf(add.event),
         lease: 10000,
       },
@@ -1430,7 +1429,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
       parents: await epochHeads({ did: f.did, log: f.log }),
       member: {
         did: longForm,
-        key: encodeKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
+        key: encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
         lease: 1000,
       },
     })

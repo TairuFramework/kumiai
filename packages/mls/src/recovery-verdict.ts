@@ -163,7 +163,7 @@ export async function openRecoveryVerdict(
     ephemeralPrivateKey,
   })
   const token = await verifyToken({
-    payloadType: 'recovery',
+    keyPurpose: 'authority',
     crypto: group.crypto,
     token: new TextDecoder().decode(plaintext),
   })

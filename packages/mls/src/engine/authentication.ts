@@ -14,7 +14,8 @@ import {
   type DIDMethodResolver,
   documentDenied,
   getSignatureInfo,
-  isPeer4,
+  isControllerDID,
+  isPeer4DID,
   normalizeDID,
   type ResolvedMember,
   signingKeysOf,
@@ -76,7 +77,7 @@ export const MLS_DEVICES_RES = 'kumiai/devices'
 const EMPTY_DENY: ReadonlySet<string> = new Set()
 
 function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8Array): boolean {
-  if (isPeer4(parsed.id)) {
+  if (isPeer4DID(parsed.id)) {
     if (parsed.longForm == null) return false
     try {
       const [key] = signingKeysOf({ did: parsed.longForm, relationship: 'authentication' }) ?? []
@@ -146,7 +147,7 @@ type VerifyPinnedCapabilityParams = ControllerHeadResolutionOptions &
 
 async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Promise<void> {
   if (
-    !params.controllerID.startsWith('did:kokuin:') ||
+    !isControllerDID(params.controllerID) ||
     !(
       await foldChain({
         did: params.controllerID,
@@ -207,7 +208,8 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
       methods: [resolver],
       resolver: (did) => {
         const document = [params.audience, payload.iss].find(
-          (candidate) => isPeer4(candidate) && normalizeDID(candidate) === did && candidate !== did,
+          (candidate) =>
+            isPeer4DID(candidate) && normalizeDID(candidate) === did && candidate !== did,
         )
         return document == null ? undefined : validatePeer4LongForm(document).doc
       },
@@ -218,7 +220,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   if (payload.capDigest === undefined) {
     assertControllerGrant(payload, params.controllerID)
     const verified = await verifyToken({
-      payloadType: 'leaf-cap',
+      keyPurpose: 'authority',
       yield: params.yield,
       crypto: params.crypto,
       token: params.capability,
@@ -259,7 +261,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   if (params.stage !== 'structural' && isDenied(denySet, payload.iss))
     throw new LeafBindingError('denied-issuer')
   const child = await verifyToken({
-    payloadType: 'leaf-cap',
+    keyPurpose: 'authority',
     token: params.capability,
     crypto: params.crypto,
     yield: params.yield,
@@ -275,7 +277,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   assertValidIssuedAt({ payload: payload, atTime: payload.iat })
   assertValidNotBefore({ payload: payload, atTime: payload.iat })
   const verifiedParent = await verifyToken({
-    payloadType: 'leaf-cap',
+    keyPurpose: 'authority',
     yield: params.yield,
     crypto: params.crypto,
     token: parentRaw,
@@ -473,7 +475,7 @@ export async function verifyLeafCredential({
     }).frozen()
     if (binding.member != null) {
       if (
-        !binding.id.startsWith('did:kokuin:') ||
+        !isControllerDID(binding.id) ||
         !(await foldChain({ did: binding.id, chain: prefix, options })).ok
       )
         throw new LeafBindingError('controller-mismatch')

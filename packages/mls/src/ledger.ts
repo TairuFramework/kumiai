@@ -105,7 +105,7 @@ export async function verifyLedgerEntry<TValue = unknown>({
   let verified: Token<LedgerEntry<TValue>>
   try {
     verified = await verifyToken<LedgerEntry<TValue>>({
-      payloadType: 'ledger-entry',
+      keyPurpose: 'authority',
       ...options,
       crypto: observedProvider(options.crypto ?? nobleCrypto),
       token: token,

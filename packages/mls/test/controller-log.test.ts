@@ -11,7 +11,6 @@ import {
   deriveKeyMaterial,
   didFromInception,
   digestOf,
-  encodeKey,
   type InceptionEvent,
   isEpochEventShape,
   MAX_EPOCH_EVENTS,
@@ -22,6 +21,7 @@ import {
 } from '@kokuin/controller'
 import { compositeSign } from '@kokuin/crypto'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
+import { encodePublicKey } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { bytesToNumberLE, concatBytes } from '@noble/curves/utils.js'
 import { sha512 } from '@noble/hashes/sha2.js'
@@ -57,7 +57,7 @@ async function memberLog() {
   const head = folded.head
   const member = {
     did: identity.longForm,
-    key: encodeKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
+    key: encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
     lease: 1000,
   }
   const add = await createAdd({ ...params, head, parents: [head.epoch], member })
@@ -523,9 +523,11 @@ test.each([false, true])(
       controllerID: did,
       prefix: [inception, revoke],
     })
-    await expect(resolver.resolve({ did: did, header: {} })).rejects.toThrow(/Unknown DID/)
-    await expect(resolver.resolveHistoric?.({ did: did, header: {} })).rejects.toThrow(
-      /Unknown DID/,
-    )
+    await expect(
+      resolver.resolve({ did: did, header: { keyPurpose: 'authority' } }),
+    ).rejects.toThrow(/Unknown DID/)
+    await expect(
+      resolver.resolveHistoric?.({ did: did, header: { keyPurpose: 'authority' } }),
+    ).rejects.toThrow(/Unknown DID/)
   },
 )

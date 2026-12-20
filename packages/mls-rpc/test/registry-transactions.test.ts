@@ -1,7 +1,7 @@
 import {
   createControllerIdentity,
-  createDeviceRevoke,
   createInception,
+  createSubjectRevoke,
   didFromInception,
 } from '@kokuin/controller'
 import type { MultiKeyIdentity } from '@kokuin/token'
@@ -1374,7 +1374,7 @@ test.each(['replacement', 'private mutation', 'seed'] as const)(
     })
     const log = [
       bound.inception,
-      await createDeviceRevoke({
+      await createSubjectRevoke({
         seed: new Uint8Array(32).fill(73),
         profile: 0,
         did: bound.controllerID,

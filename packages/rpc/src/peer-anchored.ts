@@ -5,6 +5,7 @@ import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 
 import { createAdoptionCoordinator } from './adoption.js'
+import { CONTROLLER_KEY_ALGORITHM } from './adoption-types.js'
 import type { AnchorSlotQueue } from './anchor-slot.js'
 import { createAnchoredCommitLane } from './anchored-commit.js'
 import { decodeAnchoredFrame } from './anchored-frame.js'
@@ -375,7 +376,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       coordinator: () => {
         const next = createAdoptionCoordinator({
           groupID: group.commitTopicID,
-          genesisKey: { alg: 'Ed25519', bytes: group.anchor.genesisKey },
+          genesisKey: { alg: CONTROLLER_KEY_ALGORITHM, bytes: group.anchor.genesisKey },
           obligations,
           journal: commitJournal,
           mls: port,

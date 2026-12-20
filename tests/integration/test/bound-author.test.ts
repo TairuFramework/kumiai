@@ -269,7 +269,7 @@ test('a delegated request verifies for an independent responder', async () => {
     delegateKey,
   })
   const token = await verifyToken<{ delegateKey: string }>({
-    payloadType: 'recovery',
+    keyPurpose: 'authority',
     token: request,
   })
   expect(isVerifiedToken(token)).toBe(true)

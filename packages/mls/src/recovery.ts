@@ -278,7 +278,7 @@ export async function verifyRecoveryRequest({
   let verified: Token<RecoveryRequest>
   try {
     verified = await verifyToken<RecoveryRequest>({
-      payloadType: 'recovery',
+      keyPurpose: 'authority',
       ...options,
       token: token,
     })
@@ -573,7 +573,7 @@ async function assertResponderIsMember(
   let verified: Token<ResponderAttestation>
   try {
     verified = await verifyToken<ResponderAttestation>({
-      payloadType: 'recovery',
+      keyPurpose: 'authority',
       crypto: group.crypto,
       token: attestation,
     })

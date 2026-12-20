@@ -1,5 +1,5 @@
 import { randomPrivateKey } from '@kokuin/expo'
-import { createDeviceIdentity } from '@kokuin/token'
+import { createMultiKeyIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -12,7 +12,7 @@ import { Button, Text } from 'react-native'
 
 async function createGroupMessage(): Promise<string> {
   const device = () =>
-    createDeviceIdentity({
+    createMultiKeyIdentity({
       writeSeed: randomPrivateKey(),
       authoritySeed: randomPrivateKey(),
       agreementSeed: randomPrivateKey(),

@@ -9,6 +9,7 @@ import type {
   CreateAdoptionCoordinatorParams,
   SecurityNotice,
 } from './adoption-types.js'
+import { CONTROLLER_KEY_ALGORITHM } from './adoption-types.js'
 import { protocol, sameKey, sameRecord } from './adoption-validation.js'
 
 export type AdoptionSigningParams = {
@@ -147,7 +148,7 @@ export async function signAdoption({
         return
       const signed = { statement: candidate.statement, signature: savedSignature.bytes }
       try {
-        if (savedSignature.alg !== 'Ed25519')
+        if (savedSignature.alg !== CONTROLLER_KEY_ALGORITHM)
           throw new Error('Unsupported adoption signature algorithm')
         verifyHubStatement({ signed, publicKey: controllerKey.bytes, kind: 'controllerAdoption' })
       } catch (cause) {

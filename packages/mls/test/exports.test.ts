@@ -172,7 +172,9 @@ test('registry controller resolution is available through the package entry poin
   const key = (inception as InceptionEvent).k[0]
   if (key == null) throw new Error('Missing controller key')
   await expect(
-    resolver.frozen().resolve({ did: did, header: { kid: keyTarget(key) } }),
+    resolver
+      .frozen()
+      .resolve({ did: did, header: { keyPurpose: 'authority', kid: keyTarget(key) } }),
   ).resolves.toMatchObject({
     alg: 'ML-DSA-65-Ed25519',
   })

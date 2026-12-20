@@ -469,7 +469,7 @@ export async function lifecycleProofEffects({
       yield: options.yield,
     }).frozen()
     const token = await verifyToken({
-      payloadType: 'leaf-cap',
+      keyPurpose: 'authority',
       ...options,
       token: raw,
       methods: [resolver],

@@ -10,7 +10,6 @@ import {
   createRevoke,
   didFromInception,
   digestOf,
-  encodeKey,
   epochHeads,
   foldLog,
   type InceptionEvent,
@@ -18,8 +17,9 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import {
-  createDeviceIdentity,
+  createMultiKeyIdentity,
   type DIDString,
+  encodePublicKey,
   type MultiKeyIdentity,
   stringifyToken,
 } from '@kokuin/token'
@@ -32,7 +32,7 @@ const controllerSeed = new Uint8Array(32).fill(31)
 const inception = await createInception({ seed: controllerSeed, profile: 0 })
 const controllerID = didFromInception(inception.event)
 export async function agent(seedByte: number): Promise<MultiKeyIdentity> {
-  return await createDeviceIdentity({
+  return await createMultiKeyIdentity({
     writeSeed: new Uint8Array(32).fill(seedByte),
     authoritySeed: new Uint8Array(32).fill((seedByte + 40) % 256),
     agreementSeed: new Uint8Array(32).fill((seedByte + 80) % 256),
@@ -90,7 +90,7 @@ export async function buildEpoch({
       parents: await epochHeads({ did: did, log: log }),
       member: {
         did: identity.longForm,
-        key: encodeKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
+        key: encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
         lease: renewEvery || 1000,
       },
     })

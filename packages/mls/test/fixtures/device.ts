@@ -1,8 +1,8 @@
 import { deriveCompositeKeyPair } from '@kokuin/crypto'
 import {
   type CryptoOptions,
-  createDeviceIdentity,
   createIdentity as createKokuinIdentity,
+  createMultiKeyIdentity,
   type MultiKeyIdentity,
 } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -19,7 +19,7 @@ export async function createSigningIdentity(
   params: { privateKey: Uint8Array } & CryptoOptions,
 ): Promise<MultiKeyIdentity> {
   return remember(
-    await createDeviceIdentity({
+    await createMultiKeyIdentity({
       writeSeed: params.privateKey,
       authoritySeed: sha256(concatBytes(params.privateKey, new Uint8Array([1]))),
       agreementSeed: sha256(concatBytes(params.privateKey, new Uint8Array([2]))),
@@ -32,7 +32,7 @@ export const createFullIdentity = createSigningIdentity
 
 export async function randomIdentity(options: CryptoOptions = {}): Promise<MultiKeyIdentity> {
   return remember(
-    await createDeviceIdentity({
+    await createMultiKeyIdentity({
       writeSeed: randomBytes(32),
       authoritySeed: randomBytes(32),
       agreementSeed: randomBytes(32),

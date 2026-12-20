@@ -11,6 +11,7 @@ import { fromB64U, toB64U } from '@sozai/codec'
 
 import { AdoptionProtocolError } from './adoption-errors.js'
 import type { AdoptionRecord, ControllerKey } from './adoption-types.js'
+import { CONTROLLER_KEY_ALGORITHM } from './adoption-types.js'
 import type { HubController } from './crypto.js'
 
 export function protocol(message: string): never {
@@ -29,7 +30,8 @@ export function canonicalID(value: string): void {
   }
 }
 export function validateKey(key: ControllerKey): void {
-  if (key == null || key.alg !== 'Ed25519') protocol('Unsupported adoption key algorithm')
+  if (key == null || key.alg !== CONTROLLER_KEY_ALGORITHM)
+    protocol('Unsupported adoption key algorithm')
   try {
     assertHubPublicKey(key.bytes)
   } catch (cause) {
@@ -104,15 +106,16 @@ export function validateInfo(info: HubChainInfo, genesis: Uint8Array): void {
     protocol('Invalid hub handover list')
   safeIndex(info.controllerIndex)
   safeIndex(info.controllerSeq)
-  if (info.controllerKey !== null) validateKey({ alg: 'Ed25519', bytes: info.controllerKey })
+  if (info.controllerKey !== null)
+    validateKey({ alg: CONTROLLER_KEY_ALGORITHM, bytes: info.controllerKey })
   else if (info.controllerIndex !== 0) protocol('Invalid controller-less hub index')
 }
 export function validateLocal(local: HubController | null): void {
   if (local === null) return
   safeIndex(local.index)
-  validateKey({ alg: 'Ed25519', bytes: local.key })
+  validateKey({ alg: CONTROLLER_KEY_ALGORITHM, bytes: local.key })
   if (!Array.isArray(local.history)) protocol('Invalid controller history')
-  for (const bytes of local.history) validateKey({ alg: 'Ed25519', bytes })
+  for (const bytes of local.history) validateKey({ alg: CONTROLLER_KEY_ALGORITHM, bytes })
 }
 export function requestedNodes(
   info: HubChainInfo,

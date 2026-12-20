@@ -6,12 +6,12 @@ import {
   createRevoke,
   createRotate,
   digestOf,
-  encodeKey,
   epochHeads,
   foldLog,
   type KeyState,
   snapshotOf,
 } from '@kokuin/controller'
+import { encodePublicKey } from '@kokuin/token'
 import type { ControllerProjection, DeviceRegistry, GroupHandle } from '@kumiai/mls'
 import * as mls from '@kumiai/mls'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -126,7 +126,7 @@ test.each(['attestation', 'timeFloor', 'genFloor'] as const)(
     const f = await buildEpoch()
     const member = f.members[0]
     if (member == null) throw new Error('Missing member')
-    const key = encodeKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' })
+    const key = encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' })
     const candidate = await mls.registryForLog({ controller: f.did, log: f.log })
     const known = project({
       registry: candidate,
@@ -208,7 +208,7 @@ test('reply whose chain settles past the omitted epoch events is accepted (its f
   const f = await buildEpoch()
   const member = f.members[0]
   if (member == null) throw new Error('Missing member')
-  const key = encodeKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' })
+  const key = encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' })
   const clocks = { timeFloor: 1200, attestations: new Map([[key, 1100]]) }
   const known = project({
     registry: await mls.registryForLog({ controller: f.did, log: f.log }),

@@ -98,7 +98,7 @@ test('three-key inception ledger and complete handoff fit record budgets with ma
       },
     }),
   )
-  await verifyToken({ token: consent, payloadType: 'join-cap' })
+  await verifyToken({ token: consent, keyPurpose: 'authority' })
   const body = {
     recipientDID: recipient.id,
     recipientLongForm: recipient.longForm,
@@ -118,7 +118,7 @@ test('three-key inception ledger and complete handoff fit record budgets with ma
       payload: { handoff: body, signerGrant },
     }),
   )
-  await verifyToken({ token: signature, payloadType: 'handoff-grant' })
+  await verifyToken({ token: signature, keyPurpose: 'authority' })
   const handoff = new TextEncoder().encode(JSON.stringify({ ...body, signature }))
   console.info(
     JSON.stringify({

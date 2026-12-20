@@ -15,14 +15,14 @@ peerDependencyRules:
   allowedVersions:
     'hono-rate-limiter>hono': ^5.0.0
     'ts-mls>@noble/ciphers': ^2.5.0
-    'ts-mls>@noble/curves': ^2.5.0
-    'ts-mls>@noble/hashes': ^2.5.0
+    'ts-mls>@noble/curves': ^2.5.1
+    'ts-mls>@noble/hashes': ^2.5.1
     'ts-mls>@noble/post-quantum': 0.8.0
 
 catalog:
   '@noble/ciphers': ^2.5.0
-  '@noble/curves': ^2.5.0
-  '@noble/hashes': ^2.5.0
+  '@noble/curves': ^2.5.1
+  '@noble/hashes': ^2.5.1
   'ts-mls': 2.0.0
   '@noble/post-quantum': 0.8.0
   '@hpke/hybridkem-x-wing': 0.7.1
@@ -30,24 +30,24 @@ catalog:
   'hono': ^5.0.0
   'yaml': ^2.9.1
   'vitest': ^5.1.2
-  '@enkaku/client': ^0.23.13
-  '@enkaku/http-fetch': ^0.23.5
-  '@enkaku/http-serve': ^0.23.6
+  '@enkaku/client': ^0.23.15
+  '@enkaku/http-fetch': ^0.23.6
+  '@enkaku/http-serve': ^0.23.7
   '@enkaku/protocol': ^0.23.7
-  '@enkaku/server': ^0.23.10
-  '@enkaku/transport': ^0.23.3
-  '@kokuin/capability': ^0.9.1
-  '@kokuin/controller': ^0.9.4
-  '@kokuin/crypto': ^0.9.3
-  '@kokuin/crypto-napi': ^0.9.1
-  '@kokuin/crypto-node': ^0.9.1
-  '@kokuin/token': ^0.9.2
+  '@enkaku/server': ^0.23.12
+  '@enkaku/transport': ^0.23.4
+  '@kokuin/capability': ^0.9.3
+  '@kokuin/controller': ^0.9.6
+  '@kokuin/crypto': ^0.9.5
+  '@kokuin/crypto-napi': ^0.9.3
+  '@kokuin/crypto-node': ^0.9.3
+  '@kokuin/token': ^0.9.4
   '@sozai/async': ^0.4.7
   '@sozai/bytes': ^0.1.0
   '@sozai/cache': ^0.1.0
   '@sozai/codec': ^0.5.1
   '@sozai/event': ^0.1.7
-  '@sozai/http-server': ^0.3.0
+  '@sozai/http-server': ^0.3.1
   '@sozai/json': ^0.4.1
   '@sozai/log': ^0.4.0
   '@sozai/result': ^0.2.2
@@ -67,7 +67,7 @@ catalog:
   '@hozon/node-sqlite': ^0.3.3
   '@hozon/postgres': ^0.3.0
   '@hozon/provider': ^0.3.2
-  '@teikyo/access': ^0.7.0
+  '@teikyo/access': ^0.7.1
   '@teikyo/enkaku': ^0.7.0
   '@teikyo/hozon': ^0.5.0
   '@teikyo/rate-limit': ^0.4.0

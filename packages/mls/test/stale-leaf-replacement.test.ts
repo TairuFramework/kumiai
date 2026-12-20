@@ -1,5 +1,5 @@
-import { createAdd, digestOf, encodeKey, foldLog } from '@kokuin/controller'
-import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
+import { createAdd, digestOf, foldLog } from '@kokuin/controller'
+import { encodePublicKey, type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import {
   type DefaultProposal,
   defaultProposalTypes,
@@ -580,7 +580,7 @@ async function staleMembership() {
     parents: [folded.head.epoch],
     member: {
       did: bob.longForm,
-      key: encodeKey({ publicKey: f.bob.writeKey.publicKey, alg: 'EdDSA' }),
+      key: encodePublicKey({ publicKey: f.bob.writeKey.publicKey, alg: 'EdDSA' }),
       lease: 1000,
     },
   })

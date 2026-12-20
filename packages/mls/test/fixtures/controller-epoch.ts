@@ -10,7 +10,6 @@ import {
   createRevoke,
   didFromInception,
   digestOf,
-  encodeKey,
   epochHeads,
   type InceptionEvent,
   type KeyState,
@@ -18,7 +17,12 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { createDeviceIdentity, type DIDString, type MultiKeyIdentity } from '@kokuin/token'
+import {
+  createMultiKeyIdentity,
+  type DIDString,
+  encodePublicKey,
+  type MultiKeyIdentity,
+} from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
 
 import { foldControllerLog } from '../../src/controller-log.js'
@@ -70,7 +74,7 @@ export async function buildEpoch({
   for (let index = 0; index < members; index++) {
     const privateKey = new Uint8Array(32).fill(53 + index)
     const identity = remember(
-      await createDeviceIdentity({
+      await createMultiKeyIdentity({
         writeSeed: privateKey,
         authoritySeed: new Uint8Array(32).fill(93 + index),
         agreementSeed: new Uint8Array(32).fill(123 + index),
@@ -85,7 +89,7 @@ export async function buildEpoch({
       parents: await epochHeads({ did: did, log: log }),
       member: {
         did: identity.longForm,
-        key: encodeKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
+        key: encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
         lease: renewEvery || 1000,
       },
     })

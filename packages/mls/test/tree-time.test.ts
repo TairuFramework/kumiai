@@ -5,11 +5,11 @@ import {
   createReset,
   didFromInception,
   digestOf,
-  encodeKey,
   epochHeads,
   snapshotOf,
 } from '@kokuin/controller'
 import type { MultiKeyIdentity } from '@kokuin/token'
+import { encodePublicKey } from '@kokuin/token'
 import { type ClientState, nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -246,7 +246,7 @@ test('a token naming a non-effective member add does not advance tree time', asy
     parents: await epochHeads({ did: f.did, log: removedLog }),
     member: {
       did: a.did,
-      key: encodeKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      key: encodePublicKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }),
       lease: 1100,
     },
   })
@@ -290,7 +290,7 @@ test('two incarnations of one pinned key count once', async () => {
     parents: [f.head.epoch],
     member: {
       did: a.did,
-      key: encodeKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      key: encodePublicKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }),
       lease: 1100,
     },
   })
@@ -362,7 +362,7 @@ test("removed member's attestation stops counting; the preserved floor stays", a
   const projection = registry.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')
   const attestations = new Map([
-    [encodeKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }), 900],
+    [encodePublicKey({ publicKey: a.identity.writeKey.publicKey, alg: 'EdDSA' }), 900],
   ])
   const withClock = {
     ...registry,

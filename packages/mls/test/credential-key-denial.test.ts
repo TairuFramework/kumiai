@@ -1,11 +1,6 @@
 import { capabilityDigest } from '@kokuin/capability'
-import {
-  createControllerIdentity,
-  createInception,
-  digestOf,
-  encodeKey,
-  keyTarget,
-} from '@kokuin/controller'
+import { createControllerIdentity, createInception, digestOf, keyTarget } from '@kokuin/controller'
+import { encodePublicKey } from '@kokuin/token'
 import { fromUTF } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
@@ -27,7 +22,7 @@ test('a key denial for another device preserves a valid bound member credential'
   const device = await createFixtureIdentity()
   const other = await createFixtureIdentity()
   if (other.authorityKey == null) throw new Error('Missing authority key')
-  const deniedKey = keyTarget(encodeKey(other.authorityKey))
+  const deniedKey = keyTarget(encodePublicKey(other.authorityKey))
   const now = Math.floor(Date.now() / 1000)
   const capability = await mintLeafCapability({
     now: () => now * 1000,
@@ -66,7 +61,7 @@ test('a key denial for another device preserves a valid bound member credential'
     expect(
       await validateMemberCredential({
         ...params,
-        deviceDenySet: () => new Set([keyTarget(encodeKey(key))]),
+        deviceDenySet: () => new Set([keyTarget(encodePublicKey(key))]),
       }),
     ).toBe(false)
   }
@@ -101,7 +96,7 @@ test('delegated credentials check the holder and issuer documents against key ta
       expect(
         await validateMemberCredential({
           ...params,
-          deviceDenySet: () => new Set([keyTarget(encodeKey(key))]),
+          deviceDenySet: () => new Set([keyTarget(encodePublicKey(key))]),
         }),
       ).toBe(device === other)
     }

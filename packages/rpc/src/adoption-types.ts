@@ -3,8 +3,11 @@ import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import type { CommitJournal } from './commit.js'
 import type { GroupMLS } from './crypto.js'
 
-export type ControllerKey = { alg: 'Ed25519'; bytes: Uint8Array }
-export type ControllerSignature = { alg: 'Ed25519'; bytes: Uint8Array }
+export const CONTROLLER_KEY_ALGORITHM = 'Ed25519'
+export type ControllerKeyAlgorithm = typeof CONTROLLER_KEY_ALGORITHM
+
+export type ControllerKey = { alg: ControllerKeyAlgorithm; bytes: Uint8Array }
+export type ControllerSignature = { alg: ControllerKeyAlgorithm; bytes: Uint8Array }
 export type AdoptionRecord = {
   publishID: string
   audience: string

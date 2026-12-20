@@ -1,7 +1,7 @@
 import { CAPABILITY_DIGEST_PATTERN } from '@kokuin/capability'
 import type { SignedEvent } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
-import { isPeer4, normalizeDID } from '@kokuin/token'
+import { isPeer4DID, normalizeDID } from '@kokuin/token'
 
 import { tokenSetOf } from './capability-tokens.js'
 import { createDIDAuthenticationService } from './engine/authentication.js'
@@ -70,7 +70,7 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
   const result: MLSCredentialIdentity = { id: candidate.id }
   if (typeof candidate.longForm === 'string') {
     if (
-      !isPeer4(candidate.id) ||
+      !isPeer4DID(candidate.id) ||
       candidate.longForm === candidate.id ||
       normalizeDID(candidate.longForm) !== candidate.id
     ) {

@@ -12,7 +12,6 @@ import {
   createRevoke,
   createRotate,
   digestOf,
-  encodeKey,
   epochHeads,
   MAX_EPOCH_EVENTS,
   MAX_LOG_EVENTS,
@@ -22,7 +21,12 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { compositeSign } from '@kokuin/crypto'
-import { type DIDString, type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
+import {
+  type DIDString,
+  encodePublicKey,
+  type MultiKeyIdentity,
+  stringifyToken,
+} from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
 import { defaultProposalTypes, type LeafIndex } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -682,7 +686,7 @@ test.each([
       parents: await epochHeads({ did: f.did, log: f.removedLog }),
       member: {
         did: f.a.did,
-        key: encodeKey({ publicKey: f.device.writeKey.publicKey, alg: 'EdDSA' }),
+        key: encodePublicKey({ publicKey: f.device.writeKey.publicKey, alg: 'EdDSA' }),
         lease: 2000,
       },
     })
@@ -1272,7 +1276,7 @@ test.each(['tombstoned', 're-added'] as const)(
         parents: await epochHeads({ did: f.did, log: f.removedLog }),
         member: {
           did: f.a.did,
-          key: encodeKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+          key: encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
           lease: 2000,
         },
       })

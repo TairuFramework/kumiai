@@ -6,13 +6,18 @@ import {
   createRevoke,
   createRotate,
   digestOf,
-  encodeKey,
   epochHeads,
   keyTarget,
   snapshotOf,
 } from '@kokuin/controller'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
-import { type DIDString, type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
+import {
+  type DIDString,
+  encodePublicKey,
+  type MultiKeyIdentity,
+  normalizeDID,
+  stringifyToken,
+} from '@kokuin/token'
 import { beforeAll, expect, test } from 'vitest'
 
 import { foldControllerLog } from '../src/controller-log.js'
@@ -391,7 +396,7 @@ test('memberRootStatus treats a canonically denied member as removed', async () 
 })
 
 test('effectOf authenticates an exact device key denial in a reset snapshot', async () => {
-  const target = keyTarget(encodeKey(f.a.identity.writeKey))
+  const target = keyTarget(encodePublicKey(f.a.identity.writeKey))
   const reset = await createReset({
     seed: f.seed,
     profile: 0,

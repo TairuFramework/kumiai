@@ -7,12 +7,12 @@ import {
   createRevoke,
   createRotate,
   digestOf,
-  encodeKey,
   epochHeads,
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
 import type { MultiKeyIdentity } from '@kokuin/token'
+import { encodePublicKey } from '@kokuin/token'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { mintTrustedGrant } from '../src/capability.js'
@@ -1288,7 +1288,9 @@ test('membership-only group advances through attest clocks from two members', as
   expect(
     first.newGroup.registry.controllers
       .get(f.did)
-      ?.attestations.get(encodeKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' })),
+      ?.attestations.get(
+        encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      ),
   ).toBe(100)
   rememberClocks(first.newGroup, f.tokens)
   await peer.joined.processMessage({
@@ -1323,7 +1325,9 @@ test('membership-only group advances through attest clocks from two members', as
   expect(
     fractional?.newGroup.registry.controllers
       .get(f.did)
-      ?.attestations.get(encodeKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' })),
+      ?.attestations.get(
+        encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      ),
   ).toBe(100.25)
   vi.spyOn(Date, 'now').mockReturnValue(150_125)
   const newer = await attestTreeTime({
@@ -1334,7 +1338,9 @@ test('membership-only group advances through attest clocks from two members', as
   expect(
     newer?.newGroup.registry.controllers
       .get(f.did)
-      ?.attestations.get(encodeKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' })),
+      ?.attestations.get(
+        encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      ),
   ).toBe(150.125)
 })
 
