@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createEncryptedHubTunnelTransport } from '../src/encrypted-transport.js'
 import type { Encryptor } from '../src/encryptor.js'
@@ -134,4 +134,33 @@ describe('createEncryptedHubTunnelTransport', () => {
       hub.disconnect(bDID)
     }
   })
+})
+
+test('publishing lifetime cancels an encrypted session-end retry', async () => {
+  vi.useFakeTimers()
+  try {
+    const owner = new AbortController()
+    const hub = Object.assign(new FakeHub(), { publishSignal: owner.signal })
+    const publish = vi.spyOn(hub, 'publish').mockRejectedValue(new Error('offline'))
+    const transport = createEncryptedHubTunnelTransport<Msg, Msg>({
+      hub,
+      sessionID: 'session',
+      localDID: 'did:peer:a',
+      sendTopicID: 'out',
+      receiveTopicID: 'in',
+      encryptor: identityEncryptor,
+      groupID: 'group',
+    })
+    await transport.dispose()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hub.events.listenerCount('status')).toBe(1)
+    owner.abort()
+    hub.simulateConnected()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(hub.events.listenerCount('status')).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })

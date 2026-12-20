@@ -217,7 +217,7 @@ test('an overflowing consumer fails without acknowledging lost frames or stoppin
 })
 
 test('different DIDs keep separate lanes and class methods retain their receiver', async () => {
-  const upstream = new FakeHub()
+  const upstream = Object.assign(new FakeHub(), { publishSignal: new AbortController().signal })
   const shared = createSharedHub({ hub: upstream })
   try {
     await shared.hub.subscribe({ subscriberDID: 'did:key:alice', topicID: 'topic:one' })
@@ -232,6 +232,8 @@ test('different DIDs keep separate lanes and class methods retain their receiver
     expect((await bob[Symbol.asyncIterator]().next()).value?.sequenceID).toBe(position.sequenceID)
     expect(upstream.subscriberCount('did:key:alice')).toBe(1)
     expect(shared.hub.events).toBe(upstream.events)
+    expect(shared.hub.publishSignal).toBe(upstream.publishSignal)
+    expect(shared.createView().publishSignal).toBe(upstream.publishSignal)
     alice.return?.()
     expect(upstream.subscriberCount('did:key:alice')).toBe(0)
     expect(upstream.subscriberCount('did:key:bob')).toBe(1)

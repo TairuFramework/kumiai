@@ -1,4 +1,5 @@
 ---
+'@kumiai/hub-client': patch
 '@kumiai/hub-tunnel': patch
 '@kumiai/rpc': patch
 ---

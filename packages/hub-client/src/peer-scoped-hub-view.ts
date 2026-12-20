@@ -94,6 +94,7 @@ export function createPeerScopedHubView({
           : {}),
       }
     },
+    publishSignal: hub.publishSignal,
     ...(hub.events != null ? { events: hub.events } : {}),
   }
 

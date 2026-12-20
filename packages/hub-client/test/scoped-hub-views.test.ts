@@ -253,9 +253,12 @@ describe('createSenderScopedHubView', () => {
     const wanted = wireTopic('sender-scoped:wanted')
     const elsewhere = wireTopic('sender-scoped:elsewhere')
 
-    const device = hub.device(receiver)
+    const device = Object.assign(hub.device(receiver), {
+      publishSignal: new AbortController().signal,
+    })
     const receive = vi.spyOn(device, 'receive')
     const view = createSenderScopedHubView({ hub: device, peerDID: peer.id })
+    expect(view.publishSignal).toBe(device.publishSignal)
     await view.subscribe({ subscriberDID: receiver.id, topicID: wanted })
     await view.subscribe({ subscriberDID: receiver.id, topicID: elsewhere })
 

@@ -12,6 +12,7 @@ test.each(['plain', 'buffered'] as const)(
   async (kind) => {
     const subscribe = vi.fn(async () => {})
     const hub: MailboxHub = {
+      publishSignal: new AbortController().signal,
       subscribe,
       publish: async () => ({ sequenceID: '1' }),
       receive: () => ({ async *[Symbol.asyncIterator]() {} }),
@@ -30,6 +31,7 @@ test.each(['plain', 'buffered'] as const)(
               onEpochChanged: () => () => {},
             },
           })
+    expect(view.publishSignal).toBe(hub.publishSignal)
     const request = { subscriberDID: params.peerDID, topicID: 'topic' }
     const a = new AbortController()
     const b = new AbortController()
