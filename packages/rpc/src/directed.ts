@@ -134,13 +134,20 @@ function createInboxQueue(onClose: () => void) {
   }
 }
 
+export type DirectedClient<Protocol extends ProtocolDefinition> = {
+  client: Client<Protocol>
+  readonly closed: boolean
+  dispose: () => Promise<void>
+}
+
 export function createDirectedClient<Protocol extends ProtocolDefinition>(
   params: DirectedClientParams,
-): { client: Client<Protocol>; dispose: () => Promise<void> } {
+): DirectedClient<Protocol> {
   const { mux, localDID, memberDID, sendTopicID, receiveTopicID, inbound, wrap, protocol } = params
   const requestTimeoutMs = params.requestTimeoutMs ?? DEFAULT_DIRECTED_REQUEST_TIMEOUT_MS
   const { getRandomID } = params.runtime ?? createRuntime()
   const sessionID = getRandomID()
+  let closed = false
   let unsubscribe: (() => void) | undefined
   const hub: MailboxHub = {
     publishSignal: mux.mailbox.publishSignal,
@@ -163,7 +170,7 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     unsubscribe() {},
     receive(): ReturnType<MailboxHub['receive']> {
       const inbox = createInboxQueue(() => {
-        client.abort('TransportDisposed')
+        closed = true
         unsubscribe?.()
         unsubscribe = undefined
       })
@@ -194,9 +201,19 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     sendTopicID,
     receiveTopicID,
   }) as ClientTransportOf<Protocol>
+  // EOF follows buffered replies and can precede completion of a pending write.
+  const read = transport.read.bind(transport)
+  transport.read = async () => {
+    const next = await read()
+    if (next.done) client.abort('TransportDisposed')
+    return next
+  }
   const client = new Client<Protocol>({ transport, serverID: memberDID, requestTimeoutMs })
   return {
     client,
+    get closed() {
+      return closed || client.signal.aborted
+    },
     dispose: async () => {
       await client.dispose()
       unsubscribe?.()
@@ -274,7 +291,7 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
     const inbox = createInboxQueue(() => {
       if (sessions.get(sessionID) !== session) return
       sessions.delete(sessionID)
-      retired.add(sessionID)
+      retired.add(JSON.stringify([senderDID, sessionID]))
       if (retired.size > 64) {
         const oldest = retired.values().next()
         if (!oldest.done) retired.delete(oldest.value)
@@ -339,7 +356,7 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
     } catch {
       return
     }
-    if (retired.has(frame.sessionID)) return
+    if (retired.has(JSON.stringify([senderDID, frame.sessionID]))) return
     const existing = sessions.get(frame.sessionID)
     if (frame.kind === 'session-end') {
       if (existing != null && existing.senderDID === senderDID) {
