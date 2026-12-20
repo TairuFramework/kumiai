@@ -24,7 +24,6 @@ export class DeliveryHold {
   }
 
   reserve(bytes: number): boolean {
-    // Share one receive window of slots and one maximum raw hub payload across paths.
     if (this.#count >= 256 || this.#bytes + bytes > (MAX_PAYLOAD_LENGTH * 3) / 4) return false
     this.#count++
     this.#bytes += bytes
@@ -153,7 +152,6 @@ export function createOpenOncePath<Opened>(
     if (held.has(message.sequenceID)) hold?.free(message.payload.byteLength)
     frame.value = value
     if (hold?.holding) {
-      // Opening spends the message key, so these values cannot be recovered by redelivery.
       held.set(message.sequenceID, frame)
       hold.defer(flush)
     } else {
@@ -188,7 +186,6 @@ export function createOpenOncePath<Opened>(
     })
   }
   function flush(): void {
-    // Queue later values behind this release's retries, even if a retry stays ahead.
     let queued = false
     for (const frame of held.values()) {
       if (hold?.disposed || listeners.size === 0) {

@@ -265,7 +265,6 @@ export function createHubTunnelTransport<R, W>(
       return
     }
 
-    // Recovery can race the rejection of the first publish.
     const connected = Promise.withResolvers<boolean>()
     const limit = reconnectTimeoutMs ?? idleTimeoutMs ?? 30_000
     let expired = false

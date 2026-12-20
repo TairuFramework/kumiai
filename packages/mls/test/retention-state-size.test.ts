@@ -94,7 +94,6 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
   const documentBytes = receiver
     .listMembers()
     .reduce((total, member) => total + new TextEncoder().encode(member.longForm).length, 0)
-  // Each retained tree now includes three-key device documents.
   expect(bytes).toBeLessThan(
     80 * 1024 + (KUMIAI_KEY_RETENTION_CONFIG.retainEpochs + 1) * documentBytes,
   )

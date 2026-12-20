@@ -201,7 +201,6 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     sendTopicID,
     receiveTopicID,
   }) as ClientTransportOf<Protocol>
-  // EOF follows buffered replies and can precede completion of a pending write.
   const read = transport.read.bind(transport)
   transport.read = async () => {
     const next = await read()
