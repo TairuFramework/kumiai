@@ -111,6 +111,7 @@ export type HubBase = {
 }
 
 export type MailboxHub = HubBase & {
+  readonly publishSignal?: AbortSignal | undefined
   publish: (params: MailboxPublishParams) => Promise<{ sequenceID: string }>
 }
 
@@ -245,7 +246,8 @@ export function createHubTunnelTransport<R, W>(
   }
 
   const sendSessionEnd = async (): Promise<void> => {
-    if (lockedSessionID == null) return
+    const { publishSignal } = hub
+    if (lockedSessionID == null || publishSignal?.aborted) return
     const frame: HubFrame = {
       v: 1,
       sessionID: lockedSessionID,
@@ -269,6 +271,7 @@ export function createHubTunnelTransport<R, W>(
     let expired = false
     let unsubscribe: (() => void) | undefined
     const cleanup = () => {
+      publishSignal?.removeEventListener('abort', expire)
       clearTimeout(timer)
       const off = unsubscribe
       unsubscribe = undefined
@@ -276,11 +279,13 @@ export function createHubTunnelTransport<R, W>(
         off?.()
       } catch {}
     }
-    const timer = setTimeout(() => {
+    const expire = () => {
       expired = true
       cleanup()
       connected.resolve(false)
-    }, limit)
+    }
+    const timer = setTimeout(expire, limit)
+    publishSignal?.addEventListener('abort', expire, { once: true })
     try {
       unsubscribe = hub.events.on('status', (event) => {
         if (event.type === 'connected') connected.resolve(true)

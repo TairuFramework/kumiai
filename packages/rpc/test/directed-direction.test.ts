@@ -117,3 +117,79 @@ test.each(['client', 'acceptor'] as const)(
     }
   },
 )
+
+test.each([true, false])(
+  'drops delayed calls while end is held (handler pending=%s)',
+  async (pending) => {
+    const hub = new FakeHub()
+    const mux = createHubMux({ hub, localDID: 'alice' })
+    mux.start()
+    const end = Promise.withResolvers<{ sequenceID: string }>()
+    const started = Promise.withResolvers<void>()
+    const handler = Promise.withResolvers<void>()
+    let runs = 0
+    let deliver!: (message: OpenedInbound) => void
+    const acceptor = createInboxAcceptor({
+      mux,
+      localDID: 'alice',
+      selfInboxTopic: 'in',
+      inbound: (listener) => {
+        deliver = listener
+        return () => {}
+      },
+      resolveSendTopic: () => 'out',
+      protocol,
+      protocolName: 'rpc',
+      handlers: {
+        ping: async () => {
+          if (++runs === 1 && pending) await handler.promise
+          return {}
+        },
+        notice: () => {},
+      },
+      wrap: async ({ bytes }) => bytes,
+    })
+    vi.spyOn(hub, 'publish')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(() => {
+        started.resolve()
+        return end.promise
+      })
+    const { encodeFrame } = hubTunnel
+    const send = (seq: number) => {
+      const payload = encodeFrame({
+        v: 1,
+        sessionID: 'old',
+        seq,
+        kind: 'message',
+        body: {
+          header: { typ: 'JWT', alg: 'none' },
+          payload: { typ: 'request', rid: String(seq), prc: 'ping', prm: {} },
+        },
+      })
+      deliver({
+        sequenceID: String(seq),
+        senderDID: 'bob',
+        topicID: 'in',
+        protocol: 'rpc',
+        payload,
+      })
+    }
+    try {
+      if (pending) send(0)
+      send(1)
+      await started.promise
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const stamp = vi.spyOn(hubTunnel, 'encodeFrame')
+      send(2)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(runs).toBe(pending ? 2 : 1)
+      expect(stamp).not.toHaveBeenCalled()
+    } finally {
+      handler.resolve()
+      end.resolve({ sequenceID: 'end' })
+      await acceptor.dispose()
+      await mux.dispose()
+    }
+  },
+)

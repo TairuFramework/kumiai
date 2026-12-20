@@ -95,6 +95,45 @@ export type DirectedClientParams = {
 const CALL_TYPES = new Set(['request', 'stream', 'channel', 'event', 'send', 'abort'])
 const REPLY_TYPES = new Set(['result', 'receive', 'error'])
 
+function createInboxQueue(onClose: () => void) {
+  const queue: Array<StoredMessage> = []
+  let resolveNext: ((result: IteratorResult<StoredMessage>) => void) | undefined
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    queue.length = 0
+    resolveNext?.({ done: true, value: undefined })
+    resolveNext = undefined
+    onClose()
+  }
+  const iterator: AsyncIterator<StoredMessage> = {
+    next() {
+      if (closed) return Promise.resolve({ done: true, value: undefined })
+      const value = queue.shift()
+      if (value != null) return Promise.resolve({ done: false, value })
+      return new Promise((resolve) => {
+        resolveNext = resolve
+      })
+    },
+    async return() {
+      close()
+      return { done: true, value: undefined }
+    },
+  }
+  return {
+    subscription: { [Symbol.asyncIterator]: () => iterator, return: close },
+    feed(value: StoredMessage) {
+      if (closed) return
+      if (resolveNext == null) queue.push(value)
+      else {
+        resolveNext({ done: false, value })
+        resolveNext = undefined
+      }
+    },
+  }
+}
+
 export function createDirectedClient<Protocol extends ProtocolDefinition>(
   params: DirectedClientParams,
 ): { client: Client<Protocol>; dispose: () => Promise<void> } {
@@ -104,6 +143,7 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   const sessionID = getRandomID()
   let unsubscribe: (() => void) | undefined
   const hub: MailboxHub = {
+    publishSignal: mux.mailbox.publishSignal,
     ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
     async publish(publishParams) {
       const tagged = encodeDirectedPayload(protocol, publishParams.payload)
@@ -122,22 +162,13 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     subscribe() {},
     unsubscribe() {},
     receive(): ReturnType<MailboxHub['receive']> {
-      const queue: Array<StoredMessage> = []
-      let resolveNext: ((result: IteratorResult<StoredMessage>) => void) | undefined
-      let closed = false
-      const close = (): void => {
-        closed = true
+      const inbox = createInboxQueue(() => {
+        client.abort('TransportDisposed')
         unsubscribe?.()
         unsubscribe = undefined
-        if (resolveNext != null) {
-          const resolve = resolveNext
-          resolveNext = undefined
-          resolve({ value: undefined as unknown as StoredMessage, done: true })
-        }
-      }
+      })
       unsubscribe = inbound((message) => {
         if (
-          closed ||
           message.topicID !== receiveTopicID ||
           message.protocol !== protocol ||
           message.senderDID !== memberDID
@@ -151,35 +182,9 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
         }
         if (frame.sessionID !== sessionID) return
         if (frame.kind === 'message' && !REPLY_TYPES.has(frame.body.payload.typ)) return
-        if (resolveNext != null) {
-          const resolve = resolveNext
-          resolveNext = undefined
-          resolve({ value: message, done: false })
-        } else {
-          queue.push(message)
-        }
+        inbox.feed(message)
       })
-      const iterator: AsyncIterator<StoredMessage> = {
-        next() {
-          if (queue.length > 0) {
-            return Promise.resolve({ value: queue.shift() as StoredMessage, done: false })
-          }
-          if (closed) {
-            return Promise.resolve({ value: undefined as unknown as StoredMessage, done: true })
-          }
-          return new Promise((resolve) => {
-            resolveNext = resolve
-          })
-        },
-        return() {
-          close()
-          return Promise.resolve({ value: undefined as unknown as StoredMessage, done: true })
-        },
-      }
-      return {
-        [Symbol.asyncIterator]: () => iterator,
-        return: close,
-      }
+      return inbox.subscription
     },
   }
   const transport = createHubTunnelTransport({
@@ -263,12 +268,20 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
     requireAuth: false,
   })
   const sessions = new Map<string, ServerSession>()
+  const retired = new Set<string>()
 
   const createSession = (senderDID: string, sessionID: string): ServerSession => {
-    const queue: Array<StoredMessage> = []
-    let resolveNext: ((result: IteratorResult<StoredMessage>) => void) | undefined
-    let closed = false
+    const inbox = createInboxQueue(() => {
+      if (sessions.get(sessionID) !== session) return
+      sessions.delete(sessionID)
+      retired.add(sessionID)
+      if (retired.size > 64) {
+        const oldest = retired.values().next()
+        if (!oldest.done) retired.delete(oldest.value)
+      }
+    })
     const sessionHub: MailboxHub = {
+      publishSignal: mux.mailbox.publishSignal,
       ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
       async publish(publishParams) {
         const tagged = encodeDirectedPayload(protocolName, publishParams.payload)
@@ -286,41 +299,7 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
       },
       subscribe() {},
       unsubscribe() {},
-      receive() {
-        const iter: AsyncIterator<StoredMessage> = {
-          next() {
-            if (queue.length > 0) {
-              return Promise.resolve({ value: queue.shift() as StoredMessage, done: false })
-            }
-            if (closed) {
-              return Promise.resolve({ value: undefined as unknown as StoredMessage, done: true })
-            }
-            return new Promise((resolve) => {
-              resolveNext = resolve
-            })
-          },
-          return() {
-            closed = true
-            if (resolveNext != null) {
-              const resolve = resolveNext
-              resolveNext = undefined
-              resolve({ value: undefined as unknown as StoredMessage, done: true })
-            }
-            return Promise.resolve({ value: undefined as unknown as StoredMessage, done: true })
-          },
-        }
-        return {
-          [Symbol.asyncIterator]: () => iter,
-          return() {
-            closed = true
-            if (resolveNext != null) {
-              const resolve = resolveNext
-              resolveNext = undefined
-              resolve({ value: undefined as unknown as StoredMessage, done: true })
-            }
-          },
-        }
-      },
+      receive: () => inbox.subscription,
     }
     const tunnel = createHubTunnelTransport({
       hub: sessionHub,
@@ -338,28 +317,16 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
           topicID: selfInboxTopic,
           payload: frameBytes,
         }
-        if (resolveNext != null) {
-          const resolve = resolveNext
-          resolveNext = undefined
-          resolve({ value: message, done: false })
-        } else {
-          queue.push(message)
-        }
+        inbox.feed(message)
       },
       dispose: async () => {
-        closed = true
-        if (resolveNext != null) {
-          const resolve = resolveNext
-          resolveNext = undefined
-          resolve({ value: undefined as unknown as StoredMessage, done: true })
-        }
+        inbox.subscription.return()
         await tunnel.dispose()
       },
     }
-    const retire = () => {
-      if (sessions.get(sessionID) === session) sessions.delete(sessionID)
-    }
-    void server.handle(tunnel as ServerTransportOf<Protocol>).then(retire, retire)
+    void server
+      .handle(tunnel as ServerTransportOf<Protocol>)
+      .then(inbox.subscription.return, inbox.subscription.return)
     return session
   }
 
@@ -372,10 +339,10 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
     } catch {
       return
     }
+    if (retired.has(frame.sessionID)) return
     const existing = sessions.get(frame.sessionID)
     if (frame.kind === 'session-end') {
       if (existing != null && existing.senderDID === senderDID) {
-        sessions.delete(frame.sessionID)
         void existing.dispose()
       }
       return

@@ -101,3 +101,32 @@ test('recovery during successful end publish does not duplicate the notification
   expect(hub.events.listenerCount('status')).toBe(0)
   expect(publish).toHaveBeenCalledTimes(1)
 })
+
+test.each([99, 100])('early reconnect with end rejection at %i ms', async (elapsed) => {
+  vi.useFakeTimers()
+  try {
+    const hub = new FakeHub()
+    const held = Promise.withResolvers<never>()
+    const publish = vi
+      .spyOn(hub, 'publish')
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValue({ sequenceID: '2' })
+    await createHubTunnelTransport({ ...options, hub }).dispose()
+    hub.simulateConnected()
+    await vi.advanceTimersByTimeAsync(elapsed)
+    const expired = elapsed >= options.reconnectTimeoutMs
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(hub.events.listenerCount('status')).toBe(expired ? 0 : 1)
+    expect(vi.getTimerCount()).toBe(expired ? 0 : 1)
+    held.reject(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(publish).toHaveBeenCalledTimes(expired ? 1 : 2)
+    hub.simulateConnected()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(publish).toHaveBeenCalledTimes(expired ? 1 : 2)
+    expect(hub.events.listenerCount('status')).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
