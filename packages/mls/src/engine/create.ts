@@ -27,11 +27,12 @@ export async function prepareEngineCreator({
   anchor,
   registry,
 }: PrepareEngineCreatorParams) {
+  const leafKey = leafKeyPair(identity)
   const mlsCredential = makeMLSCredential({ identity, controller: options?.controller })
   if (options?.controller != null) {
     await verifyLeafCredential({
       credential: mlsCredential,
-      signaturePublicKey: leafKeyPair(identity).publicKey,
+      signaturePublicKey: leafKey.publicKey,
       deps: {
         controllerHeadCache: options.controllerHeadCache,
         tokens: () => ({ held: new Map(), carried: tokenSetOf(options.capabilityTokens ?? []) }),
@@ -64,8 +65,8 @@ export async function prepareEngineCreator({
           lifetime: defaultKeyPackageLifetime(),
           credential: mlsCredential,
           signatureKeyPair: {
-            signKey: leafKeyPair(identity).privateKey,
-            publicKey: leafKeyPair(identity).publicKey,
+            signKey: leafKey.privateKey,
+            publicKey: leafKey.publicKey,
           },
           cipherSuite: nativeContext(judgedContext).cipherSuite,
           capabilities: toEngineCapabilities(

@@ -181,12 +181,13 @@ export async function joinEngineExternal(
     }),
   }
 
+  const leafKey = leafKeyPair(identity)
   const keyPackage = await generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller }),
     signatureKeyPair: {
-      signKey: leafKeyPair(identity).privateKey,
-      publicKey: leafKeyPair(identity).publicKey,
+      signKey: leafKey.privateKey,
+      publicKey: leafKey.publicKey,
     },
     cipherSuite: nativeContext(context).cipherSuite,
     capabilities: toEngineCapabilities(

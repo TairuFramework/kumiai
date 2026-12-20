@@ -73,6 +73,7 @@ async function buildBundle({
   overrides,
   nowSeconds,
 }: BuildBundleParams): Promise<KeyPackageBundle> {
+  const leafKey = leafKeyPair(identity)
   const controllerHeadCache = createControllerHeadCache()
   const lookup = {
     held: new Map<string, string>(),
@@ -82,8 +83,7 @@ async function buildBundle({
   const source = advanceTokenSet({
     ...lookup,
     cited: citedTokenDigests({
-      leaves:
-        controller == null ? [] : [{ ...controller, leafKey: leafKeyPair(identity).publicKey }],
+      leaves: controller == null ? [] : [{ ...controller, leafKey: leafKey.publicKey }],
       ledger: [],
     }),
   })
@@ -109,7 +109,7 @@ async function buildBundle({
         : undefined
     await verifyLeafCredential({
       credential,
-      signaturePublicKey: leafKeyPair(identity).publicKey,
+      signaturePublicKey: leafKey.publicKey,
       deps: {
         controllerHeadCache,
         tokens: () => lookup,
@@ -123,8 +123,8 @@ async function buildBundle({
   const result = await generateKeyPackageWithKey({
     credential,
     signatureKeyPair: {
-      signKey: leafKeyPair(identity).privateKey,
-      publicKey: leafKeyPair(identity).publicKey,
+      signKey: leafKey.privateKey,
+      publicKey: leafKey.publicKey,
     },
     cipherSuite,
     capabilities: toEngineCapabilities(options?.capabilities ?? controlCapabilities()),
