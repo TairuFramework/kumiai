@@ -184,20 +184,20 @@ settings:
 catalogs:
   default:
     '@enkaku/client':
-      specifier: ^0.23.15
-      version: 0.23.15
+      specifier: ^0.23.16
+      version: 0.23.16
     '@enkaku/http-fetch':
       specifier: ^0.23.6
       version: 0.23.6
     '@enkaku/http-serve':
-      specifier: ^0.23.7
-      version: 0.23.7
+      specifier: ^0.23.8
+      version: 0.23.8
     '@enkaku/protocol':
-      specifier: ^0.23.7
-      version: 0.23.7
+      specifier: ^0.23.8
+      version: 0.23.8
     '@enkaku/server':
-      specifier: ^0.23.12
-      version: 0.23.12
+      specifier: ^0.23.13
+      version: 0.23.13
     '@enkaku/transport':
       specifier: ^0.23.4
       version: 0.23.4
@@ -343,7 +343,7 @@ importers:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -393,13 +393,13 @@ importers:
     dependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.6(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
         specifier: 'catalog:'
         version: 0.9.5
@@ -491,10 +491,10 @@ importers:
     dependencies:
       '@enkaku/http-serve':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@hozon/provider':
         specifier: 'catalog:'
         version: 0.3.2(@logtape/logtape@2.4.2)
@@ -528,7 +528,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.6(@logtape/logtape@2.4.2)
@@ -543,7 +543,7 @@ importers:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@noble/ciphers':
         specifier: 'catalog:'
         version: 2.5.0
@@ -571,10 +571,10 @@ importers:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@kokuin/capability':
         specifier: 'catalog:'
         version: 0.9.3(@logtape/logtape@2.4.2)
@@ -605,7 +605,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -645,10 +645,10 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -697,13 +697,13 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.9.4(@logtape/logtape@2.4.2)
@@ -810,7 +810,7 @@ importers:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.9.4(@logtape/logtape@2.4.2)
@@ -835,7 +835,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -893,7 +893,7 @@ importers:
     devDependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -981,13 +981,13 @@ importers:
     dependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -1119,16 +1119,16 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.15(@logtape/logtape@2.4.2)
+        version: 0.23.16(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.6(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.12(@logtape/logtape@2.4.2)
+        version: 0.23.13(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -1649,23 +1649,23 @@ packages:
   '@borewit/text-codec@0.2.2':
     resolution: {integrity: sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ==}
 
-  '@enkaku/client@0.23.15':
-    resolution: {integrity: sha512-uqT0D+e2p+4z6L+H312zUKDWjNnlfmh6w00sekMxC6MS2CVZ0YVRH8cx5BQKRdL4Q2Rp4yZBGqJYPtlD7D4q7Q==}
+  '@enkaku/client@0.23.16':
+    resolution: {integrity: sha512-Se2ytPlv/ifxJUwODeyNS4smHrjv/vn3XkZgnyBAcjyJH7SmBbOs8tiPO+QcAfeuHmhPT4vQLLwt7CejCibF5g==}
 
   '@enkaku/http-fetch@0.23.6':
     resolution: {integrity: sha512-kyZAwJ4SAXF0I+G0yBaP1n6PPfrcKT/vJrxoJCMol47/NLceCaUgcJd1on/Hkk4WpeWY6YcVsuYL88yfFnaPbw==}
 
-  '@enkaku/http-serve@0.23.7':
-    resolution: {integrity: sha512-+8gBmukvyCHy14vza3bZ2fCriTCrRifd31DJ+cAtxN9uNljRh12/7CVc2avv7EC9DuQI3773hTLbXFF8BEJ3Qg==}
+  '@enkaku/http-serve@0.23.8':
+    resolution: {integrity: sha512-5rzOc/kE1iv6VaxsUGBIoDrJZ4GJP+DCAiIMPH0bAdmNqN93a+YWLp/f2J8LcYacM6ayEE0BqogrJo7OckA8CA==}
 
   '@enkaku/otel@0.23.3':
     resolution: {integrity: sha512-uyLJxxo07idmCa9MU15eCyYdMQD2zBXLrQYPYGojjXV+gDtrAGgiV4QL0vKyIzJ3wCUizC6YZr9103kCPQKwPg==}
 
-  '@enkaku/protocol@0.23.7':
-    resolution: {integrity: sha512-46h7R79JT6t0nwGnQdefw5eFn08AIL3XQDn8horj6OCKttD5xJkynKTfqh9It+LIYOCS1E55gRkXYyrXl9GVKg==}
+  '@enkaku/protocol@0.23.8':
+    resolution: {integrity: sha512-ZhkiNLJkrB0UKOtXp42BxbrduD3wCL1n4gM7W5nP98iCgcBKx1xmgHDYYjO+BdyjVxgBVOSQ6jIRO/Lx7BQv2Q==}
 
-  '@enkaku/server@0.23.12':
-    resolution: {integrity: sha512-xbtFPuMlm595E8e6qHB+YMeu69SuLXDvEXRdYb6AvtBxqn+zC/wuiIVhAD/zwisSztMe1vAgqEae4f3HLbXJZA==}
+  '@enkaku/server@0.23.13':
+    resolution: {integrity: sha512-u7wpYIjXhHmrW4l0SJBzCt6S1EQp95WAQGOog7df/Il/bgORN5hqjVCdBAf/RgBK0F/dRWThHbfMsFOGVh7OjA==}
 
   '@enkaku/transport@0.23.4':
     resolution: {integrity: sha512-VPaEPDOpoqNTMijIUlFbm0BoVRer5voZiPZifxxyh+7dyT7HwslnhI6ehCB8aSfZKANIXdraTQp5zZvFrgMAAg==}
@@ -5746,10 +5746,10 @@ snapshots:
 
   '@borewit/text-codec@0.2.2': {}
 
-  '@enkaku/client@0.23.15(@logtape/logtape@2.4.2)':
+  '@enkaku/client@0.23.16(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.8(@logtape/logtape@2.4.2)
       '@kokuin/crypto': 0.9.5
       '@kokuin/token': 0.9.4(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.7
@@ -5766,7 +5766,7 @@ snapshots:
   '@enkaku/http-fetch@0.23.6(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/transport': 0.23.4(@logtape/logtape@2.4.2)
       '@sozai/http-client': 0.1.3
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
@@ -5776,10 +5776,10 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@enkaku/http-serve@0.23.7(@logtape/logtape@2.4.2)':
+  '@enkaku/http-serve@0.23.8(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/transport': 0.23.4(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.9.4(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.7
@@ -5796,7 +5796,7 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@enkaku/protocol@0.23.7(@logtape/logtape@2.4.2)':
+  '@enkaku/protocol@0.23.8(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/transport': 0.23.4(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.9.4(@logtape/logtape@2.4.2)
@@ -5804,10 +5804,10 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@enkaku/server@0.23.12(@logtape/logtape@2.4.2)':
+  '@enkaku/server@0.23.13(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.8(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.9.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto': 0.9.5
       '@kokuin/token': 0.9.4(@logtape/logtape@2.4.2)
@@ -7009,8 +7009,8 @@ snapshots:
 
   '@teikyo/access@0.7.1(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
-      '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
-      '@enkaku/server': 0.23.12(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.8(@logtape/logtape@2.4.2)
+      '@enkaku/server': 0.23.13(@logtape/logtape@2.4.2)
       '@hozon/db': 0.5.7(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.9.3(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.9.4(@logtape/logtape@2.4.2)
@@ -7025,9 +7025,9 @@ snapshots:
 
   '@teikyo/enkaku@0.7.0(@logtape/logtape@2.4.2)(hono@5.0.3)':
     dependencies:
-      '@enkaku/http-serve': 0.23.7(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.7(@logtape/logtape@2.4.2)
-      '@enkaku/server': 0.23.12(@logtape/logtape@2.4.2)
+      '@enkaku/http-serve': 0.23.8(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.8(@logtape/logtape@2.4.2)
+      '@enkaku/server': 0.23.13(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.9.3(@logtape/logtape@2.4.2)
       '@sozai/http-server': 0.3.1(@logtape/logtape@2.4.2)(hono@5.0.3)
       '@teikyo/access': 0.7.1(@logtape/logtape@2.4.2)(hono@5.0.3)
