@@ -282,7 +282,6 @@ export {
   APP_TOPIC_LABEL,
   COMMIT_LABEL,
   commitTopic,
-  discoveryTopic,
   INBOX_LABEL,
   inboxTopic,
   protocolTopic,

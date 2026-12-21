@@ -2,6 +2,10 @@ import type { ColumnType } from '@hozon/db'
 import type { ChainNodeState, ChainTopicKind, HubAttribution } from '@kumiai/hub-protocol'
 
 export type HubTables = {
+  hub_discovery_topics: {
+    topic_id: string
+    owner_did: string
+  }
   hub_quotas: {
     scope: string
     key: string

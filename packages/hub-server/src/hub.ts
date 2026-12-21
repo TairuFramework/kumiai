@@ -15,6 +15,7 @@ import { hubProtocol } from '@kumiai/hub-protocol'
 import type { Now } from '@sozai/runtime'
 
 import type { AuthorizeHook } from './authorize.js'
+import type { DiscoveryOptions } from './discovery.js'
 import type {
   CreateHandlersParams,
   HubRateLimits,
@@ -51,6 +52,7 @@ export type CreateHubParams = CryptoOptions & {
   signReply?: ServerParams<HubProtocol>['signReply']
   accessRules?: AccessRules
   replay?: HubReplayOptions
+  discovery?: DiscoveryOptions
   authorize?: AuthorizeHook
   verifyToken?: VerifyTokenHook
   onInvocation?: InvocationHook
@@ -83,6 +85,7 @@ export function createHub(params: CreateHubParams): HubInstance {
     registry,
     now: params.now,
     authorize: params.authorize,
+    discovery: params.discovery,
     reportStoreError: storeErrorReporter,
   })
   const wakeDispatcher =
@@ -104,6 +107,7 @@ export function createHub(params: CreateHubParams): HubInstance {
     store: params.store,
     storeID: params.store.storeID(),
     authorize: params.authorize,
+    discovery: params.discovery,
     resolveAttribution: params.resolveAttribution,
     rateLimits: params.rateLimits,
     keyPackageFetchLimits: params.keyPackageFetchLimits,

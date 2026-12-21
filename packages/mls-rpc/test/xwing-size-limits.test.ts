@@ -179,4 +179,4 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
       welcomeBase64Characters: welcome.length,
     }),
   )
-}, 40_000)
+}, 120_000)

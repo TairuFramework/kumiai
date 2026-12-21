@@ -1,15 +1,23 @@
 import type { HubStore } from '@kumiai/hub-protocol'
-import { StaleViewError } from '@kumiai/hub-protocol'
+import { discoveryTopic, StaleViewError } from '@kumiai/hub-protocol'
 import type { Now } from '@sozai/runtime'
 
+import type { AuthorizeDecision, AuthorizeRequest } from './authorize.js'
 import { type AuthorizeHook, normalizeAuthorizeDecision } from './authorize.js'
 import { type ChainLayer, createChainLayer } from './chain.js'
 import { type ChainCache, createChainCache } from './chain-cache.js'
+import type { DiscoveryOptions } from './discovery.js'
 import type { HubStoreErrorEvent } from './handlers.js'
 import type { HubClientRegistry } from './registry.js'
 
 export type CanWakeParams = { did: string; topicID: string; sequenceID: string }
+export type DiscoveryClass =
+  | { kind: 'none' }
+  | { kind: 'owner' }
+  | { kind: 'other'; ownerDID: string }
 export type TopicPolicy = {
+  classify(params: { did: string; topicID: string }): Promise<DiscoveryClass>
+  authorizeUnbound(params: AuthorizeRequest): Promise<AuthorizeDecision>
   cache: ChainCache
   chain: ChainLayer
   authorize: AuthorizeHook
@@ -20,6 +28,7 @@ export type CreateTopicPolicyParams = {
   store: HubStore
   registry: HubClientRegistry
   now?: Now
+  discovery?: DiscoveryOptions
   authorize?: AuthorizeHook
   reportStoreError: (event: HubStoreErrorEvent) => void
 }
@@ -35,13 +44,32 @@ export function createTopicPolicy(params: CreateTopicPolicyParams): TopicPolicy 
     now: params.now ?? (() => Math.floor(Date.now() / 1000)),
   })
   const authorize: AuthorizeHook = params.authorize ?? (() => true)
+  async function classify({
+    did,
+    topicID,
+  }: {
+    did: string
+    topicID: string
+  }): Promise<DiscoveryClass> {
+    if (params.discovery === undefined) return { kind: 'none' }
+    if (topicID === discoveryTopic(did)) return { kind: 'owner' }
+    const ownerDID = await store.getDiscoveryOwner({ topicID })
+    return ownerDID === null ? { kind: 'none' } : { kind: 'other', ownerDID }
+  }
+  async function authorizeUnbound(request: AuthorizeRequest): Promise<AuthorizeDecision> {
+    if (!('topicID' in request)) return normalizeAuthorizeDecision(await authorize(request))
+    const discovery = await classify({ did: request.did, topicID: request.topicID })
+    return discovery.kind === 'none'
+      ? normalizeAuthorizeDecision(await authorize(request))
+      : { allow: discovery.kind === 'owner' }
+  }
   async function canWake({ did, topicID, sequenceID }: CanWakeParams): Promise<boolean> {
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         const allowed = await chain.authorizeRead({ action: 'receive/deliver', did, topicID })
         if (allowed.kind === 'unbound')
           return normalizeAuthorizeDecision(
-            await authorize({ action: 'receive/deliver', did, topicID }),
+            await authorizeUnbound({ action: 'receive/deliver', did, topicID }),
           ).allow
         if (allowed.kind !== 'bound') return false
         try {
@@ -63,5 +91,5 @@ export function createTopicPolicy(params: CreateTopicPolicyParams): TopicPolicy 
     }
     return false
   }
-  return { cache, chain, authorize, canWake }
+  return { cache, chain, authorize, classify, authorizeUnbound, canWake }
 }

@@ -16,13 +16,13 @@ import type {
 } from '@kumiai/hub-protocol'
 import {
   AuthorizationDeniedError,
+  discoveryTopic,
   HUB_ERROR_CODES,
   hubErrorCodeOf,
   InvalidPayloadError,
   InvalidStatementError,
   KeyPackageFetchLimitError,
   keyPackageDigest,
-  MAX_QUOTA_WINDOW_MS,
   MAX_TOPIC_PAGE_SIZE,
   NodeUnknownError,
   NotSubscribedError,
@@ -37,6 +37,7 @@ import type { Now } from '@sozai/runtime'
 
 import { type AuthorizeHook, normalizeAuthorizeDecision } from './authorize.js'
 import type { PublishAuthorization, ReadAction, ReadAuthorization } from './chain.js'
+import { DEFAULT_DISCOVERY_LIMITS, type DiscoveryOptions, validateQuotaLimit } from './discovery.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
 import { ReceiveCredit, ReceivePump } from './receive-pump.js'
 import type { HubClientRegistry, LiveMessage } from './registry.js'
@@ -51,6 +52,7 @@ export type HubStoreErrorEvent =
   | { method: 'ack'; did: string; error: unknown }
   | { method: 'fetchLastResortKeyPackage'; did: string; error: unknown }
   | { method: 'getSubscribers'; topicID: string; error: unknown }
+  | { method: 'allowSender'; did: string; error: unknown }
   | { method: 'wake'; did: string; error: unknown }
 
 export type HubStoreErrorHook = (event: HubStoreErrorEvent) => void
@@ -60,6 +62,7 @@ const TOPIC_PAGE_BYTES = Math.floor(((16 * 1024 * 1024 - 64 * 1024) * 3) / 7)
 const topicPageEncoder = new TextEncoder()
 
 const STORE_ERROR_CONSEQUENCE: Record<HubStoreErrorEvent['method'], string> = {
+  allowSender: 'The discovery publish was refused.',
   fetchTopic: 'A malformed bound frame was excluded from the fetch response.',
   fetchLastResortKeyPackage:
     'The fetch returned what the pool could serve, without the last-resort top-up. A read that ' +
@@ -97,6 +100,7 @@ function subjectOf(event: HubStoreErrorEvent): string {
     case 'receive':
     case 'ack':
     case 'fetchLastResortKeyPackage':
+    case 'allowSender':
     case 'wake':
       return ` for ${event.did}`
   }
@@ -161,6 +165,7 @@ export type CreateHandlersParams = {
   registry: HubClientRegistry
   store: HubStore
   storeID?: Promise<string>
+  discovery?: DiscoveryOptions
   authorize?: AuthorizeHook
   resolveAttribution?: (params: {
     message: unknown
@@ -271,7 +276,7 @@ export function createPolicyHandlers(
     return id
   })
   void storeID.catch(() => {})
-  const { cache, chain, authorize } = params.policy
+  const { cache, chain, authorize, classify, authorizeUnbound } = params.policy
   const monotonicNow = params.monotonicNow ?? (() => performance.now())
   const rateLimits: HubRateLimits = {
     perDID: { ...DEFAULT_RATE_LIMITS.perDID, ...params.rateLimits?.perDID },
@@ -294,13 +299,21 @@ export function createPolicyHandlers(
   for (const field of ['maxCount', 'windowMs', 'maxRequests', 'maxPerTargetConsumed'] as const) {
     const value = fetchLimits[field]
     const minimum = field === 'maxCount' || field === 'windowMs' ? 1 : 0
-    if (
-      !Number.isSafeInteger(value) ||
-      value < minimum ||
-      (field === 'windowMs' && value > MAX_QUOTA_WINDOW_MS)
-    ) {
-      throw new TypeError(`Invalid key package fetch limit: ${field}`)
-    }
+    validateQuotaLimit({
+      value,
+      minimum,
+      window: field === 'windowMs',
+      label: `key package fetch limit: ${field}`,
+    })
+  }
+  const discoveryLimits = { ...DEFAULT_DISCOVERY_LIMITS, ...params.discovery?.limits }
+  for (const [field, value] of Object.entries(discoveryLimits)) {
+    validateQuotaLimit({
+      value,
+      minimum: field === 'windowMs' ? 1 : 0,
+      window: field === 'windowMs',
+      label: `discovery limit: ${field}`,
+    })
   }
 
   async function authorizeRead(params: {
@@ -458,8 +471,24 @@ export function createPolicyHandlers(
       }
       const retain =
         authorization.bound && authorization.chain.kind === 'rotation' ? 'log' : ctx.param.retain
+      const discovery = authorization.bound
+        ? { kind: 'none' as const }
+        : await classify({ did: senderDID, topicID })
+      const refuseDiscovery = () => {
+        throw new HandlerError({ code: 'EK02', message: 'Not authorized to publish to topic' })
+      }
+      if (discovery.kind === 'other' && params.discovery?.allowSender !== undefined) {
+        let allowed = false
+        try {
+          allowed = await params.discovery.allowSender({ senderDID, ownerDID: discovery.ownerDID })
+        } catch (error) {
+          storeErrorReporter({ method: 'allowSender', did: senderDID, error })
+        }
+        if (!allowed) refuseDiscovery()
+      }
       const decision = normalizeAuthorizeDecision(
         authorization.bound ||
+          discovery.kind !== 'none' ||
           (await authorize({
             action: 'publish',
             did: senderDID,
@@ -482,6 +511,43 @@ export function createPolicyHandlers(
             message: 'Publish rate limit exceeded for topic',
           })
       }
+      if (discovery.kind === 'other') {
+        const windowMs = discoveryLimits.windowMs
+        const charges = [
+          {
+            scope: 'discovery/sender',
+            key: senderDID,
+            amount: 1,
+            limit: discoveryLimits.maxPerSender,
+            windowMs,
+          },
+          {
+            scope: 'discovery/target',
+            key: discovery.ownerDID,
+            amount: 1,
+            limit: discoveryLimits.maxPerTarget,
+            windowMs,
+          },
+        ]
+        if (payloadBytes.length > 0)
+          charges.push({
+            scope: 'discovery/target-bytes',
+            key: discovery.ownerDID,
+            amount: payloadBytes.length,
+            limit: discoveryLimits.maxTargetBytes,
+            windowMs,
+          })
+        const quota = await store.consumeQuota({ charges })
+        if (quota.exceeded !== null)
+          throw new HandlerError({
+            code: HUB_ERROR_CODES.rateLimited,
+            message: 'Discovery publish rate limit exceeded',
+          })
+        if (!(await store.getSubscribers({ topicID })).includes(discovery.ownerDID))
+          refuseDiscovery()
+      }
+      if (discovery.kind !== 'none' && retain !== undefined && retain !== 'mailbox')
+        refuseDiscovery()
       let sequenceID: string
       let nodeID: string | null
       let deduped: boolean
@@ -560,7 +626,7 @@ export function createPolicyHandlers(
         rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
         allowed.kind === 'unbound'
-          ? await authorize({ action: 'subscribe', did: clientDID, topicID, retention })
+          ? await authorizeUnbound({ action: 'subscribe', did: clientDID, topicID, retention })
           : true,
       )
       if (!decision.allow) {
@@ -576,6 +642,9 @@ export function createPolicyHandlers(
           subscriberDID: clientDID,
           topicID,
           retention,
+          ...(allowed.kind === 'unbound' && params.discovery !== undefined
+            ? { discovery: topicID === discoveryTopic(clientDID) ? 'owner' : 'other' }
+            : {}),
           ...('binding' in allowed ? { chain: allowed.binding } : {}),
         })
         return { subscribed: true, generation }
@@ -601,7 +670,7 @@ export function createPolicyHandlers(
         rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
         allowed.kind === 'unbound'
-          ? await authorize({ action: 'topic/fetch', did: subscriberDID, topicID })
+          ? await authorizeUnbound({ action: 'topic/fetch', did: subscriberDID, topicID })
           : true,
       )
       if (!decision.allow) {
@@ -824,7 +893,7 @@ export function createPolicyHandlers(
         const cached = authCache.get(key)
         if (cached != null && cached.expiresAt > now) return cached.allow
         const decision = normalizeAuthorizeDecision(
-          await authorize({ action: 'receive/deliver', did: clientDID, topicID }),
+          await authorizeUnbound({ action: 'receive/deliver', did: clientDID, topicID }),
         )
         if (receiveAuthCacheTTL > 0) {
           authCache.set(key, {

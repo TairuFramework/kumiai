@@ -3,7 +3,6 @@ import { describe, expect, test } from 'vitest'
 
 import {
   commitTopic,
-  discoveryTopic,
   INBOX_LABEL,
   inboxTopic,
   protocolTopic,
@@ -66,14 +65,6 @@ describe('topic derivation', () => {
     expect(rendezvousTopic(RECOVERY_SECRET)).not.toBe(rendezvousTopic(SECRET))
   })
 
-  test('discoveryTopic is a stable, secretless function of the DID', () => {
-    const t = discoveryTopic('did:key:zABC')
-    expect(t).toBe(discoveryTopic('did:key:zABC'))
-    expect(t).not.toBe(discoveryTopic('did:key:zXYZ'))
-    expect(typeof t).toBe('string')
-    expect(t.length).toBeGreaterThan(0)
-  })
-
   test('protocolTopic rejects the reserved kumiai/ namespace', () => {
     expect(() =>
       protocolTopic({
@@ -110,13 +101,6 @@ describe('topic derivation', () => {
     expect(() => inboxTopic({ secret: SECRET, epoch: 1, memberDID: 'did:key:z\uD800' })).toThrow(
       /scope/,
     )
-  })
-
-  test('discoveryTopic rejects a lone-surrogate DID but accepts a NUL', () => {
-    expect(() => discoveryTopic('did:key:z\uD800')).toThrow(/memberDID/)
-    const t = discoveryTopic('did:key:z\0x')
-    expect(typeof t).toBe('string')
-    expect(t).not.toBe(discoveryTopic('did:key:zx'))
   })
 
   test('deriveTopicID can intentionally reproduce a reserved rpc tuple (layering boundary)', () => {

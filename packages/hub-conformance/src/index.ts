@@ -8,6 +8,7 @@ import {
 } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
+import { testHubStoreDiscoveryConformance } from './discovery.js'
 import { testHubStoreQuotaConformance } from './quota.js'
 
 export type HubStoreConformanceParams = {
@@ -35,6 +36,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
 
   describe('HubStore conformance', () => {
     testHubStoreQuotaConformance(params)
+    testHubStoreDiscoveryConformance(params)
     test('store identity lasts for exactly one log lifetime', async () => {
       const store = await createStore()
       const originalID = await store.storeID()

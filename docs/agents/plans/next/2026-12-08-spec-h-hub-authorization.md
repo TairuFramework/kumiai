@@ -683,10 +683,7 @@ work counts need validation on each backend; no latency or numerical held-storag
 
 ### 6. Surfaces that stay DID-based
 
-- **Discovery.** Subscribe, fetch and deliver on `T` are allowed only when `T == discoveryTopic(iss)`
-  (`packages/rpc/src/topic.ts:57-62`). A publish to a topic some owner has subscribed as its discovery
-  topic gets per-sender and per-target quotas on top of the existing limits
-  (`packages/hub-server/src/handlers.ts:137-138`). Quotas, not invitation tokens.
+- **Discovery.** Done, for hubs that turn it on. See "Discovery topics" in `packages/hub-server/README.md`.
 - **Key packages.** Authority is unchanged. Fetch keeps its requester and target quotas plus the
   last-resort fallback (`handlers.ts:792`). Move the in-memory counters into the store, so a restart
   does not reset them.

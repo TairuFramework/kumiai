@@ -7,6 +7,18 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
   const t = ctx.types
   const p = ctx.tablePrefix
   return {
+    '8-hub-discovery': {
+      async up(db) {
+        await db.schema
+          .createTable('hub_discovery_topics')
+          .addColumn('topic_id', t.text, (col) => col.primaryKey())
+          .addColumn('owner_did', t.text, (col) => col.notNull())
+          .execute()
+      },
+      async down(db) {
+        await db.schema.dropTable('hub_discovery_topics').execute()
+      },
+    },
     '7-hub-quotas': {
       async up(db) {
         await db.schema

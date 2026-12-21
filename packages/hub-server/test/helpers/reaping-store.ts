@@ -73,6 +73,7 @@ export function createReapingStore(params: {
           reaped.get(input.topicID)?.delete(input.subscriberDID)
         return removed
       }),
+    getDiscoveryOwner: (input) => base.getDiscoveryOwner(input),
     getSubscribers: async (input) => {
       return (await base.getSubscribers(input)).filter(
         (did) => !reaped.get(input.topicID)?.has(did),

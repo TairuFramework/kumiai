@@ -24,6 +24,7 @@ import type {
   FetchTopicResult,
   FindAcceptedRotationParams,
   GetChainParams,
+  GetDiscoveryOwnerParams,
   GetNodeParams,
   GetSubscribersParams,
   GetTopicBindingParams,
@@ -47,6 +48,7 @@ import type {
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
+  AuthorizationDeniedError,
   assertQuotaCharges,
   ChainExistsError,
   ControllerStaleError,
@@ -1846,6 +1848,52 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           throw new TopicNotBoundError('Topic is not bound to the expected chain')
       }
       await assertBinding({ trx, topicID, input: subscribeParams.chain })
+      if (subscribeParams.discovery != null) {
+        const owner = await trx
+          .selectFrom('hub_discovery_topics')
+          .select('owner_did')
+          .where('topic_id', '=', topicID)
+          .executeTakeFirst()
+        if (owner != null && owner.owner_did !== subscriberDID) {
+          throw new AuthorizationDeniedError('Not authorized to subscribe to topic')
+        }
+      }
+      if (subscribeParams.discovery === 'owner') {
+        await trx
+          .insertInto('hub_discovery_topics')
+          .values({ topic_id: topicID, owner_did: subscriberDID })
+          .onConflict((oc) => oc.column('topic_id').doNothing())
+          .execute()
+        await trx
+          .deleteFrom('hub_subscriptions')
+          .where('topic_id', '=', topicID)
+          .where('subscriber_did', '!=', subscriberDID)
+          .execute()
+        await trx
+          .deleteFrom('hub_deliveries')
+          .where('recipient_did', '!=', subscriberDID)
+          .where(
+            'sequence_id',
+            'in',
+            trx.selectFrom('hub_messages').select('sequence_id').where('topic_id', '=', topicID),
+          )
+          .execute()
+        await trx
+          .deleteFrom('hub_messages')
+          .where('topic_id', '=', topicID)
+          .where('retain', '=', 'mailbox')
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom('hub_deliveries')
+                  .select('sequence_id')
+                  .whereRef('hub_deliveries.sequence_id', '=', 'hub_messages.sequence_id'),
+              ),
+            ),
+          )
+          .execute()
+      }
       const row = await trx
         .updateTable('hub_subscription_sequence')
         .set((eb) => ({ counter: eb('counter', '+', 1) }))
@@ -1938,6 +1986,15 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     })
   }
 
+  async function getDiscoveryOwner({ topicID }: GetDiscoveryOwnerParams): Promise<string | null> {
+    const row = await db
+      .selectFrom('hub_discovery_topics')
+      .select('owner_did')
+      .where('topic_id', '=', topicID)
+      .executeTakeFirst()
+    return row?.owner_did ?? null
+  }
+
   async function getSubscribers({ topicID }: GetSubscribersParams): Promise<Array<string>> {
     const rows = await db
       .selectFrom('hub_subscriptions')
@@ -2013,5 +2070,6 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     subscribe,
     unsubscribe,
     getSubscribers,
+    getDiscoveryOwner,
   }
 }
