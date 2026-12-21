@@ -1,4 +1,6 @@
 export type { AuthorizeDecision, AuthorizeHook, AuthorizeRequest } from './authorize.js'
+export type { DiscoveryLimits, DiscoveryOptions, DiscoverySenderParams } from './discovery.js'
+export { DEFAULT_DISCOVERY_LIMITS } from './discovery.js'
 export type {
   CreateHandlersParams,
   HubRateLimits,

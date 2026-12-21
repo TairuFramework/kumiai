@@ -15,6 +15,7 @@ that cross the wire. Types, schemas and pure chain rules - no client, no server,
   `hubErrorCodeOf`, `hubErrorFromCode` - the named errors and their wire codes, so a caller can tell
   "I lost the compare-and-set, rebase and retry" from "the hub is unreachable". A transport failure
   carries no hub code at all.
+- `discoveryTopic(did)` - the topic on which a DID can be reached before it shares a group. Pass the DID as `normalizeDID` returns it.
 - `keyPackageDigest` - SHA-256 hex digest of a stored key package string, used to compare a client's
   retained last-resort record against `hub/v1/keypackage/status`'s `lastResort` field.
 
@@ -339,6 +340,10 @@ Removing the first generation cannot cancel the second subscription, even when b
 After reconnecting, a client must use the generation returned by its replacement subscribe.
 A delayed removal must retain its original generation, even if a newer subscribe has completed.
 Custom `HubStore` implementations must implement the same return values and atomicity contract.
+
+A hub with discovery on passes `SubscribeParams.discovery`. `'owner'` records the subscriber as the topic's permanent owner, and
+removes every other DID's subscription and queued frames in the same transaction. `'other'` is refused on an owned topic.
+Without the field, no owner is checked. `getDiscoveryOwner({ topicID })` returns the recorded owner or `null`.
 
 Bound subscriptions pass `SubscribeParams.chain` with the authorised chain ID and topic kind.
 Stores recheck publish and subscribe bindings atomically before writing. Missing chain authority on a bound topic raises `ProofRequiredError`.

@@ -106,6 +106,10 @@ insertion; the global sequence row remains a hub-wide publish throughput ceiling
 Counters live in `hub_quotas` and are shared by every store on the database. `purge` removes those started two or more hours ago.
 It throws on a store bound to a caller's transaction, where a refusal could not undo its charges.
 
+## Discovery owners
+
+`hub_discovery_topics` records the owner of each claimed discovery topic. Unsubscribing, reaping and purging never remove a row.
+
 ## Subscription reaping
 
 `store.purgeSubscriptions({ olderThan })` removes subscriptions inactive for strictly more than `olderThan` seconds.
