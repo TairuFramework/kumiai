@@ -37,11 +37,16 @@ afterEach(() => {
 })
 
 describe('createWakeDispatcher', () => {
-  test('sends immediately on the first frame — the leading edge', async () => {
+  test('sends immediately on the first frame - the leading edge', async () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
@@ -60,7 +65,12 @@ describe('createWakeDispatcher', () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
@@ -85,20 +95,31 @@ describe('createWakeDispatcher', () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
     await vi.advanceTimersByTimeAsync(65_000)
+    expect(vi.getTimerCount()).toBe(0)
     expect(sent).toHaveLength(1)
     dispatcher.dispose()
   })
 
-  test('online cancels the trailing ping — the device is already draining', async () => {
+  test('online cancels the trailing ping - the device is already draining', async () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
@@ -106,6 +127,7 @@ describe('createWakeDispatcher', () => {
     dispatcher.online('did:key:alice')
 
     await vi.advanceTimersByTimeAsync(65_000)
+    expect(vi.getTimerCount()).toBe(0)
     expect(sent).toHaveLength(1)
     dispatcher.dispose()
   })
@@ -114,7 +136,12 @@ describe('createWakeDispatcher', () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
@@ -137,7 +164,12 @@ describe('createWakeDispatcher', () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
@@ -164,7 +196,12 @@ describe('createWakeDispatcher', () => {
   test('sends nothing for a DID with no registration', async () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:nobody', topicID: 'topic-a', sequenceID: '001' })
     await vi.advanceTimersByTimeAsync(2000)
@@ -176,7 +213,12 @@ describe('createWakeDispatcher', () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender } = createRecordingSender('gone')
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(async () => {
@@ -191,6 +233,7 @@ describe('createWakeDispatcher', () => {
     const { sender, sent } = createRecordingSender('retry')
     const errors: Array<{ did: string }> = []
     const dispatcher = createWakeDispatcher({
+      canWake: () => true,
       registry,
       sender,
       debounceMs: 60_000,
@@ -209,6 +252,7 @@ describe('createWakeDispatcher', () => {
     await registry.put(registration)
     const errors: Array<unknown> = []
     const dispatcher = createWakeDispatcher({
+      canWake: () => true,
       registry,
       sender: {
         async send() {
@@ -232,7 +276,12 @@ describe('createWakeDispatcher', () => {
     const registry = createMemoryWakeRegistry()
     await registry.put(registration)
     const { sender, sent } = createRecordingSender()
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
@@ -243,6 +292,7 @@ describe('createWakeDispatcher', () => {
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '003' })
 
     await vi.advanceTimersByTimeAsync(65_000)
+    expect(vi.getTimerCount()).toBe(0)
     expect(sent).toHaveLength(1)
   })
 
@@ -258,7 +308,12 @@ describe('createWakeDispatcher', () => {
         return new Promise<never>(() => {})
       },
     }
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
 
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     order.push('notify:returned')
@@ -284,7 +339,12 @@ describe('createWakeDispatcher', () => {
         return 'delivered'
       },
     }
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.advanceTimersByTimeAsync(0)
 
@@ -314,7 +374,12 @@ describe('createWakeDispatcher', () => {
         return 'gone'
       },
     }
-    const dispatcher = createWakeDispatcher({ registry, sender, debounceMs: 60_000 })
+    const dispatcher = createWakeDispatcher({
+      canWake: () => true,
+      registry,
+      sender,
+      debounceMs: 60_000,
+    })
     dispatcher.notify({ did: 'did:key:alice', topicID: 'topic-a', sequenceID: '001' })
     await vi.advanceTimersByTimeAsync(0)
 
@@ -324,4 +389,211 @@ describe('createWakeDispatcher', () => {
 
     expect(remove).not.toHaveBeenCalled()
   })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+async function setup(
+  canWake: (params: {
+    did: string
+    topicID: string
+    sequenceID: string
+  }) => boolean | Promise<boolean>,
+) {
+  const registry = createMemoryWakeRegistry()
+  await registry.put(registration)
+  const { sender, sent } = createRecordingSender()
+  const errors: Array<unknown> = []
+  const dispatcher = createWakeDispatcher({
+    registry,
+    sender,
+    canWake,
+    debounceMs: 1000,
+    onError: ({ error }) => errors.push(error),
+  })
+  const notify = (topicID: string, sequenceID = topicID) =>
+    dispatcher.notify({ did: registration.did, topicID, sequenceID })
+  const hints = () => sent.map(({ body }) => openWakeHint({ body, opener }))
+  return { registry, dispatcher, notify, hints, errors }
+}
+
+test('refused first frame leaves the next allowed frame immediate', async () => {
+  const h = await setup(({ topicID }) => topicID !== 'deny')
+  h.notify('deny')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(h.hints()).toEqual([])
+  expect(vi.getTimerCount()).toBe(0)
+  h.notify('allow')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(h.hints()).toEqual([{ topicID: 'allow', sequenceID: 'allow', count: 1 }])
+  await h.dispatcher.dispose()
+})
+
+test.each([false, true])(
+  'trailing checks exclude revoked topics and their counts - fallback %s',
+  async (fallback) => {
+    let revoked = false
+    const h = await setup(({ topicID }) => !revoked || topicID === 'b')
+    h.notify('leading')
+    await vi.advanceTimersByTimeAsync(0)
+    if (fallback) {
+      h.notify('b', 'b1')
+      h.notify('b', 'b2')
+    }
+    h.notify('a')
+    await vi.advanceTimersByTimeAsync(0)
+    revoked = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(h.hints()).toEqual([
+      { topicID: 'leading', sequenceID: 'leading', count: 1 },
+      ...(fallback ? [{ topicID: 'b', sequenceID: 'b2', count: 2 }] : []),
+    ])
+    await h.dispatcher.dispose()
+  },
+)
+
+test('seventeen topics drop the oldest topic and its count', async () => {
+  const h = await setup(() => true)
+  h.notify('leading')
+  await vi.advanceTimersByTimeAsync(0)
+  h.notify('t0')
+  h.notify('t0')
+  for (let i = 1; i < 17; i++) h.notify(`t${i}`)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(h.hints()[1]).toEqual({ topicID: 't16', sequenceID: 't16', count: 16 })
+  await h.dispatcher.dispose()
+})
+
+test('checks finishing out of order keep the later sequence', async () => {
+  const gate = deferred<boolean>()
+  const h = await setup(({ sequenceID }) => (sequenceID === 'old' ? gate.promise : true))
+  h.notify('leading')
+  await vi.advanceTimersByTimeAsync(0)
+  h.notify('a', 'old')
+  h.notify('a', 'new')
+  await vi.advanceTimersByTimeAsync(0)
+  gate.resolve(true)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(h.hints()[1]).toEqual({ topicID: 'a', sequenceID: 'new', count: 2 })
+  await h.dispatcher.dispose()
+})
+
+test('a frame during a refused trailing check stays in the next window', async () => {
+  const gate = deferred<boolean>()
+  let trailing = false
+  const h = await setup(({ topicID }) => (trailing && topicID === 'old' ? gate.promise : true))
+  h.notify('leading')
+  await vi.advanceTimersByTimeAsync(0)
+  h.notify('old')
+  await vi.advanceTimersByTimeAsync(0)
+  trailing = true
+  await vi.advanceTimersByTimeAsync(1000)
+  h.notify('new')
+  await vi.advanceTimersByTimeAsync(0)
+  gate.resolve(false)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(h.hints()).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(h.hints()[1]).toEqual({ topicID: 'new', sequenceID: 'new', count: 1 })
+  await h.dispatcher.dispose()
+})
+
+for (const stage of ['first', 'trailing', 'registration']) {
+  for (const action of ['online', 'dispose']) {
+    test(`${action} during ${stage} prevents sending and disposal waits`, async () => {
+      const gate = deferred<boolean>()
+      let held = stage === 'first'
+      const h = await setup(() => (held ? gate.promise : true))
+      if (stage === 'registration')
+        vi.spyOn(h.registry, 'get').mockImplementation(async () => {
+          await gate.promise
+          return registration
+        })
+      if (stage === 'trailing') {
+        h.notify('leading')
+        await vi.advanceTimersByTimeAsync(0)
+        h.notify('held')
+        await vi.advanceTimersByTimeAsync(0)
+        held = true
+        await vi.advanceTimersByTimeAsync(1000)
+      } else {
+        h.notify('held')
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      let finished = false
+      const disposing =
+        action === 'dispose'
+          ? h.dispatcher.dispose().then(() => {
+              finished = true
+            })
+          : undefined
+      if (action === 'online') h.dispatcher.online(registration.did)
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(0)
+      if (action === 'dispose') expect(finished).toBe(false)
+      gate.resolve(true)
+      await disposing
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(h.hints()).toEqual(
+        stage === 'trailing' ? [{ topicID: 'leading', sequenceID: 'leading', count: 1 }] : [],
+      )
+      await h.dispatcher.dispose()
+    })
+  }
+}
+
+test('an old check cannot interfere with a new state after online', async () => {
+  const gate = deferred<boolean>()
+  const h = await setup(({ topicID }) => (topicID === 'old' ? gate.promise : true))
+  h.notify('old')
+  h.dispatcher.online(registration.did)
+  h.notify('new')
+  await vi.advanceTimersByTimeAsync(0)
+  gate.resolve(true)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(h.hints()).toEqual([{ topicID: 'new', sequenceID: 'new', count: 1 }])
+  await h.dispatcher.dispose()
+})
+
+test.each(['throw', 'reject'])(
+  'a failing topic check is reported and other topics still wake - %s',
+  async (mode) => {
+    let failing = false
+    const h = await setup(({ topicID }) => {
+      if (failing && topicID === 'a') {
+        if (mode === 'throw') throw new Error('refused')
+        return Promise.reject(new Error('refused'))
+      }
+      return true
+    })
+    h.notify('leading')
+    await vi.advanceTimersByTimeAsync(0)
+    h.notify('b')
+    h.notify('a')
+    await vi.advanceTimersByTimeAsync(0)
+    failing = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(h.errors).toHaveLength(1)
+    expect(h.hints()[1]).toEqual({ topicID: 'b', sequenceID: 'b', count: 1 })
+    await h.dispatcher.dispose()
+  },
+)
+
+test('notify after disposal does not start an access check', async () => {
+  const canWake = vi.fn(() => true)
+  const h = await setup(canWake)
+  await h.dispatcher.dispose()
+  h.notify('closed')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(canWake).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+  expect(h.hints()).toEqual([])
 })

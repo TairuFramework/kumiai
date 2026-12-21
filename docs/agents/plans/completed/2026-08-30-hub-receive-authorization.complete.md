@@ -72,5 +72,5 @@ subscriptions out of band.
 
 ## Follow-on
 
-Recipient wake authorization is deliberately out of scope — see
-`docs/agents/plans/backlog/2026-08-30-hub-recipient-wake-authorization.md`.
+Recipient wake authorization was out of scope here and has since been added. See "Who is woken" in
+`docs/reference/wake-notifications.md`.
