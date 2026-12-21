@@ -680,9 +680,6 @@ describe('chain handlers', () => {
       await disposed
       expect(stopped).toHaveBeenCalledOnce()
       resumeSecond.resolve()
-      if (proofRead.mock.calls.length > 1) {
-        await vi.waitFor(() => expect(pendingRead).toHaveBeenCalledTimes(2))
-      }
       await new Promise<void>((resolve) => setImmediate(resolve))
       expect(readsAfterTeardown).toEqual([])
       expect(proofRead).toHaveBeenCalledOnce()

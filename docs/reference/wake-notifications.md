@@ -81,7 +81,8 @@ coalesces per DID on a **leading edge**:
    a count for each topic, for at most 16 topics. The topic with the oldest latest frame is dropped first.
 3. When the window ends, each topic's latest frame is checked again. One ping names the newest topic that
    passes, and `count` sums the topics that pass. If none passes, no ping is sent.
-4. When the DID binds a receive channel, its window and running checks are cancelled.
+4. When the DID binds a receive channel, its window is dropped and checks still running for it no longer lead
+   to a ping.
 
 Leading edge rather than trailing because the timer map is in-process: a hub restart drops every
 pending window. On a leading edge that loses at most a trailing summary; a trailing-only scheme
