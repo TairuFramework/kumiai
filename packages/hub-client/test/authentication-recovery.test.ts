@@ -4,6 +4,7 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import {
   createUnsignedToken,
+  isShortPeer4DID,
   isSignedToken,
   randomIdentity,
   type SigningIdentity,
@@ -29,8 +30,14 @@ test('only a local EK13 authentication error is an access denial', () => {
   expect(isAccessDenied(new RequestError({ code: 'EK13', message: 'remote code' }))).toBe(false)
 })
 
-function scriptedHub(onAccessDenied?: () => Promise<boolean>) {
+function scriptedHub(
+  onAccessDenied?: () => Promise<boolean>,
+  clientIdentity: SigningIdentity = randomIdentity(),
+) {
   const identity = randomIdentity()
+  let refuse = false
+  const attempts: Array<{ rid: string; jti: string; iss: string }> = []
+  const channel = Promise.withResolvers<string>()
   let unsigned = false
   let signer: SigningIdentity = identity
   let mixed = false
@@ -44,7 +51,7 @@ function scriptedHub(onAccessDenied?: () => Promise<boolean>) {
     runtime: createRuntime(),
     localDID: randomIdentity().id,
     authenticatedHub: {
-      identity: randomIdentity(),
+      identity: clientIdentity,
       getHubDID: () => identity.id,
       createTransport: () => {
         const wire = new DirectTransports<
@@ -58,9 +65,21 @@ function scriptedHub(onAccessDenied?: () => Promise<boolean>) {
           for (;;) {
             const message = (await wire.server.read()).value
             if (message == null) return
+            if (message.payload.typ === 'channel') channel.resolve(message.payload.rid)
             if (message.payload.typ !== 'request') continue
             if (!isSignedToken(message) || typeof message.payload.jti !== 'string')
               throw new Error('Expected signed request')
+            const { rid, jti, iss } = message.payload
+            attempts.push({ rid, jti, iss })
+            if (refuse) {
+              refuse = false
+              await wire.server.write(
+                createUnsignedToken({
+                  payload: { typ: 'error', rid, code: 'EK15', msg: 'Missing document', data: {} },
+                }),
+              )
+              continue
+            }
             subscribes++
             times.push(performance.now())
             const payload = {
@@ -91,6 +110,22 @@ function scriptedHub(onAccessDenied?: () => Promise<boolean>) {
   return {
     adapter,
     subscribe: (topicID: string) => adapter.subscribe({ subscriberDID: 'ignored', topicID }),
+    attempts,
+    refuseNext: () => {
+      refuse = true
+    },
+    deliver: async (topicID: string) => {
+      const rid = await channel.promise
+      await latest?.server.write(
+        await identity.signToken({
+          payload: {
+            typ: 'receive',
+            rid,
+            val: { topicID, senderDID: identity.id, sequenceID: '1', payload: 'BQ==' },
+          },
+        }),
+      )
+    },
     disconnect: () => latest?.dispose(),
     changeSigner: (next: SigningIdentity = randomIdentity()) => {
       signer = next
@@ -206,5 +241,32 @@ test('a short reply from an unknown identity is not a mismatch', async () => {
   })
   f.changeSigner(await deviceIdentity())
   await expect(f.subscribe('A'.repeat(43))).rejects.toMatchObject({ code: 'EK12' })
+  expect(repairs).toBe(0)
+})
+
+test('a missing document recovers on the same live subscription connection', async () => {
+  let repairs = 0
+  const device = await deviceIdentity()
+  const f = scriptedHub(async () => {
+    repairs++
+    return false
+  }, device)
+  const topicID = 'A'.repeat(43)
+  await f.subscribe(topicID)
+  const subscription = f.adapter.receive({ subscriberDID: 'ignored', topicID })
+  const iterator = subscription[Symbol.asyncIterator]()
+  const connections = f.connections()
+  await f.subscribe('C'.repeat(43))
+  f.refuseNext()
+  await f.subscribe('B'.repeat(43))
+  expect(f.attempts).toHaveLength(4)
+  const [short, retry] = f.attempts.slice(2)
+  if (short == null) throw new Error('Missing short request')
+  expect(isShortPeer4DID(short.iss)).toBe(true)
+  expect(retry).toEqual({ ...short, iss: device.longForm })
+  const next = iterator.next()
+  await f.deliver(topicID)
+  expect((await next).value).toMatchObject({ topicID, payload: new Uint8Array([5]) })
+  expect(f.connections()).toBe(connections)
   expect(repairs).toBe(0)
 })
