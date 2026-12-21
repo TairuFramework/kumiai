@@ -1603,30 +1603,38 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       })
 
     try {
-      await withStoreTransaction(db, async (trx) => {
-        const now = wallNow()
-        let exceeded: number | null = null
+      await db
+        .transaction()
+        .setIsolationLevel('read committed')
+        .execute(async (trx) => {
+          const now = wallNow()
+          let exceeded: number | null = null
 
-        for (const { charge, index } of ordered) {
-          const used = sql.ref('hub_quotas.used')
-          const startedAt = sql.ref('hub_quotas.started_at')
-          const active = sql`abs(${startedAt} - cast(${now} as bigint)) < cast(${charge.windowMs} as bigint)`
-          const result = await trx
-            .insertInto('hub_quotas')
-            .values({ scope: charge.scope, key: charge.key, used: charge.amount, started_at: now })
-            .onConflict((conflict) =>
-              conflict.columns(['scope', 'key']).doUpdateSet({
-                used: sql<number>`case when ${active} then ${used} + cast(${charge.amount} as bigint) else cast(${charge.amount} as bigint) end`,
-                started_at: sql<number>`case when ${active} then ${startedAt} else cast(${now} as bigint) end`,
-              }),
-            )
-            .returning('used')
-            .executeTakeFirstOrThrow()
+          for (const { charge, index } of ordered) {
+            const used = sql.ref('hub_quotas.used')
+            const startedAt = sql.ref('hub_quotas.started_at')
+            const active = sql`abs(${startedAt} - cast(${now} as bigint)) < cast(${charge.windowMs} as bigint)`
+            const result = await trx
+              .insertInto('hub_quotas')
+              .values({
+                scope: charge.scope,
+                key: charge.key,
+                used: charge.amount,
+                started_at: now,
+              })
+              .onConflict((conflict) =>
+                conflict.columns(['scope', 'key']).doUpdateSet({
+                  used: sql<number>`case when ${active} then ${used} + cast(${charge.amount} as bigint) else cast(${charge.amount} as bigint) end`,
+                  started_at: sql<number>`case when ${active} then ${startedAt} else cast(${now} as bigint) end`,
+                }),
+              )
+              .returning('used')
+              .executeTakeFirstOrThrow()
 
-          if (Number(result.used) > charge.limit) exceeded = Math.min(exceeded ?? index, index)
-        }
-        if (exceeded != null) throw new QuotaExceeded(exceeded)
-      })
+            if (Number(result.used) > charge.limit) exceeded = Math.min(exceeded ?? index, index)
+          }
+          if (exceeded != null) throw new QuotaExceeded(exceeded)
+        })
       return { exceeded: null }
     } catch (error) {
       if (error instanceof QuotaExceeded) return { exceeded: error.index }

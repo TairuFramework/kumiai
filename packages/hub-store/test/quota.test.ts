@@ -3,7 +3,7 @@ import type { HubStore, QuotaCharge } from '@kumiai/hub-protocol'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
-import { backends, hubTables } from './databases.js'
+import { backends, hubTables, serializableBackend } from './databases.js'
 
 const T0 = 1_000_000_000_000
 
@@ -121,5 +121,23 @@ describe.each(backends())('durable quotas ($name)', (backend) => {
     const tables = await hubTables(db)
     expect(await tables.selectFrom('hub_quotas').selectAll().execute()).toEqual([])
     expect(result).toEqual({ exceeded: 1 })
+  })
+})
+
+const serializable = serializableBackend()
+
+describe.skipIf(serializable == null)('quotas on a serializable database', () => {
+  afterEach(() => serializable?.cleanup())
+
+  test('contended charges succeed', async () => {
+    if (serializable == null) throw new Error('Postgres is required')
+    const reopen = await serializable.createReopenable()
+    const stores = [await openStore(reopen()), await openStore(reopen())]
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => {
+        return stores.map((store) => store.consumeQuota({ charges: [charge('a', 15)] }))
+      }).flat(),
+    )
+    expect(results.filter((result) => result.exceeded === null)).toHaveLength(15)
   })
 })
