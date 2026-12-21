@@ -2,13 +2,19 @@ import { setImmediate } from 'node:timers/promises'
 import { RequestError, ServerAuthenticationError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { createUnsignedToken, isSignedToken, randomIdentity } from '@kokuin/token'
+import {
+  createUnsignedToken,
+  isSignedToken,
+  randomIdentity,
+  type SigningIdentity,
+} from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test } from 'vitest'
 
 import { isAccessDenied } from '../src/hub-errors.js'
 import { createHubLike } from '../src/hub-like.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -26,7 +32,7 @@ test('only a local EK13 authentication error is an access denial', () => {
 function scriptedHub(onAccessDenied?: () => Promise<boolean>) {
   const identity = randomIdentity()
   let unsigned = false
-  let signer = identity
+  let signer: SigningIdentity = identity
   let mixed = false
   let connections = 0
   let subscribes = 0
@@ -69,7 +75,7 @@ function scriptedHub(onAccessDenied?: () => Promise<boolean>) {
                   (message.payload.prc === 'hub/v1/subscribe' &&
                     message.payload.prm.topicID === 'B'.repeat(43)))
                 ? createUnsignedToken({ payload })
-                : await signer.signToken({ payload }),
+                : await signer.signToken({ payload, embedLongForm: false }),
             )
           }
         })().catch(() => {})
@@ -86,8 +92,8 @@ function scriptedHub(onAccessDenied?: () => Promise<boolean>) {
     adapter,
     subscribe: (topicID: string) => adapter.subscribe({ subscriberDID: 'ignored', topicID }),
     disconnect: () => latest?.dispose(),
-    changeSigner: () => {
-      signer = randomIdentity()
+    changeSigner: (next: SigningIdentity = randomIdentity()) => {
+      signer = next
     },
     setUnsigned: (value: boolean, partial = false) => {
       unsigned = value
@@ -185,3 +191,20 @@ for (const reconnect of [false, true]) {
     expect(f.subscribes()).toBeGreaterThan(attempts)
   })
 }
+
+test('a missing document is not an access denial', () => {
+  expect(isAccessDenied(new RequestError({ code: 'EK15', message: 'Missing document' }))).toBe(
+    false,
+  )
+})
+
+test('a short reply from an unknown identity is not a mismatch', async () => {
+  let repairs = 0
+  const f = scriptedHub(async () => {
+    repairs++
+    return false
+  })
+  f.changeSigner(await deviceIdentity())
+  await expect(f.subscribe('A'.repeat(43))).rejects.toMatchObject({ code: 'EK12' })
+  expect(repairs).toBe(0)
+})

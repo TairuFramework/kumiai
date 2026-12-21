@@ -11,9 +11,9 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { HubClient } from '@kumiai/hub-client'
+import { createHTTPHubClient, HubClient } from '@kumiai/hub-client'
 import { composeHubServer } from '@kumiai/hub-http'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import { type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import { removeMember } from '@kumiai/mls'
 import {
   createLedgerEntrySlot,
@@ -42,12 +42,13 @@ for (const authorityFirst of [false, true]) {
           })
         : await deviceIdentity()
       if (identity.longForm == null) throw new Error('Missing long form')
-      const hubIdentity = randomIdentity()
+      const hubIdentity = await deviceIdentity()
       const db = new HozonDB({ adapter: new NodeSQLiteAdapter({ database: ':memory:' }) })
       const seen: Array<string> = []
       const { server } = await composeHubServer({
         db,
         identity: hubIdentity,
+        signReply: isVerifiableHubProcedure,
         port: 0,
         hostname: '127.0.0.1',
         purge: false,
@@ -66,6 +67,7 @@ for (const authorityFirst of [false, true]) {
           identity,
           serverID: hubIdentity.id,
           embedLongForm: embedding,
+          verifyReply: isVerifiableHubProcedure,
         })
         clients.push(client)
         return new HubClient({ client })
@@ -242,6 +244,63 @@ test('one peer:4 device shares its subscription quota across long and short issu
     await shortTransport?.dispose()
     await client?.dispose()
     await transport?.dispose()
+    await server.dispose()
+    await db.close()
+  }
+})
+
+test('an unsubscribe carries no document once both sides know each other', async () => {
+  const identity = await deviceIdentity()
+  const hub = await deviceIdentity()
+  const db = new HozonDB({ adapter: new NodeSQLiteAdapter({ database: ':memory:' }) })
+  const { server } = await composeHubServer({
+    db,
+    identity: hub,
+    signReply: isVerifiableHubProcedure,
+    port: 0,
+    hostname: '127.0.0.1',
+    purge: false,
+  })
+  const requests: Array<number> = []
+  const replies: Array<number> = []
+  const connect = createHTTPHubClient({
+    identity,
+    serverID: hub.id,
+    verifyReply: isVerifiableHubProcedure,
+    fetch: async (url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('Expected a JSON body')
+      requests.push(Buffer.byteLength(init.body))
+      const response = await fetch(url, init)
+      replies.push((await response.clone().arrayBuffer()).byteLength)
+      return response
+    },
+  })
+  try {
+    await server.listen()
+    const url = `${server.url}/hub`
+    const param = { topicID: toB64U(new Uint8Array(32).fill(27)) }
+    // Start the measured connection with an unsubscribe so its reply still carries the document.
+    const setup = await connect(url)
+    const client = await connect(url)
+    try {
+      for (let i = 0; i < 5; i++) {
+        await (i === 0 ? setup : client).request('hub/v1/subscribe', { param })
+        await expect(client.request('hub/v1/unsubscribe', { param })).resolves.toEqual({
+          unsubscribed: true,
+        })
+      }
+      for (const sizes of [requests, replies]) {
+        expect(sizes).toHaveLength(10)
+        const first = sizes[1]
+        const last = sizes[9]
+        if (first == null || last == null) throw new Error('Missing unsubscribe')
+        expect(first - last).toBeGreaterThanOrEqual(6_000)
+      }
+    } finally {
+      await setup.dispose()
+      await client.dispose()
+    }
+  } finally {
     await server.dispose()
     await db.close()
   }

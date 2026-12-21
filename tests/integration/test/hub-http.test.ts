@@ -10,9 +10,11 @@ import { PostgresAdapter } from '@hozon/postgres'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { createHubLike } from '@kumiai/hub-client'
 import { composeHubServer, type HubServerComposition } from '@kumiai/hub-http'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import { type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, beforeEach, describe, expect, inject, test, vi } from 'vitest'
+
+import { deviceIdentity } from './fixtures/device.js'
 
 const TOPIC_ID = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const PAYLOAD = 'aGVsbG8='
@@ -238,16 +240,29 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     }
   })
 
-  for (const recover of [false, true]) {
-    test(`authenticated adapter handles a signed restart (recover: ${recover})`, async () => {
-      const identity = randomIdentity()
-      const replacement = randomIdentity()
-      const device = randomIdentity()
+  const restarts = [
+    { name: 'a hub restart keeps subscriptions', documents: true, changed: false, recover: false },
+    ...[false, true].flatMap((documents) =>
+      [false, true].map((recover) => ({
+        name: `authenticated adapter handles a signed restart (recover: ${recover})${documents ? ' with documents' : ''}`,
+        documents,
+        changed: true,
+        recover,
+      })),
+    ),
+  ]
+  for (const { name, documents, changed, recover } of restarts) {
+    test(name, async () => {
+      const makeIdentity = documents ? deviceIdentity : randomIdentity
+      const identity = await makeIdentity()
+      const replacement = changed ? await makeIdentity() : identity
+      const device = await makeIdentity()
+      const topics = changed ? [TOPIC_ID] : [TOPIC_ID, 'B'.repeat(43)]
       const db = open()
       const { server: first } = await composeHubServer({
         db,
         identity,
-        signReply: true,
+        signReply: documents ? isVerifiableHubProcedure : true,
         port: 0,
         hostname: '127.0.0.1',
         purge: false,
@@ -282,35 +297,45 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
       })
       try {
         const stream = adapter.receive({ subscriberDID: device.id })
-        await adapter.subscribe({ subscriberDID: device.id, topicID: TOPIC_ID })
+        for (const topicID of topics) {
+          await adapter.subscribe({ subscriberDID: device.id, topicID })
+        }
         await first.dispose()
         await db.close()
         const { server: second } = await composeHubServer({
           db: open(),
           identity: replacement,
-          signReply: true,
+          signReply: documents ? isVerifiableHubProcedure : true,
           port: Number(new URL(url).port),
           hostname: '127.0.0.1',
           purge: false,
         })
         running.push({ server: second })
         await second.listen()
-        await vi.waitFor(() => expect(repairs).toBe(1), { timeout: 5000 })
-        if (recover) {
+        if (changed) await vi.waitFor(() => expect(repairs).toBe(1), { timeout: 5000 })
+        if (!changed || recover) {
           await vi.waitFor(() => expect(connections).toBeGreaterThanOrEqual(2), { timeout: 5000 })
           expect(adapter.chain?.audience).toBe(replacement.id)
           const sender = connect({ url, serverID: replacement.id })
-          const next = stream[Symbol.asyncIterator]().next()
-          const { sequenceID } = await sender.request('hub/v1/publish', {
-            param: { topicID: TOPIC_ID, payload: PAYLOAD },
-          })
-          await expect(next).resolves.toMatchObject({ done: false, value: { sequenceID } })
+          const iterator = stream[Symbol.asyncIterator]()
+          for (const topicID of topics) {
+            const next = iterator.next()
+            const { sequenceID } = await sender.request('hub/v1/publish', {
+              param: { topicID, payload: PAYLOAD },
+            })
+            await expect(next).resolves.toMatchObject({
+              done: false,
+              value: { sequenceID, topicID },
+            })
+          }
         } else {
-          await vi.waitFor(() => expect(terminal).toBeInstanceOf(Error))
+          await vi.waitFor(() => {
+            expect(terminal).toMatchObject({ code: 'EK02', message: 'Invalid audience' })
+          })
           await expect(adapter.retryNow()).rejects.toBe(terminal)
           await expect(stream[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: true })
         }
-        expect(repairs).toBe(1)
+        expect(repairs).toBe(changed ? 1 : 0)
       } finally {
         await adapter.dispose()
       }
