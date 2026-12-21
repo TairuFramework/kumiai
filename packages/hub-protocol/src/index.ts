@@ -13,6 +13,7 @@ export {
   planAdoption,
 } from './chain-rules.js'
 export { keyPackageDigest } from './digest.js'
+export { discoveryTopic } from './discovery.js'
 export type { HubErrorFromCodeParams } from './errors.js'
 export {
   AuthorizationDeniedError,
@@ -80,6 +81,7 @@ export type {
   FetchTopicResult,
   FindAcceptedRotationParams,
   GetChainParams,
+  GetDiscoveryOwnerParams,
   GetNodeParams,
   GetSubscribersParams,
   GetTopicBindingParams,

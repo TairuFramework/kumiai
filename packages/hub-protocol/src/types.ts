@@ -48,7 +48,10 @@ export type PublishResult = {
   storedBytes: number
 }
 
+export type GetDiscoveryOwnerParams = { topicID: string }
+
 export type SubscribeParams = {
+  discovery?: 'owner' | 'other'
   requireBound?: string
   chain?: TopicBinding
   subscriberDID: string
@@ -186,6 +189,7 @@ export type HubStore = {
   purge(params: PurgeParams): Promise<Array<string>>
   consumeQuota(params: ConsumeQuotaParams): Promise<ConsumeQuotaResult>
   trim(params: TrimParams): Promise<void>
+  getDiscoveryOwner(params: GetDiscoveryOwnerParams): Promise<string | null>
   subscribe(params: SubscribeParams): Promise<string>
   unsubscribe(params: UnsubscribeParams): Promise<boolean>
   getSubscribers(params: GetSubscribersParams): Promise<Array<string>>

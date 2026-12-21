@@ -41,6 +41,7 @@ import type {
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
+  AuthorizationDeniedError,
   assertQuotaCharges,
   ChainExistsError,
   ControllerStaleError,
@@ -121,6 +122,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const heads = new Map<string, string>()
   const nodeRemovals = new Map<string, Map<string, string>>()
   const removedThrough = new Map<string, string>()
+  const discoveryOwners = new Map<string, string>()
   const deliveries = new Map<string, Array<string>>()
   const publishRecords = new Map<
     string,
@@ -949,6 +951,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       return purgedIDs
     },
 
+    async getDiscoveryOwner({ topicID }) {
+      return discoveryOwners.get(topicID) ?? null
+    },
+
     async subscribe(params: SubscribeParams): Promise<string> {
       if (
         params.requireBound !== undefined &&
@@ -956,6 +962,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       )
         throw new TopicNotBoundError('Topic is not bound to the expected chain')
       assertBinding(params.topicID, params.chain)
+      const owner = discoveryOwners.get(params.topicID)
+      if (params.discovery != null && owner != null && owner !== params.subscriberDID) {
+        throw new AuthorizationDeniedError('Not authorized to subscribe to topic')
+      }
       const requested = params.retention ?? defaultRetention
       if (requested > maxRetention) {
         throw new RetentionExceededError(
@@ -971,6 +981,22 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         )
       }
 
+      if (params.discovery === 'owner') {
+        discoveryOwners.set(params.topicID, params.subscriberDID)
+        for (const did of subscriptions.get(params.topicID)?.keys() ?? []) {
+          if (did === params.subscriberDID) continue
+          subscriptions.get(params.topicID)?.delete(did)
+          const topics = subsByDID.get(did)
+          topics?.delete(params.topicID)
+          if (topics?.size === 0) subsByDID.delete(did)
+        }
+        for (const entry of entries.values()) {
+          if (entry.topicID !== params.topicID) continue
+          for (const did of [...entry.pendingFor]) {
+            if (did !== params.subscriberDID) dropDelivery(did, entry.sequenceID)
+          }
+        }
+      }
       let subscribers = subscriptions.get(params.topicID)
       if (subscribers == null) {
         subscribers = new Map()

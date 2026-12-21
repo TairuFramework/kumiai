@@ -14,6 +14,22 @@ if (icu != null) runners.push(icu)
 describe.each(runners)('fresh hub schema ($name)', (backend) => {
   afterEach(() => backend.cleanup())
 
+  test('discovery schema requires one owner per topic', async () => {
+    const db = await backend.open()
+    db.register(createHubStoreDefinition())
+    await getHubStore(db)
+    const tables = await hubTables(db)
+    const row = { topic_id: 'discovery', owner_did: 'owner' }
+    await tables.insertInto('hub_discovery_topics').values(row).execute()
+    expect(await tables.selectFrom('hub_discovery_topics').selectAll().execute()).toEqual([row])
+    await expect(
+      tables
+        .insertInto('hub_discovery_topics')
+        .values({ ...row, owner_did: 'other' })
+        .execute(),
+    ).rejects.toThrow()
+  })
+
   test.skipIf(backend !== icu)('ICU migration DDL is isolated from conformance', async () => {
     if (icuURL == null) throw new Error('ICU database is unavailable')
     const db = await backend.open()
@@ -111,6 +127,7 @@ describe.each(runners)('fresh hub schema ($name)', (backend) => {
       await step.down(tables)
     }
     for (const step of steps) await step.up(tables)
+    expect(await tables.selectFrom('hub_discovery_topics').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_quotas').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_node_removals').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_chain_proofs').selectAll().execute()).toEqual([])

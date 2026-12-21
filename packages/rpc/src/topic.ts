@@ -1,6 +1,6 @@
 import { deriveTopicID } from '@kumiai/broadcast'
-import { sha256 } from '@noble/hashes/sha2.js'
-import { fromUTF, toB64U } from '@sozai/codec'
+
+export { discoveryTopic } from '@kumiai/hub-protocol'
 
 export const APP_TOPIC_LABEL = 'kumiai/app-topic/v1'
 
@@ -9,9 +9,6 @@ export const INBOX_LABEL = 'kumiai/inbox/v1'
 export const COMMIT_LABEL = 'kumiai/commit/v1'
 
 export const RENDEZVOUS_LABEL = 'kumiai/rendezvous/v1'
-
-const DISCOVERY_PREFIX = 'kumiai/discovery/v1'
-const SEP = '\0'
 
 const RESERVED_LABEL_PREFIX = 'kumiai/'
 
@@ -52,11 +49,4 @@ export function commitTopic(recoverySecret: Uint8Array): string {
 
 export function rendezvousTopic(recoverySecret: Uint8Array): string {
   return deriveTopicID({ secret: recoverySecret, epoch: 0, label: RENDEZVOUS_LABEL })
-}
-
-export function discoveryTopic(memberDID: string): string {
-  if (!memberDID.isWellFormed()) {
-    throw new Error('discoveryTopic: memberDID must be well-formed UTF-16 (no lone surrogates)')
-  }
-  return toB64U(sha256(fromUTF(`${DISCOVERY_PREFIX}${SEP}${memberDID}`)))
 }
