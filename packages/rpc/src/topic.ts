@@ -1,7 +1,5 @@
 import { deriveTopicID } from '@kumiai/broadcast'
 
-export { discoveryTopic } from '@kumiai/hub-protocol'
-
 export const APP_TOPIC_LABEL = 'kumiai/app-topic/v1'
 
 export const INBOX_LABEL = 'kumiai/inbox/v1'
