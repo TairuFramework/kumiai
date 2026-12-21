@@ -1,7 +1,5 @@
+export type { AuthorizeDecision, AuthorizeHook, AuthorizeRequest } from './authorize.js'
 export type {
-  AuthorizeDecision,
-  AuthorizeHook,
-  AuthorizeRequest,
   CreateHandlersParams,
   HubRateLimits,
   HubStoreErrorEvent,

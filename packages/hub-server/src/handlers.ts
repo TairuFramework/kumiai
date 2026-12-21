@@ -35,51 +35,13 @@ import { fromB64, toB64 } from '@sozai/codec'
 import { getLogger, getReporter } from '@sozai/log'
 import type { Now } from '@sozai/runtime'
 
-import {
-  createChainLayer,
-  type PublishAuthorization,
-  type ReadAction,
-  type ReadAuthorization,
-} from './chain.js'
-import { createChainCache } from './chain-cache.js'
+import { type AuthorizeHook, normalizeAuthorizeDecision } from './authorize.js'
+import type { PublishAuthorization, ReadAction, ReadAuthorization } from './chain.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
 import { ReceiveCredit, ReceivePump } from './receive-pump.js'
 import type { HubClientRegistry, LiveMessage } from './registry.js'
+import { createTopicPolicy, type TopicPolicy } from './topic-policy.js'
 import type { WakeDispatcher } from './wake.js'
-
-export type AuthorizeRequest =
-  | {
-      action: 'publish'
-      did: string
-      topicID: string
-      retain: 'log' | 'mailbox'
-      payloadSize: number
-    }
-  | { action: 'subscribe'; did: string; topicID: string; retention?: number }
-  | { action: 'unsubscribe'; did: string; topicID: string }
-  | { action: 'topic/fetch'; did: string; topicID: string }
-  | { action: 'keypackage/upload'; did: string; count: number; lastResort?: boolean }
-  | { action: 'keypackage/fetch'; did: string; targetDID: string; count: number }
-  | { action: 'keypackage/status'; did: string }
-  | { action: 'wake/register'; did: string; kind: string; expiresAt?: number }
-  | { action: 'wake/unregister'; did: string }
-  | { action: 'receive'; did: string }
-  | { action: 'receive/deliver'; did: string; topicID: string }
-
-export type AuthorizeDecision =
-  | boolean
-  | { allow: boolean; reason?: string; code?: string; retryAfterMs?: number }
-
-export type AuthorizeHook = (
-  req: AuthorizeRequest,
-) => AuthorizeDecision | Promise<AuthorizeDecision>
-
-function normalizeAuthorizeDecision(decision: AuthorizeDecision): {
-  allow: boolean
-  reason?: string
-} {
-  return typeof decision === 'boolean' ? { allow: decision } : decision
-}
 
 export type HubStoreErrorEvent =
   | { method: 'purge'; error: unknown }
@@ -93,7 +55,6 @@ export type HubStoreErrorEvent =
 
 export type HubStoreErrorHook = (event: HubStoreErrorEvent) => void
 
-const WAKE_READ_ATTEMPTS = 3
 const TOPIC_BATCH_SIZE = 16
 const TOPIC_PAGE_BYTES = Math.floor(((16 * 1024 * 1024 - 64 * 1024) * 3) / 7)
 const topicPageEncoder = new TextEncoder()
@@ -216,7 +177,6 @@ export type CreateHandlersParams = {
   wake?: {
     registry: WakeRegistry
     dispatcher?: WakeDispatcher
-    schedule?: (run: () => Promise<void>) => void
   }
 }
 
@@ -293,22 +253,26 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
 }
 
 export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<HubProtocol> {
+  const policy = createTopicPolicy({
+    ...params,
+    reportStoreError: createStoreErrorReporter(params.onStoreError),
+  })
+  return createPolicyHandlers({ ...params, policy })
+}
+
+export type CreatePolicyHandlersParams = CreateHandlersParams & { policy: TopicPolicy }
+
+export function createPolicyHandlers(
+  params: CreatePolicyHandlersParams,
+): ProcedureHandlers<HubProtocol> {
   const { store, registry } = params
   const storeID = (params.storeID ?? store.storeID()).then((id) => {
     if (typeof id !== 'string' || id.length === 0) throw new Error('Invalid hub store identity')
     return id
   })
   void storeID.catch(() => {})
-  const cache = createChainCache({ store })
-  const chain = createChainLayer({
-    store,
-    cache,
-    serverDID: params.serverDID,
-    onProved: ({ did, chainID }) => registry.onProved(did, chainID),
-    now: params.now ?? (() => Math.floor(Date.now() / 1000)),
-  })
+  const { cache, chain, authorize } = params.policy
   const monotonicNow = params.monotonicNow ?? (() => performance.now())
-  const authorize: AuthorizeHook = params.authorize ?? (() => true)
   const rateLimits: HubRateLimits = {
     perDID: { ...DEFAULT_RATE_LIMITS.perDID, ...params.rateLimits?.perDID },
     perTopic: { ...DEFAULT_RATE_LIMITS.perTopic, ...params.rateLimits?.perTopic },
@@ -570,41 +534,11 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               ...logPosition,
             })
           } else if (wakeDispatcher != null) {
-            const run = async () => {
-              try {
-                if (authorization.bound && authorization.chain.kind !== 'rendezvous') {
-                  for (let attempt = 0; attempt < WAKE_READ_ATTEMPTS; attempt++) {
-                    const allowed = await authorizeRead({
-                      action: 'receive/deliver',
-                      did: recipientDID,
-                      topicID,
-                    })
-                    if (allowed.kind !== 'bound') return
-                    try {
-                      const pending = await store.fetchPending({
-                        recipientDID,
-                        chainID: allowed.read.chainID,
-                        expect: allowed.read.expect,
-                        from: sequenceID,
-                        limit: 1,
-                      })
-                      if (!pending.messages.some((message) => message.sequenceID === sequenceID))
-                        return
-                      break
-                    } catch (error) {
-                      storeErrorReporter({ method: 'wake', did: recipientDID, error })
-                      if (!(error instanceof StaleViewError) || attempt + 1 === WAKE_READ_ATTEMPTS)
-                        return
-                    }
-                  }
-                }
-                wakeDispatcher.notify({ did: recipientDID, topicID, sequenceID })
-              } catch (error) {
-                storeErrorReporter({ method: 'wake', did: recipientDID, error })
-              }
+            try {
+              wakeDispatcher.notify({ did: recipientDID, topicID, sequenceID })
+            } catch (error) {
+              storeErrorReporter({ method: 'wake', did: recipientDID, error })
             }
-            if (params.wake?.schedule != null) params.wake.schedule(run)
-            else void run()
           }
         }
       }

@@ -691,11 +691,9 @@ work counts need validation on each backend; no latency or numerical held-storag
   last-resort fallback (`handlers.ts:792`). Move the in-memory counters into the store, so a restart
   does not reset them.
 - **Wake registration.** Unchanged.
-- **Recipient wake at send time.** This closes `docs/agents/plans/backlog/2026-08-30-hub-recipient-wake-authorization.md`.
-  - This is a future slice 4 rule, not implemented by the exact-node possession amendment.
-  - For bound member/commit topics, `notify` requires the recipient's H to contain the frame's
-    exact node. No ancestor, interval or node-state inference grants a wake. Rendezvous keeps
-    its rendezvous-or-epoch exemption.
+- **Recipient wake at send time.** Done. See "Who is woken" in `docs/reference/wake-notifications.md`.
+  - For bound topics, a wake requires the recipient's H to contain the frame's exact node. No ancestor,
+    interval or node-state inference grants a wake. Rendezvous topics accept a rendezvous or epoch proof.
   - The trailing send revalidates its latest frame under the same predicate at send time.
   - The count includes only notifies that passed.
   - Discovery uses the owner rule. Unbound topics use the host hook.

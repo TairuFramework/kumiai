@@ -9,7 +9,8 @@ import {
 } from '@kumiai/hub-protocol'
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
-import type { AuthorizeRequest, CreateHandlersParams } from '../src/handlers.js'
+import type { AuthorizeRequest } from '../src/authorize.js'
+import type { CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'

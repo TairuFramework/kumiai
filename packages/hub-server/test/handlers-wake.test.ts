@@ -2,7 +2,13 @@ import { type ChannelCall, type ChannelDefinitionsType, Client } from '@enkaku/c
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
-import type { HubProtocol, WakeRegistration, WakeRegistry, WakeSender } from '@kumiai/hub-protocol'
+import type {
+  HubProtocol,
+  HubStore,
+  WakeRegistration,
+  WakeRegistry,
+  WakeSender,
+} from '@kumiai/hub-protocol'
 import { HUB_ERROR_CODES, openWakeHint } from '@kumiai/hub-protocol'
 import { createMemoryWakeRegistry } from '@kumiai/hub-wake'
 import { p256 } from '@noble/curves/nist.js'
@@ -112,6 +118,7 @@ async function expectStaysAt({ read, value, forMs }: ExpectStaysAtParams): Promi
 }
 
 type TestHubPairOptions = Omit<CreateHubParams, 'identity' | 'store' | 'transport' | 'wake'> & {
+  store?: HubStore
   wake?: { registry: WakeRegistry; sender: WakeSender; debounceMs?: number }
 }
 
@@ -131,7 +138,7 @@ async function createTestHubPair(options: TestHubPairOptions): Promise<{
   dispose: () => Promise<void>
 }> {
   const { wake, ...hubOptions } = options
-  const store = createMemoryStore()
+  const store = options.store ?? createMemoryStore()
   const hubIdentity = randomIdentity()
   const publisherTransports: HubTransports = new DirectTransports()
   const subscriberTransports: HubTransports = new DirectTransports()
@@ -182,7 +189,7 @@ async function createTestHubPair(options: TestHubPairOptions): Promise<{
       subscriberChannel.close()
       await subscriberChannel.catch(() => {})
     }
-    await hub.server.dispose()
+    await hub.dispose()
     await Promise.all([publisherTransports.dispose(), subscriberTransports.dispose()])
   }
 
@@ -715,6 +722,133 @@ describe('wake on publish', () => {
 })
 
 describe('createHub wake wiring', () => {
+  test('rechecks unbound access inside the window and returns receipts during held checks', async () => {
+    const registry = createMemoryWakeRegistry()
+    const { sender, sent } = createRecordingSender()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let allowed = true
+    let held = false
+    const { publisher, offlineDID, dispose } = await createTestHubPair({
+      wake: { registry, sender, debounceMs: 100 },
+      authorize: async ({ action }) => {
+        if (action !== 'receive/deliver') return true
+        if (held) {
+          entered.resolve()
+          await resume.promise
+        }
+        return allowed
+      },
+    })
+    await registry.put({
+      did: offlineDID,
+      kind: 'webpush',
+      endpoint: 'https://push.example/a',
+      publicKey: recipientPublicKeyB64u,
+      authSecret: recipientAuthSecretB64u,
+    })
+    try {
+      await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      held = true
+      await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
+      await entered.promise
+      resume.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      held = false
+      allowed = false
+      await expectStaysAt({ read: () => sent.length, value: 1, forMs: 300 })
+    } finally {
+      resume.resolve()
+      await dispose()
+    }
+  })
+
+  test('wakes only the allowed one of two offline subscribers', async () => {
+    const store = createMemoryStore()
+    const registry = createMemoryWakeRegistry()
+    const { sender, sent } = createRecordingSender()
+    const deniedDID = randomIdentity().id
+    await store.subscribe({ subscriberDID: deniedDID, topicID: PAIR_TOPIC })
+    const { publisher, offlineDID, dispose } = await createTestHubPair({
+      store,
+      wake: { registry, sender },
+      authorize: ({ action, did }) => action !== 'receive/deliver' || did !== deniedDID,
+    })
+    for (const did of [offlineDID, deniedDID]) {
+      await registry.put({
+        did,
+        kind: 'webpush',
+        endpoint: 'https://push.example/a',
+        publicKey: recipientPublicKeyB64u,
+        authSecret: recipientAuthSecretB64u,
+      })
+    }
+    try {
+      const { sequenceID } = await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await expectStaysAt({ read: () => sent.length, value: 1, forMs: 100 })
+      expect(sent[0]?.registration.did).toBe(offlineDID)
+      const first = sent[0]
+      if (first == null) throw new Error('Expected wake')
+      expect(openWakeHint({ body: first.body, opener: recipientOpener })).toEqual({
+        topicID: PAIR_TOPIC,
+        sequenceID,
+        count: 1,
+      })
+    } finally {
+      await dispose()
+    }
+  })
+
+  test('disposal blocks a wake held behind a purge and waits for both reads', async () => {
+    const base = createMemoryStore()
+    const purgeEntered = Promise.withResolvers<void>()
+    const purgeResume = Promise.withResolvers<void>()
+    const checkEntered = Promise.withResolvers<void>()
+    const checkResume = Promise.withResolvers<void>()
+    const registry = createMemoryWakeRegistry()
+    const get = vi.spyOn(registry, 'get')
+    const { sender, sent } = createRecordingSender()
+    const { publisher, dispose } = await createTestHubPair({
+      store: {
+        ...base,
+        purge: async () => {
+          purgeEntered.resolve()
+          await purgeResume.promise
+          return base.purge({ olderThan: 604800 })
+        },
+      },
+      purge: { interval: 10 },
+      wake: { registry, sender },
+      authorize: async ({ action }) => {
+        if (action === 'receive/deliver') {
+          checkEntered.resolve()
+          await checkResume.promise
+        }
+        return true
+      },
+    })
+    try {
+      await purgeEntered.promise
+      await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
+      await checkEntered.promise
+      const stopped = vi.fn()
+      const disposing = dispose().then(stopped)
+      checkResume.resolve()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(stopped).not.toHaveBeenCalled()
+      expect(get).not.toHaveBeenCalled()
+      expect(sent).toHaveLength(0)
+      purgeResume.resolve()
+      await disposing
+    } finally {
+      checkResume.resolve()
+      purgeResume.resolve()
+      await dispose()
+    }
+  })
+
   test('a retry verdict reaches the host onStoreError hook', async () => {
     const registry = createMemoryWakeRegistry()
     const events: Array<{ method: string; did?: string; error?: unknown }> = []

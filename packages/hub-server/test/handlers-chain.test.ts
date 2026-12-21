@@ -4,17 +4,16 @@ import { DirectTransports } from '@enkaku/transport'
 import { encodePeer4, randomIdentity } from '@kokuin/token'
 import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
 import {
-  deriveBoundTopicID,
   deriveChainID,
   deriveNodeID,
   digestSignedHubStatement,
   encodeSignedHubStatement,
-  hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
 import type { FetchTopicParams, HubProtocol, HubStore } from '@kumiai/hub-protocol'
-import { NodeUnknownError, StaleViewError } from '@kumiai/hub-protocol'
+import { NodeUnknownError, openWakeHint, StaleViewError } from '@kumiai/hub-protocol'
 import { createMemoryWakeRegistry } from '@kumiai/hub-wake'
+import { p256 } from '@noble/curves/nist.js'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -24,90 +23,39 @@ import { createHandlers } from '../src/handlers.js'
 import { createHub } from '../src/hub.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
+import { createTopicPolicy } from '../src/topic-policy.js'
 import type { WakeDispatcher } from '../src/wake.js'
+import { createWakeDispatcher } from '../src/wake.js'
+import {
+  chainBytes,
+  chainID,
+  child,
+  childID,
+  commitTag,
+  commitTopic,
+  controller,
+  DID,
+  delegate,
+  genesis,
+  genesisKey,
+  key,
+  memberTag,
+  memberTopic,
+  NOW,
+  nextController,
+  proof,
+  rendezvous,
+  rendezvousTag,
+  rendezvousTopic,
+  root,
+  rootBytes,
+  rootID,
+  rotation,
+  SERVER,
+  signed,
+  WITNESS,
+} from './fixtures/chain.js'
 import { deviceIdentity } from './fixtures/device.js'
-
-const DID = 'did:key:publisher'
-const WITNESS = 'did:key:witness'
-const SERVER = 'did:key:hub'
-const NOW = 1_800_000_000
-const key = (seed: number) => hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
-const genesisKey = key(1)
-const root = key(2)
-const child = key(3)
-const controller = key(4)
-const nextController = key(5)
-const rendezvous = key(6)
-const delegate = key(7)
-const chainBytes = deriveChainID(genesisKey.publicKey)
-const chainID = toB64U(chainBytes)
-const rootBytes = deriveNodeID({ chainID: chainBytes, publicKey: root.publicKey })
-const rootID = toB64U(rootBytes)
-const childID = toB64U(deriveNodeID({ chainID: chainBytes, publicKey: child.publicKey }))
-const commitTag = toB64U(key(8).publicKey)
-const rendezvousTag = toB64U(key(9).publicKey)
-const memberTag = toB64U(key(10).publicKey)
-const commitTopic = deriveBoundTopicID({ chainID: chainBytes, tag: commitTag })
-const rendezvousTopic = deriveBoundTopicID({ chainID: chainBytes, tag: rendezvousTag })
-const memberTopic = deriveBoundTopicID({ chainID: chainBytes, tag: memberTag })
-
-function signed(statement: HubStatement, signer: HubKeyPair): Uint8Array {
-  return encodeSignedHubStatement(signHubStatement({ statement, secretKey: signer.secretKey }))
-}
-
-function genesis(overrides: Partial<Extract<HubStatement, { kind: 'genesis' }>> = {}) {
-  return signed(
-    {
-      kind: 'genesis',
-      chainID: chainBytes,
-      rootEpoch: 7,
-      rootKey: root.publicKey,
-      rendezvousKey: rendezvous.publicKey,
-      initialControllerKey: controller.publicKey,
-      commitTag,
-      rendezvousTag,
-      ...overrides,
-    },
-    genesisKey,
-  )
-}
-
-function proof(overrides: Partial<Extract<HubStatement, { kind: 'proof' }>> = {}, signer = root) {
-  return signed(
-    {
-      kind: 'proof',
-      audience: SERVER,
-      requesterDID: DID,
-      chainID: chainBytes,
-      node: rootBytes,
-      issuedAt: NOW,
-      ...overrides,
-    },
-    signer,
-  )
-}
-
-function rotation(
-  overrides: Partial<Extract<HubStatement, { kind: 'rotation' }>> = {},
-  signer = root,
-) {
-  return signed(
-    {
-      kind: 'rotation',
-      chainID: chainBytes,
-      parent: rootBytes,
-      epoch: 8,
-      childKey: child.publicKey,
-      committerDID: DID,
-      commitTopic,
-      expectedHead: null,
-      publishID: 'rotation-1',
-      handover: null,
-      ...overrides,
-    },
-    signer,
-  )
-}
 
 function delegation(overrides: Partial<Extract<HubStatement, { kind: 'delegation' }>> = {}) {
   return signed(
@@ -177,6 +125,43 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
+function recordingDispatcher(params: {
+  store: HubStore
+  registry: HubClientRegistry
+  notify: (params: { did: string; topicID: string; sequenceID: string }) => void
+  onStoreError?: (event: HubStoreErrorEvent) => void
+}): WakeDispatcher {
+  const privateKey = p256.utils.randomSecretKey()
+  const authSecret = crypto.getRandomValues(new Uint8Array(16))
+  const policy = createTopicPolicy({
+    ...params,
+    serverDID: SERVER,
+    now: () => NOW,
+    reportStoreError: (event) => params.onStoreError?.(event),
+  })
+  return createWakeDispatcher({
+    canWake: policy.canWake,
+    registry: {
+      get: async (did) => ({
+        did,
+        kind: 'webpush',
+        endpoint: 'https://push.example/a',
+        publicKey: toB64U(p256.getPublicKey(privateKey, false)),
+        authSecret: toB64U(authSecret),
+      }),
+      put: async () => {},
+      delete: async () => {},
+    },
+    sender: {
+      send: async ({ registration, body }) => {
+        const hint = openWakeHint({ body, opener: { privateKey, authSecret } })
+        params.notify({ did: registration.did, topicID: hint.topicID, sequenceID: hint.sequenceID })
+        return 'delivered'
+      },
+    },
+  })
+}
+
 describe('chain handlers', () => {
   test('guard schema limits and errors round trip', async () => {
     for (const action of ['hub/v1/topic/fetch', 'hub/v1/subscribe'] as const) {
@@ -195,10 +180,15 @@ describe('chain handlers', () => {
     'wake hints require possession of the frame node (%s)',
     async (kind) => {
       const notify = vi.fn()
+      const store = createMemoryStore()
+      const registry = new HubClientRegistry()
+      const dispatcher = recordingDispatcher({ store, registry, notify })
       const { handlers, prove, publish } = await setup({
+        store,
+        registry,
         wake: {
           registry: createMemoryWakeRegistry(),
-          dispatcher: Object.freeze({ notify, online: () => {}, dispose: async () => {} }),
+          dispatcher,
         },
       })
       await prove()
@@ -243,6 +233,7 @@ describe('chain handlers', () => {
           [{ did: childOnlyDID, topicID, sequenceID: result.sequenceID }],
         ]),
       )
+      await dispatcher.dispose()
     },
   )
 
@@ -252,17 +243,15 @@ describe('chain handlers', () => {
       const entered = Promise.withResolvers<void>()
       const resume = Promise.withResolvers<void>()
       const notify = vi.fn()
-      const tasks: Array<Promise<void>> = []
-      const dispatcher: WakeDispatcher = Object.freeze({
-        notify,
-        online: () => {},
-        dispose: async () => {},
-      })
-      const { store, handlers, registry, prove, publish } = await setup({
+      const store = createMemoryStore()
+      const registry = new HubClientRegistry()
+      const dispatcher = recordingDispatcher({ store, registry, notify })
+      const { handlers, prove, publish } = await setup({
+        store,
+        registry,
         wake: {
           registry: createMemoryWakeRegistry(),
           dispatcher,
-          schedule: (run) => void tasks.push(run()),
         },
       })
       await prove()
@@ -321,7 +310,7 @@ describe('chain handlers', () => {
           expect(notify).toHaveBeenCalledOnce()
         })
         const result = await publication
-        expect(tasks).toHaveLength(2)
+
         expect(frames[0]?.sequenceID).toBe(result.sequenceID)
         expect(notify).toHaveBeenCalledWith({
           did: laterDID,
@@ -342,7 +331,7 @@ describe('chain handlers', () => {
         await publication
         abort.abort()
         await receiving
-        await Promise.all(tasks)
+
         await dispatcher.dispose()
       }
     },
@@ -355,17 +344,15 @@ describe('chain handlers', () => {
       const resume = Promise.withResolvers<void>()
       const notify = vi.fn()
       const onStoreError = vi.fn()
-      const tasks: Array<Promise<void>> = []
-      const dispatcher: WakeDispatcher = Object.freeze({
-        notify,
-        online: () => {},
-        dispose: async () => {},
-      })
-      const { store, handlers, prove, publish } = await setup({
+      const store = createMemoryStore()
+      const registry = new HubClientRegistry()
+      const dispatcher = recordingDispatcher({ store, registry, notify, onStoreError })
+      const { handlers, prove, publish } = await setup({
+        store,
+        registry,
         wake: {
           registry: createMemoryWakeRegistry(),
           dispatcher,
-          schedule: (run) => void tasks.push(run()),
         },
         onStoreError,
       })
@@ -395,7 +382,7 @@ describe('chain handlers', () => {
             sequenceID: result.sequenceID,
           }),
         )
-        expect(tasks).toHaveLength(1)
+
         expect(reads).toHaveBeenCalledTimes(2)
         expect(reads.mock.calls[1]?.[0]).toMatchObject({
           recipientDID: WITNESS,
@@ -418,7 +405,7 @@ describe('chain handlers', () => {
       } finally {
         resume.resolve()
         await publication
-        await Promise.all(tasks)
+
         await dispatcher.dispose()
       }
     },
@@ -427,17 +414,15 @@ describe('chain handlers', () => {
   test.each(['failure', 'stale'] as const)('wake checks fail closed on %s', async (kind) => {
     const notify = vi.fn()
     const onStoreError = vi.fn()
-    const tasks: Array<Promise<void>> = []
-    const dispatcher: WakeDispatcher = Object.freeze({
-      notify,
-      online: () => {},
-      dispose: async () => {},
-    })
-    const { store, handlers, prove } = await setup({
+    const store = createMemoryStore()
+    const registry = new HubClientRegistry()
+    const dispatcher = recordingDispatcher({ store, registry, notify, onStoreError })
+    const { handlers, prove } = await setup({
+      store,
+      registry,
       wake: {
         registry: createMemoryWakeRegistry(),
         dispatcher,
-        schedule: (run) => void tasks.push(run()),
       },
       onStoreError,
     })
@@ -452,13 +437,60 @@ describe('chain handlers', () => {
       context({ topicID: memberTopic, payload: toB64(root.publicKey), node: rootID }),
     )
     await vi.waitFor(() => expect(onStoreError).toHaveBeenCalledTimes(kind === 'stale' ? 3 : 1))
-    expect(tasks).toHaveLength(1)
-    await Promise.all(tasks)
+
     await dispatcher.dispose()
     expect(reads).toHaveBeenCalledTimes(kind === 'stale' ? 3 : 1)
     expect(notify).not.toHaveBeenCalled()
     for (const [event] of onStoreError.mock.calls) {
       expect(event).toEqual({ method: 'wake', did: WITNESS, error })
+    }
+  })
+
+  test('a rendezvous publish through the hub does not wake a subscriber without proof', async () => {
+    const identity = randomIdentity()
+    const publisherIdentity = randomIdentity()
+    const { store, prove } = await setup({ serverDID: identity.id })
+    await store.subscribe({
+      subscriberDID: WITNESS,
+      topicID: rendezvousTopic,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    await prove(
+      proof({ audience: identity.id, requesterDID: publisherIdentity.id }),
+      publisherIdentity.id,
+    )
+    const reads = vi.spyOn(store, 'getProof')
+    const wakeRegistry = createMemoryWakeRegistry()
+    const get = vi.spyOn(wakeRegistry, 'get')
+    const send = vi.fn(async () => 'delivered' as const)
+    const transports = new DirectTransports<
+      AnyServerMessageOf<HubProtocol>,
+      AnyClientMessageOf<HubProtocol>
+    >()
+    const hub = createHub({
+      identity,
+      store,
+      now: () => NOW,
+      purge: false,
+      transport: transports.server,
+      wake: { registry: wakeRegistry, sender: { send } },
+    })
+    const publisher = new Client<HubProtocol>({
+      identity: publisherIdentity,
+      serverID: identity.id,
+      transport: transports.client,
+    })
+    try {
+      await publisher.request('hub/v1/publish', {
+        param: { topicID: rendezvousTopic, payload: toB64(root.publicKey) },
+      })
+      await vi.waitFor(() => expect(reads).toHaveBeenCalledWith({ chainID, did: WITNESS }))
+      await hub.dispose()
+      expect(get).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      await hub.dispose()
+      await transports.dispose()
     }
   })
 
@@ -501,6 +533,7 @@ describe('chain handlers', () => {
         fetchPending: pendingRead,
       }
       const wakeRegistry = createMemoryWakeRegistry()
+      const send = vi.fn(async () => 'delivered' as const)
       const getRegistration = vi.fn((did: string) => wakeRegistry.get(did))
       const transports = new DirectTransports<
         AnyServerMessageOf<HubProtocol>,
@@ -514,7 +547,7 @@ describe('chain handlers', () => {
         purge: false,
         wake: {
           registry: { ...wakeRegistry, get: getRegistration },
-          sender: { send: async () => 'delivered' },
+          sender: { send },
         },
         onStoreError,
       })
@@ -541,6 +574,7 @@ describe('chain handlers', () => {
           await disposed
         }
         expect(stopped).toHaveBeenCalledOnce()
+        expect(send).not.toHaveBeenCalled()
         expect(pendingRead).toHaveBeenCalledOnce()
         if (stage === 'rejection') {
           expect(getRegistration).not.toHaveBeenCalled()
@@ -550,7 +584,7 @@ describe('chain handlers', () => {
             error,
           })
         } else {
-          expect(getRegistration).toHaveBeenCalledExactlyOnceWith(WITNESS)
+          expect(getRegistration).not.toHaveBeenCalled()
           expect(onStoreError).not.toHaveBeenCalled()
         }
         await hub.dispose()
@@ -646,14 +680,11 @@ describe('chain handlers', () => {
       await disposed
       expect(stopped).toHaveBeenCalledOnce()
       resumeSecond.resolve()
-      if (proofRead.mock.calls.length > 1) {
-        await vi.waitFor(() => expect(pendingRead).toHaveBeenCalledTimes(2))
-      }
       await new Promise<void>((resolve) => setImmediate(resolve))
       expect(readsAfterTeardown).toEqual([])
       expect(proofRead).toHaveBeenCalledOnce()
       expect(pendingRead).toHaveBeenCalledOnce()
-      expect(getRegistration).toHaveBeenCalledExactlyOnceWith(WITNESS)
+      expect(getRegistration).not.toHaveBeenCalled()
       expect(onStoreError).not.toHaveBeenCalled()
     } finally {
       resumeFirst.resolve()

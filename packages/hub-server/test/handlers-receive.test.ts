@@ -11,7 +11,8 @@ import { HUB_ERROR_CODES } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
-import { type AuthorizeRequest, createHandlers } from '../src/handlers.js'
+import type { AuthorizeRequest } from '../src/authorize.js'
+import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
 
