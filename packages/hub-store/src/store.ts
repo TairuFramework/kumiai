@@ -1592,6 +1592,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
   async function consumeQuota({ charges }: ConsumeQuotaParams): Promise<ConsumeQuotaResult> {
     assertQuotaCharges(charges)
+    if (db.isTransaction) throw new Error('Quotas cannot be charged inside a transaction')
     if (charges.length === 0) return { exceeded: null }
 
     const ordered = charges
