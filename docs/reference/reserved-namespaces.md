@@ -35,7 +35,7 @@ Fed to `deriveTopicID` as the `label` argument, and defined in `packages/rpc/src
 | `kumiai/inbox/v1`      | `INBOX_LABEL`      | Inbox (directed 1:1 RPC) |
 | `kumiai/commit/v1`     | `COMMIT_LABEL`     | Commit                   |
 | `kumiai/rendezvous/v1` | `RENDEZVOUS_LABEL` | Rendezvous               |
-| `kumiai/discovery/v1`  | `DISCOVERY_PREFIX` | Discovery                |
+| `kumiai/discovery/v1`  | not exported       | Discovery                |
 
 ### Exporter labels
 

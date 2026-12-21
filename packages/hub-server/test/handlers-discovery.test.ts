@@ -86,6 +86,7 @@ test.each([false, 'throw'] as const)('sender refusal %s spends no quota', async 
   if (result === 'throw')
     expect(onStoreError).toHaveBeenCalledWith({ method: 'allowSender', did: OTHER, error })
   await expect(publish({}, OWNER)).resolves.toHaveProperty('sequenceID')
+  expect(quota).not.toHaveBeenCalled()
 })
 
 test('quota is spent before the subscription and retention checks', async () => {
@@ -110,7 +111,7 @@ test('quota is spent before the subscription and retention checks', async () => 
 })
 
 test.each(['maxPerSender', 'maxPerTarget', 'maxTargetBytes'] as const)(
-  'enforces %s atomically',
+  'enforces %s',
   async (field) => {
     const { subscribe, publish } = setup({ discovery: { limits: { [field]: 1 } } })
     await subscribe()
@@ -233,12 +234,14 @@ test('claim stops live delivery to a removed reader', async () => {
 test.each([OWNER, OTHER])(
   'queued delivery follows discovery ownership for %s despite host hook',
   async (did) => {
-    const { store, handlers, subscribe, publish } = setup({
-      authorize: (request) => request.action === 'receive',
-    })
+    const authorize = vi.fn(
+      (request: { action: string }) => request.action === 'receive' || did === OTHER,
+    )
+    const { store, handlers, subscribe, publish } = setup({ authorize })
     await subscribe()
     await store.subscribe({ subscriberDID: OTHER, topicID })
-    await publish()
+    await publish({}, 'did:key:third')
+    expect((await store.fetch({ recipientDID: did })).messages).toHaveLength(1)
     const written: Array<unknown> = []
     const controller = new AbortController()
     const done = handlers['hub/v1/receive']({
@@ -259,6 +262,7 @@ test.each([OWNER, OTHER])(
         await new Promise((resolve) => setTimeout(resolve, 20))
         expect(written).toHaveLength(0)
       }
+      expect(authorize).toHaveBeenCalledExactlyOnceWith({ action: 'receive', did })
     } finally {
       controller.abort()
       await done

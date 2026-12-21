@@ -116,15 +116,16 @@ createHub({
 The owner claims the topic by subscribing to it. The claim is permanent, and removes any other subscriber and its queued frames.
 From then on only the owner may subscribe, fetch, receive or be woken. The `authorize` hook is not asked about a claimed topic.
 Before the claim, the hub cannot recognise the topic for other DIDs, so the hook decides.
+Hubs that share a database must all set `discovery`: one without it ignores claims. When it is turned on later, a DID that is already subscribed claims its topic at its next subscribe.
 
 Another DID may publish when all of these hold:
 
-- `allowSender` returns true. Without it, every sender passes. An error refuses, and is reported through `onStoreError`.
+- `allowSender` returns true. Without it, every sender passes. An error refuses, and is reported through `onStoreError`. It runs before the rate limits, so keep it cheap.
 - The rate limits and the discovery quotas have room. `discovery.limits` overrides `DEFAULT_DISCOVERY_LIMITS`: per 60 seconds, 30 publishes per sender, and 60 publishes and 16 MiB per owner.
 - The owner is subscribed, so the hub stores nothing that nobody will read.
 - The frame is `mailbox`, not `log`.
 
-Refusals by `allowSender`, for an absent owner and for `log` are identical, and match the default refusal of any other topic.
+Refusals by `allowSender`, for an absent owner and for `log` are identical, and match a refusal by an `authorize` hook that gives no reason.
 On a hub that allows unknown topics, a refusal still shows that the DID has claimed its topic. So does a spent discovery quota, on any hub. A successful publish shows that it is subscribed.
 Many DIDs together can use up an owner's quota. `allowSender` runs first, so senders that it refuses cannot.
 
