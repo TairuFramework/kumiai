@@ -12,6 +12,8 @@ import type {
   ChainRecord,
   ChainTopicKind,
   ChainView,
+  ConsumeQuotaParams,
+  ConsumeQuotaResult,
   CountKeyPackagesParams,
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
@@ -45,6 +47,7 @@ import type {
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
+  assertQuotaCharges,
   ChainExistsError,
   ControllerStaleError,
   HeadMismatchError,
@@ -57,6 +60,7 @@ import {
   pathHead,
   pathTo,
   planAdoption,
+  QUOTA_RETENTION_MS,
   RetentionExceededError,
   StaleEpochError,
   StaleViewError,
@@ -78,6 +82,19 @@ export type HubStoreOptions = {
   maxDepth?: number
   maxKeyPackagesPerDID?: number
   maxSubscriptionsPerDID?: number
+}
+
+class QuotaExceeded extends Error {
+  #index: number
+
+  constructor(index: number) {
+    super('Quota exceeded')
+    this.#index = index
+  }
+
+  get index(): number {
+    return this.#index
+  }
 }
 
 const PUBLISH_ID_RETENTION_SECONDS = 365 * 24 * 60 * 60
@@ -1573,6 +1590,49 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .execute()
   }
 
+  async function consumeQuota({ charges }: ConsumeQuotaParams): Promise<ConsumeQuotaResult> {
+    assertQuotaCharges(charges)
+    if (charges.length === 0) return { exceeded: null }
+
+    const ordered = charges
+      .map((charge, index) => ({ charge, index }))
+      .sort((a, b) => {
+        if (a.charge.scope !== b.charge.scope) return a.charge.scope < b.charge.scope ? -1 : 1
+        return a.charge.key < b.charge.key ? -1 : a.charge.key > b.charge.key ? 1 : 0
+      })
+
+    try {
+      await withStoreTransaction(db, async (trx) => {
+        const now = wallNow()
+        let exceeded: number | null = null
+
+        for (const { charge, index } of ordered) {
+          const used = sql.ref('hub_quotas.used')
+          const startedAt = sql.ref('hub_quotas.started_at')
+          const active = sql`abs(${startedAt} - cast(${now} as bigint)) < cast(${charge.windowMs} as bigint)`
+          const result = await trx
+            .insertInto('hub_quotas')
+            .values({ scope: charge.scope, key: charge.key, used: charge.amount, started_at: now })
+            .onConflict((conflict) =>
+              conflict.columns(['scope', 'key']).doUpdateSet({
+                used: sql<number>`case when ${active} then ${used} + cast(${charge.amount} as bigint) else cast(${charge.amount} as bigint) end`,
+                started_at: sql<number>`case when ${active} then ${startedAt} else cast(${now} as bigint) end`,
+              }),
+            )
+            .returning('used')
+            .executeTakeFirstOrThrow()
+
+          if (Number(result.used) > charge.limit) exceeded = Math.min(exceeded ?? index, index)
+        }
+        if (exceeded != null) throw new QuotaExceeded(exceeded)
+      })
+      return { exceeded: null }
+    } catch (error) {
+      if (error instanceof QuotaExceeded) return { exceeded: error.index }
+      throw error
+    }
+  }
+
   async function purge(purgeParams: PurgeParams): Promise<Array<string>> {
     const now = wallNow()
     const olderThan = purgeParams.olderThan
@@ -1580,6 +1640,11 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     await db
       .deleteFrom('hub_publish_ids')
       .where('recorded_at', '<=', now - PUBLISH_ID_RETENTION_SECONDS * 1000)
+      .execute()
+
+    await db
+      .deleteFrom('hub_quotas')
+      .where('started_at', '<=', now - QUOTA_RETENTION_MS)
       .execute()
 
     const minRetention = Math.max(olderThan, defaultRetention)
@@ -1928,6 +1993,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     fetchTopic,
     ack,
     purge,
+    consumeQuota,
     purgeSubscriptions,
     trim,
     storeKeyPackage,

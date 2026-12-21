@@ -8,6 +8,8 @@ import type {
   ChainProofRecord,
   ChainRecord,
   ChainView,
+  ConsumeQuotaParams,
+  ConsumeQuotaResult,
   CountKeyPackagesParams,
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
@@ -39,6 +41,7 @@ import type {
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
+  assertQuotaCharges,
   ChainExistsError,
   ControllerStaleError,
   HeadMismatchError,
@@ -51,6 +54,7 @@ import {
   pathHead,
   pathTo,
   planAdoption,
+  QUOTA_RETENTION_MS,
   RetentionExceededError,
   StaleEpochError,
   StaleViewError,
@@ -111,6 +115,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const maxKeyPackagesPerDID = options.maxKeyPackagesPerDID ?? 100
   const maxSubscriptionsPerDID = options.maxSubscriptionsPerDID ?? 1000
   let counter = 0
+  const quotas = new Map<string, Map<string, { startedAt: number; used: number }>>()
   const entries = new Map<string, LogEntry>()
   const topicLogs = new Map<string, Array<string>>()
   const heads = new Map<string, string>()
@@ -892,8 +897,38 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
     },
 
+    async consumeQuota({ charges }: ConsumeQuotaParams): Promise<ConsumeQuotaResult> {
+      assertQuotaCharges(charges)
+      const now = wallNow()
+      const updates = charges.map((charge) => {
+        const previous = quotas.get(charge.scope)?.get(charge.key)
+        const active = previous != null && Math.abs(now - previous.startedAt) < charge.windowMs
+        return {
+          charge,
+          startedAt: active ? previous.startedAt : now,
+          used: (active ? previous.used : 0) + charge.amount,
+        }
+      })
+      const exceeded = updates.findIndex((update) => update.used > update.charge.limit)
+      if (exceeded !== -1) return { exceeded }
+
+      for (const { charge, startedAt, used } of updates) {
+        const scope = quotas.get(charge.scope) ?? new Map()
+        scope.set(charge.key, { startedAt, used })
+        quotas.set(charge.scope, scope)
+      }
+      return { exceeded: null }
+    },
+
     async purge(params: PurgeParams): Promise<Array<string>> {
       const now = wallNow()
+      for (const [scope, counters] of quotas) {
+        for (const [key, counter] of counters) {
+          if (counter.startedAt <= now - QUOTA_RETENTION_MS) counters.delete(key)
+        }
+        if (counters.size === 0) quotas.delete(scope)
+      }
+
       const purgedIDs: Array<string> = []
       const retainedTopics = new Set<string>()
       for (const [sequenceID, entry] of entries) {

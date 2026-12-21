@@ -53,6 +53,7 @@ export {
   MAX_PAYLOAD_LENGTH,
   MAX_TOPIC_PAGE_SIZE,
 } from './protocol.js'
+export { assertQuotaCharges, MAX_QUOTA_WINDOW_MS, QUOTA_RETENTION_MS } from './quota.js'
 export type {
   AckParams,
   AdoptByControllerParams,
@@ -67,6 +68,8 @@ export type {
   ChainPublish,
   ChainRecord,
   ChainTopicKind,
+  ConsumeQuotaParams,
+  ConsumeQuotaResult,
   CountKeyPackagesParams,
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
@@ -89,6 +92,7 @@ export type {
   PublishParams,
   PublishResult,
   PurgeParams,
+  QuotaCharge,
   RecordedProof,
   RecordProofParams,
   RegisterChainParams,
