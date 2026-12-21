@@ -184,6 +184,7 @@ export type HubStore = {
   fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult>
   ack(params: AckParams): Promise<void>
   purge(params: PurgeParams): Promise<Array<string>>
+  consumeQuota(params: ConsumeQuotaParams): Promise<ConsumeQuotaResult>
   trim(params: TrimParams): Promise<void>
   subscribe(params: SubscribeParams): Promise<string>
   unsubscribe(params: UnsubscribeParams): Promise<boolean>
@@ -279,3 +280,15 @@ export type AdoptByControllerParams = {
   seq: number
   controllerKey: Uint8Array
 }
+
+export type QuotaCharge = {
+  scope: string
+  key: string
+  amount: number
+  limit: number
+  windowMs: number
+}
+
+export type ConsumeQuotaParams = { charges: Array<QuotaCharge> }
+
+export type ConsumeQuotaResult = { exceeded: number | null }

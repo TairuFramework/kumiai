@@ -8,6 +8,8 @@ import {
 } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
+import { testHubStoreQuotaConformance } from './quota.js'
+
 export type HubStoreConformanceParams = {
   supportsChains?: boolean
   createStore: () => HubStore | Promise<HubStore>
@@ -32,6 +34,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
     params
 
   describe('HubStore conformance', () => {
+    testHubStoreQuotaConformance(params)
     test('store identity lasts for exactly one log lifetime', async () => {
       const store = await createStore()
       const originalID = await store.storeID()

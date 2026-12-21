@@ -20,7 +20,8 @@ outlives the log".
 
 ## Exports
 
-- `testHubStoreConformance({ createStore, maxRetention, maxDepth? })` - the `HubStore` contract.
+- `testHubStoreConformance({ createStore, maxRetention, maxDepth?, setTime? })` - the `HubStore` contract.
+  Quota window and expiry clauses run only when `setTime` controls the store's wall clock.
 - `testHubChainConformance({ createStore })` - the chain authority contract. `HubChainConformanceParams` is its public parameter type.
 - `testLogHubConformance({ createHub, maxRetention, maxDepth, label })` - the log seam.
 - `testMailboxHubConformance({ createHub, maxRetention, maxDepth, label })` - the mailbox subset,

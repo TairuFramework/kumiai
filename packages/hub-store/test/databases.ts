@@ -100,12 +100,24 @@ export function icuBackend(): Backend | null {
   return url == null ? null : createPostgresBackend(() => fileDatabase(url, true))
 }
 
-export function createPostgresBackend(resolveURL: () => Promise<string>): Backend {
+export function serializableBackend(): Backend | null {
+  const url = postgresURL()
+  return url == null
+    ? null
+    : createPostgresBackend(() => fileDatabase(url), {
+        default_transaction_isolation: 'serializable',
+      })
+}
+
+export function createPostgresBackend(
+  resolveURL: () => Promise<string>,
+  connection: Record<string, string> = {},
+): Backend {
   const opened: Array<HozonDB> = []
   const openAt = async (tablePrefix: string): Promise<() => HozonDB> => {
     const url = await resolveURL()
     return () => {
-      const adapter = new PostgresAdapter({ url, options: { onnotice: () => {} } })
+      const adapter = new PostgresAdapter({ url, options: { connection, onnotice: () => {} } })
       const db = new HozonDB({ adapter, tablePrefix })
       opened.push(db)
       return db

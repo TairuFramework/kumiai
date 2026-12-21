@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: handlers are dispatched through a loosely-typed map in these tests
-import type { HubStore } from '@kumiai/hub-protocol'
+import type { RequestHandler } from '@enkaku/server'
+import type { HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import {
   HUB_ERROR_CODES,
   KeyPackageQuotaExceededError,
@@ -705,5 +706,68 @@ describe('a store failure during unsubscribe crosses the wire coded', () => {
         reqCtx({ prc: 'hub/v1/unsubscribe', param: { topicID: 'topic-1' } }),
       ),
     ).rejects.toBe(boom)
+  })
+})
+
+describe('shared key package limits', () => {
+  test.each([
+    { maxRequests: 1, maxPerTargetConsumed: 100, secondDID: REQUESTER },
+    { maxRequests: 100, maxPerTargetConsumed: 1, secondDID: 'did:key:other' },
+  ])(
+    'key package limits hold across handlers sharing a store: %o',
+    async ({ secondDID, ...keyPackageFetchLimits }) => {
+      const store = createMemoryStore()
+      const first = setup({ store, keyPackageFetchLimits }).handlers
+      const second = setup({ store, keyPackageFetchLimits }).handlers
+      await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: 'kp-0' })
+      await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: 'kp-1' })
+      await (
+        first['hub/v1/keypackage/fetch'] as RequestHandler<HubProtocol, 'hub/v1/keypackage/fetch'>
+      )(reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }))
+      await expect(
+        (
+          second['hub/v1/keypackage/fetch'] as RequestHandler<
+            HubProtocol,
+            'hub/v1/keypackage/fetch'
+          >
+        )(
+          reqCtx({
+            prc: 'hub/v1/keypackage/fetch',
+            param: { did: TARGET, count: 1 },
+            did: secondDID,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+      expect(await store.countKeyPackages({ ownerDID: TARGET })).toBe(1)
+    },
+  )
+
+  test('a zero target budget always serves the last-resort package', async () => {
+    const { store, handlers } = setup({ keyPackageFetchLimits: { maxPerTargetConsumed: 0 } })
+    await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: 'ordinary' })
+    await store.storeLastResortKeyPackage({ ownerDID: TARGET, keyPackage: 'last-resort' })
+    for (let i = 0; i < 2; i++) {
+      await expect(
+        (
+          handlers['hub/v1/keypackage/fetch'] as RequestHandler<
+            HubProtocol,
+            'hub/v1/keypackage/fetch'
+          >
+        )(reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } })),
+      ).resolves.toEqual({ keyPackages: ['last-resort'] })
+      expect(await store.countKeyPackages({ ownerDID: TARGET })).toBe(1)
+    }
+  })
+
+  test.each([
+    { windowMs: 3_600_001 },
+    { windowMs: 0 },
+    { maxRequests: 1.5 },
+    { maxRequests: -1 },
+    { maxPerTargetConsumed: Number.POSITIVE_INFINITY },
+    { maxCount: 0 },
+  ])('invalid key package limits fail when handlers are created: %o', (keyPackageFetchLimits) => {
+    expect(() => setup({ keyPackageFetchLimits })).toThrow(TypeError)
+    expect(() => setup({ keyPackageFetchLimits })).toThrow(Object.keys(keyPackageFetchLimits)[0])
   })
 })

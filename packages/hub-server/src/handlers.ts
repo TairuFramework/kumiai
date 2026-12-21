@@ -22,6 +22,7 @@ import {
   InvalidStatementError,
   KeyPackageFetchLimitError,
   keyPackageDigest,
+  MAX_QUOTA_WINDOW_MS,
   MAX_TOPIC_PAGE_SIZE,
   NodeUnknownError,
   NotSubscribedError,
@@ -326,53 +327,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     ...DEFAULT_KEYPACKAGE_FETCH_LIMITS,
     ...params.keyPackageFetchLimits,
   }
-  const fetchWindows = new Map<string, { count: number; resetAt: number }>()
-
-  function assertKeyPackageFetchAllowed(requesterDID: string): void {
-    const now = monotonicNow()
-    if (fetchWindows.size > 1024) {
-      for (const [did, window] of fetchWindows) {
-        if (window.resetAt <= now) {
-          fetchWindows.delete(did)
-        }
-      }
+  for (const field of ['maxCount', 'windowMs', 'maxRequests', 'maxPerTargetConsumed'] as const) {
+    const value = fetchLimits[field]
+    const minimum = field === 'maxCount' || field === 'windowMs' ? 1 : 0
+    if (
+      !Number.isSafeInteger(value) ||
+      value < minimum ||
+      (field === 'windowMs' && value > MAX_QUOTA_WINDOW_MS)
+    ) {
+      throw new TypeError(`Invalid key package fetch limit: ${field}`)
     }
-    const window = fetchWindows.get(requesterDID)
-    if (window == null || window.resetAt <= now) {
-      fetchWindows.set(requesterDID, { count: 1, resetAt: now + fetchLimits.windowMs })
-      return
-    }
-    if (window.count >= fetchLimits.maxRequests) {
-      throw new KeyPackageFetchLimitError('Key package fetch rate limit exceeded')
-    }
-    window.count++
-  }
-
-  const targetWindows = new Map<string, { count: number; resetAt: number }>()
-
-  function assertTargetConsumptionAllowed(targetDID: string, amount: number): void {
-    const now = monotonicNow()
-    if (targetWindows.size > 1024) {
-      for (const [did, window] of targetWindows) {
-        if (window.resetAt <= now) targetWindows.delete(did)
-      }
-    }
-    const window = targetWindows.get(targetDID)
-    if (window == null || window.resetAt <= now) {
-      if (amount > fetchLimits.maxPerTargetConsumed) {
-        throw new KeyPackageFetchLimitError(
-          `Key package consumption limit exceeded for target ${targetDID}`,
-        )
-      }
-      targetWindows.set(targetDID, { count: amount, resetAt: now + fetchLimits.windowMs })
-      return
-    }
-    if (window.count + amount > fetchLimits.maxPerTargetConsumed) {
-      throw new KeyPackageFetchLimitError(
-        `Key package consumption limit exceeded for target ${targetDID}`,
-      )
-    }
-    window.count += amount
   }
 
   async function authorizeRead(params: {
@@ -1275,17 +1239,36 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           message: decision.reason ?? 'Not authorized to fetch key packages',
         })
       }
-      try {
-        assertKeyPackageFetchAllowed(requesterDID)
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
       let targetBudgetSpent = false
       try {
-        assertTargetConsumptionAllowed(targetDID, cappedCount)
+        const requestQuota = await store.consumeQuota({
+          charges: [
+            {
+              scope: 'keypackage/request',
+              key: requesterDID,
+              amount: 1,
+              limit: fetchLimits.maxRequests,
+              windowMs: fetchLimits.windowMs,
+            },
+          ],
+        })
+        if (requestQuota.exceeded !== null) {
+          throw new KeyPackageFetchLimitError('Key package fetch rate limit exceeded')
+        }
+        const targetQuota = await store.consumeQuota({
+          charges: [
+            {
+              scope: 'keypackage/target',
+              key: targetDID,
+              amount: cappedCount,
+              limit: fetchLimits.maxPerTargetConsumed,
+              windowMs: fetchLimits.windowMs,
+            },
+          ],
+        })
+        targetBudgetSpent = targetQuota.exceeded !== null
       } catch (error) {
-        if (!(error instanceof KeyPackageFetchLimitError)) rethrowAsHandlerError(error)
-        targetBudgetSpent = true
+        rethrowAsHandlerError(error)
       }
       if (targetBudgetSpent) {
         let lastResort: string | null = null
