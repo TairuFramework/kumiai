@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: handlers are dispatched through a loosely-typed map in these tests
-import type { HubStore, StoredMessage } from '@kumiai/hub-protocol'
+import type { RequestHandler } from '@enkaku/server'
+import type { HubProtocol, HubStore, StoredMessage } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
 import { getDefaultConfig, reset, setup } from '@sozai/log'
 import { describe, expect, test, vi } from 'vitest'
@@ -355,4 +356,40 @@ describe('the publish fan-out consequence, exercised directly against the export
       reset()
     }
   })
+})
+
+describe('key package counter failures', () => {
+  test.each([1, 2])(
+    'a counter failure on call %i refuses the fetch and consumes nothing',
+    async (failedCall) => {
+      const base = createMemoryStore()
+      const boom = new Error('Counter unavailable')
+      let calls = 0
+      const store: HubStore = {
+        ...base,
+        consumeQuota: async (input) => {
+          calls++
+          if (calls === failedCall) throw boom
+          return base.consumeQuota(input)
+        },
+      }
+      await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: 'ordinary' })
+      await store.storeLastResortKeyPackage({ ownerDID: TARGET, keyPackage: 'last-resort' })
+      const handlers = createHandlers({
+        serverDID: 'did:key:hub',
+        store,
+        registry: new HubClientRegistry(),
+      })
+      await expect(
+        (
+          handlers['hub/v1/keypackage/fetch'] as RequestHandler<
+            HubProtocol,
+            'hub/v1/keypackage/fetch'
+          >
+        )(reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } })),
+      ).rejects.toBe(boom)
+      expect(calls).toBe(failedCall)
+      expect(await store.countKeyPackages({ ownerDID: TARGET })).toBe(1)
+    },
+  )
 })

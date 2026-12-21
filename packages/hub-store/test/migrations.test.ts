@@ -72,6 +72,7 @@ describe.each(runners)('fresh hub schema ($name)', (backend) => {
       ['hub_chain_nodes_publish', ['chain_id', 'publish_id']],
       ['hub_subscriptions_subscriber', ['subscriber_did']],
       ['hub_publish_ids_recorded', ['recorded_at']],
+      ['hub_quotas_started', ['started_at']],
       ['hub_chains_commit_topic', ['commit_topic_id']],
     ] as const
     for (const [suffix, columns] of indexes) {
@@ -110,6 +111,7 @@ describe.each(runners)('fresh hub schema ($name)', (backend) => {
       await step.down(tables)
     }
     for (const step of steps) await step.up(tables)
+    expect(await tables.selectFrom('hub_quotas').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_node_removals').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_chain_proofs').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_sequence').selectAll().execute()).toEqual([

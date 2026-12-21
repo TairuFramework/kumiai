@@ -7,6 +7,26 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
   const t = ctx.types
   const p = ctx.tablePrefix
   return {
+    '7-hub-quotas': {
+      async up(db) {
+        await db.schema
+          .createTable('hub_quotas')
+          .addColumn('scope', t.text, (col) => col.notNull())
+          .addColumn('key', t.text, (col) => col.notNull())
+          .addColumn('used', t.bigint, (col) => col.notNull())
+          .addColumn('started_at', t.bigint, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_quotas_pk`, ['scope', 'key'])
+          .execute()
+        await db.schema
+          .createIndex(`${p}_hub_quotas_started`)
+          .on('hub_quotas')
+          .column('started_at')
+          .execute()
+      },
+      async down(db) {
+        await db.schema.dropTable('hub_quotas').execute()
+      },
+    },
     '6-hub-transition-reads': {
       async up(db) {
         await db.schema

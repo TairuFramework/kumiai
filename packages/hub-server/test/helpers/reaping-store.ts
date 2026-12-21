@@ -55,6 +55,7 @@ export function createReapingStore(params: {
         return await base.fetchTopic(input)
       }),
     ack: (input) => base.ack(input),
+    consumeQuota: (input) => base.consumeQuota(input),
     purge: (input) => base.purge(input),
     trim: (input) => base.trim(input),
     subscribe: (input) =>

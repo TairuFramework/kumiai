@@ -198,7 +198,10 @@ Accepted rotation replays bypass the limiters.
 On unbound topics, publish and subscribe consume their budgets after the host authorisation hook allows the request.
 Unbound `topic/fetch` remains unthrottled.
 `unsubscribe`, `keypackage/upload`, `keypackage/status`, `wake/register` and `wake/unregister` also consume the DID budget.
-`hub/v1/keypackage/fetch` has its own request quota per requester DID.
+`hub/v1/keypackage/fetch` has its own request quota per requester DID and package quota per target DID, set by `keyPackageFetchLimits`.
+The store keeps both, so they survive a restart and hubs on one database share them. The memory store still forgets them on restart.
+Windows follow the wall clock and last at most one hour. Hubs whose clocks differ by a full window or more can exceed the limits.
+When the store cannot count a fetch, the fetch fails.
 A request over a limit is refused with `HUB_RATE_LIMITED` (`RateLimitedError`) before it takes effect, so the caller waits and retries it.
 
 ## A store failure that is not a request failure
