@@ -14,15 +14,16 @@ import type { HubProtocol, HubStore, WakeRegistry, WakeSender } from '@kumiai/hu
 import { hubProtocol } from '@kumiai/hub-protocol'
 import type { Now } from '@sozai/runtime'
 
+import type { AuthorizeHook } from './authorize.js'
 import type {
-  AuthorizeHook,
   CreateHandlersParams,
   HubRateLimits,
   HubStoreErrorHook,
   KeyPackageFetchLimits,
 } from './handlers.js'
-import { createHandlers, createStoreErrorReporter } from './handlers.js'
+import { createPolicyHandlers, createStoreErrorReporter } from './handlers.js'
 import { HubClientRegistry } from './registry.js'
+import { createTopicPolicy } from './topic-policy.js'
 import { createWakeDispatcher } from './wake.js'
 
 export const DEFAULT_HUB_ACCESS_RULES: AccessRules = {
@@ -76,18 +77,26 @@ export type HubInstance = {
 export function createHub(params: CreateHubParams): HubInstance {
   const registry = new HubClientRegistry()
   const storeErrorReporter = createStoreErrorReporter(params.onStoreError)
+  const policy = createTopicPolicy({
+    serverDID: params.identity.id,
+    store: params.store,
+    registry,
+    now: params.now,
+    authorize: params.authorize,
+    reportStoreError: storeErrorReporter,
+  })
   const wakeDispatcher =
     params.wake == null
       ? undefined
       : createWakeDispatcher({
+          canWake: policy.canWake,
           registry: params.wake.registry,
           sender: params.wake.sender,
           debounceMs: params.wake.debounceMs,
           onError: ({ did, error }) => storeErrorReporter({ method: 'wake', did, error }),
         })
-  const wakeChecksInFlight = new Set<Promise<void>>()
-  let wakeClosed = false
-  const handlers = createHandlers({
+  const handlers = createPolicyHandlers({
+    policy,
     serverDID: params.identity.id,
     now: params.now,
     monotonicNow: params.monotonicNow,
@@ -106,14 +115,6 @@ export function createHub(params: CreateHubParams): HubInstance {
         : {
             registry: params.wake.registry,
             dispatcher: wakeDispatcher,
-            schedule: (run) => {
-              if (wakeClosed) return
-              const task = run()
-              wakeChecksInFlight.add(task)
-              void task.finally(() => {
-                wakeChecksInFlight.delete(task)
-              })
-            },
           },
   })
   const limits: Partial<ResourceLimits> = {
@@ -167,12 +168,11 @@ export function createHub(params: CreateHubParams): HubInstance {
 
   let teardown: Promise<void> | undefined
   function stopBackground(): Promise<void> {
-    wakeClosed = true
     teardown ??= (async () => {
+      const wakeDisposed = wakeDispatcher?.dispose()
       if (purgeTimer != null) clearInterval(purgeTimer)
       await Promise.all(purgesInFlight)
-      await Promise.all(wakeChecksInFlight)
-      await wakeDispatcher?.dispose()
+      await wakeDisposed
     })()
     return teardown
   }

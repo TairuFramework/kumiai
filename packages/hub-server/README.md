@@ -47,6 +47,11 @@ one durable per-device identifier the hub stores. The default allows any authent
 hook should allow any action it does not recognise, so that a hook written before a variant shipped
 does not start refusing a procedure that used to be ungated.
 
+`receive/deliver` is asked before a frame is delivered, with a short cache, and before each wake, without one.
+Hooks must settle: disposing the hub waits for running checks.
+A host that calls `createWakeDispatcher` itself must supply `canWake`, which decides whether a device may be
+woken for a frame.
+
 ## Chain authority
 
 `createHub` serves `hub/v1/chain/register`, `hub/v1/chain/bind`, `hub/v1/chain/prove`,
@@ -60,7 +65,7 @@ Direct `createHandlers` callers must supply `serverDID` for proof audience verif
 Both accept optional `now: () => number` in Unix seconds for proof and delegation checks.
 The default uses the current Unix time.
 
-Bound topics bypass `authorize` for publish, subscribe, topic fetch and receive delivery.
+Bound topics bypass `authorize` for publish, subscribe, topic fetch, receive delivery and wake.
 Chain proofs, signatures, liveness and controller authority determine access instead. Procedure access rules still apply.
 Unbound topics retain the host hook and the allow-all default when omitted.
 A binding lookup failure or missing bound chain row produces an internal error and never falls back to the hook.

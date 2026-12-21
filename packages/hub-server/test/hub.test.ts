@@ -9,7 +9,8 @@ import { MAX_TOPIC_PAGE_SIZE } from '@kumiai/hub-protocol'
 import { fromB64, fromUTF, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
-import { type AuthorizeRequest, createHandlers, type HubStoreErrorEvent } from '../src/handlers.js'
+import type { AuthorizeRequest } from '../src/authorize.js'
+import { createHandlers, type HubStoreErrorEvent } from '../src/handlers.js'
 import {
   type CreateHubParams,
   createHub,

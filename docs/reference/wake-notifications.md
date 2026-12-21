@@ -42,10 +42,9 @@ Once opened, the hint is:
 group alias from its own local state; that mapping never leaves the device, so the hub and the
 provider never learn it.
 
-`count` is the number of frames the dispatcher observed for this device **since its last wake
-ping** — not the device's total backlog. `HubStore` exposes no pending count, and widening that
-contract (and its conformance suite, and every host store) for a cosmetic number is the wrong
-trade. The dispatcher owns the only counter it can honestly produce.
+`count` is the number of frames the ping stands for: those that arrived for this device since its last
+wake ping, on topics it may still read. It is not the device's total backlog. `HubStore` exposes no
+pending count, and widening that contract for a cosmetic number is the wrong trade.
 
 Plaintext is padded to a fixed record length before sealing, so ciphertext size is constant
 regardless of topic length or count — at the seal function's raw level a 4-character and a
@@ -60,17 +59,29 @@ the provider can neither read it nor tamper with it, because it only exists afte
 decrypted. It follows the precedent of `TUNNEL_ENVELOPE_VERSION` in what it does with an unknown
 value — rejected outright, never best-effort parsed — not in where it sits.
 
+## Who is woken
+
+The hub checks the recipient's access before every ping, the first and the trailing one:
+- **Bound topics.** The device needs the same proof as to read the frame, and the frame must still be
+  waiting for it. A proof for a sibling or parent epoch does not count.
+- **Other topics.** The `authorize` hook is asked with `receive/deliver`, without a cache.
+
+A refusal or an error means no ping. Errors go to `onStoreError` with method `wake`.
+
+An offline device is therefore woken by the commit that starts a new epoch, and by nothing else in that
+epoch until it has applied the commit and proved the new epoch. **Hosts must run catch-up in the background
+when a wake arrives**, or the device stays silent until the user opens the app.
+
 ## Leading-edge debouncing
 
 A burst of frames for the same offline device does not mean a burst of pings. The dispatcher
 coalesces per DID on a **leading edge**:
-1. The first frame for an offline DID pings immediately, sealed with that frame's `topicID` and
-   `count: 1`.
-2. Further pings are suppressed for `debounceMs` (default 10 000).
-3. If more frames land inside the window, one trailing ping fires at its end, carrying the
-   **latest** `topicID` and however many frames landed during the window.
-4. If the DID binds a receive channel during the window, the trailing ping is cancelled — the
-   device is draining already, and a ping at that point would be noise.
+1. The first frame that passes the access check pings immediately, with `count: 1`.
+2. Further pings are suppressed for `debounceMs` (default 10 000). The window keeps the latest frame and
+   a count for each topic, for at most 16 topics. The topic with the oldest latest frame is dropped first.
+3. When the window ends, each topic's latest frame is checked again. One ping names the newest topic that
+   passes, and `count` sums the topics that pass. If none passes, no ping is sent.
+4. When the DID binds a receive channel, its window and running checks are cancelled.
 
 Leading edge rather than trailing because the timer map is in-process: a hub restart drops every
 pending window. On a leading edge that loses at most a trailing summary; a trailing-only scheme
@@ -132,10 +143,11 @@ an optional `debounceMs`. Both are host choices:
   would delete the registration unrecoverably. A host running a self-hosted push service over plain
   HTTP widens the predicate; one that knows its push origins narrows it to an allowlist.
 
-Two costs worth knowing before you wire a durable registry. Neither leaks anything; both are
-operator-relevant:
-- The dispatcher does a `registry.get(did)` on the **leading edge for every offline subscriber**,
-  registered or not. On a busy topic that is one durable-store read per offline DID per debounce
+Costs worth knowing before you wire a durable registry:
+- Every frame for an offline subscriber runs one access check, and each window end runs one per topic.
+  For a bound topic that is a store read, for any other topic a call to the `authorize` hook.
+- The dispatcher does a `registry.get(did)` on the **leading edge for every offline subscriber that passes
+  the check**, registered or not. On a busy topic that is one durable-store read per offline DID per debounce
   window, including for the DIDs that will never have a registration.
 - A DID whose registration a `gone` verdict already deleted keeps **chaining windows** for as long
   as traffic flows for it: each window closes, finds a summary to send, opens a fresh one, and the
@@ -154,6 +166,9 @@ caller and the opaque sender tag and nothing else — no endpoint, no key materi
 not interpret an endpoint and a hook that saw one would be a second place it gets read. A wake
 registration is the one durable cross-group per-device identifier the hub stores, so it is the
 procedure a host is most likely to want a say over.
+
+Disposing the hub stops sending at once, then waits for running checks and sends. An `authorize` hook that
+never settles blocks disposal.
 
 With `wake` **absent**, both `hub/v1/wake/register` and `hub/v1/wake/unregister` refuse with
 `WakeNotSupportedError`. The enkaku protocol is static, so the handlers always exist on the wire —
