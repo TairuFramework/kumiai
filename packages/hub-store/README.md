@@ -100,6 +100,12 @@ transactions must retry the whole transaction after serialisation failure. Lock 
 chain, sorted topics, then sequence counters. Sequence allocation occurs immediately before
 insertion; the global sequence row remains a hub-wide publish throughput ceiling.
 
+## Quotas
+
+`consumeQuota({ charges })` applies every charge or none, and returns the index of the first refused charge as `exceeded`.
+Counters live in `hub_quotas` and are shared by every store on the database. `purge` removes those started two or more hours ago.
+It throws on a store bound to a caller's transaction, where a refusal could not undo its charges.
+
 ## Subscription reaping
 
 `store.purgeSubscriptions({ olderThan })` removes subscriptions inactive for strictly more than `olderThan` seconds.
