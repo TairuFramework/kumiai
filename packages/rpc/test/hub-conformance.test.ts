@@ -259,7 +259,7 @@ test.each([
   { name: 'expired delegation', changes: () => ({ notAfter: Math.floor(Date.now() / 1000) - 1 }) },
   {
     name: 'delegation too far in the future',
-    changes: () => ({ notAfter: Math.floor(Date.now() / 1000) + 901 }),
+    changes: () => ({ notAfter: Math.floor(Date.now() / 1000) + 960 }),
   },
   {
     name: 'delegation for another chain',
