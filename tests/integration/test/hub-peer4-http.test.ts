@@ -279,7 +279,6 @@ test('an unsubscribe carries no document once both sides know each other', async
     await server.listen()
     const url = `${server.url}/hub`
     const param = { topicID: toB64U(new Uint8Array(32).fill(27)) }
-    // Start the measured connection with an unsubscribe so its reply still carries the document.
     const setup = await connect(url)
     const client = await connect(url)
     try {
