@@ -226,8 +226,8 @@ catalogs:
       specifier: ^0.9.3
       version: 0.9.3
     '@kokuin/controller':
-      specifier: ^0.9.6
-      version: 0.9.6
+      specifier: ^0.9.7
+      version: 0.9.7
     '@kokuin/crypto':
       specifier: ^0.9.5
       version: 0.9.5
@@ -817,7 +817,7 @@ importers:
         version: 0.9.3(@logtape/logtape@2.4.2)
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.6(@logtape/logtape@2.4.2)
+        version: 0.9.7(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
         specifier: 'catalog:'
         version: 0.9.5
@@ -1012,7 +1012,7 @@ importers:
         version: 0.7.1
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.6(@logtape/logtape@2.4.2)
+        version: 0.9.7(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.9.4(@logtape/logtape@2.4.2)
@@ -1070,7 +1070,7 @@ importers:
         version: 0.23.5(@logtape/logtape@2.4.2)
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.6(@logtape/logtape@2.4.2)
+        version: 0.9.7(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.9.4(@logtape/logtape@2.4.2)
@@ -1220,7 +1220,7 @@ importers:
         version: 0.3.0
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.9.6(@logtape/logtape@2.4.2)
+        version: 0.9.7(@logtape/logtape@2.4.2)
       '@kokuin/crypto-napi':
         specifier: 'catalog:'
         version: 0.9.3
@@ -2198,8 +2198,8 @@ packages:
   '@kokuin/capability@0.9.3':
     resolution: {integrity: sha512-4cWY1X9OE5Ulpu4q3BsGwIkyA18aItcFeuoofHym51ULwgJ8u/jw6FScbCr7OZQ7+pr+0K0UkmlHed3zWdtygA==}
 
-  '@kokuin/controller@0.9.6':
-    resolution: {integrity: sha512-EfFdPduOw7N6WpwhMvclkzkv0uafk8Ad+vSMpPVs4qtj16VnkXBOUC0WeErMm90FaS2zMqo6P10rhgG6WYCJJw==}
+  '@kokuin/controller@0.9.7':
+    resolution: {integrity: sha512-jWe92Ir+TAp0TBgCzR6umXqq7RoDt3GJ5iceQvkWgFYhMsvQNs/rJitw4zTJuMUAejssC60ujhOCrfo5+bPGoQ==}
 
   '@kokuin/crypto-napi-darwin-arm64@0.9.3':
     resolution: {integrity: sha512-vL1eoaz2taq93orqtAq/0vFh4Nhr3oh/LpT31lxd2EBH9dWMjD71/soiurrXFTQSZ0DXgMy9nJwMA4vtwYmaug==}
@@ -6650,7 +6650,7 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@kokuin/controller@0.9.6(@logtape/logtape@2.4.2)':
+  '@kokuin/controller@0.9.7(@logtape/logtape@2.4.2)':
     dependencies:
       '@kokuin/crypto': 0.9.5
       '@kokuin/token': 0.9.4(@logtape/logtape@2.4.2)
