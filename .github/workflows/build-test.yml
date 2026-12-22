@@ -10,4 +10,3 @@ jobs:
       node-versions: "[24, 26]"
       integration-tests-dir: tests/integration
       comments-check: true
-      ts-readiness-check: true

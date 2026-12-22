@@ -70,11 +70,7 @@ export type GroupPeerMLSParams = {
 }
 
 export type StrandKind =
-  | 'own-unmerged'
-  | 'fork-losing'
-  | 'ahead'
-  | 'unknown-version'
-  | 'retention-gap'
+  'own-unmerged' | 'fork-losing' | 'ahead' | 'unknown-version' | 'retention-gap'
 export type StrandConfidence = 'authenticated' | 'observed' | 'claimed'
 export type StrandObservation = {
   groupID: string

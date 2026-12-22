@@ -64,7 +64,7 @@ export function fixtureRecoveryBinding(
 
 export function fixtureExternalOptions<T extends object>(
   params: T & { controller?: ControllerBinding; options?: GroupOptions },
-) {
+): T & { options: GroupOptions & { capabilityTokens: Array<string> } } {
   return {
     ...params,
     options: {

@@ -44,12 +44,7 @@ export class LeafBindingError extends Error {
 export type LeafLapsedReason = 'lapsed'
 
 export type RecoveryKnowledgeReason =
-  | 'revocation'
-  | 'removal'
-  | 'epoch-event'
-  | 'attestation'
-  | 'floor'
-  | 'forked'
+  'revocation' | 'removal' | 'epoch-event' | 'attestation' | 'floor' | 'forked'
 
 export class RecoveryKnowledgeError extends Error {
   #reason: RecoveryKnowledgeReason
@@ -137,13 +132,7 @@ export class ClientStateReservationError extends Error {
 }
 
 export type GroupStateMismatchField =
-  | 'groupID'
-  | 'epoch'
-  | 'treeHash'
-  | 'leafIndex'
-  | 'reservation'
-  | 'serializedEpoch'
-  | 'ciphersuite'
+  'groupID' | 'epoch' | 'treeHash' | 'leafIndex' | 'reservation' | 'serializedEpoch' | 'ciphersuite'
 
 export class GroupStateMismatchError extends Error {
   #field: GroupStateMismatchField

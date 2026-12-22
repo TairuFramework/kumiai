@@ -263,8 +263,7 @@ export type GroupHandleEvents = {
 }
 
 export type SendAdmission =
-  | { epoch: number; admissible: true }
-  | { epoch: number; admissible: false; reason: 'lapsed' }
+  { epoch: number; admissible: true } | { epoch: number; admissible: false; reason: 'lapsed' }
 
 const EMITTERS = new WeakMap<GroupHandle, EventEmitter<GroupHandleEvents>>()
 

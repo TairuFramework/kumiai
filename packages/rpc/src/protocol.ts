@@ -16,8 +16,7 @@ export type EphemeralProcedureDefinition = (
 ) & { retain?: 'ephemeral' }
 
 export type GroupProcedureDefinition =
-  | RetainableEventProcedureDefinition
-  | EphemeralProcedureDefinition
+  RetainableEventProcedureDefinition | EphemeralProcedureDefinition
 
 export type GroupProtocolDefinition = Record<string, GroupProcedureDefinition>
 

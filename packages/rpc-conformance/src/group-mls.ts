@@ -24,12 +24,7 @@ export type ConformanceCommitContext = {
 }
 
 export type ConformanceRecoveryRefusalReason =
-  | 'binding'
-  | 'lapse'
-  | 'floor'
-  | 'policy'
-  | 'invalid'
-  | 'transition'
+  'binding' | 'lapse' | 'floor' | 'policy' | 'invalid' | 'transition'
 export type ConformanceRecoveryVerdict = {
   groupID: string
   requestID: string
@@ -51,8 +46,7 @@ export type ConformanceVerifiedRecoveryRequest = {
 }
 export type ConformanceConfirmationKey = { epoch: number; key: Uint8Array }
 export type ConformanceSendAdmission =
-  | { epoch: number; admissible: true }
-  | { epoch: number; admissible: false; reason: 'lapsed' }
+  { epoch: number; admissible: true } | { epoch: number; admissible: false; reason: 'lapsed' }
 export type ConformanceProcessCommitResult = {
   advanced: boolean
   epochBefore: number
@@ -60,9 +54,7 @@ export type ConformanceProcessCommitResult = {
   refusal?: ConformanceRecoveryRefusalReason
 }
 export type ConformanceAppliedRecovery =
-  | ConformancePendingRecovery
-  | { renewalRequired: true }
-  | null
+  ConformancePendingRecovery | { renewalRequired: true } | null
 export type ConformanceBoundRecovery = {
   withoutDelegate(request: Uint8Array): Promise<Uint8Array>
   requesterDID: string

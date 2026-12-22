@@ -49,15 +49,7 @@ import type { YieldOptions } from './types.js'
 export const DEVICE_ENTRY_TYPE = 'kumiai.device'
 
 export type DeviceOp =
-  | 'register'
-  | 'add'
-  | 'revoke'
-  | 'label'
-  | 'beacon'
-  | 'reset'
-  | 'clock'
-  | 'log'
-  | 'seed'
+  'register' | 'add' | 'revoke' | 'label' | 'beacon' | 'reset' | 'clock' | 'log' | 'seed'
 
 export type DeviceValue = {
   op: DeviceOp

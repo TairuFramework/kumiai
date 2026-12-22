@@ -30,13 +30,7 @@ import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 
 type Stage =
-  | 'prove'
-  | 'slot.save'
-  | 'prepare'
-  | 'rearmCommit'
-  | 'lifecycleCheck'
-  | 'build'
-  | 'recovery.clear'
+  'prove' | 'slot.save' | 'prepare' | 'rearmCommit' | 'lifecycleCheck' | 'build' | 'recovery.clear'
 
 async function fixture() {
   const order: Array<string> = []

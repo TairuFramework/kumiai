@@ -12,9 +12,7 @@ import type { HubClientRegistry } from './registry.js'
 
 export type CanWakeParams = { did: string; topicID: string; sequenceID: string }
 export type DiscoveryClass =
-  | { kind: 'none' }
-  | { kind: 'owner' }
-  | { kind: 'other'; ownerDID: string }
+  { kind: 'none' } | { kind: 'owner' } | { kind: 'other'; ownerDID: string }
 export type TopicPolicy = {
   classify(params: { did: string; topicID: string }): Promise<DiscoveryClass>
   authorizeUnbound(params: AuthorizeRequest): Promise<AuthorizeDecision>
