@@ -1,4 +1,7 @@
+import { CodedError } from '@sozai/error'
 import type { StandardSchemaV1 } from '@sozai/schema'
+
+import { HubClientErrors } from './error-registry.js'
 
 export type HubProtocolErrorParams = {
   procedure: string
@@ -49,12 +52,16 @@ export class HubIdentityChangedError extends Error {
   }
 }
 
-export class HubStoreChangedError extends Error {
+export class HubStoreChangedError extends CodedError {
   #expectedStoreID: string
   #observedStoreID: string
 
   constructor(params: { expectedStoreID: string; observedStoreID: string }) {
-    super(`Hub store changed from ${params.expectedStoreID} to ${params.observedStoreID}`)
+    super(
+      HubClientErrors.params('HUB_STORE_CHANGED', {
+        message: `Hub store changed from ${params.expectedStoreID} to ${params.observedStoreID}`,
+      }),
+    )
     this.name = 'HubStoreChangedError'
     this.#expectedStoreID = params.expectedStoreID
     this.#observedStoreID = params.observedStoreID

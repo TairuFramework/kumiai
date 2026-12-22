@@ -2,7 +2,7 @@ import { Client, ServerAuthenticationError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { normalizeDID, randomIdentity } from '@kokuin/token'
-import { type HubProtocol, NodeUnknownError } from '@kumiai/hub-protocol'
+import type { HubProtocol } from '@kumiai/hub-protocol'
 import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
@@ -71,9 +71,14 @@ test('the authenticated capability exists before opening and pins each connectio
   expect(chain.audience).toBe(normalizeDID(f.identity.id))
   const reads = f.reads()
   await expect(chain.info({ chainID: 'A'.repeat(43) })).rejects.toMatchObject({
-    code: 'HUB_NODE_UNKNOWN',
+    code: 'KM05',
+    data: { reason: 'NODE_UNKNOWN' },
   })
-  await expect(chain.info({ chainID: 'A'.repeat(43) })).rejects.toBeInstanceOf(NodeUnknownError)
+  await expect(chain.info({ chainID: 'A'.repeat(43) })).rejects.toMatchObject({
+    name: 'RequestError',
+    code: 'KM05',
+    data: { reason: 'NODE_UNKNOWN' },
+  })
   expect(f.reads()).toBe(reads + 1)
   expect(chain.audience).toBe(normalizeDID(f.identity.id))
   expect(f.reads()).toBe(reads + 1)
@@ -189,7 +194,8 @@ function reconnectingFixture(onAccessDenied?: () => Promise<boolean>, authorize?
 test('an unapproved identity change closes before creating a transport', async () => {
   const f = reconnectingFixture()
   await expect(chainOf(f.adapter).info({ chainID: 'A'.repeat(43) })).rejects.toMatchObject({
-    code: 'HUB_NODE_UNKNOWN',
+    code: 'KM05',
+    data: { reason: 'NODE_UNKNOWN' },
   })
   f.change()
   await f.disconnect()
@@ -251,7 +257,8 @@ for (const recover of [false, true]) {
       expect(repairs).toBe(1)
     } else {
       await expect(f.adapter.retryNow()).rejects.toMatchObject({
-        code: 'EK02',
+        code: 'EK04',
+        data: { reason: 'ACCESS_DENIED' },
         message: 'Invalid audience',
       })
     }
@@ -267,9 +274,11 @@ test('a failed first candidate does not establish an identity baseline', async (
   const replacement = f.change()
   await expect.poll(() => f.adapter.retryNow()).toBe(true)
   expect(chainOf(f.adapter).audience).toBe(replacement)
-  await expect(chainOf(f.adapter).info({ chainID: 'A'.repeat(43) })).rejects.toBeInstanceOf(
-    NodeUnknownError,
-  )
+  await expect(chainOf(f.adapter).info({ chainID: 'A'.repeat(43) })).rejects.toMatchObject({
+    name: 'RequestError',
+    code: 'KM05',
+    data: { reason: 'NODE_UNKNOWN' },
+  })
   f.change()
   await f.disconnect()
   await expect
@@ -287,7 +296,8 @@ test('a failed first candidate does not establish an identity baseline', async (
 test('after disposal the audience falls back to the configured pin', async () => {
   const f = fixture()
   await expect(chainOf(f.adapter).info({ chainID: 'A'.repeat(43) })).rejects.toMatchObject({
-    code: 'HUB_NODE_UNKNOWN',
+    code: 'KM05',
+    data: { reason: 'NODE_UNKNOWN' },
   })
   await f.adapter.dispose()
   const replacement = randomIdentity().id

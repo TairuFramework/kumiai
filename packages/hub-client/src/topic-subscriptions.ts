@@ -1,10 +1,10 @@
-import { type Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
-import { type HubProtocol, TopicNotBoundError } from '@kumiai/hub-protocol'
+import { type Client, ServerAuthenticationError } from '@enkaku/client'
+import { HubErrors, type HubProtocol, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
-import { asHubError, isPermanentSubscribeFailure } from './hub-errors.js'
+import { isHubReply, isPermanentSubscribeFailure } from './hub-errors.js'
 import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
@@ -179,19 +179,20 @@ export class TopicSubscriptions {
       }
       return true
     } catch (error) {
+      const reply = isHubReply(error)
+      const localConflict = !reply && HubErrors.isDirect(error, 'TOPIC_NOT_BOUND')
       if (
         isSubscriptionProofFailure(error) ||
-        error instanceof RequestError ||
+        reply ||
         error instanceof ServerAuthenticationError ||
-        error instanceof TopicNotBoundError ||
+        localConflict ||
         options?.ownerSignal?.aborted
       ) {
         if (record != null) this.#dropRetain(topicID, record)
       }
       if (options?.ownerSignal?.aborted) throw options.ownerSignal.reason
       if (isSubscriptionProofFailure(error)) throw error.error
-      if (error instanceof TopicNotBoundError) throw error
-      const hubError = asHubError(error)
+      if (localConflict) throw error
       if (error instanceof ServerAuthenticationError) {
         if (options?.ownerSignal == null) {
           this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
@@ -199,7 +200,7 @@ export class TopicSubscriptions {
         }
         throw error
       }
-      if (!(error instanceof RequestError)) {
+      if (!reply) {
         if (record != null && this.#retains.get(topicID)?.includes(record)) this.#armTopic(topicID)
         this.#logger?.debug('hub-like subscribe deferred to the next connection', {
           topicID,
@@ -207,16 +208,16 @@ export class TopicSubscriptions {
         })
         return false
       }
-      if (isPermanentSubscribeFailure(hubError) && !this.#topicGenerations.has(topicID)) {
+      if (isPermanentSubscribeFailure(error) && !this.#topicGenerations.has(topicID)) {
         this.#forgottenTopics.add(topicID)
       }
-      if (!isPermanentSubscribeFailure(hubError)) {
+      if (!isPermanentSubscribeFailure(error)) {
         if (options?.ownerSignal == null) {
           this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
           this.#armTopic(topicID)
         }
       }
-      throw hubError
+      throw error
     } finally {
       const subscribing = (this.#subscribingTopics.get(topicID) ?? 0) - 1
       if (subscribing > 0) {
@@ -329,7 +330,7 @@ export class TopicSubscriptions {
       void this.remove(topicID).catch((reason) => {
         this.#logger?.warn('hub-like deferred unsubscribe failed', {
           topicID,
-          error: asHubError(reason),
+          error: reason,
         })
       })
     }

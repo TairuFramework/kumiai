@@ -3,7 +3,7 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import type { HubProtocol, WakeRegistry, WakeSender } from '@kumiai/hub-protocol'
-import { HUB_ERROR_CODES, openWakeHint, sealWakeHint } from '@kumiai/hub-protocol'
+import { openWakeHint, sealWakeHint } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore, type HubInstance } from '@kumiai/hub-server'
 import { createMemoryWakeRegistry } from '@kumiai/hub-wake'
 import { fromB64U } from '@sozai/codec'
@@ -179,7 +179,7 @@ describe('HubClient.registerWake', () => {
     expect('expiresAt' in param).toBe(false)
   })
 
-  test('rejects with HUB_WAKE_NOT_SUPPORTED against a hub built without wake', async () => {
+  test('rejects with WAKE_NOT_SUPPORTED against a hub built without wake', async () => {
     const testHub = createTestHub()
     const { client, transports } = createTestClient(testHub)
 
@@ -190,7 +190,10 @@ describe('HubClient.registerWake', () => {
         publicKey: deviceKeys.publicKey,
         authSecret: deviceKeys.authSecret,
       }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.wakeNotSupported })
+    ).rejects.toMatchObject({
+      code: 'KM11',
+      data: { reason: 'WAKE_NOT_SUPPORTED' },
+    })
 
     await transports.dispose()
   })

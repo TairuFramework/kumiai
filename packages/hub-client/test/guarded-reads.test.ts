@@ -1,11 +1,11 @@
-import { Client } from '@enkaku/client'
+import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import {
+  getHubErrorReason,
+  HubErrors,
   type HubProtocol,
-  hubErrorCodeOf,
-  hubErrorFromCode,
   hubProtocol,
   hubRetryKind,
   TopicNotBoundError,
@@ -61,10 +61,10 @@ test.each([false, true])(
       for (const operation of [() => client.fetchTopic(params), () => client.subscribe(params)]) {
         const error = await operation().catch((error: unknown) => error)
         expect(error).toMatchObject({
-          code: 'HUB_TOPIC_NOT_BOUND',
+          ...HubErrors.params('TOPIC_NOT_BOUND'),
           message: 'Topic is not bound to the expected chain',
         })
-        expect(error).toHaveProperty('data', {})
+        expect(error).toHaveProperty('data', { reason: 'TOPIC_NOT_BOUND' })
         const disclosure = JSON.stringify(error)
         for (const value of [owningChainID, 'member', 'frames']) {
           expect(disclosure).not.toContain(value)
@@ -92,12 +92,10 @@ test('guard schema limits and errors round trip', () => {
     }
     expect(validate({ topicID, requireBound: chainID }).issues).toBeUndefined()
   }
-  const code = hubErrorCodeOf(new TopicNotBoundError('guard failed'))
-  expect(code).toBe('HUB_TOPIC_NOT_BOUND')
-  expect(hubRetryKind('HUB_TOPIC_NOT_BOUND')).toBe('conditional')
-  expect(hubErrorFromCode({ code: 'HUB_TOPIC_NOT_BOUND', message: 'guard failed' })).toBeInstanceOf(
-    TopicNotBoundError,
-  )
+  const error = new TopicNotBoundError('guard failed')
+  expect(getHubErrorReason(error)).toBe('TOPIC_NOT_BOUND')
+  expect(hubRetryKind('TOPIC_NOT_BOUND')).toBe('conditional')
+  expect(getHubErrorReason(new RequestError(error))).toBe('TOPIC_NOT_BOUND')
 })
 
 test('guard survives reconnect and stale view refresh', async () => {

@@ -23,13 +23,7 @@ import { AckLedger } from './ack-ledger.js'
 import { createChain } from './chain.js'
 import { HubClient } from './client.js'
 import { HubIdentityChangedError, HubStoreChangedError } from './errors.js'
-import {
-  asHubError,
-  hubAnswered,
-  isAccessDenied,
-  isPermanentSubscribeFailure,
-  rethrowHubError,
-} from './hub-errors.js'
+import { hubAnswered, isAccessDenied, isPermanentSubscribeFailure } from './hub-errors.js'
 import type {
   CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
@@ -647,7 +641,7 @@ class HubLikeAdapter {
       if (isSubscriptionProofFailure(result.reason)) continue
       await this.#subscriptionFailed(topicID, result.reason)
       this.#assertCurrent(client, connection)
-      const error = asHubError(result.reason)
+      const error = result.reason
       this.#logger?.warn('hub-like re-subscribe failed', {
         topicID,
         error: error ?? 'aborted (no reason)',
@@ -669,7 +663,7 @@ class HubLikeAdapter {
     void this.#emit({
       type: 'subscriptionFailed',
       topicID,
-      error: isSubscriptionProofFailure(reason) ? reason.error : asHubError(reason),
+      error: isSubscriptionProofFailure(reason) ? reason.error : reason,
     })
   }
 
@@ -711,7 +705,7 @@ class HubLikeAdapter {
         if (this.#client !== client || this.#connection !== connection || this.#disposed) return
         if (isSubscriptionProofFailure(result.reason)) continue
         if (await this.#settleDenial(result.reason, connection)) return
-        if (isPermanentSubscribeFailure(asHubError(result.reason))) {
+        if (isPermanentSubscribeFailure(result.reason)) {
           this.#topics.forget(topicID)
           this.#failedTopics.delete(topicID)
         } else if (this.#topics.has(topicID)) {
@@ -948,7 +942,7 @@ class HubLikeAdapter {
           if (result.reason instanceof ServerAuthenticationError) return false
           if (
             !isSubscriptionProofFailure(result.reason) &&
-            isPermanentSubscribeFailure(asHubError(result.reason))
+            isPermanentSubscribeFailure(result.reason)
           ) {
             this.#topics.forget(topicID)
             this.#failedTopics.delete(topicID)
@@ -1012,9 +1006,7 @@ class HubLikeAdapter {
                 ...(signedProof != null ? { proof: signedProof } : {}),
               },
             }),
-        })
-          .finally(() => this.#assertCurrent(client, connection))
-          .catch(rethrowHubError)
+        }).finally(() => this.#assertCurrent(client, connection))
       },
     }).catch(rethrowRequestProofFailure)
     return { sequenceID: result.sequenceID }
@@ -1053,9 +1045,7 @@ class HubLikeAdapter {
                 ...(signedProof != null ? { proof: signedProof } : {}),
               },
             }),
-        })
-          .finally(() => this.#assertCurrent(client, connection))
-          .catch(rethrowHubError)
+        }).finally(() => this.#assertCurrent(client, connection))
       },
       tokens: bound === true || requireBound != null ? 1 : 0,
     }).catch(rethrowRequestProofFailure)
@@ -1124,7 +1114,7 @@ class HubLikeAdapter {
     this.#failedTopics.delete(topicID)
     if (this.#reconnectGate != null) return
     await this.#ready()
-    await this.#topics.remove(topicID).catch(rethrowHubError)
+    await this.#topics.remove(topicID)
   }
   receive = ({
     subscriberDID: _subscriberDID,

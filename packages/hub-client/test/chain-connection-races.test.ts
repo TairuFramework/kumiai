@@ -127,9 +127,9 @@ for (const refusal of [false, true]) {
           ? {
               ...binding,
               typ: 'error' as const,
-              code: 'HUB_NODE_UNKNOWN',
+              code: 'KM05',
               msg: 'missing',
-              data: {},
+              data: { reason: 'NODE_UNKNOWN' },
             }
           : { ...binding, typ: 'result' as const, val: { chainID: 'A'.repeat(43) } }
         await wire.server.write(await identity.signToken({ payload }))
@@ -218,7 +218,13 @@ test('a request invalidated during host repair never reaches the still-live old 
     if (channelID == null) throw new Error('Missing channel')
     await wire.server.write(
       await identity.signToken({
-        payload: { typ: 'error', rid: channelID, code: 'EK02', msg: 'repair required', data: {} },
+        payload: {
+          typ: 'error',
+          rid: channelID,
+          code: 'EK04',
+          msg: 'repair required',
+          data: { reason: 'ACCESS_DENIED' },
+        },
       }),
     )
     await repairing.promise

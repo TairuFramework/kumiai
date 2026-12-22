@@ -17,7 +17,7 @@ procedure is a method with named parameters instead of a `request` call and a pa
   `DeviceHubReceiveParams`, `ReconnectingDeviceHub` - a reconnecting device hub over an injected
   `createClient(signal)`, with batched acks, reconnect backoff and request pacing.
 - `computeBackoff`, `ComputeBackoffParams`, `createRequestPacer`, `RequestPacer`,
-  `RequestPacerParams`, `HUB_REQUEST_PACE`, `rateLimitCode` - backoff and a token-bucket request
+  `RequestPacerParams`, `HUB_REQUEST_PACE`, `isRateLimited` - backoff and a token-bucket request
   pacer; `HUB_REQUEST_PACE` stays under the hub's per-DID rate limit.
 - `createHTTPHubClient`, `CreateHTTPHubClientParams`, `CreateHubClient`, `CreateHubClientOptions` -
   a factory building a `Client<HubProtocol>` per hub URL over HTTP, with an optional `serverID`.
@@ -41,7 +41,7 @@ const hub = new HubClient({ client })
 // `topicID` is opaque to this wrapper, but the hub validates it against the protocol schema: it
 // must be a 43-character base64url string - the shape `@kumiai/rpc`'s topic helpers mint over
 // `@kumiai/broadcast`'s `deriveTopicID`. A readable literal like 'topic:abc' is rejected at the
-// server with EK08 ("Invalid protocol message").
+// server with EK02 INVALID_MESSAGE ("Invalid protocol message").
 await hub.subscribe({ topicID, retention: 86400 })
 await hub.publish({ topicID, payload: bytes, retain: 'log' })
 ```
@@ -105,13 +105,13 @@ An omitted `bound` charges zero tokens. `bound` is a local hint and never a wire
 Bound member publication requires the node from its sealing handle, retained with exact retry
 bytes. A new ID needs exact proof and liveness; accepted retries return their original receipt
 after node/proof checks but before liveness. Missing member nodes or nodes on unbound,
-rendezvous or rotation publishes give `InvalidStatementError`.
+rendezvous or rotation publishes give `INVALID_STATEMENT`.
 
 H is cumulative per audience/chain/DID, including dead/superseded proofs, with no ancestor or
 interval grant. Binding accepts any live proved node; member/commit subscriptions need any epoch
 proof. Normal fetch still requires subscription: omit node for union H or specify an exact proved
 node. Hidden frames are filtered before pagination, head/oldest/gap. An unproved selector gives
-`ProofRequiredError`; a selector on unbound, rendezvous or liveHead gives `InvalidPayloadError`.
+`PROOF_REQUIRED`; a selector on unbound, rendezvous or liveHead gives `INVALID_PAYLOAD`.
 Fetch and receive expose wire `node`; the adapter maps it to `StoredMessage.nodeID`, preserving
 transitions and log positions. Unbound/rendezvous envelopes omit node.
 
@@ -123,9 +123,9 @@ fetch head or liveHead. Permanent topic/node removal maxima govern normal gap/he
 mailbox cleanup creates no log gap.
 
 `HubLikeEvent` includes `{ type: 'subscriptionFailed', topicID, error }` on the `status` event stream.
-It reports failed subscription restoration, including proof-factory failures, with the original proof error or decoded hub error.
+It reports failed subscription restoration, including proof-factory failures, with the original proof error or original hub error.
 
-A `TopicDeniedError` is permanent for that topic only. The adapter drops the topic, does not retry it and stays connected.
+`TOPIC_DENIED` is permanent for that topic only. The adapter drops the topic, does not retry it and stays connected.
 On first subscribe the call rejects and no event is emitted. Subscribe again to try later.
 
 ## Payloads are bytes; the client encodes them
@@ -144,8 +144,8 @@ not a truthiness check. A caller that spreads an options object with an undefine
 an unconditional publish, which is the intent; a caller that means the empty-topic case must pass
 `null` explicitly.
 
-A lost compare-and-set rejects with the `HeadMismatchError` wire code, which is how a caller tells it
-from an unreachable hub - see `hubErrorFromCode` in `@kumiai/hub-protocol`.
+A lost compare-and-set rejects with `KM06 HEAD_MISMATCH`. Check it with
+`HubErrors.isDirect(error, 'HEAD_MISMATCH')` from `@kumiai/hub-protocol`.
 
 ## The last-resort key package is the caller's to keep alive
 
@@ -195,7 +195,20 @@ has the subscription. The hub does not store `mailbox` messages published to a n
 window for this DID. A later `publish` or `fetchTopic` on the same adapter waits for the reconnect,
 which sends queued subscriptions first. Await one before telling another peer to publish.
 
+## Recognising failures
+
+Remote hub refusals remain Enkaku `RequestError` instances with a `KM` code and a reason in
+`data.reason`. Use `getHubErrorReason(error)` from `@kumiai/hub-protocol` to identify a refusal.
+`isRateLimited(error)` also searches causes for `RATE_LIMITED`. Paced requests retry only
+when the failure itself has that reason. Quota errors and handler limits do not trigger this retry.
+
 ## Recovering from access denial
+
+`isAccessDenied` recognises `ACCESS_DENIED`, `AUTHORIZATION_DENIED` and `TOKEN_EXPIRED`, plus
+a locally detected reply identity mismatch. Only custom clients that set `exp` on their messages
+can trigger `TOKEN_EXPIRED`. Neither the Enkaku client nor the hub client sets it.
+If a proxy returns HTTP 401 or 403 during subscription recovery, the adapter reconnects with
+backoff and keeps the topics. It does not call `onAccessDenied` for those responses.
 
 `createHubLike` accepts `onAccessDenied?: () => Promise<boolean>`.
 The handler runs before the adapter tears down the refused connection.
@@ -268,13 +281,15 @@ An approval granted after that connection's denial survives. Failed and unverifi
 Long and short forms of the same did:peer:4 compare as one identity.
 Approval accepts a new audience, without asserting continuity of its stored chain state.
 
-Local `ServerAuthenticationError` EK13 is an access denial. EK11, EK12 and EK14 are connection
-failures and retained subscriptions retry with backoff. A direct subscribe rejects its original
+Reply authentication failures formerly numbered EK11 through EK14 now share EK09.
+A local `ServerAuthenticationError` with `REPLY_IDENTITY_MISMATCH` (formerly EK13) counts as
+access denial. For `REPLY_UNSIGNED` (EK11), `REPLY_INVALID_SIGNATURE` (EK12) and
+`REPLY_UNBOUND` (EK14), retained subscriptions retry with backoff. A direct subscribe rejects its original
 authentication error even while receive remains open. Its topic is retained and retried on reconnect or `retryNow()`.
 Call `unsubscribe` to drop the retained topic, but only when no other subscriber on the adapter holds it.
 A rejected subscribe is not counted, so that call would release the other subscription.
 These authentication-error rules also apply to hosts supplying their own `createClient` with `verifyReply` enabled.
-A remote `RequestError` with an EK13 code
+A remote `RequestError` with the same `REPLY_IDENTITY_MISMATCH` reason
 does not count as local authentication evidence.
 
 The receive channel is unverified - MLS and chain transition checks authenticate its content.
@@ -305,7 +320,7 @@ authorises its replacement. Construction works offline.
 
 - `connectionGate.ready()` opens and checks the current connection. `connectionGate.drained()`
   waits for started identity, pacing, proof and replay work.
-- A mismatch raises `HubStoreChangedError` and closes the adapter permanently. Use a new adapter
+- A mismatch raises `HubStoreChangedError` (`KM06 HUB_STORE_CHANGED` in `HubClientErrors`) and closes the adapter permanently. Use a new adapter
   for a different store.
 - Shared and scoped views, including mailbox-only views, share the underlying `info` and
   `connectionGate`. An omitted view `hubStoreID` inherits it. An explicit one must match, or the

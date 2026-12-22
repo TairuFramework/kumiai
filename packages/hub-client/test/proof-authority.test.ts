@@ -145,7 +145,8 @@ test('exact selectors preserve cumulative authority and held unacked rows releas
   expect(page.messages.map((message) => message.sequenceID)).toEqual([Y.sequenceID])
   expect(page).toMatchObject({ head: Y.sequenceID, oldest: Y.sequenceID, gap: false })
   await expect(reader.fetchTopic({ topicID, node: toB64U(parent) })).rejects.toMatchObject({
-    code: 'HUB_PROOF_REQUIRED',
+    code: 'KM02',
+    data: { reason: 'PROOF_REQUIRED' },
   })
   const channel = reader.receive({ after: Y.sequenceID })
   const finished = channel.catch(() => {})

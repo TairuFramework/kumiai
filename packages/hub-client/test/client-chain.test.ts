@@ -20,7 +20,7 @@ import {
   ChainExistsError,
   ControllerStaleError,
   EpochKeyMismatchError,
-  HUB_ERROR_CODES,
+  HubErrors,
   type HubProtocol,
   InvalidStatementError,
   NodeUnknownError,
@@ -37,29 +37,32 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { HubClient } from '../src/client.js'
-import { asHubError } from '../src/hub-errors.js'
 import { createHubLike, type HubLikeEvent } from '../src/hub-like.js'
 import { createRequestPacer, type RequestPacer } from '../src/request-pacer.js'
 
 const chainErrors = [
-  [HUB_ERROR_CODES.chainExists, ChainExistsError],
-  [HUB_ERROR_CODES.topicInUse, TopicInUseError],
-  [HUB_ERROR_CODES.staleEpoch, StaleEpochError],
-  [HUB_ERROR_CODES.superseded, SupersededError],
-  [HUB_ERROR_CODES.nodeUnknown, NodeUnknownError],
-  [HUB_ERROR_CODES.controllerStale, ControllerStaleError],
-  [HUB_ERROR_CODES.epochKeyMismatch, EpochKeyMismatchError],
-  [HUB_ERROR_CODES.proofRequired, ProofRequiredError],
-  [HUB_ERROR_CODES.invalidStatement, InvalidStatementError],
+  ['CHAIN_EXISTS', ChainExistsError],
+  ['TOPIC_IN_USE', TopicInUseError],
+  ['STALE_EPOCH', StaleEpochError],
+  ['SUPERSEDED', SupersededError],
+  ['NODE_UNKNOWN', NodeUnknownError],
+  ['CONTROLLER_STALE', ControllerStaleError],
+  ['EPOCH_KEY_MISMATCH', EpochKeyMismatchError],
+  ['PROOF_REQUIRED', ProofRequiredError],
+  ['INVALID_STATEMENT', InvalidStatementError],
 ] as const
 
-test.each(chainErrors)('converts %s to its domain error', (code, ErrorClass) => {
-  const error = asHubError(new RequestError({ code, message: 'chain request refused' }))
-  expect(error).toBeInstanceOf(ErrorClass)
+test.each(chainErrors)('preserves %s on a remote refusal', (reason, ErrorClass) => {
+  const error = new RequestError(new ErrorClass('chain request refused'))
+  expect(error).toMatchObject({
+    name: 'RequestError',
+    code: HubErrors.params(reason).code,
+    data: HubErrors.params(reason).data,
+  })
   expect(error).toHaveProperty('message', 'chain request refused')
 })
 
-test.each(chainErrors)('%s leaves the hub-like adapter usable', async (_code, ErrorClass) => {
+test.each(chainErrors)('%s leaves the hub-like adapter usable', async (reason, ErrorClass) => {
   const transports = new DirectTransports<
     AnyServerMessageOf<HubProtocol>,
     AnyClientMessageOf<HubProtocol>
@@ -96,7 +99,11 @@ test.each(chainErrors)('%s leaves the hub-like adapter usable', async (_code, Er
   const topicID = toB64U(crypto.getRandomValues(new Uint8Array(32)))
   const params = { senderDID: identity.id, topicID, payload: fromUTF('member message') }
   try {
-    await expect(adapter.publish(params)).rejects.toBeInstanceOf(ErrorClass)
+    await expect(adapter.publish(params)).rejects.toMatchObject({
+      name: 'RequestError',
+      code: HubErrors.params(reason).code,
+      data: HubErrors.params(reason).data,
+    })
     refused = false
     await expect(adapter.publish(params)).resolves.toEqual({ sequenceID: expect.any(String) })
     await adapter.subscribe({ subscriberDID: identity.id, topicID })
@@ -532,10 +539,9 @@ test.each(['publish', 'fetch'] as const)(
   '%s propagates proof factory errors unchanged',
   async (operation) => {
     const f = await chainFixture()
-    const error = new RequestError({
-      code: HUB_ERROR_CODES.invalidStatement,
-      message: 'proof signing failed',
-    })
+    const error = new RequestError(
+      HubErrors.params('INVALID_STATEMENT', { message: 'proof signing failed' }),
+    )
     const proof = async () => {
       throw error
     }
@@ -588,7 +594,11 @@ test.each([false, true])(
           expect(events.find((event) => event.type === 'subscriptionFailed')).toMatchObject({
             type: 'subscriptionFailed',
             topicID: f.topicID,
-            error: expect.any(InvalidStatementError),
+            error: expect.objectContaining({
+              name: 'RequestError',
+              code: 'KM02',
+              data: { reason: 'INVALID_STATEMENT' },
+            }),
           })
         })
       } else {
@@ -636,17 +646,29 @@ test('node-bearing requests enforce publication rules and exact read possession'
           node: 'P'.repeat(43),
           ...options,
         }),
-      ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidStatement })
+      ).rejects.toMatchObject({
+        code: 'KM02',
+        data: { reason: 'INVALID_STATEMENT' },
+      })
     }
     await expect(
       f.api.fetchTopic({ topicID: f.topicID, node: 'P'.repeat(43) }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.proofRequired })
+    ).rejects.toMatchObject({
+      code: 'KM02',
+      data: { reason: 'PROOF_REQUIRED' },
+    })
     await expect(
       f.api.fetchTopic({ topicID: f.topicID, node: 'P'.repeat(43), proof: '!' }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidStatement })
+    ).rejects.toMatchObject({
+      code: 'KM02',
+      data: { reason: 'INVALID_STATEMENT' },
+    })
     await expect(
       f.api.fetchTopic({ topicID: f.topicID, node: f.nodeID, liveHead: true }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    ).rejects.toMatchObject({
+      code: 'KM02',
+      data: { reason: 'INVALID_PAYLOAD' },
+    })
     expect(await f.api.fetchTopic({ topicID: f.topicID, node: f.nodeID })).toEqual(before)
     expect(await f.api.fetchTopic({ topicID: f.topicID })).toEqual(before)
     expect(before.messages[0]).toMatchObject({ sequenceID: published.sequenceID, node: f.nodeID })

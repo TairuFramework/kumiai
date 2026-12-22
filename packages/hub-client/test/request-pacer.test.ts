@@ -1,7 +1,11 @@
+import { RequestError } from '@enkaku/client'
+import { HTTPTransportErrors } from '@enkaku/http-fetch'
+import { EnkakuErrors } from '@enkaku/protocol'
+import { HubErrors, RateLimitedError } from '@kumiai/hub-protocol'
 import { DEFAULT_RATE_LIMITS } from '@kumiai/hub-server'
 import { describe, expect, test } from 'vitest'
 
-import { createRequestPacer, HUB_REQUEST_PACE } from '../src/request-pacer.js'
+import { createRequestPacer, HUB_REQUEST_PACE, isRateLimited } from '../src/request-pacer.js'
 
 describe('createHubLike — request pacing', () => {
   test('paces below the hub per-DID limit by default', () => {
@@ -75,3 +79,16 @@ describe('createRequestPacer', () => {
     await next
   })
 })
+
+test.each([
+  [new RateLimitedError(), true],
+  [new RequestError(HubErrors.params('RATE_LIMITED')), true],
+  [new Error('wrapper', { cause: new RateLimitedError() }), true],
+  [EnkakuErrors.create('HANDLER_FAILED'), false],
+  [EnkakuErrors.create('HANDLER_LIMIT'), false],
+  [HubErrors.create('KEYPACKAGE_QUOTA'), false],
+  [HubErrors.create('SUBSCRIPTION_QUOTA'), false],
+  [HTTPTransportErrors.create('HTTP_LIMITED'), false],
+] as const)('rate limiting for %s', (error, expected) =>
+  expect(isRateLimited(error)).toBe(expected),
+)
