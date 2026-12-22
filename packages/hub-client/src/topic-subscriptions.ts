@@ -51,6 +51,7 @@ export class TopicSubscriptions {
     { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
   >()
   #topicGenerations = new Map<string, string>()
+  #forgottenTopics = new Set<string>()
   #topicOperations = createKeyedQueue<string>()
   #subscribingTopics = new Map<string, number>()
 
@@ -112,6 +113,8 @@ export class TopicSubscriptions {
   }
 
   forget(topicID: string): void {
+    if (!this.#topicGenerations.has(topicID)) this.#forgottenTopics.add(topicID)
+    this.#pendingRemovals.delete(topicID)
     this.#activeTopics.delete(topicID)
     this.#legacyRecovery.delete(topicID)
     for (const record of this.#retains.get(topicID) ?? []) record.detach()
@@ -204,6 +207,9 @@ export class TopicSubscriptions {
         })
         return false
       }
+      if (isPermanentSubscribeFailure(hubError) && !this.#topicGenerations.has(topicID)) {
+        this.#forgottenTopics.add(topicID)
+      }
       if (!isPermanentSubscribeFailure(hubError)) {
         if (options?.ownerSignal == null) {
           this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
@@ -223,6 +229,7 @@ export class TopicSubscriptions {
 
   release(topicID: string, ownerSignal?: AbortSignal): boolean {
     const records = this.#retains.get(topicID)
+    if (this.#forgottenTopics.has(topicID) && !this.#topicGenerations.has(topicID)) return false
     const record =
       records?.find((entry) => entry.held && entry.options.ownerSignal === ownerSignal) ??
       records?.find((entry) => entry.options.ownerSignal === ownerSignal)
@@ -276,6 +283,7 @@ export class TopicSubscriptions {
           this.#assertCurrent(client, connection)
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
+          this.#forgottenTopics.delete(topicID)
           if (!(await this.#acquire())) return
           this.#assertCurrent(client, connection)
         }
@@ -335,6 +343,7 @@ export class TopicSubscriptions {
 
   #addRetain(topicID: string, options?: HubSubscribeOptions): Retain {
     options?.ownerSignal?.throwIfAborted()
+    this.#forgottenTopics.delete(topicID)
     const previous = this.#options(topicID)
     if (
       previous?.requireBound != null &&
@@ -386,6 +395,7 @@ export class TopicSubscriptions {
     this.#legacyRecovery.clear()
     this.#pendingRemovals.clear()
     this.#topicGenerations.clear()
+    this.#forgottenTopics.clear()
   }
 
   #armTopic(topicID: string): void {
@@ -447,6 +457,7 @@ export class TopicSubscriptions {
     })
     this.#assertCurrent(client, connection)
     this.#topicGenerations.set(topicID, generation)
+    this.#forgottenTopics.delete(topicID)
     const removal = this.#pendingRemovals.get(topicID)
     if (removal != null && removal !== before) removal.generation = generation
   }

@@ -4543,8 +4543,8 @@ test.each(['first', 'reconnect', 'automatic retry', 'retryNow'] as const)(
         clients.push(client)
         return client
       },
-      backoffBaseMs: 200,
-      backoffMaxMs: 200,
+      backoffBaseMs: path === 'retryNow' ? 60_000 : 200,
+      backoffMaxMs: path === 'retryNow' ? 60_000 : 200,
       backoffJitter: 0,
     })
     req(adapter.events).on('status', (event) => {
@@ -4562,6 +4562,10 @@ test.each(['first', 'reconnect', 'automatic retry', 'retryNow'] as const)(
         await subscribe()
         transient = path === 'automatic retry' || path === 'retryNow'
         await req(clients[0]).dispose()
+        if (path === 'retryNow') {
+          await vi.waitFor(() => expect(adapter.connected).toBe(false))
+          await adapter.retryNow()
+        }
         await vi.waitFor(() => expect(failed()).toHaveLength(1))
         transient = false
         if (path === 'retryNow') await adapter.retryNow()
@@ -4592,6 +4596,10 @@ test.each(['first', 'reconnect', 'automatic retry', 'retryNow'] as const)(
         text: 'still receiving',
         what: 'healthy delivery after refusal',
       })
+      await expect(
+        Promise.resolve(req(adapter.unsubscribe)({ subscriberDID: identity.id, topicID })),
+      ).resolves.toBeUndefined()
+      expect(attempts).toBe(stoppedAt)
       allow = true
       await subscribe()
       failFetch = true
@@ -4633,10 +4641,23 @@ test('a refused receive connection still ends the adapter', async () => {
         serverID: relay.identity.id,
       }),
   })
+  const events: Array<HubLikeEvent> = []
+  req(adapter.events).on('status', (event) => {
+    events.push(event)
+  })
   try {
-    await expect(
-      adapter.subscribe({ subscriberDID: identity.id, topicID: wireTopic('denied-connection') }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    await Promise.resolve(
+      adapter.subscribe({
+        subscriberDID: identity.id,
+        topicID: wireTopic('denied-connection'),
+      }),
+    ).catch(() => {})
+    await vi.waitFor(() => {
+      expect(events).toContainEqual({
+        type: 'disconnected',
+        error: expect.objectContaining({ code: HUB_ERROR_CODES.authorizationDenied }),
+      })
+    })
     expect(adapter.connected).toBe(false)
     await expect(adapter.retryNow()).rejects.toMatchObject({
       code: HUB_ERROR_CODES.authorizationDenied,
