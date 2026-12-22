@@ -45,7 +45,7 @@ It takes one discriminated `AuthorizeRequest` - narrow on `request.action` - and
 `{ allow, reason?, code?, retryAfterMs? }`. `AuthorizeRequest` names nine actions, of which only
 `unsubscribe` is not dispatched today; the two `wake/*` actions gate push registration, which is the
 one durable per-device identifier the hub stores. Without a hook, unbound topics refuse `publish`, `subscribe`, `topic/fetch` and `receive/deliver`.
-Every other action is allowed. A hook should deny unknown topic actions and allow the rest.
+Every other action is allowed. A hook should refuse those four actions on topics it does not recognise, and allow any action it does not recognise.
 
 A refused subscribe or topic fetch on an unbound topic, by the hook or by the discovery rule, fails with
 `HUB_TOPIC_DENIED` (`TopicDeniedError`). Other refusals keep `HUB_AUTHORIZATION_DENIED`.
