@@ -40,12 +40,6 @@ export function createHubIdentityResolver(
   const lookup = (hubURL: string, refusedDID?: string): Promise<HubInfo> => {
     const running = pending.get(hubURL)
     if (running != null) return running
-    const failed = failures.get(hubURL)
-    if (
-      failed != null &&
-      params.runtime.monotonicNow() - failed.at < (params.refreshIntervalMs ?? 10_000)
-    )
-      return Promise.reject(failed.error)
     const held = cached.get(hubURL)
     if (
       held != null &&
@@ -53,6 +47,12 @@ export function createHubIdentityResolver(
       params.runtime.monotonicNow() - held.at < (params.refreshIntervalMs ?? 10_000)
     )
       return Promise.resolve(held.info)
+    const failed = failures.get(hubURL)
+    if (
+      failed != null &&
+      params.runtime.monotonicNow() - failed.at < (params.refreshIntervalMs ?? 10_000)
+    )
+      return Promise.reject(failed.error)
     const work = fetchHubInfo({ hubURL, fetch: params.runtime.fetch }).then((info) => {
       cached.set(hubURL, { info, at: params.runtime.monotonicNow() })
       return info
@@ -128,7 +128,11 @@ export function createHubIdentityResolver(
         return hubURL
       }
       const relay = info.protocols.relay
-      return relay == null ? hubURL : canonicalHubURL(new URL(relay, hubURL).toString())
+      if (relay == null) return hubURL
+      const target = new URL(relay, hubURL)
+      if (target.origin !== url.origin)
+        throw new Error(`Relay origin ${target.origin} differs from hub origin ${url.origin}`)
+      return canonicalHubURL(target.toString())
     },
   }
 }

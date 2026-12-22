@@ -11,6 +11,7 @@ function isHubInfo(value: unknown): value is HubInfo {
   return (
     typeof candidate.did === 'string' &&
     candidate.did.length > 0 &&
+    candidate.protocols !== null &&
     typeof candidate.protocols === 'object'
   )
 }

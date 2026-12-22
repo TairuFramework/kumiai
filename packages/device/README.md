@@ -43,10 +43,11 @@ Run `@kumiai/device-conformance` against every implementation.
 
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
-refuses every call, and is never used to connect again.
+refuses every call, and is never used to connect again. Connection settings come from the first lease.
+A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
 
-`createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is accepted only if the hub still has the
-expected store ID. `discoverHubSource` reads the log source from an authenticated connection.
+`createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is checked against the expected store ID when the caller has one.
+Without one, a fresh HTTPS lookup is trusted. The relay must use the hub's own origin. `discoverHubSource` reads the log source from an authenticated connection.
 
 Hub URLs must use HTTPS, except on loopback addresses.
 

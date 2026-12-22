@@ -1,5 +1,7 @@
 export function canonicalHubURL(input: string): string {
   const url = new URL(input)
+  if (url.username !== '' || url.password !== '') throw new Error('Hub URL refuses credentials')
+  url.hash = ''
   const local =
     url.hostname === 'localhost' ||
     url.hostname === '[::1]' ||
