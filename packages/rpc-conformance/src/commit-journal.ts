@@ -22,11 +22,18 @@ export type ConformanceCommitJournalMarkAcceptedParams = {
   sequenceID: string
 }
 
+export type ConformanceCommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered'
+
+export type ConformanceCommitJournalClearParams = {
+  publishID: string
+  outcome: ConformanceCommitJournalOutcome
+}
+
 export type ConformanceCommitJournal = {
   put(entry: ConformanceJournalEntry): Promise<void>
   get(): Promise<ConformanceJournalEntry | null>
   markAccepted(params: ConformanceCommitJournalMarkAcceptedParams): Promise<void>
-  clear(publishID: string): Promise<void>
+  clear(params: ConformanceCommitJournalClearParams): Promise<void>
 }
 
 export type CommitJournalConformanceParams = {
@@ -102,32 +109,35 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
       expect(await journal.get()).not.toHaveProperty('transition')
     })
 
-    test('a flagged entry retains its hold through acceptance and unrelated clears', async () => {
-      const journal = params.createJournal()
-      const entry: ConformanceJournalEntry = {
-        publishID: 'held-proof',
-        expectedHead: null,
-        epoch: 1,
-        holdsLogSends: true,
-        commit: new Uint8Array([1]),
-        bodies: ['proof'],
-        tokens: ['capability', 'holder-grant'],
-        kind: 'ledger',
-        journal: new Uint8Array([2]),
-      }
-      await journal.put(entry)
-      expect(await journal.get()).toEqual(entry)
-      await journal.markAccepted({ publishID: 'other', sequenceID: 'wrong' })
-      await journal.clear('other')
-      expect(await journal.get()).toEqual(entry)
-      await journal.markAccepted({ publishID: entry.publishID, sequenceID: 'accepted' })
-      expect(await journal.get()).toEqual({ ...entry, acceptedAs: 'accepted' })
-      await journal.clear('other')
-      expect((await journal.get())?.holdsLogSends).toBe(true)
-      await journal.clear(entry.publishID)
-      expect(await journal.get()).toBeNull()
-      await journal.put({ ...entry, publishID: 'ordinary', holdsLogSends: undefined })
-      expect((await journal.get())?.holdsLogSends).toBeUndefined()
-    })
+    test.each(['installed', 'rebuilding', 'lost', 'recovered'] as const)(
+      'a flagged entry retains its hold through acceptance and unrelated clears (%s)',
+      async (outcome) => {
+        const journal = params.createJournal()
+        const entry: ConformanceJournalEntry = {
+          publishID: 'held-proof',
+          expectedHead: null,
+          epoch: 1,
+          holdsLogSends: true,
+          commit: new Uint8Array([1]),
+          bodies: ['proof'],
+          tokens: ['capability', 'holder-grant'],
+          kind: 'ledger',
+          journal: new Uint8Array([2]),
+        }
+        await journal.put(entry)
+        expect(await journal.get()).toEqual(entry)
+        await journal.markAccepted({ publishID: 'other', sequenceID: 'wrong' })
+        await journal.clear({ publishID: 'other', outcome })
+        expect(await journal.get()).toEqual(entry)
+        await journal.markAccepted({ publishID: entry.publishID, sequenceID: 'accepted' })
+        expect(await journal.get()).toEqual({ ...entry, acceptedAs: 'accepted' })
+        await journal.clear({ publishID: 'other', outcome })
+        expect((await journal.get())?.holdsLogSends).toBe(true)
+        await journal.clear({ publishID: entry.publishID, outcome })
+        expect(await journal.get()).toBeNull()
+        await journal.put({ ...entry, publishID: 'ordinary', holdsLogSends: undefined })
+        expect((await journal.get())?.holdsLogSends).toBeUndefined()
+      },
+    )
   })
 }

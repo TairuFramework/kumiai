@@ -762,7 +762,11 @@ export function createRecovery(params: RecoveryParams): Recovery {
             state.reconciledHead = accepted
             state.commitLogHead = accepted
             const deferred = await commitLane.journal?.get()
-            if (deferred != null) await commitLane.journal?.clear(deferred.publishID)
+            if (deferred != null)
+              await commitLane.journal?.clear({
+                publishID: deferred.publishID,
+                outcome: 'recovered',
+              })
             state.healRequested = false
             await rebuildEpoch()
             state.rejoinRuntimeNeedsBuild = false

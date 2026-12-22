@@ -38,11 +38,18 @@ export type CommitJournalMarkAcceptedParams = {
   sequenceID: string
 }
 
+export type CommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered'
+
+export type CommitJournalClearParams = {
+  publishID: string
+  outcome: CommitJournalOutcome
+}
+
 export type CommitJournal = {
   put(entry: JournalEntry): Promise<void>
   markAccepted(params: CommitJournalMarkAcceptedParams): Promise<void>
   get(): Promise<JournalEntry | null>
-  clear(publishID: string): Promise<void>
+  clear(params: CommitJournalClearParams): Promise<void>
 }
 
 export type LostCommit =
