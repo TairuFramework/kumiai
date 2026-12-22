@@ -268,7 +268,16 @@ for (const anchored of [false, true]) {
       }
       if (anchored) {
         const registration = await (await reopened.group(reopened.base, 'crash')).registration.get()
-        expect(registration != null).toBe(record != null)
+        if (registration != null) expect(record).not.toBeNull()
+        if (record != null && registration == null) {
+          if (state == null || state.deleted) throw new Error('Missing registered group state')
+          const restored = await restoreGroupState({ serialized: state.serialized })
+          const keys = readHubAnchorKeys(restored.anchor)
+          if (keys == null) throw new Error('Missing hub anchor')
+          expect(
+            await wire.store.getChain({ chainID: toB64U(deriveChainID(keys.genesisKey)) }),
+          ).not.toBeNull()
+        }
       }
       if (state != null && !state.deleted) {
         const restored = await restoreGroupState({ serialized: state.serialized })

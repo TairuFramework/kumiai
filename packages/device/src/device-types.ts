@@ -2,6 +2,12 @@ import type { CryptoProvider } from '@kokuin/crypto'
 import type { MultiKeyIdentity } from '@kokuin/token'
 import type { AuthenticatedHubParams, HubLikeEvent } from '@kumiai/hub-client'
 import type {
+  CommitInviteResult,
+  CommitLedgerEntriesResult,
+  GroupHandle,
+  RemoveMemberParams,
+} from '@kumiai/mls'
+import type {
   AppDeliveryStalled,
   ControllerSigner,
   GroupProcedureHandlers,
@@ -11,6 +17,7 @@ import type {
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
+import type { CommitHooks } from './commit-journal.js'
 import type { RegistryDeviceHooks, StateChange } from './group-registry.js'
 import type { HubRegistry } from './hub-registry.js'
 import type { HubAddresses } from './hub-url.js'
@@ -24,7 +31,7 @@ export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
 }) => {
   [Name in keyof Protocols]: GroupProcedureHandlers<Protocols[Name]>
 }
-export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope>
+export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> & CommitHooks<TScope>
 export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   hubs?: HubRegistry
   addresses?: HubAddresses
@@ -50,6 +57,20 @@ export type CreateDeviceGroupParams = (
   ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
   appData?: Uint8Array
 }
+export type RemoveParams = {
+  ledgerEntries?: Array<string>
+  appData?: Uint8Array
+  hubHandover?: RemoveMemberParams['hubHandover']
+}
+export type DeviceCommitResult =
+  | { kind: 'ledger' | 'remove'; result: CommitLedgerEntriesResult }
+  | { kind: 'invite'; result: CommitInviteResult; invite: Uint8Array }
+export type DeviceCommitBuild = (params: {
+  group: GroupHandle
+  snapshot: GroupSnapshot
+}) => Promise<DeviceCommitResult>
+export type DeviceCommitParams = { build: DeviceCommitBuild; appData?: Uint8Array }
+export type DeviceLedgerCommitParams = { tokens: Array<string>; appData?: Uint8Array }
 export type DeviceFrameRef = {
   source: string
   membership: number
@@ -62,6 +83,9 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   hubURL: string | null
   snapshot(): Promise<GroupSnapshot>
   protocol<Name extends keyof Protocols>(name: Name): ProtocolSurface<Protocols[Name]>
+  remove(memberDID: string, params?: RemoveParams): Promise<void>
+  commitLedger(params: DeviceLedgerCommitParams): Promise<void>
+  commit(params: DeviceCommitParams): Promise<void>
   stalledFrames(): Array<AppDeliveryStalled>
   retryDelivery(topicID?: string): Promise<void>
   dropFrame(frame: DeviceFrameRef): Promise<void>
@@ -75,6 +99,7 @@ export type DeviceEventMap = {
   }
   stateChanged: StateChange
   groupLeft: { groupID: string }
+  outboxCleared: { groupID: string }
   deliveryStalled: AppDeliveryStalled
   deliveryResumed: Omit<AppDeliveryStalled, 'error'>
   groupFailed: { groupID: string; error: unknown }

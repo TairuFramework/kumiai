@@ -1,6 +1,7 @@
 import { createGroupMLS, createLedgerEntrySlot, createRegistryGroupCrypto } from '@kumiai/mls-rpc'
 import { createGroupPeer, type GroupPeer, type GroupPeerParams } from '@kumiai/rpc'
 
+import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
@@ -10,6 +11,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   registry: DeviceGroupRegistry<TScope>
   group: DeviceGroup<Protocols>
   signal: AbortSignal
+  commits: DeviceGroupCommits
   source: GroupSource
 } & DevicePeerNotices
 export type DevicePeerNotices = {
@@ -47,15 +49,13 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     mls: createGroupMLS({ access, identity: device.identity, entrySlot, runtime: device.runtime }),
     appOutbox: ports.appOutbox,
     appOutboxLimit: 1024,
-    journal: ports.commitJournal,
+    journal: params.commits.journal,
     recoveryJournal: ports.recoveryJournal,
     anchorStore: ports.anchor,
     appCursorStore: ports.appCursor,
     registrationStore: ports.registration,
     adoptionObligations: ports.adoptionObligations,
-    adoptJournalled: async () => {
-      throw new Error('Local groups have no commit journal codec')
-    },
+    adoptJournalled: params.commits.adoptJournalled,
     onSubscribeFailed: ({ error }) => params.onFailure(error),
     onReceiveEnded: ({ error }) => params.onFailure(error ?? new Error('Hub receive lane ended')),
     onAppDeliveryStalled: params.onAppDeliveryStalled,

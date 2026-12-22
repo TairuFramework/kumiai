@@ -1,11 +1,13 @@
 import type { AppDeliveryStalled, GroupProtocolDefinition, ProtocolSurface } from '@kumiai/rpc'
 
+import type { DeviceGroupCommits } from './commits.js'
 import type { DeviceGroup, DeviceProtocols } from './device-types.js'
 import type { GroupRuntime } from './group-runtime.js'
 import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 
 export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
+  commits: DeviceGroupCommits
   record(): GroupRecord
   currentRecord(): Promise<GroupRecord>
   runtime(): GroupRuntime<Protocols>
@@ -18,6 +20,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
   snapshot,
   stalled,
   currentRecord,
+  commits,
 }: CreateDeviceGroupViewParams<Protocols>): DeviceGroup<Protocols> {
   return {
     get id() {
@@ -32,6 +35,9 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     snapshot,
     protocol: (name) =>
       deferredProtocol({ current: (fn) => runtime().run((peer) => fn(peer.protocol(name))) }),
+    commit: (input) => runtime().run((peer) => commits.commit(peer, input)),
+    commitLedger: (input) => runtime().run((peer) => commits.commitLedger(peer, input)),
+    remove: (memberDID, input) => runtime().run((peer) => commits.remove(peer, memberDID, input)),
     stalledFrames: () => structuredClone([...stalled.values()]),
     retryDelivery: (topicID) => runtime().run((peer) => peer.retryAppDelivery(topicID)),
     dropFrame: (frame) =>

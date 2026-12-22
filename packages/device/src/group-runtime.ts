@@ -17,6 +17,7 @@ export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
   groupID?: string
   hubURL?: string
   logger?: Logger
+  settle?(peer: GroupPeer<Protocols>): Promise<void>
   source(signal: AbortSignal): Promise<GroupSource>
   build(source: GroupSource, signal: AbortSignal): Promise<GroupPeer<Protocols>>
 }
@@ -36,7 +37,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       stopping != null
         ? Promise.reject(failure)
         : work.run(async () => {
-            if (peer == null && (starting != null || params.hubURL != null)) {
+            if (starting != null || (peer == null && params.hubURL != null)) {
               let timer: ReturnType<typeof setTimeout> | undefined
               try {
                 await awaitSourceWork({
@@ -64,7 +65,6 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         const source = await params.source(work.signal)
         work.signal.throwIfAborted()
         peer = await params.build(source, work.signal)
-        ready.resolve()
         work.signal.throwIfAborted()
       })
       starting ??= work.run(async () => {
@@ -72,6 +72,8 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         work.signal.throwIfAborted()
         if (peer == null) throw new Error('Group has no active peer')
         await peer.replay()
+        await params.settle?.(peer)
+        ready.resolve()
       })
       const current = starting
       void current.catch(() => {

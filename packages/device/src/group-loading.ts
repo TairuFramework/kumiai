@@ -1,5 +1,6 @@
 import type { AppDeliveryStalled } from '@kumiai/rpc'
 
+import { createDeviceGroupCommits } from './commits.js'
 import type {
   CreateDeviceParams,
   DeviceEventMap,
@@ -45,6 +46,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   const { storage } = params
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
+    const commits = createDeviceGroupCommits({ device: params, registry, groupID: record.groupID })
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () => {
       const created = createGroupRuntime<Protocols>({
@@ -97,9 +99,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             logSource: record.source.logSource,
           }
         },
+        settle: (peer) => commits.settle(peer).then(() => {}),
         build: (source, signal) =>
           buildDeviceGroupPeer({
             device: params,
+            commits,
             registry,
             group: view,
             source,
@@ -143,6 +147,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     })
     const view: DeviceGroup<Protocols> = createDeviceGroupView({
       record: () => record,
+      commits,
       runtime: () => runtime,
       stalled,
       currentRecord: async () => {

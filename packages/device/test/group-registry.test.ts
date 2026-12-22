@@ -102,7 +102,12 @@ async function fixture(anchored = false) {
         return new Uint8Array([1, 2, 3])
       },
       adopt: async ({ result }) =>
-        device.access(group.groupID).replace({ next: result.newGroup, guard: async () => {} }),
+        device.adoptOwn({
+          groupID: group.groupID,
+          handle: result.newGroup,
+          publishID: 'publication',
+          appData: new Uint8Array([9]),
+        }),
     },
   })()
   return {
@@ -124,16 +129,18 @@ async function fixture(anchored = false) {
   }
 }
 
-for (const cause of ['recovery'] as const) {
+for (const cause of ['ownCommit', 'recovery'] as const) {
   test(`${cause} installs atomically, rolls back a throwing hook, and retries once`, async () => {
     const f = await fixture()
     const before = await f.device.snapshot(f.group.groupID)
     f.refuse(true)
     const install = () =>
-      f.device.access(f.group.groupID).replace({
-        next: f.candidate,
-        guard: async () => {},
-      })
+      cause === 'ownCommit'
+        ? f.pending.onAccepted()
+        : f.device.access(f.group.groupID).replace({
+            next: f.candidate,
+            guard: async () => {},
+          })
     await expect(install()).rejects.toThrow('hook refused')
     expect(await f.device.snapshot(f.group.groupID)).toEqual(before)
     const row = await (await f.storage.store(f.storage.base)).get(f.group.groupID)
@@ -148,11 +155,48 @@ for (const cause of ['recovery'] as const) {
     expect(f.effects).toEqual([cause])
     expect(f.changes[0]?.before).toEqual(before)
     expect(f.changes[0]?.after.epoch).toBe(Number(f.candidate.epoch))
-    expect(f.changes[0]?.appData).toBeUndefined()
+    expect(f.changes[0]?.appData).toEqual(cause === 'ownCommit' ? new Uint8Array([9]) : undefined)
     expect((await f.device.snapshot(f.group.groupID)).epoch).toBe(Number(f.candidate.epoch))
     await f.device.registry.dispose()
   })
 }
+
+test('journal adoption verifies exact bytes, records the installed marker, and skips repeats', async () => {
+  const f = await fixture()
+  const journal = await (await f.storage.group(f.storage.base, f.group.groupID)).commitJournal
+  await journal.put({
+    publishID: 'publication',
+    kind: 'ledger',
+    commit: f.pending.commit,
+    expectedHead: null,
+    epoch: Number(f.group.epoch),
+    tokens: [],
+    bodies: [],
+    journal: f.pending.journal,
+  })
+  const restore = async () => ({ handle: f.candidate, appData: new Uint8Array([4]) })
+  await expect(
+    f.device.adoptJournalled({ groupID: f.group.groupID, blob: new Uint8Array([8]), restore }),
+  ).rejects.toThrow('journal')
+  f.refuse(true)
+  await expect(
+    f.device.adoptJournalled({ groupID: f.group.groupID, blob: f.pending.journal, restore }),
+  ).rejects.toThrow('hook refused')
+  expect(
+    (await (await f.storage.device(f.storage.base)).groups.get(f.group.groupID))
+      ?.installedPublishID,
+  ).toBeNull()
+  expect(f.effects).toEqual([])
+  f.refuse(false)
+  await f.device.adoptJournalled({ groupID: f.group.groupID, blob: f.pending.journal, restore })
+  await f.device.adoptJournalled({ groupID: f.group.groupID, blob: f.pending.journal, restore })
+  expect(f.effects).toEqual(['ownCommit'])
+  expect(
+    (await (await f.storage.device(f.storage.base)).groups.get(f.group.groupID))
+      ?.installedPublishID,
+  ).toBe('publication')
+  await f.device.registry.dispose()
+})
 
 test('a save without a handle cannot advance the epoch', async () => {
   const f = await fixture()

@@ -65,6 +65,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           if (change.selfRemoved) {
             failures.delete(change.after.groupID)
             emitter.fire('groupLeft', { groupID: change.after.groupID })
+            emitter.fire('outboxCleared', { groupID: change.after.groupID })
             void runtimes
               .get(change.after.groupID)
               ?.stop(new Error('Group is no longer active'))

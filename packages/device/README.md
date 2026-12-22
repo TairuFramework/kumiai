@@ -45,7 +45,20 @@ Events run after commit and are not durable. Listener failures are isolated.
 `handlers({ group, signal })` builds the handlers of one group. `signal` aborts when that group stops. `dispose()` waits for
 running handlers and hooks without a limit, so a handler that waits for something must stop on that signal.
 
-Membership commands, joining, rejoining, forgetting, receipt settlement, hub changes, presence, tunnels and health APIs are not implemented yet.
+`group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
+`group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
+Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind.
+All commands require an admin and resolve after log acceptance and installation, including on the local log.
+Builders can run again after an epoch change.
+
+`admitCommit` runs with journal insertion before publication. A throw rolls back the journal and rejects the command.
+Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
+Lost ledger entries are reissued. A lost membership command rejects with `CommitLostError`.
+After restart, unresolved losses run `commitLost` with receipt deletion in one transaction.
+A throwing loss hook preserves its receipt. An unreadable journal blocks the group and keeps the stored bytes.
+When this device is removed, its outbox is cleared and `outboxCleared` fires after commit.
+
+Inviting, joining, rejoining, forgetting, hub changes, presence, tunnels and health APIs are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage
@@ -150,7 +163,7 @@ Forward live properties through getters so reconnects update `chain`, `connected
 Dropping `refusedDID` disables identity refresh. Dropping status events prevents terminal failure handling.
 Connection settings come from the first shared lease, including its transport and authentication configuration.
 
-Registry handle replacement currently reports `recovery`. Own-commit adoption needs an explicit origin when membership commands are added.
+Own commits report `ownCommit`, including after journal replay. Other handle replacements report `recovery`.
 
 ## Local log
 

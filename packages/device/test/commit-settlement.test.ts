@@ -1,0 +1,403 @@
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { encodeGroupAnchor, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import type { PendingCommit } from '@kumiai/rpc'
+import { createRuntime } from '@sozai/runtime'
+import { expect, test } from 'vitest'
+
+import { encodeCommitRecord } from '../src/commit-record.js'
+import { createDeviceGroupCommits } from '../src/commits.js'
+import { createDeviceGroupRegistry } from '../src/group-registry.js'
+
+async function fixture() {
+  const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'settle')
+  const member = real.members[0]
+  if (member == null) throw new Error('Missing member')
+  const storage = await createMemoryDeviceWorld().open()
+  const runtime = createRuntime()
+  const group = real.committer.handle
+  const groupID = group.groupID
+  await (await storage.device(storage.base)).groups.insert({
+    groupID,
+    revision: 0,
+    status: 'active',
+    membership: 0,
+    anchored: false,
+    anchor: encodeGroupAnchor(group.anchor),
+    hubStoreID: null,
+    designatedHubURL: null,
+    source: null,
+    hubChange: null,
+    installedPublishID: null,
+    receipts: [],
+  })
+  const registry = createDeviceGroupRegistry({ storage, runtime })
+  await registry.seed({ groupID, handle: group, cause: 'create' })
+  return { real, member, storage, runtime, registry, group, groupID }
+}
+
+test('concurrent settlements share a transaction and a failed loss hook keeps its receipt and app state', async () => {
+  const f = await fixture()
+  let refuse = true
+  let effects = 0
+  let calls = 0
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: {
+        commitLost: async (tx) => {
+          calls++
+          await (await f.storage.device(tx)).hubs.setServerDID({
+            hubURL: 'lost-effect',
+            expected: null,
+            serverDID: 'lost',
+          })
+          if (refuse) throw new Error('loss hook failed')
+          f.storage.onCommit(tx, () => {
+            effects++
+          })
+        },
+      },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  await commits.journal.put({
+    publishID: 'lost',
+    expectedHead: null,
+    epoch: Number(f.group.epoch),
+    commit: new Uint8Array(),
+    tokens: [],
+    bodies: [],
+    kind: 'remove',
+    journal: encodeCommitRecord({
+      kind: 'remove',
+      candidate: serializeGroupState(f.group),
+      added: [],
+      removed: [f.member.identity.id],
+      invite: new Uint8Array([5]),
+    }),
+  })
+  await commits.journal.clear({ publishID: 'lost', outcome: 'lost' })
+  const peer = {
+    commit: async () => {
+      throw new Error('Unexpected reissue')
+    },
+  }
+  await expect(commits.settle(peer)).rejects.toThrow('loss hook failed')
+  expect(await (await f.storage.device(f.storage.base)).hubs.getServerDID('lost-effect')).toBeNull()
+  expect(
+    (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
+  ).toHaveLength(1)
+  refuse = false
+  await Promise.all([commits.settle(peer), commits.settle(peer)])
+  expect(calls).toBe(2)
+  expect(effects).toBe(1)
+  expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
+    [],
+  )
+  await f.registry.registry.dispose()
+})
+
+test('failed reissue retains the receipt and never reports a loss', async () => {
+  const f = await fixture()
+  let losses = 0
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: {
+        commitLost: async () => {
+          losses++
+        },
+      },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const token = await signLedgerEntry({
+    identity: f.real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: f.groupID,
+      subject: f.real.committer.identity.id,
+      value: 'value',
+    },
+  })
+  await commits.journal.put({
+    publishID: 'lost',
+    expectedHead: null,
+    epoch: Number(f.group.epoch),
+    commit: new Uint8Array(),
+    tokens: [],
+    bodies: [token],
+    kind: 'ledger',
+    journal: encodeCommitRecord({
+      kind: 'ledger',
+      candidate: serializeGroupState(f.group),
+      added: [],
+      removed: [],
+    }),
+  })
+  await commits.journal.clear({ publishID: 'lost', outcome: 'recovered' })
+  await expect(
+    commits.settle({
+      commit: async () => {
+        throw new Error('reissue failed')
+      },
+    }),
+  ).rejects.toThrow('reissue failed')
+  expect(losses).toBe(0)
+  expect(
+    (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
+  ).toHaveLength(1)
+  await f.registry.registry.dispose()
+})
+
+test('a waiting removal rejects with CommitLostError and consumes its receipt without the loss hook', async () => {
+  const f = await fixture()
+  let losses = 0
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: {
+        commitLost: async () => {
+          losses++
+        },
+      },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const peer = {
+    commit: async ({ build }: { build: () => Promise<PendingCommit> }) => {
+      const pending = await build()
+      await commits.journal.put({
+        publishID: 'lost',
+        expectedHead: null,
+        epoch: Number(f.group.epoch),
+        commit: pending.commit,
+        tokens: pending.tokens,
+        bodies: pending.bodies,
+        kind: pending.kind,
+        journal: pending.journal,
+      })
+      await commits.journal.clear({ publishID: 'lost', outcome: 'lost' })
+      pending.onDiscarded()
+      return { lost: { kind: 'remove' as const, journal: pending.journal } }
+    },
+  }
+  await expect(commits.remove(peer, f.member.identity.id)).rejects.toMatchObject({
+    name: 'CommitLostError',
+  })
+  expect(losses).toBe(0)
+  expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
+    [],
+  )
+  await f.registry.registry.dispose()
+})
+
+test('lost ledger tokens are reissued until held and their receipt is deleted', async () => {
+  const f = await fixture()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const token = await signLedgerEntry({
+    identity: f.real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: f.groupID,
+      subject: f.real.committer.identity.id,
+      value: 'value',
+    },
+  })
+  await commits.journal.put({
+    publishID: 'original',
+    expectedHead: null,
+    epoch: Number(f.group.epoch),
+    commit: new Uint8Array(),
+    tokens: [],
+    bodies: [token],
+    kind: 'ledger',
+    journal: encodeCommitRecord({
+      kind: 'ledger',
+      candidate: serializeGroupState(f.group),
+      added: [],
+      removed: [],
+    }),
+  })
+  await commits.journal.clear({ publishID: 'original', outcome: 'lost' })
+  let attempts = 0
+  await commits.settle({
+    commit: async ({ build }) => {
+      if (++attempts === 1) return {}
+      const pending = await build()
+      await commits.journal.put({
+        publishID: 'reissued',
+        expectedHead: null,
+        epoch: Number(f.group.epoch),
+        commit: pending.commit,
+        tokens: pending.tokens,
+        bodies: pending.bodies,
+        kind: pending.kind,
+        journal: pending.journal,
+      })
+      await pending.onAccepted()
+      await commits.journal.clear({ publishID: 'reissued', outcome: 'installed' })
+      return {}
+    },
+  })
+  expect(attempts).toBe(2)
+  expect((await f.registry.snapshot(f.groupID)).ledger.some((entry) => entry.token === token)).toBe(
+    true,
+  )
+  expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
+    [],
+  )
+  await f.registry.registry.dispose()
+})
+
+test('membership already reflected in state drops a receipt without reporting loss', async () => {
+  const f = await fixture()
+  let losses = 0
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: {
+        commitLost: async () => {
+          losses++
+        },
+      },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  await commits.journal.put({
+    publishID: 'effective',
+    expectedHead: null,
+    epoch: Number(f.group.epoch),
+    commit: new Uint8Array(),
+    tokens: [],
+    bodies: [],
+    kind: 'invite',
+    journal: encodeCommitRecord({
+      kind: 'invite',
+      candidate: serializeGroupState(f.group),
+      added: [f.member.identity.id],
+      removed: [],
+      invite: new Uint8Array([5]),
+    }),
+  })
+  await commits.journal.clear({ publishID: 'effective', outcome: 'recovered' })
+  expect(
+    await commits.settle({
+      commit: async () => {
+        throw new Error('Unexpected reissue')
+      },
+    }),
+  ).toBe(false)
+  expect(losses).toBe(0)
+  expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
+    [],
+  )
+  await f.registry.registry.dispose()
+})
+
+test('an older loss settles through its hook while the current caller succeeds', async () => {
+  const f = await fixture()
+  let losses = 0
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: {
+        commitLost: async () => {
+          losses++
+        },
+      },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const orphan = encodeCommitRecord({
+    kind: 'remove',
+    candidate: serializeGroupState(f.group),
+    added: [],
+    removed: [f.member.identity.id],
+  })
+  const token = await signLedgerEntry({
+    identity: f.real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: f.groupID,
+      subject: f.real.committer.identity.id,
+      value: 'value',
+    },
+  })
+  await expect(
+    commits.commitLedger(
+      {
+        commit: async ({ build }) => {
+          const pending = await build()
+          await commits.journal.put({
+            publishID: 'orphan',
+            expectedHead: null,
+            epoch: Number(f.group.epoch),
+            commit: new Uint8Array(),
+            tokens: [],
+            bodies: [],
+            kind: 'remove',
+            journal: orphan,
+          })
+          await commits.journal.clear({ publishID: 'orphan', outcome: 'lost' })
+          await commits.journal.put({
+            publishID: 'current',
+            expectedHead: null,
+            epoch: Number(f.group.epoch),
+            commit: pending.commit,
+            tokens: pending.tokens,
+            bodies: pending.bodies,
+            kind: pending.kind,
+            journal: pending.journal,
+          })
+          await pending.onAccepted()
+          await commits.journal.clear({ publishID: 'current', outcome: 'installed' })
+          return { lost: { kind: 'remove', journal: orphan } }
+        },
+      },
+      { tokens: [token] },
+    ),
+  ).resolves.toBeUndefined()
+  expect(losses).toBe(1)
+  expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
+    [],
+  )
+  await f.registry.registry.dispose()
+})
