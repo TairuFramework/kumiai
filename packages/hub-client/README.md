@@ -197,7 +197,9 @@ which sends queued subscriptions first. Await one before telling another peer to
 
 ## Recovering from access denial
 
-`createHubLike` accepts `onAccessDenied?: () => Promise<boolean>`.
+`createHubLike` accepts `onAccessDenied?: (denial: { refusedDID?: string }) => Promise<boolean>`.
+With `authenticatedHub`, `refusedDID` is always set: the hub DID that the refused connection was made with. With
+`createClient` it is absent.
 The handler runs before the adapter tears down the refused connection.
 The handler must not await calls on the same adapter, such as `publish()` or `retryNow()`, because those calls wait for the handler.
 Return `true` only after repairing credentials or checking the new DID used by `createClient` or `authenticatedHub.getHubDID`.

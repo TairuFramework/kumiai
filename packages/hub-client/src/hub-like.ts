@@ -34,6 +34,7 @@ import type {
   CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHubReceiveParams,
+  HubAccessDenial,
   HubConnectionRequestParams,
   HubLikeEvent,
   HubLikeEvents,
@@ -54,6 +55,7 @@ export type {
   DeviceHub,
   DeviceHubReceiveOptions,
   DeviceHubReceiveParams,
+  HubAccessDenial,
   HubLikeEvent,
   HubLikeEvents,
   ReconnectingDeviceHub,
@@ -117,7 +119,8 @@ class HubLikeAdapter {
   #identityChangeApproved = false
   #chain?: HubChainCapability
   #localDID: string
-  #onAccessDenied?: () => Promise<boolean>
+  #dialledDID: string | undefined
+  #onAccessDenied?: (denial: HubAccessDenial) => Promise<boolean>
   #logger?: Logger
   #backoffBaseMs: number
   #backoffMaxMs: number
@@ -198,6 +201,7 @@ class HubLikeAdapter {
               throw error
             }
             this.#audience = audience
+            this.#dialledDID = serverID
             const transport = await authenticatedHub.createTransport(signal)
             return new Client<HubProtocol>({
               identity: authenticatedHub.identity,
@@ -417,6 +421,7 @@ class HubLikeAdapter {
 
   async #decideDenial(error: unknown): Promise<boolean> {
     this.#connected = false
+    const refusedDID = this.#dialledDID
     const hold = this.#reconnectGate == null ? defer<void>() : null
     if (hold != null) this.#reconnectGate = hold.promise
     this.#recoveryClient = null
@@ -432,7 +437,7 @@ class HubLikeAdapter {
     this.#controller.signal.addEventListener('abort', onAbort, { once: true })
     try {
       const decision = Promise.resolve()
-        .then(() => this.#onAccessDenied?.())
+        .then(() => this.#onAccessDenied?.(refusedDID == null ? {} : { refusedDID }))
         .then(
           (result) => result === true,
           (handlerError: unknown) => {

@@ -10,6 +10,7 @@ import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import type { HubAccessDenial } from '../src/hub-like.js'
 import { createHubLike } from '../src/hub-like.js'
 import type { AuthenticatedHubParams } from '../src/hub-like-types.js'
 
@@ -113,7 +114,10 @@ test('the legacy factory has no chain capability', async () => {
   await adapter.dispose()
 })
 
-function reconnectingFixture(onAccessDenied?: () => Promise<boolean>, authorize?: AuthorizeHook) {
+function reconnectingFixture(
+  onAccessDenied?: (denial: HubAccessDenial) => Promise<boolean>,
+  authorize?: AuthorizeHook,
+) {
   const initial = new DirectTransports<
     AnyServerMessageOf<HubProtocol>,
     AnyClientMessageOf<HubProtocol>
@@ -220,9 +224,11 @@ test('an unapproved identity change closes before creating a transport', async (
 for (const recover of [false, true]) {
   test(`a signed refusal by a restarted hub runs the repair handler (recover: ${recover})`, async () => {
     let repairs = 0
+    const refused: Array<string | undefined> = []
     const f = reconnectingFixture(
-      async () => {
+      async ({ refusedDID }) => {
         repairs++
+        refused.push(refusedDID)
         f.approvePin()
         return recover
       },
@@ -241,6 +247,7 @@ for (const recover of [false, true]) {
     const replacement = f.restart()
     await f.disconnect()
     await expect.poll(() => repairs).toBe(1)
+    expect(refused).toEqual([audience])
     if (recover) {
       await expect.poll(() => chainOf(f.adapter).audience).toBe(replacement)
       await expect.poll(() => f.adapter.retryNow()).toBe(true)
