@@ -96,9 +96,9 @@ test.each([true, false, { allow: false }])(
   },
 )
 
-test('unbound wake allows with an explicit hook and reports a thrown hook', async () => {
+test('unbound wake allows without a hook and reports a thrown hook', async () => {
   const params = { did: DID, topicID: 'unbound', sequenceID: '1' }
-  expect(await policyFor(createMemoryStore(), () => true).policy.canWake(params)).toBe(true)
+  expect(await policyFor(createMemoryStore()).policy.canWake(params)).toBe(true)
   const error = new Error('hook failed')
   const { policy, reportStoreError } = policyFor(createMemoryStore(), () => {
     throw error
