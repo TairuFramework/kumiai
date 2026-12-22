@@ -2,7 +2,10 @@ import type { SerializedGroupState } from '@kumiai/mls'
 import type { CommitKind } from '@kumiai/rpc'
 import { fromB64U, toB64U } from '@sozai/codec'
 
+import type { DeviceControllerChains } from './device-types.js'
+
 export type DeviceCommitRecord = {
+  controllerChains?: DeviceControllerChains
   kind: CommitKind
   candidate: SerializedGroupState
   appData?: Uint8Array
@@ -38,6 +41,30 @@ function bytes(value: unknown): Uint8Array {
   return decoded
 }
 
+function chains(value: unknown): value is DeviceControllerChains {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (chain: unknown) =>
+        Array.isArray(chain) &&
+        chain.every((signed: unknown) => {
+          if (!object(signed) || !strings(signed.sigs) || !object(signed.event)) return false
+          const event = signed.event
+          return (
+            event.v === 1 &&
+            (event.t === 'icp' || event.t === 'rot') &&
+            typeof event.g === 'number' &&
+            typeof event.s === 'number' &&
+            typeof event.crit === 'boolean' &&
+            (event.i === undefined || typeof event.i === 'string') &&
+            (event.p === undefined || typeof event.p === 'string') &&
+            (signed.recoveryKey === undefined || typeof signed.recoveryKey === 'string')
+          )
+        }),
+    )
+  )
+}
+
 export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
   try {
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(blob))
@@ -47,7 +74,8 @@ export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
       (value.kind !== 'ledger' && value.kind !== 'invite' && value.kind !== 'remove') ||
       !strings(value.added) ||
       !strings(value.removed) ||
-      !object(value.candidate)
+      !object(value.candidate) ||
+      (value.controllerChains !== undefined && !chains(value.controllerChains))
     )
       throw new Error('Invalid record schema')
     const candidate = value.candidate
@@ -63,6 +91,7 @@ export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
       throw new Error('Invalid candidate schema')
     return {
       kind: value.kind,
+      ...(value.controllerChains === undefined ? {} : { controllerChains: value.controllerChains }),
       added: value.added,
       removed: value.removed,
       candidate: {

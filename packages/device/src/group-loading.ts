@@ -30,6 +30,7 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   views: Map<string, DeviceGroup<Protocols>>
   restarts: Map<string, () => Promise<void>>
   failures: Map<string, unknown>
+  forget?(groupID: string): Promise<void>
 }
 export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
   params,
@@ -43,10 +44,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   views,
   restarts,
   failures,
+  forget,
 }: GroupLoaderParams<TScope, Protocols>) {
   const { storage } = params
+  const records = new Map<string, GroupRecord>()
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
+    records.set(record.groupID, record)
     const commits = createDeviceGroupCommits({ device: params, registry, groupID: record.groupID })
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () => {
@@ -182,6 +186,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         params.logger?.warn('Group shutdown failed', { groupID: record.groupID, error })
       }
       work.signal.throwIfAborted()
+      stalled.clear()
       runtime = buildRuntime()
       runtimes.set(record.groupID, runtime)
       failures.delete(record.groupID)
@@ -189,6 +194,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     })
     const view: DeviceGroup<Protocols> = createDeviceGroupView({
       record: () => record,
+      forget: forget == null ? undefined : () => forget(record.groupID),
       commits,
       runtime: () => runtime,
       stalled,
@@ -208,9 +214,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     runtimes.set(record.groupID, runtime)
     views.set(record.groupID, view)
     if (!background) await registry.snapshot(record.groupID)
-    if (record.status === 'removed') await commits.settle()
+    if (record.status === 'removed') await runtime.stop(new Error('Group has no active peer'))
     if (background && record.status === 'active') void start(record.groupID, runtime)
     return view
+  }
+  load.update = (groupID: string, changes: Partial<GroupRecord>) => {
+    const record = records.get(groupID)
+    if (record != null) Object.assign(record, changes)
   }
   return load
 }

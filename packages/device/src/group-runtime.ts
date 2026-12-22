@@ -71,7 +71,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
             }
             work.signal.throwIfAborted()
             if (peer == null) throw new Error('Group has no active peer')
-            return await fn(peer)
+            return await awaitSourceWork({ work: fn(peer), signal: work.signal })
           }),
     start: () => {
       preparing ??= work.run(async () => {
@@ -88,8 +88,10 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         work.signal.throwIfAborted()
         if (peer == null) throw new Error('Group has no active peer')
         try {
-          if (params.settle == null) await peer.replay()
-          else await params.settle(peer, work.signal)
+          if (params.settle == null)
+            await awaitSourceWork({ work: peer.replay(), signal: work.signal })
+          else
+            await awaitSourceWork({ work: params.settle(peer, work.signal), signal: work.signal })
           attempt = 0
           settled = true
           reconciled.resolve()
@@ -132,8 +134,27 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
     },
     commit: (fn) =>
       runtime.run(async (peer) => {
-        await starting
-        await awaitSourceWork({ work: reconciled.promise, signal: work.signal })
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await awaitSourceWork({
+            work: Promise.race([
+              (async () => {
+                await starting
+                await reconciled.promise
+              })(),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                  () => reject(new HubUnavailableError(params.hubURL ?? 'local')),
+                  30_000,
+                )
+              }),
+            ]),
+            signal: work.signal,
+          })
+        } finally {
+          clearTimeout(timer)
+        }
+        work.signal.throwIfAborted()
         return await fn(peer)
       }),
     stop: (error) => {

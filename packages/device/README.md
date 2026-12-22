@@ -71,14 +71,27 @@ The device checks the envelope issuer, invite metadata and admin roster.
 Comparing that issuer with the authenticated Welcome signer requires an MLS contract addition: `processWelcome` currently exposes no signer.
 
 Messages, requests and delivery use the peer as soon as it exists, even with an unresolved commit.
-Commit methods wait for replay and settlement. Unreachable hubs retry with backoff without failing the group.
+Commit methods wait up to 30 seconds for replay and settlement, then reject with `HubUnavailableError` while settlement continues. Unreachable hubs retry with backoff without failing the group.
 Unreadable journals and receipts retain their bytes and block the group.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
 A ledger receipt that this device cannot commit is also reported lost.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
 An open journal means the outcome remains unknown: the command rejects, the entry stays, and restart or recovery settles it later.
 
-Rejoining with a newer membership, forgetting, hub changes, presence, tunnels and health APIs are not implemented yet.
+Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
+`group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
+`device.forget(groupID)` also works for groups listed in `failedGroups()`.
+A failed hook rolls back deletion and leaves work stopped. Calling `forget` again retries it.
+Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
+The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
+
+A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
+The transaction consumes the request, clears membership stores, retains loss receipts, and runs `joined` with `cause: 'rejoin'`.
+The saved log source stays the same. Existing group and protocol surfaces use the new runtime.
+If installation fails, the device rebuilds the previous membership's peer.
+Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
+
+Hub changes, presence, tunnels and health APIs are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage

@@ -32,7 +32,10 @@ export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
 }) => {
   [Name in keyof Protocols]: GroupProcedureHandlers<Protocols[Name]>
 }
-export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> & CommitHooks<TScope>
+export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> &
+  CommitHooks<TScope> & {
+    forgotten?(tx: TScope, groupID: string): Promise<void>
+  }
 export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   hubs?: HubRegistry
   addresses?: HubAddresses
@@ -103,6 +106,8 @@ export type DeviceFrameRef = {
 }
 export type DeviceGroup<Protocols extends DeviceProtocols> = {
   id: string
+  status: 'active' | 'removed'
+  forget(): Promise<void>
   anchored: boolean
   hubURL: string | null
   snapshot(): Promise<GroupSnapshot>
@@ -146,6 +151,7 @@ export type Device<Protocols extends DeviceProtocols> = {
   cancelJoin(requestID: string): Promise<void>
   readInvite(invite: Uint8Array): Promise<InviteDetails>
   join(invite: Uint8Array): Promise<DeviceGroup<Protocols>>
+  forget(groupID: string): Promise<void>
   retryHubs(): Promise<void>
   dispose(): Promise<void>
 }

@@ -142,3 +142,118 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
   expect(attempts).toBe(2)
   await runtime.stop()
 }, 30_000)
+
+test('commit settlement has a deadline without cancelling replay', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'deadline')).localLog })
+  const release = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const runtime = createGroupRuntime<Record<string, never>>({
+    hubURL: 'https://offline.invalid',
+    source: async () => ({ hub, logSource: 'loopback:deadline' }),
+    build: async () => ({
+      protocol: () => {
+        throw new Error('No protocols')
+      },
+      dropAppFrame: async () => {},
+      retryAppDelivery: async () => {},
+      commit: async () => ({}),
+      replay: async () => {
+        entered.resolve()
+        await release.promise
+        return {}
+      },
+      recover: async () => ({ advanced: false, reenact: [] }),
+      resync: async () => {},
+      anchorEpoch: () => 0,
+      reauthorize: () => {},
+      dispose: async () => {},
+      drained: async () => {},
+      reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
+    }),
+  })
+  const starting = runtime.start()
+  await entered.promise
+  vi.useFakeTimers()
+  try {
+    const result = expect(runtime.commit(async () => 'done')).rejects.toMatchObject({
+      name: 'HubUnavailableError',
+    })
+    await vi.advanceTimersByTimeAsync(30_001)
+    await result
+    release.resolve()
+    await starting
+    expect(await runtime.commit(async () => 'done')).toBe('done')
+  } finally {
+    release.resolve()
+    vi.useRealTimers()
+    await runtime.stop()
+  }
+}, 30_000)
+
+for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
+  test(`shutdown releases ${operation} while the hub cannot answer within five seconds`, async () => {
+    const storage = await createMemoryDeviceWorld().open()
+    const hub = createLocalLogHub({
+      store: (await storage.group(storage.base, operation)).localLog,
+    })
+    const pending = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const runtime = createGroupRuntime<Record<string, never>>({
+      hubURL: 'https://offline.invalid',
+      source: async () => ({ hub, logSource: `loopback:${operation}` }),
+      build: async () => ({
+        protocol: () => {
+          throw new Error('No protocols')
+        },
+        dropAppFrame: async () => {},
+        retryAppDelivery: async () => {},
+        commit: async () => ({}),
+        replay: async () => {
+          if (operation === 'rejoin') {
+            entered.resolve()
+            await pending.promise
+          }
+          return {}
+        },
+        recover: async () => ({ advanced: false, reenact: [] }),
+        resync: async () => {},
+        anchorEpoch: () => 0,
+        reauthorize: () => {},
+        dispose: async () => {
+          pending.resolve()
+        },
+        drained: async () => {},
+        reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
+      }),
+    })
+    const started = runtime.start().catch(() => {})
+    const action = async () => {
+      entered.resolve()
+      await pending.promise
+    }
+    const running =
+      operation === 'rejoin'
+        ? started
+        : operation === 'commit'
+          ? runtime.commit(action)
+          : runtime.run(action)
+    const result = running.catch(() => {})
+    await entered.promise
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        runtime.stop(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Shutdown exceeded five seconds')), 5_000)
+        }),
+      ])
+      await result
+      await started
+    } finally {
+      clearTimeout(timer)
+      pending.resolve()
+      await runtime.stop()
+    }
+  }, 30_000)
+}

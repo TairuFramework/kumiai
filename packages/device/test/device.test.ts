@@ -131,6 +131,11 @@ test('isolates a corrupt active group and lists removed groups without a peer', 
   const group = reopened.group('removed')
   if (group == null) throw new Error('Missing removed group')
   await expect(group.protocol('app').dispatch('ping')).rejects.toThrow('no active peer')
+  expect(group.status).toBe('removed')
+  await group.forget()
+  await reopened.forget('broken')
+  expect(reopened.failedGroups()).toEqual([])
+  expect(reopened.groups().map((entry) => entry.id)).toEqual(['good'])
   await reopened.dispose()
 })
 
@@ -796,3 +801,44 @@ for (const error of [
     }
   })
 }
+
+test('forget removes a group transactionally and invalidates retained surfaces', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const identity = await createMultiKeyIdentity({
+    writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+    authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+    agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+  })
+  let refuse = true
+  const device = await createDevice({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols,
+    handlers,
+    hooks: {
+      forgotten: async () => {
+        if (refuse) throw new Error('hook refused')
+      },
+    },
+  })
+  try {
+    const group = await device.createGroup()
+    const surface = group.protocol('app')
+    expect(group.status).toBe('active')
+    await expect(device.forget(group.id)).rejects.toThrow('hook refused')
+    expect(group.status).toBe('active')
+    await surface.dispatch('ping')
+    refuse = false
+    await device.forget(group.id)
+    expect(device.groups()).toEqual([])
+    expect(device.group(group.id)).toBeUndefined()
+    await expect(group.snapshot()).rejects.toMatchObject({ name: 'GroupForgottenError' })
+    await expect(surface.dispatch('ping')).rejects.toMatchObject({ name: 'GroupForgottenError' })
+    expect((await (await storage.device(storage.base)).groups.get(group.id))?.status).toBe(
+      'forgotten',
+    )
+  } finally {
+    await device.dispose()
+  }
+}, 30_000)

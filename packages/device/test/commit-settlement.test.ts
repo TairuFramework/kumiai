@@ -1,10 +1,12 @@
+import { createInception } from '@kokuin/controller'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { encodeGroupAnchor, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type { PendingCommit } from '@kumiai/rpc'
+import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
@@ -231,6 +233,9 @@ test('lost ledger tokens are reissued until held and their receipt is deleted', 
       value: 'value',
     },
   })
+  const controllerChains = [
+    [await createInception({ seed: new Uint8Array(32).fill(39), profile: 0 })],
+  ]
   await commits.journal.put({
     publishID: 'original',
     expectedHead: null,
@@ -241,6 +246,7 @@ test('lost ledger tokens are reissued until held and their receipt is deleted', 
     kind: 'ledger',
     journal: encodeCommitRecord({
       kind: 'ledger',
+      controllerChains,
       candidate: serializeGroupState(f.group),
       added: [],
       removed: [],
@@ -252,6 +258,7 @@ test('lost ledger tokens are reissued until held and their receipt is deleted', 
     commit: async ({ build }) => {
       if (++attempts === 1) return {}
       const pending = await build()
+      expect(pending.controllerChains).toEqual(controllerChains)
       await commits.journal.put({
         publishID: 'reissued',
         expectedHead: null,
@@ -703,3 +710,42 @@ test('a removed group settles missing ledger receipts without constructing a pee
   )
   await f.registry.registry.dispose()
 })
+
+test('cleanup failure preserves the commit error and logs the cleanup error', async () => {
+  const f = await fixture()
+  const commitError = new Error('commit failed')
+  const cleanupError = new Error('cleanup failed')
+  const logger = getLogger('commit-cleanup')
+  const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+  const storage = {
+    ...f.storage,
+    withTransaction: async () => {
+      throw cleanupError
+    },
+  }
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage,
+      protocols: {},
+      handlers: () => ({}),
+      logger,
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  await expect(
+    commits.commitLedger(
+      {
+        commit: async () => {
+          throw commitError
+        },
+      },
+      { tokens: [] },
+    ),
+  ).rejects.toBe(commitError)
+  expect(warnings).toHaveBeenCalledTimes(1)
+  warnings.mockRestore()
+  await f.registry.registry.dispose()
+}, 30_000)

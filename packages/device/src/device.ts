@@ -8,7 +8,7 @@ import type {
   DeviceGroup,
   DeviceProtocols,
 } from './device-types.js'
-import { DeviceDisposedError, GroupRecordConflictError } from './errors.js'
+import { DeviceDisposedError, GroupForgottenError, GroupRecordConflictError } from './errors.js'
 import { copyDeviceEvent } from './events.js'
 import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
@@ -64,6 +64,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         storage.onCommit(tx, () => {
           emitter.fire('stateChanged', change)
           if (change.selfRemoved) {
+            load.update(change.after.groupID, { status: 'removed' })
             failures.delete(change.after.groupID)
             emitter.fire('groupLeft', { groupID: change.after.groupID })
             emitter.fire('outboxCleared', { groupID: change.after.groupID })
@@ -136,6 +137,65 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       .catch(() => {})
   }
   const restarts = new Map<string, () => Promise<void>>()
+  const controls = new Map<string, Promise<unknown>>()
+  const control = <T>(groupID: string, fn: () => Promise<T>): Promise<T> => {
+    const result = (controls.get(groupID) ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        work.signal.throwIfAborted()
+        return fn()
+      })
+    controls.set(groupID, result)
+    return result
+  }
+  const forget = (groupID: string) =>
+    work.run(() =>
+      control(groupID, async () => {
+        const saved = await (await storage.device(storage.base)).groups.get(groupID)
+        if (saved == null || saved.status === 'forgotten') throw new GroupForgottenError()
+        try {
+          await runtimes.get(groupID)?.stop(new GroupForgottenError())
+        } catch (error) {
+          params.logger?.warn('Group shutdown failed before forgetting', { groupID, error })
+        }
+        work.signal.throwIfAborted()
+        const erase = storage.withTransaction(storage.base, async (tx) => {
+          const records = (await storage.device(tx)).groups
+          const record = await records.get(groupID)
+          if (record == null) throw new GroupForgottenError()
+          await storage.clearMembership(tx, groupID)
+          await registry.registry.deleteHandle({ groupID, scope: tx })
+          if (
+            !(await records.replace({
+              ...record,
+              status: 'forgotten',
+              receipts: [],
+              installedPublishID: null,
+              hubChange: null,
+            }))
+          )
+            throw new GroupRecordConflictError(groupID)
+          await params.hooks?.forgotten?.(tx, groupID)
+          storage.onCommit(tx, () => {
+            load.update(groupID, { status: 'forgotten' })
+            views.delete(groupID)
+            failures.delete(groupID)
+            runtimes.delete(groupID)
+            restarts.delete(groupID)
+          })
+        })
+        try {
+          await erase
+        } catch (error) {
+          try {
+            if (!work.signal.aborted) await restarts.get(groupID)?.()
+          } catch (restartError) {
+            params.logger?.warn('Group restart failed', { groupID, error: restartError })
+          }
+          throw error
+        }
+      }),
+    )
   const load = createDeviceGroupLoader({
     params,
     registry,
@@ -148,6 +208,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     views,
     restarts,
     failures,
+    forget,
   })
   const create = createDeviceGroupCreator({
     params,
@@ -156,7 +217,25 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     work,
     onStatus: (event) => emitter.fire('hubStatus', event),
   })
-  const joins = createDeviceJoins({ device: params, registry })
+  const joins = createDeviceJoins({
+    device: params,
+    signal: work.signal,
+    registry,
+    rejoin: (groupID, install) =>
+      control(groupID, async () => {
+        try {
+          await runtimes.get(groupID)?.stop(new Error('Group is rejoining'))
+        } catch (error) {
+          params.logger?.warn('Group shutdown failed before rejoining', { groupID, error })
+        }
+        try {
+          work.signal.throwIfAborted()
+          return await install()
+        } finally {
+          if (!work.signal.aborted) await restarts.get(groupID)?.()
+        }
+      }),
+  })
   const creating = new Set<string>()
   let retrying: Promise<void> | undefined
   let joinQueue: Promise<unknown> = Promise.resolve()
@@ -202,6 +281,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         joinQueue = result
         return result
       }),
+    forget,
     retryHubs: () =>
       work.run(async () => {
         retrying ??= (async () => {
@@ -216,7 +296,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null)
               continue
             try {
-              await restart()
+              await control(groupID, restart)
             } catch (error) {
               if (work.signal.aborted) throw error
               params.logger?.warn('Group restart failed', { groupID, error })

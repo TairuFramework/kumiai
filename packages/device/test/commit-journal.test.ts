@@ -127,3 +127,32 @@ test('a rebuilt candidate replaces the open rebuilding receipt', async () => {
   expect((await (await storage.device(storage.base)).groups.get(groupID))?.receipts).toEqual([])
   expect((await journal.get())?.publishID).toBe('replacement')
 })
+
+test('a failed journal clear rolls back its receipt in the same transaction', async () => {
+  const f = await fixture()
+  const storage = {
+    ...f.storage,
+    group: async (scope: typeof f.storage.base, groupID: string) => {
+      const ports = await f.storage.group(scope, groupID)
+      return {
+        ...ports,
+        commitJournal: {
+          ...ports.commitJournal,
+          clear: async (params: { publishID: string; outcome: CommitJournalOutcome }) => {
+            await ports.commitJournal.clear(params)
+            throw new Error('clear failed')
+          },
+        },
+      }
+    },
+  }
+  const journal = createDeviceCommitJournal({ storage, groupID: f.groupID })
+  await journal.put(f.entry)
+  await expect(journal.clear({ publishID: f.entry.publishID, outcome: 'lost' })).rejects.toThrow(
+    'clear failed',
+  )
+  expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
+    [],
+  )
+  expect((await journal.get())?.publishID).toBe(f.entry.publishID)
+}, 30_000)
