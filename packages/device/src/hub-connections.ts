@@ -1,7 +1,17 @@
-import { Client } from '@enkaku/client'
+import { Client, RequestError, RequestTimeoutError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
-import { HubClient, type HubLikeEvent, type ReconnectingDeviceHub } from '@kumiai/hub-client'
-import { type HubProtocol, isVerifiableHubProcedure, NodeUnknownError } from '@kumiai/hub-protocol'
+import {
+  computeBackoff,
+  HubClient,
+  type HubLikeEvent,
+  type ReconnectingDeviceHub,
+} from '@kumiai/hub-client'
+import {
+  HubError,
+  type HubProtocol,
+  isVerifiableHubProcedure,
+  NodeUnknownError,
+} from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
@@ -14,11 +24,14 @@ import type { LogSource } from './records.js'
 
 export function createDeviceHubConnections<TScope, Protocols extends DeviceProtocols>(
   params: CreateDeviceParams<TScope, Protocols>,
+  onFailure: (hubURL: string, error: unknown) => Promise<void> = async () => {},
 ) {
   const addresses = params.addresses ?? createHubAddresses()
   const registry = params.hubs ?? createHubRegistry({ addresses })
   const lifetime = new AbortController()
   const leases = new Map<string, ReconnectingDeviceHub>()
+  const releasing = new Map<string, Promise<void>>()
+  const terminal = new Map<string, unknown>()
   const pins = new Map<string, string>()
   const confirmed = new Set<string>()
   const transport = async (hubURL: string, signal: AbortSignal) => {
@@ -71,12 +84,20 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     canonical: addresses.canonical,
     acquire: async (input: {
       hubURL: string
+      resolveDID?: boolean
       hubStoreID?: string
       signal: AbortSignal
       onStatus: (status: HubLikeEvent) => void
     }) => {
       const hubURL = addresses.canonical(input.hubURL)
-      pins.set(hubURL, await resolver.resolve({ hubURL, signal: input.signal }))
+      await releasing.get(hubURL)
+      input.signal.throwIfAborted()
+      const saved = await (await params.storage.device(params.storage.base)).hubs.getServerDID(
+        hubURL,
+      )
+      if (saved != null) pins.set(hubURL, saved)
+      if (input.resolveDID)
+        pins.set(hubURL, await resolver.resolve({ hubURL, signal: input.signal }))
       let lease = leases.get(hubURL)
       if (lease == null) {
         lease = registry.acquire({
@@ -109,7 +130,28 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
           },
         })
         leases.set(hubURL, lease)
-        lease.events?.on('status', input.onStatus)
+        terminal.delete(hubURL)
+        const owned = lease
+        lease.events?.on('status', (status) => {
+          input.onStatus(status)
+          if (
+            status.type !== 'disconnected' ||
+            status.error == null ||
+            leases.get(hubURL) !== owned
+          )
+            return
+          terminal.set(hubURL, status.error)
+          leases.delete(hubURL)
+          const closing = Promise.resolve().then(async () => {
+            try {
+              await onFailure(hubURL, status.error)
+            } finally {
+              await owned.dispose()
+            }
+          })
+          releasing.set(hubURL, closing)
+          void closing.catch((error) => params.logger?.warn('Hub shutdown failed', { error }))
+        })
       }
       if (input.hubStoreID != null) lease.pinStoreID(input.hubStoreID)
       return lease
@@ -120,7 +162,32 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       signal: AbortSignal,
     ): Promise<LogSource> => {
       if (lease.info == null) throw new Error(`Hub ${hubURL} has no authenticated info`)
-      const { storeID } = await awaitSourceWork({ work: lease.info(), signal })
+      let attempt = 0
+      let storeID: string
+      for (;;) {
+        signal.throwIfAborted()
+        if (terminal.has(hubURL)) throw terminal.get(hubURL)
+        try {
+          storeID = (await awaitSourceWork({ work: lease.info(), signal })).storeID
+          if (!pins.has(hubURL)) pins.set(hubURL, await resolver.resolve({ hubURL, signal }))
+          break
+        } catch (error) {
+          params.logger?.debug('Hub source lookup failed', { hubURL, error })
+          signal.throwIfAborted()
+          if (terminal.has(hubURL)) throw terminal.get(hubURL)
+          await waitForHub({
+            lease,
+            signal,
+            delay: computeBackoff({
+              attempt: attempt++,
+              base: 100,
+              max: 5000,
+              jitter: 0.2,
+              getRandomValues: params.runtime.getRandomValues,
+            }),
+          })
+        }
+      }
       lease.pinStoreID(storeID)
       return { hubURL, logSource: `hub:${storeID}`, hubStoreID: storeID }
     },
@@ -134,8 +201,14 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
           signal,
         })
       } catch (error) {
+        signal.throwIfAborted()
         if (error instanceof NodeUnknownError) return
-        throw new HubChainsUnsupportedError(hubURL, { cause: error })
+        if (
+          error instanceof HubError ||
+          (error instanceof RequestError && !(error instanceof RequestTimeoutError))
+        )
+          throw new HubChainsUnsupportedError(hubURL, { cause: error })
+        throw error
       }
     },
     confirm: async (scope: TScope, hubURL: string) => {
@@ -153,15 +226,49 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       })
     },
     retry: async () => {
+      await Promise.all([...releasing.values()])
       await Promise.all([...leases.values()].map((lease) => lease.retryNow()))
     },
     dispose: async () => {
       lifetime.abort()
+      await Promise.allSettled([...releasing.values()])
       const results = await Promise.allSettled([...leases.values()].map((lease) => lease.dispose()))
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
       )
       if (errors.length > 0) throw new AggregateError(errors, 'Hub shutdown failed')
     },
+  }
+}
+
+export type DeviceHubConnections<TScope> = {
+  canonical: (url: string) => string
+  acquire: (input: {
+    hubURL: string
+    hubStoreID?: string
+    resolveDID?: boolean
+    signal: AbortSignal
+    onStatus: (status: HubLikeEvent) => void
+  }) => Promise<ReconnectingDeviceHub>
+  source: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<LogSource>
+  checkChains: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<void>
+  confirm: (scope: TScope, hubURL: string) => Promise<void>
+  retry: () => Promise<void>
+  dispose: () => Promise<void>
+}
+
+type WaitForHubParams = { lease: ReconnectingDeviceHub; signal: AbortSignal; delay: number }
+async function waitForHub({ lease, signal, delay }: WaitForHubParams): Promise<void> {
+  const wake = Promise.withResolvers<void>()
+  const stop = lease.events?.on('status', (status) => {
+    if (status.type === 'connected' || (status.type === 'disconnected' && status.error != null))
+      wake.resolve()
+  })
+  const timer = setTimeout(() => wake.resolve(), delay)
+  try {
+    await awaitSourceWork({ work: wake.promise, signal })
+  } finally {
+    clearTimeout(timer)
+    stop?.()
   }
 }

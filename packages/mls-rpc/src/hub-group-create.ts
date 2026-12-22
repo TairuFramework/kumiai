@@ -12,6 +12,7 @@ import {
   type CreateGroupResult,
   createGroup,
   deriveHubEpochKey,
+  encodeGroupAnchor,
   type HubEpochKeyPair,
 } from '@kumiai/mls'
 import {
@@ -26,13 +27,14 @@ import { createRuntime, type Runtime } from '@sozai/runtime'
 export type CreateHubAnchoredGroupParams = Omit<CreateGroupParams, 'hub'> & {
   controllerSigner: ControllerSigner
   registrationStore: RegistrationStore
+  prepare?: (created: CreateGroupResult) => Promise<CreateGroupResult>
   persist(result: CreateGroupResult): Promise<void>
 }
 
 export function createHubAnchoredGroupCreator(
   runtime: Runtime,
 ): (params: CreateHubAnchoredGroupParams) => Promise<CreateGroupResult> {
-  return async ({ controllerSigner, registrationStore, persist, ...params }) => {
+  return async ({ controllerSigner, registrationStore, persist, prepare, ...params }) => {
     const seed = new Uint8Array(32)
     let genesis: HubKeyPair | undefined
     let epoch: HubEpochKeyPair | undefined
@@ -54,6 +56,18 @@ export function createHubAnchoredGroupCreator(
         ...params,
         hub: { genesisKey: genesis.publicKey, initialControllerKey },
       })
+      if (prepare != null) {
+        const groupID = result.group.groupID
+        const anchor = encodeGroupAnchor(result.group.anchor)
+        result = await prepare(result)
+        const preparedAnchor = encodeGroupAnchor(result.group.anchor)
+        if (
+          result.group.groupID !== groupID ||
+          anchor.length !== preparedAnchor.length ||
+          !anchor.every((byte, index) => byte === preparedAnchor[index])
+        )
+          throw new Error('Preparation must preserve group ID and anchor')
+      }
       epoch = await deriveHubEpochKey({ handle: result.group })
       recoverySecret = await result.group.deriveRecoverySecret()
       rendezvous = deriveRendezvousKeyPair(recoverySecret)

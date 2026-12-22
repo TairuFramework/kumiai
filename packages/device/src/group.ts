@@ -8,7 +8,7 @@ import type { GroupSnapshot } from './snapshot.js'
 export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
   record(): GroupRecord
   currentRecord(): Promise<GroupRecord>
-  runtime: GroupRuntime<Protocols>
+  runtime(): GroupRuntime<Protocols>
   snapshot(): Promise<GroupSnapshot>
   stalled: Map<string, AppDeliveryStalled>
 }
@@ -31,11 +31,11 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     },
     snapshot,
     protocol: (name) =>
-      deferredProtocol({ current: (fn) => runtime.run((peer) => fn(peer.protocol(name))) }),
+      deferredProtocol({ current: (fn) => runtime().run((peer) => fn(peer.protocol(name))) }),
     stalledFrames: () => structuredClone([...stalled.values()]),
-    retryDelivery: (topicID) => runtime.run((peer) => peer.retryAppDelivery(topicID)),
+    retryDelivery: (topicID) => runtime().run((peer) => peer.retryAppDelivery(topicID)),
     dropFrame: (frame) =>
-      runtime.run(async (peer) => {
+      runtime().run(async (peer) => {
         const record = await currentRecord()
         if (
           frame.membership !== record.membership ||

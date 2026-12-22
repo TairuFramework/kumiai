@@ -1,0 +1,143 @@
+import type { AppDeliveryStalled } from '@kumiai/rpc'
+
+import type {
+  CreateDeviceParams,
+  DeviceEventMap,
+  DeviceGroup,
+  DeviceProtocols,
+} from './device-types.js'
+import { GroupRecordConflictError } from './errors.js'
+import { createDeviceGroupView } from './group.js'
+import { buildDeviceGroupPeer } from './group-peer.js'
+import type { DeviceGroupRegistry } from './group-registry.js'
+import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
+import type { DeviceHubConnections } from './hub-connections.js'
+import { createLocalLogHub } from './local-log-hub.js'
+import type { GroupRecord } from './records.js'
+import type { TaskScope } from './tasks.js'
+
+export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
+  params: CreateDeviceParams<TScope, Protocols>
+  registry: DeviceGroupRegistry<TScope>
+  hubs: DeviceHubConnections<TScope>
+  work: TaskScope
+  emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
+  start: (groupID: string, runtime: GroupRuntime<Protocols>) => void
+  runtimes: Map<string, GroupRuntime<Protocols>>
+  views: Map<string, DeviceGroup<Protocols>>
+  restarts: Map<string, () => Promise<void>>
+}
+export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
+  params,
+  registry,
+  hubs,
+  work,
+  emit,
+  start,
+  runtimes,
+  views,
+  restarts,
+}: GroupLoaderParams<TScope, Protocols>) {
+  const { storage } = params
+  const load = async (record: GroupRecord, background = true) => {
+    await registry.snapshot(record.groupID)
+    work.signal.throwIfAborted()
+    const stalled = new Map<string, AppDeliveryStalled>()
+    const buildRuntime = () =>
+      createGroupRuntime<Protocols>({
+        groupID: record.groupID,
+        hubURL: record.designatedHubURL ?? undefined,
+        logger: params.logger,
+        source: async (signal) => {
+          const latest = await (await storage.device(storage.base)).groups.get(record.groupID)
+          if (latest == null) throw new Error('Group record missing')
+          Object.assign(record, latest)
+          if (record.designatedHubURL != null) {
+            const hubURL = record.designatedHubURL
+            const hub = await hubs.acquire({
+              hubURL,
+              hubStoreID: record.source?.hubStoreID ?? record.hubStoreID ?? undefined,
+              signal,
+              onStatus: (status) => emit('hubStatus', { hubURL, status }),
+            })
+            if (record.source != null)
+              return {
+                hub,
+                logSource: record.source.logSource,
+                hubStoreID: record.source.hubStoreID ?? undefined,
+              }
+            const source = await hubs.source(hubURL, hub, signal)
+            signal.throwIfAborted()
+            const savedSource = await storage.withTransaction(storage.base, async (tx) => {
+              const records = (await storage.device(tx)).groups
+              const current = await records.get(record.groupID)
+              if (current == null) throw new Error('Group record missing')
+              if (current.source == null && !(await records.replace({ ...current, source })))
+                throw new GroupRecordConflictError(record.groupID)
+              await hubs.confirm(tx, hubURL)
+              storage.onCommit(tx, () =>
+                Object.assign(record, { ...current, source: current.source ?? source }),
+              )
+              return current.source ?? source
+            })
+            return {
+              hub,
+              logSource: savedSource.logSource,
+              hubStoreID: savedSource.hubStoreID ?? undefined,
+            }
+          }
+          if (record.source == null) throw new Error('Local group has no log source')
+          const ports = await storage.group(storage.base, record.groupID)
+          return {
+            hub: createLocalLogHub({ store: ports.localLog, logger: params.logger }),
+            logSource: record.source.logSource,
+          }
+        },
+        build: (source, signal) =>
+          buildDeviceGroupPeer({
+            device: params,
+            registry,
+            group: view,
+            source,
+            signal,
+            onAppDeliveryStalled: (event) => {
+              stalled.set(event.topicID, event)
+              emit('deliveryStalled', event)
+            },
+            onAppDeliveryResumed: (event) => {
+              stalled.delete(event.topicID)
+              emit('deliveryResumed', event)
+            },
+          }),
+      })
+    let runtime = buildRuntime()
+    restarts.set(record.groupID, async () => {
+      await runtime.stop()
+      runtime = buildRuntime()
+      runtimes.set(record.groupID, runtime)
+      start(record.groupID, runtime)
+    })
+    const view: DeviceGroup<Protocols> = createDeviceGroupView({
+      record: () => record,
+      runtime: () => runtime,
+      stalled,
+      currentRecord: async () => {
+        const current = await (await storage.device(storage.base)).groups.get(record.groupID)
+        if (current == null) throw new Error('Group record missing')
+        Object.assign(record, current)
+        return current
+      },
+      snapshot: () =>
+        work.run(async () => {
+          const current = await (await storage.device(storage.base)).groups.get(record.groupID)
+          if (current != null) Object.assign(record, current)
+          return await registry.snapshot(record.groupID)
+        }),
+    })
+    runtimes.set(record.groupID, runtime)
+    views.set(record.groupID, view)
+    if (background && record.status === 'active') start(record.groupID, runtime)
+    return view
+  }
+  return load
+}

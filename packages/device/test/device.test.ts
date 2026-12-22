@@ -9,6 +9,8 @@ import { expect, test, vi } from 'vitest'
 import { createDevice } from '../src/device.js'
 import { GroupRecordConflictError } from '../src/errors.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
+import * as runtimeModule from '../src/group-runtime.js'
+import * as connections from '../src/hub-connections.js'
 import * as snapshots from '../src/snapshot.js'
 
 const protocols = { app: { ping: { type: 'event' as const, retain: 'log' as const } } }
@@ -551,4 +553,90 @@ test('returns restored snapshots before peers finish starting', async () => {
   release.resolve()
   await reopened.group('restored')?.protocol('app').dispatch('ping')
   await reopened.dispose()
+})
+
+test('a throwing handler factory leaves other groups running', async () => {
+  const identity = await createMultiKeyIdentity({
+    writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+    authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+    agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+  })
+  const device = await createDevice({
+    identity,
+    runtime: createRuntime(),
+    storage: await createMemoryDeviceWorld().open(),
+    protocols,
+    handlers: ({ group }) => {
+      if (group.id === 'broken-handler') throw new Error('factory failed')
+      return handlers()
+    },
+  })
+  try {
+    await device.createGroup({ groupID: 'broken-handler' })
+    const good = await device.createGroup({ groupID: 'good-handler' })
+    await good.protocol('app').dispatch('ping')
+    await vi.waitFor(() =>
+      expect(device.failedGroups().map(({ groupID }) => groupID)).toEqual(['broken-handler']),
+    )
+    await good.protocol('app').dispatch('ping')
+  } finally {
+    await device.dispose()
+  }
+})
+
+test('shutdown drains peers before disposing hub connections', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const order: Array<string> = []
+  const createGroupRuntime = runtimeModule.createGroupRuntime
+  const createConnections = connections.createDeviceHubConnections
+  const runtimeSpy = vi.spyOn(runtimeModule, 'createGroupRuntime').mockImplementation((params) => {
+    const runtime = createGroupRuntime(params)
+    return {
+      ...runtime,
+      stop: async () => {
+        entered.resolve()
+        await release.promise
+        await runtime.stop()
+        order.push('drained')
+      },
+    }
+  })
+  const hubSpy = vi
+    .spyOn(connections, 'createDeviceHubConnections')
+    .mockImplementation((params, onFailure) => {
+      const hubs = createConnections(params, onFailure)
+      return {
+        ...hubs,
+        dispose: async () => {
+          order.push('leases')
+          await hubs.dispose()
+        },
+      }
+    })
+  try {
+    const device = await createDevice({
+      identity: await createMultiKeyIdentity({
+        writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+        authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+        agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+      }),
+      storage: await createMemoryDeviceWorld().open(),
+      runtime: createRuntime(),
+      protocols,
+      handlers,
+    })
+    const group = await device.createGroup()
+    await group.protocol('app').dispatch('ping')
+    const closing = device.dispose()
+    await entered.promise
+    expect(order).toEqual([])
+    release.resolve()
+    await closing
+    expect(order).toEqual(['drained', 'leases'])
+  } finally {
+    release.resolve()
+    runtimeSpy.mockRestore()
+    hubSpy.mockRestore()
+  }
 })

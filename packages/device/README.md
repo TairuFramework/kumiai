@@ -1,8 +1,47 @@
 # @kumiai/device
 
-The parts a group messaging device is built on, for one identity: a storage port the app implements, shared hub
-connections, hub identity checks and a local log for groups with no hub. `createDevice`, which composes them, is not in
-this package yet.
+`createDevice` composes group storage, MLS state, shared hub connections and protocol handlers for one identity.
+It creates local, unanchored hub and anchored hub groups, restores them, and supports durable application messaging.
+
+```typescript
+const device = await createDevice({ identity, storage, runtime, protocols, handlers })
+const group = await device.createGroup()
+await group.protocol('app').dispatch('ping')
+await device.dispose()
+```
+
+Pass `hub` to create a hub group. Hub groups default to anchored and require a `controllerSigner`.
+Use `anchored: false` for unanchored groups.
+`ledgerEntries(snapshot)` supplies initial signed ledger tokens before persistence and, for anchored groups, before genesis signing.
+
+`groups()`, `group(id)` and `snapshot()` work before background peer startup completes.
+Snapshots and events contain copied values, never live MLS handles.
+A failing group or handler factory leaves other groups running.
+
+A logged message whose handler throws stays stored. The peer tries it again with a growing delay of up to 60 s, before any
+later message of that protocol. A handler that will never succeed must return normally to let the next message through.
+`stalledFrames()` lists messages that cannot be opened, not failed handlers. `retryDelivery()` tries a topic again now, and
+`dropFrame()` gives up on one of the listed messages.
+
+A saved source lets a group build its peer offline and queue logged dispatches durably.
+The reconnecting hub flushes them when it returns.
+A group without a saved source discovers it automatically, retrying transient failures with backoff.
+Calls wait up to 30 seconds for the first peer, then reject with `HubUnavailableError`.
+Disposal aborts those waits with `DeviceDisposedError`.
+
+`failedGroups()` lists failures requiring intervention, including terminal access refusals and a changed hub store.
+`retryHubs()` releases failed connection state and builds fresh runtimes behind existing group and protocol objects.
+It still refuses a different store. Transient connection failures recover without this call.
+
+`joined` and `stateChanged` hooks run in the same transaction as the corresponding MLS and group records.
+A throwing hook rolls everything back. Hooks use their transaction scope for app writes.
+Hooks must never call the device or a group: those calls can wait for the transaction running the hook.
+Events run after commit and are not durable. Listener failures are isolated.
+`handlers({ group, signal })` builds the handlers of one group. `signal` aborts when that group stops. `dispose()` waits for
+running handlers and hooks without a limit, so a handler that waits for something must stop on that signal.
+
+Membership commands, joining, rejoining, forgetting, receipt settlement, hub changes, presence, tunnels and health APIs are not implemented yet.
+The underlying peer's automatic recovery remains active.
 
 ## Storage
 
@@ -46,6 +85,17 @@ The device writes commit receipts into the group record from the journal outcome
 Run `@kumiai/device-conformance` against every implementation.
 
 ## Hubs
+
+A hub must provide authenticated `hub/info`, a stable store ID, signed replies, topic logs and mailbox delivery.
+Configure reply signing with `signReply: isVerifiableHubProcedure` (or sign every reply).
+Anchored groups additionally require chain registration, binding, proofs, queries and controller operations.
+They work with the hub's default bound-topic policy and need no `authorize` hook.
+
+Unanchored groups use unbound topics. Their hub's `authorize` hook must allow `publish`, `subscribe`, `unsubscribe`,
+`topic/fetch`, `receive` and `receive/deliver` for the relevant identity and topics.
+The application decides which identities and topics it trusts.
+Unanchored groups do not require chain support.
+All device leases use the `authenticatedHub` form, including unanchored groups.
 
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
