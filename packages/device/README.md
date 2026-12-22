@@ -37,16 +37,20 @@ position. `listDetached()` returns the original source and position.
 In a group record, `source` is the log in use, `designatedHubURL` the hub chosen for the group, and `hubStoreID` the
 permanent store of an anchored group. The device keeps them consistent. An adapter only stores them.
 
+The device writes commit receipts into the group record from the journal outcome. An adapter only stores them.
+
 Run `@kumiai/device-conformance` against every implementation.
 
 ## Hubs
 
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
-refuses every call, and is never used to connect again.
+refuses every call, and is never used to connect again. Connection settings come from the first lease.
+Anchored groups need a lease acquired with `authenticatedHub`. Leases on one hub must use the same form.
+A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
 
-`createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is accepted only if the hub still has the
-expected store ID. `discoverHubSource` reads the log source from an authenticated connection.
+`createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is checked against the expected store ID when the caller has one.
+Without one, a fresh HTTPS lookup is trusted. The relay must use the hub's own origin. `discoverHubSource` reads the log source from an authenticated connection.
 
 Hub URLs must use HTTPS, except on loopback addresses.
 

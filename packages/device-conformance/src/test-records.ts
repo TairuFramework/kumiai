@@ -44,6 +44,29 @@ export function testRecords<TScope>(
         }),
       ).toBe(false)
       expect(await d.hubs.getServerDID('https://hub.example')).toBe('did:key:hub')
+      expect(
+        await d.hubs.setServerDID({
+          hubURL: 'https://hub.example',
+          expected: 'did:key:hub',
+          serverDID: 'did:key:rotated',
+        }),
+      ).toBe(true)
+      expect(
+        await d.hubs.setServerDID({
+          hubURL: 'https://second.example',
+          expected: null,
+          serverDID: 'did:key:second',
+        }),
+      ).toBe(true)
+      expect(await d.hubs.getServerDID('https://hub.example')).toBe('did:key:rotated')
+      expect(await d.hubs.getServerDID('https://second.example')).toBe('did:key:second')
+    })
+    test('lists all groups including inactive records', async () => {
+      const s = await open()
+      const { groups } = await s.device(s.base)
+      await groups.insert(groupRecord('active'))
+      await groups.insert({ ...groupRecord('removed'), status: 'removed' })
+      expect((await groups.list()).map((g) => g.groupID).sort()).toEqual(['active', 'removed'])
     })
     test('insert and revision replacement isolate nested input and output', async () => {
       const s = await open()
@@ -94,8 +117,15 @@ export function testRecords<TScope>(
         groupID: 'g',
       })
       expect(await joins.put(join)).toBe(false)
+      expect(await joins.put({ ...join, requestDigest: 'new-digest' })).toBe(false)
+      expect(await joins.put({ ...join, requestID: 'new-request' })).toBe(false)
       expect(await joins.cancel('request')).toBe(false)
       expect(await joins.expire(20)).toBe(0)
+      expect(await joins.find('digest')).toEqual({
+        status: 'consumed',
+        inviteDigest: 'invite',
+        groupID: 'g',
+      })
       expect(await joins.put({ ...join, requestID: 'cancel', requestDigest: 'cancel' })).toBe(true)
       expect(await joins.cancel('cancel')).toBe(true)
       expect(
@@ -122,6 +152,8 @@ export function testRecords<TScope>(
       const a = { groupID: 'g', memberDID: 'did:key:alice', clock: '2', profile }
       expect(await presence.putAnnouncement(a)).toBe(true)
       expect(await presence.putAnnouncement(a)).toBe(false)
+      expect(await presence.putAnnouncement({ ...a, groupID: 'other' })).toBe(true)
+      expect(await presence.listAnnouncements('other')).toHaveLength(1)
       expect(await presence.putAnnouncement({ ...a, clock: '10' })).toBe(false)
       profile.capabilities[0]?.transports.push('changed')
       expect((await presence.getLocal()).profile?.capabilities[0]?.transports).toEqual(['hub'])

@@ -107,23 +107,23 @@ export function createLocalLogHub({
       await serialize(key, async () => {
         const owner = owners.get(key)
         if (ownerSignal != null && owner?.signal !== ownerSignal) return
-        owner?.detach()
-        topicSubscribers.get(topicID)?.delete(subscriberDID)
         await store.unsubscribe({
           subscriberDID,
           topicID,
           ...(owner != null ? { expectedGeneration: owner.generation } : {}),
         })
+        owner?.detach()
+        topicSubscribers.get(topicID)?.delete(subscriberDID)
         owners.delete(key)
       })
     },
-    receive({ subscriberDID }): HubReceiveSubscription {
+    receive({ subscriberDID, topicID }): HubReceiveSubscription {
       const queue: Array<StoredMessage> = []
       let resolveNext: ((result: IteratorResult<StoredMessage>) => void) | undefined
       let closed = false
 
       const push = (message: StoredMessage): void => {
-        if (closed) {
+        if (closed || (topicID != null && message.topicID !== topicID)) {
           return
         }
         if (resolveNext != null) {

@@ -22,7 +22,8 @@ Alongside them: **mls-rpc**, the real implementation of rpc's two consumer ports
 handle; **mls-hub**, which owns the last-resort key package lifecycle; **device**, the storage port,
 shared hub connections and local log a group device is built on; and three contract suites,
 **rpc-conformance** (`GroupCrypto`, `GroupMLS`), **hub-conformance** (the hub store and the
-log/mailbox hub views) and **device-conformance** (the device storage port). The suites run against every implementation and every double.
+log/mailbox hub views) and **device-conformance** (the device storage port).
+The suites run against every implementation and every double.
 
 ## Position in the stack
 
