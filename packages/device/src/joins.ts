@@ -72,12 +72,13 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         groupID: body.groupID,
         inviter: body.inviter,
         anchored: body.anchored,
-        hubURL: body.hubURL,
+        hubURL: (device.addresses ?? createHubAddresses()).canonical(body.hubURL),
         appData: body.appData,
       }
     },
     join: async (bytes: Uint8Array): Promise<GroupRecord> => {
       const { body, requestDigest } = await verify(bytes)
+      const hubURL = (device.addresses ?? createHubAddresses()).canonical(body.hubURL)
       const inviteDigest = await digest(bytes, device.crypto)
       const inspect = async (scope: TScope) => {
         const store = await storage.device(scope)
@@ -206,7 +207,6 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
             await consume()
             return next
           }
-          const hubURL = (device.addresses ?? createHubAddresses()).canonical(body.hubURL)
           const record: GroupRecord = {
             groupID: body.groupID,
             revision: 0,
@@ -233,8 +233,15 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
           await consume()
           return record
         })
+      const stored =
+        initial.current == null
+          ? null
+          : await (await storage.store(storage.base)).get(body.groupID, { includeDeleted: true })
+      const newer =
+        stored == null ||
+        group.epoch > BigInt(stored.deleted ? stored.epoch : stored.serialized.epoch)
       const result =
-        initial.current != null && rejoin != null
+        initial.current != null && newer && rejoin != null
           ? await rejoin(body.groupID, install)
           : await install()
       if (result.status === 'forgotten') throw new GroupForgottenError()

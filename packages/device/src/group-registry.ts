@@ -14,6 +14,7 @@ import type { Runtime } from '@sozai/runtime'
 
 import type { DeviceControllerChains } from './device-types.js'
 import { AnchorMismatchError, GroupRecordConflictError, HubStoreMismatchError } from './errors.js'
+import { settlementHook } from './hook-errors.js'
 import {
   compareSnapshots,
   type GroupSnapshot,
@@ -175,7 +176,7 @@ export function createDeviceGroupRegistry<TScope>(
           before: structuredClone(before),
           after: structuredClone(after),
         }
-        await params.hooks?.stateChanged?.(tx, structuredClone(change))
+        await settlementHook(() => params.hooks?.stateChanged?.(tx, structuredClone(change)))
         if (delta.selfRemoved) {
           const device = await storage.device(tx)
           const record = await device.groups.get(handle.groupID)

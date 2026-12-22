@@ -44,6 +44,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let stopping: Promise<void> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
+  const warnings = new Set<string>()
   let failure: unknown
   const runtime: GroupRuntime<Protocols> = {
     run: (fn) =>
@@ -93,10 +94,16 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           else
             await awaitSourceWork({ work: params.settle(peer, work.signal), signal: work.signal })
           attempt = 0
+          warnings.clear()
           settled = true
           reconciled.resolve()
         } catch (error) {
           if (work.signal.aborted || params.retry?.(error) !== true) throw error
+          const message = error instanceof Error ? error.message : String(error)
+          if (!warnings.has(message)) {
+            warnings.add(message)
+            params.logger?.warn('Group settlement will retry', { groupID: params.groupID, error })
+          }
           clearTimeout(retryTimer)
           retryTimer = setTimeout(() => runtime.reconcile(), Math.min(20_000, 250 * 2 ** attempt++))
         }

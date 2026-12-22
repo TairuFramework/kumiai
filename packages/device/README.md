@@ -45,6 +45,8 @@ Events run after commit and are not durable. Listener failures are isolated.
 `handlers({ group, signal })` builds the handlers of one group. `signal` aborts when that group stops. `dispose()` waits for
 running handlers and hooks without a limit, so a handler that waits for something must stop on that signal.
 
+A handler must not await `group.forget()` for its own group, because forgetting waits for that handler to finish.
+
 `group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
 `group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
 Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind.
@@ -52,10 +54,13 @@ All commands require an admin and resolve after log acceptance and installation,
 Builders can run again after an epoch change.
 
 `admitCommit` runs with journal insertion before publication. A throw rolls back the journal and rejects the command.
+`admitCommit` receives the only copy of the encoded invite that survives a crash.
+The app must store it durably and send it only after the commit is installed.
 Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
 Lost ledger entries are reissued. A lost membership command rejects with `CommitLostError`.
 After restart, unresolved losses run `commitLost` with receipt deletion in one transaction.
-A throwing loss hook preserves its receipt. An unreadable journal blocks the group and keeps the stored bytes.
+The hook also receives custom commits whose outcome cannot be known because they have no comparable bodies, additions or removals.
+A throwing loss hook preserves its receipt and retries with backoff. An unreadable journal blocks the group and keeps the stored bytes.
 When this device is removed, its outbox is cleared and `outboxCleared` fires after commit.
 
 `prepareJoin()` stores a private key package and returns `{ requestID, request }` for manual exchange.
@@ -73,6 +78,7 @@ Comparing that issuer with the authenticated Welcome signer requires an MLS cont
 Messages, requests and delivery use the peer as soon as it exists, even with an unresolved commit.
 Commit methods wait up to 30 seconds for replay and settlement, then reject with `HubUnavailableError` while settlement continues. Unreachable hubs retry with backoff without failing the group.
 Unreadable journals and receipts retain their bytes and block the group.
+Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
 A ledger receipt that this device cannot commit is also reported lost.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
@@ -81,8 +87,9 @@ An open journal means the outcome remains unknown: the command rejects, the entr
 Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
 `group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
 `device.forget(groupID)` also works for groups listed in `failedGroups()`.
-A failed hook rolls back deletion and leaves work stopped. Calling `forget` again retries it.
+A failed hook rolls back deletion and restarts the previous membership. Calling `forget` again retries deletion.
 Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
+A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
 The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
 
 A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.

@@ -1,8 +1,14 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import {
+  commitInvite,
   commitLedgerEntries,
+  createGroup,
+  createInvite,
+  createKeyPackageBundle,
   encodeGroupAnchor,
+  processWelcome,
+  removeMember,
   restoreGroupState,
   serializeGroupState,
   signLedgerEntry,
@@ -12,6 +18,7 @@ import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
+import { encodeCommitRecord } from '../src/commit-record.js'
 import { AnchorMismatchError, HubStoreMismatchError } from '../src/errors.js'
 import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
 import type { GroupRecord } from '../src/records.js'
@@ -468,14 +475,44 @@ for (const refuse of [false, true]) {
   })
 }
 
-for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
+for (const kind of ['remoteCommit', 'ledgerBootstrap', 'selfRemoval'] as const) {
   test(`${kind} keeps state and app effects together at every durable boundary`, async () => {
     const real = await createRealGroupFactory(createLedgerEntrySlot)(
-      kind === 'remoteCommit' ? 1 : 0,
+      kind === 'ledgerBootstrap' ? 0 : 1,
       `crash-${kind}`,
     )
-    const member = kind === 'remoteCommit' ? real.members[0] : real.committer
+    const member = kind === 'ledgerBootstrap' ? real.committer : real.members[0]
     if (member == null) throw new Error('Missing recipient')
+    if (kind === 'selfRemoval') {
+      const created = await createGroup({
+        identity: real.committer.identity,
+        groupID: member.handle.groupID,
+        now: Date.now,
+      })
+      const bundle = await createKeyPackageBundle({ identity: member.identity, now: Date.now })
+      const { invite } = await createInvite({
+        group: created.group,
+        identity: real.committer.identity,
+        recipientDID: member.identity.id,
+        permission: 'admin',
+      })
+      const joined = await commitInvite({
+        group: created.group,
+        identity: real.committer.identity,
+        invite,
+        keyPackage: bundle.publicPackage,
+        now: Date.now,
+      })
+      real.committer.handle = joined.newGroup
+      member.handle = (
+        await processWelcome({
+          identity: member.identity,
+          invite: joined.invite,
+          welcome: joined.welcomeMessage,
+          keyPackageBundle: bundle,
+        })
+      ).group
+    }
     const token = await signLedgerEntry({
       identity: real.committer.identity,
       entry: {
@@ -485,13 +522,52 @@ for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
         value: 'durable',
       },
     })
-    const built = await commitLedgerEntries({
-      group: real.committer.handle,
-      identity: real.committer.identity,
-      tokens: [token],
+    const leafIndex = real.committer.handle.findMemberLeafIndex(member.identity.id)
+    if (leafIndex == null) throw new Error('Missing leaf')
+    const demotion =
+      kind === 'selfRemoval'
+        ? await signLedgerEntry({
+            identity: real.committer.identity,
+            entry: {
+              type: 'kumiai.role',
+              groupID: member.handle.groupID,
+              subject: member.identity.id,
+              value: 'member',
+            },
+          })
+        : undefined
+    const built =
+      kind === 'selfRemoval'
+        ? await removeMember({
+            group: real.committer.handle,
+            identity: real.committer.identity,
+            leafIndex,
+            ledgerEntries: demotion == null ? [] : [demotion],
+          })
+        : await commitLedgerEntries({
+            group: real.committer.handle,
+            identity: real.committer.identity,
+            tokens: [token],
+          })
+    const ownToken = await signLedgerEntry({
+      identity: member.identity,
+      entry: {
+        type: 'app.own',
+        groupID: member.handle.groupID,
+        subject: member.identity.id,
+        value: true,
+      },
     })
+    const own =
+      kind === 'selfRemoval'
+        ? await commitLedgerEntries({
+            group: member.handle.clone(),
+            identity: member.identity,
+            tokens: [ownToken],
+          })
+        : undefined
     const initial =
-      kind === 'remoteCommit'
+      kind !== 'ledgerBootstrap'
         ? serializeGroupState(member.handle)
         : { ...serializeGroupState(built.newGroup), ledgerEntries: '[]' }
     let boundaries = 0
@@ -520,7 +596,8 @@ for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
         runtime: createRuntime(),
         hooks: {
           stateChanged: async (tx, change) => {
-            expect(change.cause).toBe(kind)
+            expect(change.cause).toBe(kind === 'selfRemoval' ? 'ledgerBootstrap' : kind)
+            if (kind === 'selfRemoval') expect(change.selfRemoved).toBe(true)
             await (await storage.device(tx)).hubs.setServerDID({
               hubURL: 'https://effect.example',
               expected: null,
@@ -530,12 +607,30 @@ for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
         },
       })
       await device.seed({ groupID: group.groupID, handle: group, cause: 'join' })
+      if (own != null)
+        await (await storage.group(storage.base, group.groupID)).commitJournal.put({
+          publishID: 'open-own',
+          expectedHead: null,
+          epoch: Number(group.epoch),
+          commit: own.commitMessage,
+          tokens: own.carriedTokens,
+          bodies: [ownToken],
+          kind: 'ledger',
+          journal: encodeCommitRecord({
+            kind: 'ledger',
+            candidate: serializeGroupState(own.newGroup),
+            added: [],
+            removed: [],
+          }),
+        })
       const before = crash.writes()
       if (boundary > 0) crash.crashAfter(boundary)
       const operation = device
-        .access(group.groupID, { resolveLedgerEntries: async () => [token] })
+        .access(group.groupID, {
+          resolveLedgerEntries: async () => [...built.newGroup.ledgerTokens],
+        })
         .mutate(async (working, persist) => {
-          if (kind === 'remoteCommit')
+          if (kind !== 'ledgerBootstrap')
             await working.processMessage({
               message: built.commitMessage,
               resolveCarriedTokens: async () => built.carriedTokens,
@@ -555,16 +650,27 @@ for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
         'https://effect.example',
       )
       const installed =
-        kind === 'remoteCommit'
-          ? row.serialized.epoch === Number(built.newGroup.epoch)
-          : row.serialized.ledgerEntries !== '[]'
+        kind === 'selfRemoval'
+          ? (await (await reopened.device(reopened.base)).groups.get(group.groupID))?.status ===
+            'removed'
+          : kind === 'remoteCommit'
+            ? row.serialized.epoch === Number(built.newGroup.epoch)
+            : row.serialized.ledgerEntries !== '[]'
       expect(installed).toBe(effect === kind)
+      if (kind === 'selfRemoval') {
+        expect(
+          (await (await reopened.device(reopened.base)).groups.get(group.groupID))?.status,
+        ).toBe(installed ? 'removed' : 'active')
+        expect(
+          await (await reopened.group(reopened.base, group.groupID)).commitJournal.get(),
+        ).not.toBeNull()
+      }
       const restored = createDeviceGroupRegistry({ storage: reopened, runtime: createRuntime() })
       expect((await restored.snapshot(group.groupID)).epoch).toBe(row.serialized.epoch)
       await restored.registry.dispose()
     }
     expect(boundaries).toBe(1)
-  })
+  }, 30_000)
 }
 
 test('durable message opens use no storage transaction or lifecycle hook', async () => {

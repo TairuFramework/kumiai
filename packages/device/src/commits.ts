@@ -45,6 +45,8 @@ import {
   NoHubError,
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
+import { settlementHook } from './hook-errors.js'
+import type { CommitReceipt } from './records.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
 
 class SettlementPendingError extends Error {
@@ -65,12 +67,14 @@ export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> 
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   groupID: string
+  onReconcile?(): void
 }
 
 export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtocols>({
   device,
   registry,
   groupID,
+  onReconcile,
 }: DeviceGroupCommitsParams<TScope, Protocols>): DeviceGroupCommits {
   const { storage } = device
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks })
@@ -198,6 +202,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         throw new GroupRecordConflictError(groupID)
     })
   }
+  const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
+    const record = decodeCommitRecord(receipt.journal)
+    const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
+    const held = new Set(handle.ledgerTokens.map(ledgerEntryDigest))
+    return (
+      (receipt.bodies.length > 0 || record.added.length > 0 || record.removed.length > 0) &&
+      receipt.bodies.every((body) => held.has(ledgerEntryDigest(body))) &&
+      record.added.every((did) => members.has(normalizeDID(did))) &&
+      record.removed.every((did) => !members.has(normalizeDID(did)))
+    )
+  }
   const settle = (
     peer?: CommitDriverPeer,
     caller?: (blob: Uint8Array) => boolean,
@@ -211,15 +226,6 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           const receipt = group?.receipts[0]
           if (receipt == null) return lost
           const record = decodeCommitRecord(receipt.journal)
-          const effective = (handle: GroupHandle) => {
-            const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
-            const held = new Set(handle.ledgerTokens.map(ledgerEntryDigest))
-            return (
-              receipt.bodies.every((body) => held.has(ledgerEntryDigest(body))) &&
-              record.added.every((did) => members.has(normalizeDID(did))) &&
-              record.removed.every((did) => !members.has(normalizeDID(did)))
-            )
-          }
           if (peer != null && record.kind === 'ledger' && receipt.bodies.length > 0) {
             for (let attempt = 0; attempt < 3; attempt++) {
               const held = new Set((await readTokens()).map(ledgerEntryDigest))
@@ -259,18 +265,24 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             const current = await records.get(groupID)
             if (current == null) throw new Error('Group record missing')
             if (!current.receipts.some((item) => item.publishID === receipt.publishID)) return
-            missing = !(await registry.registry.readHandle({ groupID, scope: tx, fn: effective }))
+            missing = !(await registry.registry.readHandle({
+              groupID,
+              scope: tx,
+              fn: (handle) => effective(receipt, handle),
+            }))
             const waiting = caller?.(receipt.journal) === true
             if (missing && !waiting)
-              await device.hooks?.commitLost?.(tx, {
-                groupID,
-                publishID: receipt.publishID,
-                kind: record.kind,
-                appData: record.appData,
-                invite: record.invite,
-                added: record.added,
-                removed: record.removed,
-              })
+              await settlementHook(() =>
+                device.hooks?.commitLost?.(tx, {
+                  groupID,
+                  publishID: receipt.publishID,
+                  kind: record.kind,
+                  appData: record.appData,
+                  invite: record.invite,
+                  added: record.added,
+                  removed: record.removed,
+                }),
+              )
             if (
               !(await records.replace({
                 ...current,
@@ -304,34 +316,72 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       .then(async () => {
         await waitSettlement(settle(peer))
         let lost = false
+        let installed = false
         const callerRecords = new Set<string>()
         const waiting = (blob: Uint8Array) => callerRecords.has(toB64U(blob))
+        const settleCaller = async () => {
+          const current = await (await storage.device(storage.base)).groups.get(groupID)
+          for (const receipt of current?.receipts ?? []) {
+            if (waiting(receipt.journal) && receipt.outcome !== 'rebuilding') {
+              lost ||= !(await registry.registry.readHandle({
+                groupID,
+                fn: (handle) => effective(receipt, handle),
+              }))
+            }
+          }
+          lost = (await waitSettlement(settle(peer, waiting))) || lost
+        }
         const handlers: LaneResultHandlers = {
           onLostMembership: async () => {
-            lost = await waitSettlement(settle(peer, waiting))
+            await settleCaller()
           },
           onLostLedger: async () => {
-            lost = await waitSettlement(settle(peer, waiting))
+            await settleCaller()
           },
           onReenact: async (tokens) => {
             await retainReenact({ reenact: tokens })
-            lost = (await waitSettlement(settle(peer, waiting))) || lost
+            await settleCaller()
           },
           onHousekeepingError: (error) => {
-            throw error
+            device.logger?.warn('Commit settlement failed', { groupID, error })
+            onReconcile?.()
           },
         }
         try {
           await commitThroughPeer({
             peer,
             build: async () => {
-              const built = await pending(input)
+              let built: PendingCommit
+              try {
+                built = await pending(input)
+              } catch (error) {
+                const current = await (await storage.device(storage.base)).groups.get(groupID)
+                if (
+                  current?.receipts.some(
+                    (receipt) => receipt.outcome === 'rebuilding' && waiting(receipt.journal),
+                  )
+                )
+                  throw new CommitLostError(groupID, { cause: error })
+                throw error
+              }
               callerRecords.add(toB64U(built.journal))
-              return built
+              const accept = built.onAccepted
+              return {
+                ...built,
+                onAccepted: async () => {
+                  await accept()
+                  installed = true
+                },
+              }
             },
             handlers,
           })
         } catch (error) {
+          if (installed) {
+            device.logger?.warn('Commit settlement failed', { groupID, error })
+            onReconcile?.()
+            return
+          }
           try {
             await storage.withTransaction(storage.base, async (tx) => {
               const records = (await storage.device(tx)).groups
@@ -351,8 +401,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           }
           throw error
         }
-        lost = (await waitSettlement(settle(peer, waiting))) || lost
-        if (lost) throw new CommitLostError(groupID)
+        try {
+          await settleCaller()
+        } catch (error) {
+          device.logger?.warn('Commit settlement failed', { groupID, error })
+          onReconcile?.()
+          if (!installed) {
+            if (lost) throw new CommitLostError(groupID, { cause: error })
+            throw error
+          }
+        }
+        if (lost && !installed) throw new CommitLostError(groupID)
       })
     commands = run
     return run

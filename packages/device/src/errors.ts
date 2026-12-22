@@ -69,8 +69,8 @@ export class ControllerSignerMissingError extends Error {
 }
 
 export class CommitLostError extends Error {
-  constructor(groupID: string) {
-    super(`Commit lost: ${groupID}`)
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(`Commit lost: ${groupID}`, options)
     this.name = 'CommitLostError'
   }
 }

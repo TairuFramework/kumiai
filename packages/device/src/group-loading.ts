@@ -13,6 +13,7 @@ import { createDeviceGroupView } from './group.js'
 import { buildDeviceGroupPeer } from './group-peer.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
+import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import type { GroupRecord } from './records.js'
@@ -51,7 +52,12 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
     records.set(record.groupID, record)
-    const commits = createDeviceGroupCommits({ device: params, registry, groupID: record.groupID })
+    const commits = createDeviceGroupCommits({
+      device: params,
+      registry,
+      groupID: record.groupID,
+      onReconcile: (): void => runtime.reconcile(),
+    })
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () => {
       const created = createGroupRuntime<Protocols>({
@@ -119,14 +125,15 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           if (current?.status === 'removed') await commits.settle()
         },
         retry: (error) =>
-          error instanceof Error &&
-          (error.name === 'SettlementPendingError' ||
-            error.name === 'RecoveryRequiredError' ||
-            error.name === 'RequestTimeoutError' ||
-            error.name === 'HubUnavailableError' ||
-            error.name === 'TypeError' ||
-            error.message.includes('connection') ||
-            error.message.includes('transport')),
+          error instanceof SettlementHookError ||
+          (error instanceof Error &&
+            (error.name === 'SettlementPendingError' ||
+              error.name === 'RecoveryRequiredError' ||
+              error.name === 'RequestTimeoutError' ||
+              error.name === 'HubUnavailableError' ||
+              error.name === 'TypeError' ||
+              error.message.includes('connection') ||
+              error.message.includes('transport'))),
         onFailure: (error) => {
           void fail(record.groupID, created, error)
         },
@@ -214,7 +221,14 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     runtimes.set(record.groupID, runtime)
     views.set(record.groupID, view)
     if (!background) await registry.snapshot(record.groupID)
-    if (record.status === 'removed') await runtime.stop(new Error('Group has no active peer'))
+    if (record.status === 'removed') {
+      try {
+        await runtime.stop(new Error('Group has no active peer'))
+      } catch (error) {
+        params.logger?.warn('Removed group settlement failed', { groupID: record.groupID, error })
+        throw error
+      }
+    }
     if (background && record.status === 'active') void start(record.groupID, runtime)
     return view
   }

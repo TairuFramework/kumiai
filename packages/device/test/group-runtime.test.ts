@@ -1,5 +1,6 @@
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { GroupPeer } from '@kumiai/rpc'
+import { getLogger } from '@sozai/log'
 import { expect, test, vi } from 'vitest'
 
 import { createGroupRuntime } from '../src/group-runtime.js'
@@ -112,6 +113,8 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
   const storage = await createMemoryDeviceWorld().open()
   const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'retry')).localLog })
   let attempts = 0
+  const logger = getLogger('runtime-retry')
+  const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {})
   const peer: GroupPeer<Record<string, never>> = {
     protocol: () => {
       throw new Error('No protocols')
@@ -120,7 +123,8 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
     retryAppDelivery: async () => {},
     commit: async () => ({}),
     replay: async () => {
-      if (++attempts === 1) throw new Error('network')
+      if (++attempts <= 2) throw new Error('network')
+      if (attempts === 3) throw new Error('another network error')
       return {}
     },
     recover: async () => ({ advanced: false, reenact: [] }),
@@ -134,12 +138,19 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
   const runtime = createGroupRuntime({
     source: async () => ({ hub, logSource: 'loopback:retry' }),
     build: async () => peer,
+    logger,
     retry: () => true,
   })
   await runtime.start()
   const commit = runtime.commit(async () => 'committed')
   expect(await commit).toBe('committed')
-  expect(attempts).toBe(2)
+  expect(attempts).toBe(4)
+  expect(warnings).toHaveBeenCalledTimes(2)
+  attempts = 0
+  runtime.reconcile()
+  expect(await runtime.commit(async () => 'committed again')).toBe('committed again')
+  expect(warnings).toHaveBeenCalledTimes(4)
+  warnings.mockRestore()
   await runtime.stop()
 }, 30_000)
 

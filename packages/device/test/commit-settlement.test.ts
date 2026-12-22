@@ -3,13 +3,13 @@ import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { encodeGroupAnchor, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
-import type { PendingCommit } from '@kumiai/rpc'
 import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
+import { createDevice } from '../src/device.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 
 async function fixture() {
@@ -161,53 +161,6 @@ test('failed reissue retains the receipt and never reports a loss', async () => 
   expect(
     (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
   ).toHaveLength(1)
-  await f.registry.registry.dispose()
-})
-
-test('a waiting removal rejects with CommitLostError and consumes its receipt without the loss hook', async () => {
-  const f = await fixture()
-  let losses = 0
-  const commits = createDeviceGroupCommits({
-    device: {
-      identity: f.real.committer.identity,
-      runtime: f.runtime,
-      storage: f.storage,
-      protocols: {},
-      handlers: () => ({}),
-      hooks: {
-        commitLost: async () => {
-          losses++
-        },
-      },
-    },
-    registry: f.registry,
-    groupID: f.groupID,
-  })
-  const peer = {
-    commit: async ({ build }: { build: () => Promise<PendingCommit> }) => {
-      const pending = await build()
-      await commits.journal.put({
-        publishID: 'lost',
-        expectedHead: null,
-        epoch: Number(f.group.epoch),
-        commit: pending.commit,
-        tokens: pending.tokens,
-        bodies: pending.bodies,
-        kind: pending.kind,
-        journal: pending.journal,
-      })
-      await commits.journal.clear({ publishID: 'lost', outcome: 'lost' })
-      pending.onDiscarded()
-      return { lost: { kind: 'remove' as const, journal: pending.journal } }
-    },
-  }
-  await expect(commits.remove(peer, f.member.identity.id)).rejects.toMatchObject({
-    name: 'CommitLostError',
-  })
-  expect(losses).toBe(0)
-  expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
-    [],
-  )
   await f.registry.registry.dispose()
 })
 
@@ -748,4 +701,96 @@ test('cleanup failure preserves the commit error and logs the cleanup error', as
   expect(warnings).toHaveBeenCalledTimes(1)
   warnings.mockRestore()
   await f.registry.registry.dispose()
+}, 30_000)
+
+for (const outcome of ['lost', 'recovered'] as const) {
+  test(`an unobservable custom commit reports its ${outcome} receipt`, async () => {
+    const f = await fixture()
+    const commitLost = vi.fn(async () => {})
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        runtime: f.runtime,
+        storage: f.storage,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: { commitLost },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    try {
+      await commits.journal.put({
+        publishID: 'unobservable',
+        expectedHead: null,
+        epoch: Number(f.group.epoch),
+        commit: new Uint8Array(),
+        tokens: [],
+        bodies: [],
+        kind: 'ledger',
+        journal: encodeCommitRecord({
+          kind: 'ledger',
+          candidate: serializeGroupState(f.group),
+          added: [],
+          removed: [],
+        }),
+      })
+      await commits.journal.clear({ publishID: 'unobservable', outcome })
+      await commits.settle()
+      expect(commitLost).toHaveBeenCalledTimes(1)
+    } finally {
+      await f.registry.registry.dispose()
+    }
+  }, 30_000)
+}
+
+test('a removed group logs a failing settlement hook during startup', async () => {
+  const f = await fixture()
+  await f.registry.registry.dispose()
+  const records = (await f.storage.device(f.storage.base)).groups
+  const record = await records.get(f.groupID)
+  if (record == null) throw new Error('Missing group')
+  await records.replace({
+    ...record,
+    status: 'removed',
+    receipts: [
+      {
+        publishID: 'removed-loss',
+        outcome: 'lost',
+        kind: 'remove',
+        bodies: [],
+        journal: encodeCommitRecord({
+          kind: 'remove',
+          candidate: serializeGroupState(f.group),
+          added: [],
+          removed: [f.member.identity.id],
+        }),
+      },
+    ],
+  })
+  const logger = getLogger('removed-settlement')
+  const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+  const device = await createDevice({
+    identity: f.real.committer.identity,
+    runtime: f.runtime,
+    storage: f.storage,
+    protocols: {},
+    handlers: () => ({}),
+    logger,
+    hooks: {
+      commitLost: async () => {
+        throw new RangeError('removed hook failed')
+      },
+    },
+  })
+  try {
+    expect(warnings).toHaveBeenCalledWith(
+      'Removed group settlement failed',
+      expect.objectContaining({ groupID: f.groupID }),
+    )
+    expect((await records.get(f.groupID))?.receipts).toHaveLength(1)
+  } finally {
+    await device.dispose().catch(() => {})
+    warnings.mockRestore()
+  }
 }, 30_000)

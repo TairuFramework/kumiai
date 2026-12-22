@@ -95,6 +95,8 @@ for (const anchored of [false, true]) {
     await removed.forget()
     await expect(reopened.join(invite)).rejects.toMatchObject({ name: 'GroupForgottenError' })
     const rejoined = await reopened.join(await a.invite((await reopened.prepareJoin()).request))
+    expect(rejoined === removed).toBe(false)
+    await expect(removed.snapshot()).rejects.toMatchObject({ name: 'GroupForgottenError' })
     const held = rejoined.protocol('app')
     await held.dispatch('ping')
     await a.remove(reopened.did)
@@ -452,12 +454,16 @@ for (const anchored of [false, true]) {
   test(`older invites consume their pending request without replacing a newer membership, anchored ${anchored}`, async () => {
     const wire = wireFixture(cleanup, { chains: anchored, authorize: () => true })
     const storage = await createMemoryDeviceWorld().open()
+    const signals: Array<AbortSignal> = []
     const common = {
       runtime: createRuntime({
         fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
       }),
       protocols,
-      handlers: () => ({ app: { ping: async () => {} } }),
+      handlers: ({ signal }: { signal: AbortSignal }) => {
+        signals.push(signal)
+        return { app: { ping: async () => {} } }
+      },
       createHubTransport: () => wire.openTransport(),
       controllerSigner: {
         controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
@@ -480,9 +486,14 @@ for (const anchored of [false, true]) {
     await a.remove(bob.did)
     const newer = await a.invite((await bob.prepareJoin()).request)
     const b = await bob.join(newer)
+    await b.protocol('app').dispatch('ping')
+    const builds = signals.length
+    const activeSignals = signals.filter((signal) => !signal.aborted)
     const before = await b.snapshot()
     expect(await bob.join(older)).toBe(b)
     expect(await b.snapshot()).toEqual(before)
+    expect(signals).toHaveLength(builds)
+    expect(activeSignals.every((signal) => !signal.aborted)).toBe(true)
     expect(await (await storage.device(storage.base)).joins.cancel(olderRequest.requestID)).toBe(
       false,
     )
