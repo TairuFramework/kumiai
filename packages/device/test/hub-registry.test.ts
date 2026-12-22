@@ -1,3 +1,4 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import { createMultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type {
@@ -12,7 +13,7 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { createHubRegistry } from '../src/hub-registry.js'
-import { canonicalHubURL } from '../src/hub-url.js'
+import { canonicalHubURL, createHubAddresses } from '../src/hub-url.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 
 test.each([
@@ -131,7 +132,8 @@ test('leases dial through newest live owner, release once and revoke retained ca
   await dialer?.createClient(new AbortController().signal)
   expect(firstDial).not.toHaveBeenCalled()
   expect(secondDial).toHaveBeenCalledTimes(1)
-  expect(await dialer?.onAccessDenied?.()).toBe(true)
+  expect(await dialer?.onAccessDenied?.({ refusedDID: 'did:key:refused' })).toBe(true)
+  expect(secondDenied).toHaveBeenCalledWith({ refusedDID: 'did:key:refused' })
   await b.dispose()
   expect(dispose).toHaveBeenCalledTimes(1)
 })
@@ -372,6 +374,8 @@ test('authenticated leases expose chain and use only live diallers', async () =>
       return createHubLike(params)
     },
   })
+  const firstResolve = vi.fn(async () => identity.id)
+  const secondResolve = vi.fn(async () => identity.id)
   const firstDID = vi.fn(() => identity.id)
   const secondDID = vi.fn(() => identity.id)
   const first = vi.fn()
@@ -379,12 +383,23 @@ test('authenticated leases expose chain and use only live diallers', async () =>
   const base = { hubURL: 'https://hub.example', runtime: createRuntime(), localDID: identity.id }
   const a = registry.acquire({
     ...base,
-    authenticatedHub: { identity, getHubDID: firstDID, createTransport: first },
+    authenticatedHub: {
+      identity,
+      crypto: nobleCrypto,
+      getHubDID: firstDID,
+      resolveHubDID: firstResolve,
+      createTransport: first,
+    },
   })
   expect(a.chain).toBeDefined()
   const b = registry.acquire({
     ...base,
-    authenticatedHub: { identity, getHubDID: secondDID, createTransport: second },
+    authenticatedHub: {
+      identity,
+      getHubDID: secondDID,
+      resolveHubDID: secondResolve,
+      createTransport: second,
+    },
   })
   expect(() => registry.acquire({ ...base, createClient: vi.fn() })).toThrow('same form')
   captured?.authenticatedHub.getHubDID()
@@ -392,11 +407,28 @@ test('authenticated leases expose chain and use only live diallers', async () =>
   expect(first).not.toHaveBeenCalled()
   expect(second).toHaveBeenCalledTimes(1)
   expect(secondDID).toHaveBeenCalled()
+  await captured?.authenticatedHub.resolveHubDID?.(new AbortController().signal)
+  expect(secondResolve).toHaveBeenCalledTimes(1)
+  expect(firstResolve).not.toHaveBeenCalled()
   await a.dispose()
+  await captured?.authenticatedHub.resolveHubDID?.(new AbortController().signal)
+  expect(secondResolve).toHaveBeenCalledTimes(2)
   await captured?.authenticatedHub.createTransport(new AbortController().signal)
   expect(first).not.toHaveBeenCalled()
   expect(second).toHaveBeenCalledTimes(2)
   expect(b.chain).toBeDefined()
+  expect(captured?.authenticatedHub.crypto).toBe(nobleCrypto)
+  const thirdDID = vi.fn(() => identity.id)
+  const c = registry.acquire({
+    ...base,
+    authenticatedHub: { identity, getHubDID: thirdDID, createTransport: second },
+  })
+  await expect(
+    captured?.authenticatedHub.resolveHubDID?.(new AbortController().signal),
+  ).resolves.toBe(identity.id)
+  expect(thirdDID).toHaveBeenCalledTimes(1)
+  expect(secondResolve).toHaveBeenCalledTimes(2)
+  await c.dispose()
   await b.dispose()
 })
 
@@ -438,4 +470,34 @@ test('a stuck disposal permits a successor after five seconds', async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('private registry keys use stored canonical URLs and never mapped addresses', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  const mapping = vi.fn(() => 'http://10.0.0.2/')
+  const create = vi.fn(
+    (): ReconnectingDeviceHub => ({
+      ...local,
+      connected: false,
+      pinStoreID: () => {},
+      retryNow: async () => true,
+      dispose: async () => {},
+    }),
+  )
+  const registry = createHubRegistry({
+    create,
+    addresses: createHubAddresses({ allowPrivateHTTP: true, resolveHubURL: mapping }),
+  })
+  const base = { localDID: 'did:key:z6MkDevice', runtime: createRuntime(), createClient: vi.fn() }
+  expect(() =>
+    createHubRegistry({ create }).acquire({ ...base, hubURL: 'http://hub.local' }),
+  ).toThrow('HTTPS')
+  const a = registry.acquire({ ...base, hubURL: 'http://hub.local#fragment' })
+  const b = registry.acquire({ ...base, hubURL: 'http://hub.local/' })
+  expect(create).toHaveBeenCalledTimes(1)
+  const c = registry.acquire({ ...base, hubURL: 'http://other.local/' })
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(mapping).not.toHaveBeenCalled()
+  await Promise.all([a.dispose(), b.dispose(), c.dispose()])
 })

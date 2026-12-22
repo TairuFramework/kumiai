@@ -1,9 +1,10 @@
+import { normalizeDID } from '@kokuin/token'
 import { fetchHubInfo, type HubInfo, HubStoreChangedError } from '@kumiai/hub-client'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import { awaitSourceWork } from './hub-source.js'
-import { canonicalHubURL } from './hub-url.js'
+import { createHubAddresses, type HubAddresses, isLoopbackHubURL } from './hub-url.js'
 import type { HubRecordStore } from './records.js'
 
 export type ResolveHubIdentityParams = { hubURL: string; hint?: string; signal?: AbortSignal }
@@ -19,6 +20,7 @@ export type HubIdentityResolver = {
   dialURL(params: { hubURL: string; signal?: AbortSignal }): Promise<string>
 }
 export type CreateHubIdentityResolverParams = {
+  addresses?: HubAddresses
   records: () => Promise<HubRecordStore>
   readStoreID: (params: {
     hubURL: string
@@ -31,57 +33,113 @@ export type CreateHubIdentityResolverParams = {
   logger?: Logger
 }
 
+export type HubIdentityUnverifiedErrorParams = {
+  hubURL: string
+  knownDID: string
+  answeredDID: string
+}
+
+export class HubIdentityUnverifiedError extends Error {
+  #hubURL: string
+  #knownDID: string
+  #answeredDID: string
+
+  constructor(params: HubIdentityUnverifiedErrorParams) {
+    super(`Hub identity change at ${params.hubURL} cannot be verified over HTTP`)
+    this.name = 'HubIdentityUnverifiedError'
+    this.#hubURL = params.hubURL
+    this.#knownDID = params.knownDID
+    this.#answeredDID = params.answeredDID
+  }
+
+  get hubURL(): string {
+    return this.#hubURL
+  }
+
+  get knownDID(): string {
+    return this.#knownDID
+  }
+
+  get answeredDID(): string {
+    return this.#answeredDID
+  }
+}
+
+type HubLookup = { info: HubInfo; dialURL: string }
+
 export function createHubIdentityResolver(
   params: CreateHubIdentityResolverParams,
 ): HubIdentityResolver {
-  const pending = new Map<string, Promise<HubInfo>>()
+  const addresses = params.addresses ?? createHubAddresses()
+  const pending = new Map<string, Promise<HubLookup>>()
   const failures = new Map<string, { error: unknown; at: number }>()
-  const cached = new Map<string, { info: HubInfo; at: number }>()
-  const lookup = (hubURL: string, refusedDID?: string): Promise<HubInfo> => {
-    const running = pending.get(hubURL)
+  const cached = new Map<string, { result: HubLookup; at: number }>()
+  const lookup = async (input: {
+    hubURL: string
+    refusedDID?: string
+    dialURL?: string
+  }): Promise<HubLookup> => {
+    const { hubURL, refusedDID } = input
+    const dialURL = input.dialURL ?? (await addresses.dial(hubURL))
+    const key = JSON.stringify([hubURL, dialURL])
+    const running = pending.get(key)
     if (running != null) return running
-    const held = cached.get(hubURL)
+    const held = cached.get(key)
     if (
       held != null &&
-      held.info.did !== refusedDID &&
+      held.result.info.did !== refusedDID &&
       params.runtime.monotonicNow() - held.at < (params.refreshIntervalMs ?? 10_000)
     )
-      return Promise.resolve(held.info)
-    const failed = failures.get(hubURL)
+      return held.result
+    const failed = failures.get(key)
     if (
       failed != null &&
       params.runtime.monotonicNow() - failed.at < (params.refreshIntervalMs ?? 10_000)
     )
-      return Promise.reject(failed.error)
-    const work = fetchHubInfo({ hubURL, fetch: params.runtime.fetch }).then((info) => {
-      cached.set(hubURL, { info, at: params.runtime.monotonicNow() })
-      return info
-    })
-    pending.set(hubURL, work)
+      throw failed.error
+    const work = (async () => {
+      const info = await fetchHubInfo({ hubURL: dialURL, fetch: params.runtime.fetch })
+      const result = { info, dialURL }
+      cached.set(key, { result, at: params.runtime.monotonicNow() })
+      return result
+    })()
+    pending.set(key, work)
     void work.catch((error: unknown) => {
-      failures.set(hubURL, { error, at: params.runtime.monotonicNow() })
+      failures.set(key, { error, at: params.runtime.monotonicNow() })
     })
     const finish = () => {
-      if (pending.get(hubURL) === work) pending.delete(hubURL)
+      if (pending.get(key) === work) pending.delete(key)
     }
     void work.then(finish, finish)
     return work
   }
   const refresh = async (input: RefreshHubIdentityParams): Promise<string> => {
     input.signal?.throwIfAborted()
-    const hubURL = canonicalHubURL(input.hubURL)
+    const hubURL = addresses.canonical(input.hubURL)
     const records = await params.records()
     const previousDID = await records.getServerDID(hubURL)
-    let info: HubInfo
+    let result: HubLookup
     try {
-      info = await awaitSourceWork({ work: lookup(hubURL, input.refusedDID), signal: input.signal })
+      result = await awaitSourceWork({
+        work: lookup({ hubURL, refusedDID: input.refusedDID }),
+        signal: input.signal,
+      })
     } catch (error) {
       input.signal?.throwIfAborted()
       params.logger?.warn('Hub info lookup failed', { hubURL, error })
       if (previousDID != null) return previousDID
       throw error
     }
+    input.signal?.throwIfAborted()
+    const { info } = result
     if (info.did === previousDID) return previousDID
+    const dialled = new URL(result.dialURL)
+    if (dialled.protocol === 'http:' && !isLoopbackHubURL(dialled)) {
+      const knownDID = previousDID ?? input.refusedDID
+      if (normalizeDID(info.did) !== normalizeDID(knownDID))
+        throw new HubIdentityUnverifiedError({ hubURL, knownDID, answeredDID: info.did })
+      return knownDID
+    }
     const check = async (serverDID: string) => {
       const observedStoreID = await params.readStoreID({ hubURL, serverDID, signal: input.signal })
       if (input.expectedStoreID != null && observedStoreID !== input.expectedStoreID)
@@ -102,12 +160,12 @@ export function createHubIdentityResolver(
     refresh,
     resolve: async (input) => {
       input.signal?.throwIfAborted()
-      const hubURL = canonicalHubURL(input.hubURL)
+      const hubURL = addresses.canonical(input.hubURL)
       const records = await params.records()
       const stored = await records.getServerDID(hubURL)
       if (stored != null) return stored
       if (input.hint != null) return input.hint
-      const info = await awaitSourceWork({ work: lookup(hubURL), signal: input.signal })
+      const { info } = await awaitSourceWork({ work: lookup({ hubURL }), signal: input.signal })
       input.signal?.throwIfAborted()
       if (await records.setServerDID({ hubURL, expected: null, serverDID: info.did }))
         return info.did
@@ -117,22 +175,25 @@ export function createHubIdentityResolver(
     },
     dialURL: async ({ hubURL: input, signal }) => {
       signal?.throwIfAborted()
-      const hubURL = canonicalHubURL(input)
-      const url = new URL(hubURL)
-      if (url.pathname !== '/' || url.search !== '' || url.hash !== '') return hubURL
+      const hubURL = addresses.canonical(input)
+      const dialURL = await addresses.dial(hubURL)
+      signal?.throwIfAborted()
+      const url = new URL(dialURL)
+      if (url.pathname !== '/' || url.search !== '') return dialURL
       let info: HubInfo
       try {
-        info = await awaitSourceWork({ work: lookup(hubURL), signal })
+        const result = await awaitSourceWork({ work: lookup({ hubURL, dialURL }), signal })
+        info = result.info
       } catch {
         signal?.throwIfAborted()
-        return hubURL
+        return dialURL
       }
       const relay = info.protocols.relay
-      if (relay == null) return hubURL
-      const target = new URL(relay, hubURL)
+      if (relay == null) return dialURL
+      const target = new URL(relay, dialURL)
       if (target.origin !== url.origin)
         throw new Error(`Relay origin ${target.origin} differs from hub origin ${url.origin}`)
-      return canonicalHubURL(target.toString())
+      return addresses.canonical(target.toString())
     },
   }
 }

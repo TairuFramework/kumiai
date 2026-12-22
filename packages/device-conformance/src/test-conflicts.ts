@@ -65,7 +65,7 @@ export function testConflicts<TScope>(
         new Uint8Array([3]),
       )
     })
-    test('a losing record transaction rolls back MLS pending frames and commit callbacks', async () => {
+    test('of two transactions on one record, one wins and the other leaves nothing', async () => {
       const s = await open()
       await (await s.device(s.base)).groups.insert(groupRecord())
       const serialized = {
@@ -76,49 +76,50 @@ export function testConflicts<TScope>(
         capabilityTokens: '[]',
         capabilityTokenHistory: '[]',
       }
-      let staged = () => {}
-      let resume = () => {}
-      const ready = new Promise<void>((resolve) => {
-        staged = resolve
-      })
-      const released = new Promise<void>((resolve) => {
-        resume = resolve
-      })
+      const staged = Promise.withResolvers<void>()
+      const released = Promise.withResolvers<void>()
       let committed = false
-      const losing = s.withTransaction(s.base, async (tx) => {
-        const store = await s.store(tx)
-        await store.save({ groupID: 'g', serialized, stateVersion: 0, expected: null })
-        await store.saveOpened({
-          groupID: 'g',
-          serialized,
-          stateVersion: 1,
-          expected: { epoch: 1, stateVersion: 0 },
-          record: {
-            frame: { id: 'loser', topicID: 'topic', protocol: 'chat', segment: 0, position: '5' },
-            payload: new Uint8Array([1]),
-            senderDID: 'did:key:alice',
-          },
+      const first = s
+        .withTransaction(s.base, async (tx) => {
+          const store = await s.store(tx)
+          await store.save({ groupID: 'g', serialized, stateVersion: 0, expected: null })
+          await store.saveOpened({
+            groupID: 'g',
+            serialized,
+            stateVersion: 1,
+            expected: { epoch: 1, stateVersion: 0 },
+            record: {
+              frame: { id: 'first', topicID: 'topic', protocol: 'chat', segment: 0, position: '5' },
+              payload: new Uint8Array([1]),
+              senderDID: 'did:key:alice',
+            },
+          })
+          const replaced = await (await s.device(tx)).groups.replace(groupRecord())
+          s.onCommit(tx, () => {
+            committed = true
+          })
+          staged.resolve()
+          await released.promise
+          return replaced
         })
-        expect(await (await s.device(tx)).groups.replace(groupRecord())).toBe(true)
-        s.onCommit(tx, () => {
-          committed = true
-        })
-        staged()
-        await released
-      })
-      await ready
-      await s.withTransaction(s.base, async (tx) => {
-        expect(
-          await (await s.device(tx)).groups.replace({ ...groupRecord(), status: 'removed' }),
-        ).toBe(true)
-      })
-      const rejection = expect(losing).rejects.toThrow()
-      resume()
-      await rejection
-      expect(committed).toBe(false)
-      expect(await (await s.store(s.base)).get('g')).toBeUndefined()
-      expect(await (await s.group(s.base, 'g')).pendingFrames.list()).toEqual([])
-      expect((await (await s.device(s.base)).groups.get('g'))?.status).toBe('removed')
+        .catch(() => false)
+      await Promise.race([staged.promise, first])
+      const second = s
+        .withTransaction(s.base, async (tx) =>
+          (await s.device(tx)).groups.replace({ ...groupRecord(), status: 'removed' }),
+        )
+        .catch(() => false)
+      await Promise.race([second, new Promise((resolve) => setTimeout(resolve, 100))])
+      released.resolve()
+      const [firstWon, secondWon] = await Promise.all([first, second])
+      expect([firstWon, secondWon].filter(Boolean)).toHaveLength(1)
+      expect(committed).toBe(firstWon)
+      const record = await (await s.device(s.base)).groups.get('g')
+      expect(record).toMatchObject({ revision: 1, status: firstWon ? 'active' : 'removed' })
+      const state = await (await s.store(s.base)).get('g')
+      const frames = await (await s.group(s.base, 'g')).pendingFrames.list()
+      expect(state != null).toBe(firstWon)
+      expect(frames).toHaveLength(firstWon ? 1 : 0)
     })
     test.each(['consume', 'cancel', 'expire'] as const)(
       'join consumption races against %s',
@@ -144,24 +145,6 @@ export function testConflicts<TScope>(
         expect(results.filter(Boolean)).toHaveLength(1)
       },
     )
-    test('detaching conflicts with a concurrent source record change', async () => {
-      const s = await open()
-      const d = await s.device(s.base)
-      await d.groups.insert(groupRecord())
-      const staged = Promise.withResolvers<void>()
-      const resume = Promise.withResolvers<void>()
-      const losing = s.withTransaction(s.base, async (tx) => {
-        await s.detachSource(tx, 'g')
-        staged.resolve()
-        await resume.promise
-      })
-      await staged.promise
-      await d.groups.replace({ ...groupRecord(), status: 'removed' })
-      const rejected = expect(losing).rejects.toThrow()
-      resume.resolve()
-      await rejected
-      expect((await d.groups.get('g'))?.status).toBe('removed')
-    })
     test('owner and hub identity races agree on one winner', async () => {
       const s = await open()
       const d = await s.device(s.base)

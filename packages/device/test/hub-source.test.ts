@@ -4,6 +4,7 @@ import { createHTTPHubClient } from '@kumiai/hub-client'
 import { expect, test } from 'vitest'
 
 import { discoverHubSource } from '../src/hub-source.js'
+import { createHubAddresses } from '../src/hub-url.js'
 
 async function fixture(verifyReply = true) {
   const server = randomIdentity()
@@ -65,4 +66,25 @@ test('a connection arriving after abort is disposed', async () => {
   delayed.resolve(client)
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
   expect(client.signal.aborted).toBe(true)
+})
+
+test('private log source stores the canonical stored URL rather than the dialled URL', async () => {
+  const client = await fixture()
+  expect(
+    await discoverHubSource({
+      hubURL: 'http://hub.local#fragment',
+      addresses: createHubAddresses({
+        allowPrivateHTTP: true,
+        resolveHubURL: () => 'http://10.0.0.1',
+      }),
+      connect: async () => client,
+    }),
+  ).toEqual({ hubURL: 'http://hub.local/', hubStoreID: 'store', logSource: 'hub:store' })
+})
+
+test('log source discovery stays strict by default', async () => {
+  const client = await fixture()
+  await expect(
+    discoverHubSource({ hubURL: 'http://hub.local', connect: async () => client }),
+  ).rejects.toThrow('HTTPS')
 })

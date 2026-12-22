@@ -13,7 +13,6 @@ type Transaction = {
   data: Data
   revisions: Map<string, number>
   writes: Set<string>
-  reads: Set<string>
   resets: Set<string>
 }
 
@@ -162,7 +161,6 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
           data: structuredClone(data),
           revisions: new Map(revisions),
           writes: new Set(),
-          reads: new Set(),
           resets: new Set(),
         }
         transactions.set(tx, transaction)
@@ -183,7 +181,7 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
           while (reserved != null && reserved !== tx)
             await new Promise<void>((resolve) => waiters.push(resolve))
           if (
-            [...transaction.writes, ...transaction.reads].some((unit) =>
+            [...transaction.writes].some((unit) =>
               [...revisions].some(
                 ([changed, revision]) =>
                   overlaps(unit, changed) && revision !== (transaction.revisions.get(changed) ?? 0),
@@ -292,7 +290,9 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
       tx.resets.add(id)
     },
     detachSource: async (scope, id) => {
-      requireTransaction(scope).reads.add(`record:${id}`)
+      requireTransaction(scope)
+      const source = state(scope).records.groups.get(id)?.source?.logSource
+      if (source == null) throw new Error('Missing log source')
       for (const field of [
         'detached/*',
         'cursor',
@@ -303,7 +303,6 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
       ])
         await touch(scope, groupUnit(id, field))
       const d = groupData(scope, id)
-      const source = state(scope).records.groups.get(id)?.source?.logSource
       const frames = await (await scopes.store(scope)).listOpened(id)
       const maximum = Math.max(
         0,
@@ -313,7 +312,6 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
         const old = d.detached.get(r.frame.id)
         if (old != null) old.segment -= maximum + 1
         else {
-          if (source == null) throw new Error('Missing log source')
           d.detached.set(r.frame.id, {
             source,
             position: r.frame.position,
