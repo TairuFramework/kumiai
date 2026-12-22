@@ -1,0 +1,59 @@
+import { createGroupCrypto, createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createGroupPeer, type GroupPeer, type GroupPeerParams } from '@kumiai/rpc'
+
+import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
+import type { DeviceGroupRegistry } from './group-registry.js'
+import type { GroupSource } from './group-runtime.js'
+
+export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols> = {
+  device: CreateDeviceParams<TScope, Protocols>
+  registry: DeviceGroupRegistry<TScope>
+  group: DeviceGroup<Protocols>
+  source: GroupSource
+} & DevicePeerNotices
+export type DevicePeerNotices = {
+  onAppDeliveryStalled: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryStalled']>
+  onAppDeliveryResumed: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryResumed']>
+}
+
+export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProtocols>(
+  params: BuildDeviceGroupPeerParams<TScope, Protocols>,
+): Promise<GroupPeer<Protocols>> {
+  const { device, registry, group, source } = params
+  const ports = await device.storage.group(device.storage.base, group.id)
+  const entrySlot = createLedgerEntrySlot()
+  const access = registry.access(group.id, { entrySlot })
+  const crypto = createGroupCrypto({
+    access,
+    runtime: device.runtime,
+    pending: {
+      list: () => ports.pendingFrames.list(),
+      complete: (id) => ports.pendingFrames.complete(id),
+      persistOpened: async () => {
+        throw new Error('Durable opens require registry access')
+      },
+    },
+  })
+  return createGroupPeer({
+    ...source,
+    crypto,
+    localDID: device.identity.id,
+    protocols: device.protocols,
+    handlers: device.handlers(group),
+    runtime: device.runtime,
+    mls: createGroupMLS({ access, identity: device.identity, entrySlot, runtime: device.runtime }),
+    appOutbox: ports.appOutbox,
+    appOutboxLimit: 1024,
+    journal: ports.commitJournal,
+    recoveryJournal: ports.recoveryJournal,
+    anchorStore: ports.anchor,
+    appCursorStore: ports.appCursor,
+    registrationStore: ports.registration,
+    adoptionObligations: ports.adoptionObligations,
+    adoptJournalled: async () => {
+      throw new Error('Local groups have no commit journal codec')
+    },
+    onAppDeliveryStalled: params.onAppDeliveryStalled,
+    onAppDeliveryResumed: params.onAppDeliveryResumed,
+  })
+}
