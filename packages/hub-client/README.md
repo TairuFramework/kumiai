@@ -125,6 +125,9 @@ mailbox cleanup creates no log gap.
 `HubLikeEvent` includes `{ type: 'subscriptionFailed', topicID, error }` on the `status` event stream.
 It reports failed subscription restoration, including proof-factory failures, with the original proof error or decoded hub error.
 
+A `TopicDeniedError` is permanent for that topic only. The adapter drops the topic, does not retry it and stays connected.
+On first subscribe the call rejects and no event is emitted. Subscribe again to try later.
+
 ## Payloads are bytes; the client encodes them
 
 `payload` is `Uint8Array`. The wire schema declares it `contentEncoding: 'base64'`, and

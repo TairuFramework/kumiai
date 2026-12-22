@@ -48,6 +48,9 @@ one durable per-device identifier the hub stores. The default allows any authent
 hook should allow any action it does not recognise, so that a hook written before a variant shipped
 does not start refusing a procedure that used to be ungated.
 
+A refused subscribe or topic fetch on an unbound topic, by the hook or by the discovery rule, fails with
+`HUB_TOPIC_DENIED` (`TopicDeniedError`). Other refusals keep `HUB_AUTHORIZATION_DENIED`.
+
 `receive/deliver` is asked before a frame is delivered, with a short cache, and before each wake, without one.
 Hooks must settle: disposing the hub waits for running checks.
 A host that calls `createWakeDispatcher` itself must supply `canWake`, which decides whether a device may be
