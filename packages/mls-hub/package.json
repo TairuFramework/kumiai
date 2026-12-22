@@ -41,6 +41,7 @@
     "@kumiai/hub-protocol": "workspace:^",
     "@kumiai/mls": "workspace:^",
     "@sozai/codec": "catalog:",
+    "@sozai/error": "catalog:",
     "@sozai/result": "catalog:",
     "@sozai/runtime": "catalog:"
   },

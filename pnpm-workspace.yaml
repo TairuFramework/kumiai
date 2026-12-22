@@ -46,6 +46,7 @@ catalog:
   '@sozai/bytes': ^0.1.0
   '@sozai/cache': ^0.1.0
   '@sozai/codec': ^0.5.1
+  '@sozai/error': ^0.1.0
   '@sozai/event': ^0.1.7
   '@sozai/http-server': ^0.3.1
   '@sozai/json': ^0.4.1
