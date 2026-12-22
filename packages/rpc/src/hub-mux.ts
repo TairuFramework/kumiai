@@ -3,6 +3,7 @@ import {
   AuthorizationDeniedError,
   RetentionExceededError,
   type StoredMessage,
+  TopicDeniedError,
 } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
@@ -150,8 +151,11 @@ function isPermanentSubscribeFailure(error: unknown): boolean {
   return (
     error instanceof RetentionExceededError ||
     error instanceof AuthorizationDeniedError ||
+    error instanceof TopicDeniedError ||
     (error instanceof Error &&
-      (error.name === 'RetentionExceededError' || error.name === 'AuthorizationDeniedError'))
+      (error.name === 'RetentionExceededError' ||
+        error.name === 'AuthorizationDeniedError' ||
+        error.name === 'TopicDeniedError'))
   )
 }
 

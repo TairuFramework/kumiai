@@ -48,7 +48,6 @@ import type {
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
-  AuthorizationDeniedError,
   assertQuotaCharges,
   ChainExistsError,
   ControllerStaleError,
@@ -68,6 +67,7 @@ import {
   StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
+  TopicDeniedError,
   TopicInUseError,
   TopicNotBoundError,
 } from '@kumiai/hub-protocol'
@@ -1855,7 +1855,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           .where('topic_id', '=', topicID)
           .executeTakeFirst()
         if (owner != null && owner.owner_did !== subscriberDID) {
-          throw new AuthorizationDeniedError('Not authorized to subscribe to topic')
+          throw new TopicDeniedError('Not authorized to subscribe to topic')
         }
       }
       if (subscribeParams.discovery === 'owner') {

@@ -41,6 +41,7 @@ export {
   StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
+  TopicDeniedError,
   TopicInUseError,
   TopicNotBoundError,
   WakeNotSupportedError,

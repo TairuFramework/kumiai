@@ -11,6 +11,7 @@ import {
   RateLimitedError,
   RetentionExceededError,
   type StoredMessage,
+  TopicDeniedError,
 } from '@kumiai/hub-protocol'
 import { DEFAULT_RATE_LIMITS } from '@kumiai/hub-server'
 import {
@@ -4494,3 +4495,220 @@ test.each(['abort', 'release'] as const)(
     expect(topics.has('shared')).toBe(false)
   },
 )
+
+test.each(['first', 'reconnect', 'automatic retry', 'retryNow'] as const)(
+  'topic denial during %s preserves the relay and forgets the refused topic',
+  async (path) => {
+    const identity = randomIdentity()
+    const topicID = wireTopic('refused-topic')
+    const healthy = wireTopic('healthy-topic')
+    let connections = 0
+    let attempts = 0
+    let allow = false
+    let failFetch = false
+    let transient = false
+    const relay = await startTestRelay({
+      authorize: (request) => {
+        if (request.action === 'topic/fetch' && request.topicID === topicID) return !failFetch
+        if (request.action !== 'subscribe' || request.topicID !== topicID) return true
+        attempts++
+        if (allow || (path !== 'first' && connections === 1)) return true
+        if (transient) throw new Error('temporary failure')
+        return false
+      },
+    })
+    const publisher = randomIdentity()
+    const publishingAdapter = createHubLike({
+      runtime: createClockRuntime(),
+      localDID: publisher.id,
+      createClient: () =>
+        new Client<HubProtocol>({
+          transport: new ClientTransport<HubProtocol>({ url: relay.url }),
+          identity: publisher,
+          serverID: relay.identity.id,
+        }),
+    })
+    const clients: Array<Client<HubProtocol>> = []
+    const events: Array<HubLikeEvent> = []
+    const adapter = createHubLike({
+      runtime: createClockRuntime(),
+      localDID: identity.id,
+      createClient: () => {
+        connections++
+        const client = new Client<HubProtocol>({
+          transport: new ClientTransport<HubProtocol>({ url: relay.url }),
+          identity,
+          serverID: relay.identity.id,
+        })
+        clients.push(client)
+        return client
+      },
+      backoffBaseMs: path === 'retryNow' ? 60_000 : 200,
+      backoffMaxMs: path === 'retryNow' ? 60_000 : 200,
+      backoffJitter: 0,
+    })
+    req(adapter.events).on('status', (event) => {
+      events.push(event)
+    })
+    const stream = collectMessages(adapter.receive({ subscriberDID: identity.id }))
+    const subscribe = () => adapter.subscribe({ subscriberDID: identity.id, topicID })
+    const failed = () => events.filter((event) => event.type === 'subscriptionFailed')
+    try {
+      await adapter.subscribe({ subscriberDID: identity.id, topicID: healthy })
+      if (path === 'first') {
+        await expect(subscribe()).rejects.toBeInstanceOf(TopicDeniedError)
+        expect(failed()).toHaveLength(0)
+      } else {
+        await subscribe()
+        transient = path === 'automatic retry' || path === 'retryNow'
+        await req(clients[0]).dispose()
+        if (path === 'retryNow') {
+          await vi.waitFor(() => expect(adapter.connected).toBe(false))
+          await adapter.retryNow()
+        }
+        await vi.waitFor(() => expect(failed()).toHaveLength(1))
+        transient = false
+        if (path === 'retryNow') await adapter.retryNow()
+        await vi.waitFor(() => {
+          expect(failed()).toHaveLength(path === 'reconnect' ? 1 : 2)
+          expect(failed().at(-1)).toMatchObject({ topicID, error: expect.any(TopicDeniedError) })
+        })
+      }
+      expect(adapter.connected).toBe(true)
+      const stoppedAt = attempts
+      if (path === 'first') {
+        await req(clients[0]).dispose()
+        await vi.waitFor(() => {
+          expect(connections).toBe(2)
+          expect(adapter.connected).toBe(true)
+        })
+      }
+      await delay(450)
+      await adapter.retryNow()
+      expect(attempts).toBe(stoppedAt)
+      await publishingAdapter.publish({
+        senderDID: publisher.id,
+        topicID: healthy,
+        payload: new TextEncoder().encode('still receiving'),
+      })
+      await frameWithPayload({
+        messages: stream.messages,
+        text: 'still receiving',
+        what: 'healthy delivery after refusal',
+      })
+      await expect(
+        Promise.resolve(req(adapter.unsubscribe)({ subscriberDID: identity.id, topicID })),
+      ).resolves.toBeUndefined()
+      expect(attempts).toBe(stoppedAt)
+      allow = true
+      await subscribe()
+      failFetch = true
+      await expect(
+        adapter.fetchTopic({ subscriberDID: identity.id, topicID }),
+      ).rejects.toBeInstanceOf(TopicDeniedError)
+      await publishingAdapter.publish({
+        senderDID: publisher.id,
+        topicID,
+        payload: new TextEncoder().encode('resubscribed'),
+      })
+      await frameWithPayload({
+        messages: stream.messages,
+        text: 'resubscribed',
+        what: 'delivery after fetch refusal',
+      })
+      expect(adapter.connected).toBe(true)
+      expect(connections).toBe(2)
+    } finally {
+      stream.stop()
+      await adapter.dispose()
+      await publishingAdapter.dispose()
+      await relay.close()
+    }
+  },
+  15000,
+)
+
+test('a refused receive connection still ends the adapter', async () => {
+  const identity = randomIdentity()
+  const relay = await startTestRelay({ authorize: ({ action }) => action !== 'receive' })
+  const adapter = createHubLike({
+    runtime: createClockRuntime(),
+    localDID: identity.id,
+    createClient: () =>
+      new Client<HubProtocol>({
+        transport: new ClientTransport<HubProtocol>({ url: relay.url }),
+        identity,
+        serverID: relay.identity.id,
+      }),
+  })
+  const events: Array<HubLikeEvent> = []
+  req(adapter.events).on('status', (event) => {
+    events.push(event)
+  })
+  try {
+    await Promise.resolve(
+      adapter.subscribe({
+        subscriberDID: identity.id,
+        topicID: wireTopic('denied-connection'),
+      }),
+    ).catch(() => {})
+    await vi.waitFor(() => {
+      expect(events).toContainEqual({
+        type: 'disconnected',
+        error: expect.objectContaining({ code: HUB_ERROR_CODES.authorizationDenied }),
+      })
+    })
+    expect(adapter.connected).toBe(false)
+    await expect(adapter.retryNow()).rejects.toMatchObject({
+      code: HUB_ERROR_CODES.authorizationDenied,
+    })
+  } finally {
+    await adapter.dispose()
+    await relay.close()
+  }
+})
+
+describe('unsubscribing after a topic refusal', () => {
+  const topicDenied = (): RequestError =>
+    new RequestError({
+      code: HUB_ERROR_CODES.topicDenied,
+      message: 'Not authorized to subscribe to topic',
+    })
+  const createTopics = (fake: FakeClient): TopicSubscriptions => {
+    return new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+  }
+
+  test('a topic refused on first subscribe is released without a hub request', async () => {
+    const fake = createFakeClient({ subscribeError: () => topicDenied() })
+    const topics = createTopics(fake)
+    await expect(topics.subscribe('refused')).rejects.toBeInstanceOf(TopicDeniedError)
+    const sent = fake.requests.length
+    expect(topics.release('refused')).toBe(false)
+    await topics.remove('refused')
+    expect(fake.requests.length).toBe(sent)
+  })
+
+  test('a topic accepted earlier and refused later still sends its unsubscribe', async () => {
+    let refuse = false
+    const fake = createFakeClient({ subscribeError: () => (refuse ? topicDenied() : undefined) })
+    const topics = createTopics(fake)
+    await topics.subscribe('refused')
+    const generation = fake.requests.length
+    refuse = true
+    await expect(topics.resubscribe('refused')).rejects.toBeInstanceOf(RequestError)
+    topics.forget('refused')
+    expect(topics.release('refused')).toBe(true)
+    await topics.remove('refused')
+    const unsubscribes = fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')
+    expect(unsubscribes).toHaveLength(1)
+    expect(
+      fake.requests.slice(generation).filter((r) => r.procedure === 'hub/v1/subscribe'),
+    ).toHaveLength(1)
+  })
+})

@@ -64,22 +64,22 @@ describe('authorize dispatch on newly-gated actions', () => {
     ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
   })
 
-  test('topic/fetch refusal throws with the authorization-denied wire code', async () => {
+  test('topic/fetch refusal throws with the topic-denied wire code', async () => {
     const { handlers } = setup({ authorize: (req) => req.action !== 'topic/fetch' })
     await expect(
       (handlers['hub/v1/topic/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/topic/fetch', param: { topicID: 't' } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.topicDenied })
   })
 
-  test('subscribe refusal now uses the authorization-denied wire code (not raw EK02)', async () => {
+  test('subscribe refusal now uses the topic-denied wire code (not raw EK02)', async () => {
     const { handlers } = setup({ authorize: (req) => req.action !== 'subscribe' })
     await expect(
       (handlers['hub/v1/subscribe'] as any)(
         reqCtx({ prc: 'hub/v1/subscribe', param: { topicID: 't' } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.topicDenied })
   })
 })
 

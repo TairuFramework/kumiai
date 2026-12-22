@@ -39,16 +39,16 @@ test('owner bypasses a denying hook and excludes other readers permanently', asy
   await subscribe()
   await expect(handlers['hub/v1/topic/fetch'](context({ topicID }))).resolves.toBeDefined()
   await expect(subscribe(OTHER)).rejects.toMatchObject({
-    code: HUB_ERROR_CODES.authorizationDenied,
+    code: HUB_ERROR_CODES.topicDenied,
     message: 'Not authorized to subscribe to topic',
   })
   await expect(handlers['hub/v1/topic/fetch'](context({ topicID }, OTHER))).rejects.toMatchObject({
-    code: HUB_ERROR_CODES.authorizationDenied,
+    code: HUB_ERROR_CODES.topicDenied,
     message: 'Not authorized to fetch topic',
   })
   await expect(publish()).resolves.toHaveProperty('sequenceID')
   await store.unsubscribe({ subscriberDID: OWNER, topicID })
-  await expect(subscribe(OTHER)).rejects.toHaveProperty('code', HUB_ERROR_CODES.authorizationDenied)
+  await expect(subscribe(OTHER)).rejects.toHaveProperty('code', HUB_ERROR_CODES.topicDenied)
   await expect(publish()).rejects.toMatchObject(denied)
   expect(authorize).not.toHaveBeenCalled()
 })
@@ -266,6 +266,31 @@ test.each([OWNER, OTHER])(
     } finally {
       controller.abort()
       await done
+    }
+  },
+)
+
+test.each(['subscribe', 'topic/fetch'] as const)(
+  'unbound %s hook refusal preserves its default message and reason',
+  async (action) => {
+    for (const reason of [undefined, 'host policy refusal']) {
+      const { handlers } = setup({
+        discovery: undefined,
+        authorize: () => ({ allow: false, reason }),
+      })
+      const request = context({ topicID: 'unbound' })
+      const call =
+        action === 'subscribe'
+          ? handlers['hub/v1/subscribe'](request)
+          : handlers['hub/v1/topic/fetch'](request)
+      await expect(call).rejects.toMatchObject({
+        code: HUB_ERROR_CODES.topicDenied,
+        message:
+          reason ??
+          (action === 'subscribe'
+            ? 'Not authorized to subscribe to topic'
+            : 'Not authorized to fetch topic'),
+      })
     }
   },
 )

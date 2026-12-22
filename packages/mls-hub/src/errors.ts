@@ -61,6 +61,7 @@ export class HubRefusedError extends Error {
 
 const REFUSED_CODES: ReadonlySet<string> = new Set<string>([
   HUB_ERROR_CODES.authorizationDenied,
+  HUB_ERROR_CODES.topicDenied,
   HUB_ERROR_CODES.invalidPayload,
   ErrorCodes.ACCESS_DENIED,
   ErrorCodes.MESSAGE_TOO_LARGE,
@@ -69,6 +70,7 @@ const REFUSED_CODES: ReadonlySet<string> = new Set<string>([
 
 const CODE_BY_NAME: Readonly<Record<string, HubErrorCode>> = {
   AuthorizationDeniedError: HUB_ERROR_CODES.authorizationDenied,
+  TopicDeniedError: HUB_ERROR_CODES.topicDenied,
   HeadMismatchError: HUB_ERROR_CODES.headMismatch,
   InvalidPayloadError: HUB_ERROR_CODES.invalidPayload,
   KeyPackageFetchLimitError: HUB_ERROR_CODES.keyPackageFetchLimit,
