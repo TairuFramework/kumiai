@@ -7,6 +7,8 @@ import {
   randomIdentity,
   type SigningIdentity,
 } from '@kokuin/token'
+import type { HubRegistry } from '@kumiai/device'
+import type { CreateAuthenticatedHubLikeParams } from '@kumiai/hub-client'
 import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type { HubProtocol, PublishParams, StoredMessage } from '@kumiai/hub-protocol'
 import { RateLimitedError } from '@kumiai/hub-protocol'
@@ -109,13 +111,14 @@ type WireTransport = DirectTransports<
 
 export function wireFixture(
   cleanup: Array<() => Promise<unknown>>,
-  options: { now?: number; authorize?: AuthorizeHook } = {},
+  options: { now?: number; authorize?: AuthorizeHook; registry?: HubRegistry } = {},
 ) {
   let now = options.now ?? Math.floor(Date.now() / 1000)
   let identity = randomIdentity()
   const first: WireTransport = new DirectTransports()
   const transports = [first]
   let store = createMemoryStore()
+  const connectionCounts = new Map<string, number>()
   const publicationAttempts: Array<PublishParams> = []
   const limitedTopics = new Set<string>()
   const makeHub = (transport: WireTransport['server']) =>
@@ -168,7 +171,13 @@ export function wireFixture(
     }
     let offline: PromiseWithResolvers<void> | undefined
     const raw = new HubClient({ client: newClient() })
-    const adapter = createHubLike({
+    const registry = options.registry
+    const createAdapter =
+      registry == null
+        ? createHubLike
+        : (params: CreateAuthenticatedHubLikeParams) =>
+            registry.acquire({ ...params, hubURL: 'https://hub.example' })
+    const adapter = createAdapter({
       ...expectation,
       localDID: memberIdentity.id,
       runtime: createRuntime(),
@@ -181,6 +190,10 @@ export function wireFixture(
             await raceSignal(gate.promise, signal)
           }
           signal.throwIfAborted()
+          connectionCounts.set(
+            memberIdentity.id,
+            (connectionCounts.get(memberIdentity.id) ?? 0) + 1,
+          )
           current = new DirectTransports()
           transports.push(current)
           hub.server.handle(current.server)
@@ -230,6 +243,7 @@ export function wireFixture(
     },
     connect,
     publicationAttempts,
+    connectionCounts,
     rateLimitNextPublication: (topicID: string) => limitedTopics.add(topicID),
     now: () => now,
     advance: () => {

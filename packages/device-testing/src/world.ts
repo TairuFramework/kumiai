@@ -13,6 +13,7 @@ type Transaction = {
   data: Data
   revisions: Map<string, number>
   writes: Set<string>
+  reads: Set<string>
   resets: Set<string>
 }
 
@@ -161,6 +162,7 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
           data: structuredClone(data),
           revisions: new Map(revisions),
           writes: new Set(),
+          reads: new Set(),
           resets: new Set(),
         }
         transactions.set(tx, transaction)
@@ -181,7 +183,7 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
           while (reserved != null && reserved !== tx)
             await new Promise<void>((resolve) => waiters.push(resolve))
           if (
-            [...transaction.writes].some((unit) =>
+            [...transaction.writes, ...transaction.reads].some((unit) =>
               [...revisions].some(
                 ([changed, revision]) =>
                   overlaps(unit, changed) && revision !== (transaction.revisions.get(changed) ?? 0),
@@ -290,7 +292,7 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
       tx.resets.add(id)
     },
     detachSource: async (scope, id) => {
-      requireTransaction(scope)
+      requireTransaction(scope).reads.add(`record:${id}`)
       for (const field of [
         'detached/*',
         'cursor',

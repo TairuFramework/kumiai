@@ -117,6 +117,8 @@ export function testRecords<TScope>(
         groupID: 'g',
       })
       expect(await joins.put(join)).toBe(false)
+      expect(await joins.put({ ...join, requestDigest: 'new-digest' })).toBe(false)
+      expect(await joins.put({ ...join, requestID: 'new-request' })).toBe(false)
       expect(await joins.cancel('request')).toBe(false)
       expect(await joins.expire(20)).toBe(0)
       expect(await joins.find('digest')).toEqual({
