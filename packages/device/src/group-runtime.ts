@@ -4,6 +4,7 @@ import type { Logger } from '@sozai/log'
 
 import type { DeviceProtocols } from './device-types.js'
 import { DeviceDisposedError, HubUnavailableError } from './errors.js'
+import { createGroupHub, type GroupHub } from './group-hub.js'
 import { awaitSourceWork } from './hub-source.js'
 import { createTaskScope } from './tasks.js'
 
@@ -33,6 +34,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   const work = createTaskScope()
   let reconciled = Promise.withResolvers<void>()
   const ready = Promise.withResolvers<void>()
+  let hubView: GroupHub | undefined
   let peer: GroupPeer<Protocols> | undefined
   let preparing: Promise<void> | undefined
   let settled = false
@@ -75,7 +77,8 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       preparing ??= work.run(async () => {
         const source = await params.source(work.signal)
         work.signal.throwIfAborted()
-        peer = await params.build(source, work.signal)
+        hubView = createGroupHub(source.hub)
+        peer = await params.build({ ...source, hub: hubView.hub }, work.signal)
         work.signal.throwIfAborted()
         ready.resolve()
       })
@@ -147,9 +150,13 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           await preparing?.catch(() => {})
           if (peer != null) {
             try {
-              await peer.dispose()
+              const disposing = peer.dispose()
+              hubView?.close(failure)
+              await disposing
             } catch (error) {
               errors.push(error)
+            } finally {
+              hubView?.close(failure)
             }
             try {
               await peer.drained()
@@ -158,6 +165,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
             }
             peer = undefined
           }
+          hubView?.close(failure)
           await work.settled()
           try {
             await params.stopped?.()
