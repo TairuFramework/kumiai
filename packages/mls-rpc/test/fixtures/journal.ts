@@ -1,4 +1,4 @@
-import type { CommitJournal, JournalEntry } from '@kumiai/rpc'
+import type { CommitJournal, CommitJournalClearParams, JournalEntry } from '@kumiai/rpc'
 
 export type MemoryCommitJournal = CommitJournal & {
   slot: () => JournalEntry | null
@@ -36,7 +36,7 @@ export function createMemoryCommitJournal(
     async get() {
       return structuredClone(entry)
     },
-    async clear(publishID: string) {
+    async clear({ publishID }: CommitJournalClearParams) {
       if (entry?.publishID !== publishID) return
       trace?.push(`journal.clear:${publishID}`)
       entry = null

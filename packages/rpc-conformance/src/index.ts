@@ -19,7 +19,11 @@ export {
   type ConformanceCommitCursor,
   testAppOutboxConformance,
 } from './app-outbox.js'
-export type { ConformanceCommitJournalMarkAcceptedParams } from './commit-journal.js'
+export type {
+  ConformanceCommitJournalClearParams,
+  ConformanceCommitJournalMarkAcceptedParams,
+  ConformanceCommitJournalOutcome,
+} from './commit-journal.js'
 export {
   type ConformanceCommitJournal,
   type ConformanceJournalEntry,

@@ -1708,7 +1708,7 @@ test.each(localWindows)(
     const restarted = h.restart()
     await h.proofs.proveInstalled()
     await restarted.replace()
-    await journal.clear('local')
+    await journal.clear({ publishID: 'local', outcome: 'installed' })
     await restarted.walk()
     expect(h.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ node: h.node(1) }))
     expect(h.fetch.mock.calls[0]?.[0].after).toBeUndefined()
