@@ -3,7 +3,7 @@ import { Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { EnkakuErrors } from '@enkaku/protocol'
-import { DirectTransports, decodeMessage } from '@enkaku/transport'
+import { DirectTransports, decodeMessage, encodeMessage } from '@enkaku/transport'
 import { createUnsignedToken, type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   AuthorizationDeniedError,
@@ -4786,39 +4786,156 @@ test('closing a pending subscribe defers the retained topic until the next conne
     AnyServerMessageOf<HubProtocol>,
     AnyClientMessageOf<HubProtocol>
   >()
-  const initial = new Client<HubProtocol>({ transport: first.client })
-  const next = new Client<HubProtocol>({ transport: second.client })
-  let client = initial
-  const topics = new TopicSubscriptions({
-    pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
-    signal: new AbortController().signal,
-    getClient: () => client,
-    getConnection: () => (client === initial ? 1 : 2),
-    isDisposed: () => false,
+  let connections = 0
+  const subscriberDID = 'did:test:device'
+  const adapter = createHubLike({
+    runtime: createClockRuntime(),
+    localDID: subscriberDID,
+    createClient: () =>
+      new Client<HubProtocol>({ transport: ++connections === 1 ? first.client : second.client }),
+    backoffBaseMs: 1,
+    backoffMaxMs: 1,
+    backoffJitter: 0,
   })
   const topicID = wireTopic('defer')
+  const requests: Array<unknown> = []
+  const serving = (async () => {
+    for await (const { payload } of second.server) {
+      if (payload.typ !== 'request') continue
+      requests.push(payload)
+      await second.server.write(
+        createUnsignedToken({
+          payload: { typ: 'result', rid: payload.rid, val: { subscribed: true, generation: '1' } },
+        }),
+      )
+    }
+  })()
   try {
-    const pending = topics.subscribe(topicID)
+    const pending = adapter.subscribe({ subscriberDID, topicID })
+    expect((await first.server.read()).value?.payload.typ).toBe('channel')
     expect((await first.server.read()).value?.payload).toMatchObject({
       prc: 'hub/v1/subscribe',
       prm: { topicID },
     })
     await first.dispose()
-    await expect(pending).resolves.toBe(false)
-    expect(topics.topics()).toEqual([topicID])
-    client = next
-    const retry = topics.resubscribe(topicID)
-    const request = (await second.server.read()).value?.payload
+    await expect(pending).resolves.toBeUndefined()
+    expect(connections).toBe(2)
+    expect(requests[0]).toMatchObject({ prc: 'hub/v1/subscribe', prm: { topicID } })
+  } finally {
+    await adapter.dispose()
+    await Promise.all([first.dispose(), second.dispose()])
+    await serving
+  }
+})
+
+test.each([
+  [403, 'HTTP_DENIED'],
+  [503, 'HTTP_OUTCOME_UNKNOWN'],
+  [429, 'HTTP_LIMITED'],
+] as const)(
+  'direct subscribe rejects HTTP %i with %s while receive stays open',
+  async (status, reason) => {
+    const subscriberDID = 'did:test:device'
+    const attempts: Array<string> = []
+    const fetch: Fetch = async (_, init) => {
+      if (typeof init?.body === 'string') {
+        const { payload } = decodeMessage<AnyClientMessageOf<HubProtocol>>(JSON.parse(init.body))
+        if (payload.typ === 'channel')
+          return new Response(new ReadableStream(), {
+            headers: { 'enkaku-session-id': 'test', 'content-type': 'text/event-stream' },
+          })
+        if (payload.typ === 'request' && payload.prc === 'hub/v1/subscribe') {
+          const { topicID } = payload.prm
+          const retry = attempts.includes(topicID)
+          attempts.push(topicID)
+          if (!retry) return new Response(null, { status })
+          return Response.json(
+            encodeMessage(
+              createUnsignedToken({
+                payload: {
+                  typ: 'result',
+                  rid: payload.rid,
+                  val: { subscribed: true, generation: '1' },
+                },
+              }),
+            ),
+          )
+        }
+      }
+      return new Response(null, { status: 204 })
+    }
+    const connect = () =>
+      new Client<HubProtocol>({
+        transport: new ClientTransport<HubProtocol>({ url: 'https://example.test', fetch }),
+      })
+    const client = connect()
+    let connections = 0
+    const request = vi.spyOn(client, 'request')
+    const adapter = createHubLike({
+      runtime: createClockRuntime(),
+      localDID: subscriberDID,
+      createClient: () => (++connections === 1 ? client : connect()),
+      backoffBaseMs: 1,
+      backoffMaxMs: 1,
+    })
+    const owned = wireTopic('owned')
+    const unowned = wireTopic('unowned')
+    try {
+      for (const topicID of [owned, unowned]) {
+        const ownerSignal = topicID === owned ? new AbortController().signal : undefined
+        const pending = adapter.subscribe({ subscriberDID, topicID, ownerSignal })
+        const result = await Promise.race([
+          Promise.resolve(pending).catch((error: unknown) => error),
+          delay(1000),
+        ])
+        expect(result).toBeInstanceOf(RequestError)
+        expect(result).toMatchObject({ data: { reason, status } })
+        await expect(request.mock.results.at(-1)?.value).rejects.toBe(result)
+        expect(adapter.connected).toBe(true)
+      }
+      await expect(adapter.retryNow()).resolves.toBe(true)
+      expect(attempts).toEqual([owned, unowned, unowned])
+      await adapter.retryNow()
+      expect(attempts).toHaveLength(3)
+      await client.dispose()
+      await pollUntil({ predicate: () => connections === 2 && adapter.connected, timeoutMs: 1000 })
+      expect(attempts).toEqual([owned, unowned, unowned, unowned])
+    } finally {
+      await adapter.dispose()
+    }
+  },
+)
+
+test('remote TOPIC_NOT_BOUND rejects and keeps an unowned topic armed', async () => {
+  const transports = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  const client = new Client<HubProtocol>({ transport: transports.client })
+  const topics = new TopicSubscriptions({
+    getClient: () => client,
+    getConnection: () => 0,
+    isDisposed: () => false,
+    signal: new AbortController().signal,
+    pacer: { acquire: async () => {} },
+  })
+  const topicID = wireTopic('remote-conflict')
+  try {
+    const pending = topics.subscribe(topicID)
+    const request = (await transports.server.read()).value?.payload
     if (request?.typ !== 'request') throw new Error('Expected request')
-    expect(request).toMatchObject({ prc: 'hub/v1/subscribe', prm: { topicID } })
-    await second.server.write(
+    const { code, data } = HubErrors.params('TOPIC_NOT_BOUND')
+    await transports.server.write(
       createUnsignedToken({
-        payload: { typ: 'result', rid: request.rid, val: { subscribed: true, generation: '1' } },
+        payload: { typ: 'error', rid: request.rid, code, data, msg: 'not bound' },
       }),
     )
-    await retry
+    await expect(pending).rejects.toBeInstanceOf(RequestError)
+    await expect(pending).rejects.toMatchObject({ code, data })
+    expect(topics.topics()).toEqual([topicID])
   } finally {
-    await Promise.all([initial.dispose(), next.dispose(), first.dispose(), second.dispose()])
+    await client.dispose()
+    await transports.dispose()
   }
 })
 

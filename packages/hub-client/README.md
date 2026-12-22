@@ -207,8 +207,13 @@ when the failure itself has that reason. Quota errors and handler limits do not 
 `isAccessDenied` recognises `ACCESS_DENIED`, `AUTHORIZATION_DENIED` and `TOKEN_EXPIRED`, plus
 a locally detected reply identity mismatch. Only custom clients that set `exp` on their messages
 can trigger `TOKEN_EXPIRED`. Neither the Enkaku client nor the hub client sets it.
-If a proxy returns HTTP 401 or 403 during subscription recovery, the adapter reconnects with
-backoff and keeps the topics. It does not call `onAccessDenied` for those responses.
+
+If a proxy returns HTTP 401 or 403, a direct `subscribe()` rejects immediately with the original
+`RequestError` (`HTTP_UNAUTHENTICATED` or `HTTP_DENIED`). An unowned topic stays armed for
+`retryNow()` or the next connection. A call with an `ownerSignal` releases its retain.
+If every subscribe gets a proxy 401 or 403 during recovery, the adapter reconnects with
+backoff and keeps the topics. With `verifyReply`, these unsigned responses arrive as
+`REPLY_UNSIGNED`. None of these failures triggers `onAccessDenied`.
 
 `createHubLike` accepts `onAccessDenied?: () => Promise<boolean>`.
 The handler runs before the adapter tears down the refused connection.

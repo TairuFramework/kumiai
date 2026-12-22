@@ -23,7 +23,12 @@ import { AckLedger } from './ack-ledger.js'
 import { createChain } from './chain.js'
 import { HubClient } from './client.js'
 import { HubIdentityChangedError, HubStoreChangedError } from './errors.js'
-import { hubAnswered, isAccessDenied, isPermanentSubscribeFailure } from './hub-errors.js'
+import {
+  hubAnswered,
+  isAccessDenied,
+  isHTTPFailure,
+  isPermanentSubscribeFailure,
+} from './hub-errors.js'
 import type {
   CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
@@ -1088,7 +1093,11 @@ class HubLikeAdapter {
       try {
         accepted = await pending
       } catch (error) {
-        if (error instanceof ServerAuthenticationError) this.#failedTopics.add(topicID)
+        if (
+          error instanceof ServerAuthenticationError ||
+          (options.ownerSignal == null && isHTTPFailure(error) && this.#topics.has(topicID))
+        )
+          this.#failedTopics.add(topicID)
         throw error
       } finally {
         this.#pendingSubscribes.delete(settled)

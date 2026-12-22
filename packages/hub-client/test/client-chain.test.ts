@@ -52,16 +52,6 @@ const chainErrors = [
   ['INVALID_STATEMENT', InvalidStatementError],
 ] as const
 
-test.each(chainErrors)('preserves %s on a remote refusal', (reason, ErrorClass) => {
-  const error = new RequestError(new ErrorClass('chain request refused'))
-  expect(error).toMatchObject({
-    name: 'RequestError',
-    code: HubErrors.params(reason).code,
-    data: HubErrors.params(reason).data,
-  })
-  expect(error).toHaveProperty('message', 'chain request refused')
-})
-
 test.each(chainErrors)('%s leaves the hub-like adapter usable', async (reason, ErrorClass) => {
   const transports = new DirectTransports<
     AnyServerMessageOf<HubProtocol>,
@@ -101,6 +91,7 @@ test.each(chainErrors)('%s leaves the hub-like adapter usable', async (reason, E
   try {
     await expect(adapter.publish(params)).rejects.toMatchObject({
       name: 'RequestError',
+      message: 'chain request refused',
       code: HubErrors.params(reason).code,
       data: HubErrors.params(reason).data,
     })

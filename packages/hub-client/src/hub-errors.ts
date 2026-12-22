@@ -7,7 +7,14 @@ export function isHubReply(error: unknown): boolean {
   return (
     error instanceof RequestError &&
     !EnkakuErrors.isDirect(error, 'CONNECTION_FAILED', 'CONNECTION_LOST', 'CLIENT_CLOSED') &&
-    !HTTPTransportErrors.isDirect(
+    !isHTTPFailure(error)
+  )
+}
+
+export function isHTTPFailure(error: unknown): boolean {
+  return (
+    error instanceof RequestError &&
+    HTTPTransportErrors.isDirect(
       error,
       'HTTP_INVALID',
       'HTTP_UNAUTHENTICATED',

@@ -4,7 +4,7 @@ import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
-import { isHubReply, isPermanentSubscribeFailure } from './hub-errors.js'
+import { isHTTPFailure, isHubReply, isPermanentSubscribeFailure } from './hub-errors.js'
 import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
@@ -180,11 +180,12 @@ export class TopicSubscriptions {
       return true
     } catch (error) {
       const reply = isHubReply(error)
+      const requestFailure =
+        reply || isHTTPFailure(error) || error instanceof ServerAuthenticationError
       const localConflict = !reply && HubErrors.isDirect(error, 'TOPIC_NOT_BOUND')
       if (
         isSubscriptionProofFailure(error) ||
-        reply ||
-        error instanceof ServerAuthenticationError ||
+        requestFailure ||
         localConflict ||
         options?.ownerSignal?.aborted
       ) {
@@ -193,14 +194,7 @@ export class TopicSubscriptions {
       if (options?.ownerSignal?.aborted) throw options.ownerSignal.reason
       if (isSubscriptionProofFailure(error)) throw error.error
       if (localConflict) throw error
-      if (error instanceof ServerAuthenticationError) {
-        if (options?.ownerSignal == null) {
-          this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
-          this.#armTopic(topicID)
-        }
-        throw error
-      }
-      if (!reply) {
+      if (!requestFailure) {
         if (record != null && this.#retains.get(topicID)?.includes(record)) this.#armTopic(topicID)
         this.#logger?.debug('hub-like subscribe deferred to the next connection', {
           topicID,
