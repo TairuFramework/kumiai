@@ -7,7 +7,9 @@ import {
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { deriveChainID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { AuthorizeHook } from '@kumiai/hub-server'
-import { readHubAnchorKeys, signLedgerEntry } from '@kumiai/mls'
+import { encodeGroupAnchor, readHubAnchorKeys, signLedgerEntry } from '@kumiai/mls'
+import { createLedgerEntrySlot, GroupHandleRegistry } from '@kumiai/mls-rpc'
+import { createRealGroupFactory, type RealMember } from '@kumiai/mls-rpc-testing'
 import type { ControllerSigner } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
@@ -415,3 +417,48 @@ test('first contact saves its source before constructing handlers', async () => 
   await group.protocol('app').dispatch('ping')
   expect(await checked.promise).toBe(true)
 })
+
+test('two members on a hub receive messages without asking for them', async () => {
+  const { params } = await setup({ authorize: true })
+  const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'device-delivery')
+  const other = real.members[0]
+  if (other == null) throw new Error('Missing member')
+  const open = async (member: RealMember) => {
+    const storage = await createMemoryDeviceWorld().open()
+    const groupID = member.handle.groupID
+    await (await storage.device(storage.base)).groups.insert({
+      groupID,
+      revision: 0,
+      status: 'active',
+      membership: 0,
+      anchored: false,
+      anchor: encodeGroupAnchor(member.handle.anchor),
+      hubStoreID: null,
+      designatedHubURL: hubURL,
+      source: null,
+      hubChange: null,
+      installedPublishID: null,
+      receipts: [],
+    })
+    const registry = new GroupHandleRegistry({ scopes: storage, runtime: createRuntime() })
+    await registry.seed({ groupID, handle: member.handle, scope: storage.base })
+    await registry.dispose()
+    const ping = vi.fn(async () => {})
+    const device = await createDevice({
+      ...params,
+      identity: member.identity,
+      storage,
+      handlers: () => ({ app: { ping } }),
+    })
+    cleanup.push(() => device.dispose())
+    const group = device.group(groupID)
+    if (group == null) throw new Error('Missing group')
+    return { group, ping, storage }
+  }
+  const alice = await open(real.committer)
+  const bob = await open(other)
+  await bob.group.protocol('app').dispatch('ping')
+  await vi.waitFor(() => expect(alice.ping).toHaveBeenCalledTimes(1), { timeout: 20_000 })
+  await Promise.all(Array.from({ length: 100 }, () => alice.group.protocol('app').dispatch('ping')))
+  await vi.waitFor(() => expect(bob.ping).toHaveBeenCalledTimes(100), { timeout: 20_000 })
+}, 60_000)

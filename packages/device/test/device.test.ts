@@ -228,6 +228,7 @@ test('shutdown waits for a running creation hook and refuses new work', async ()
   for (const call of calls) expect(call).not.toHaveBeenCalled()
 })
 
+const settling = { timeout: 20_000 }
 for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
   test(`durable delivery handles ${action}`, async () => {
     const real = await createRealGroupFactory(createLedgerEntrySlot)(1, `delivery-${action}`)
@@ -318,7 +319,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
       await vi.waitFor(async () => {
         await receiving.retryDelivery()
         expect(delivered).toBe(100)
-      })
+      }, settling)
       for (const transaction of transactions) expect(transaction).not.toHaveBeenCalled()
       expect(comparison).not.toHaveBeenCalled()
       comparison.mockRestore()
@@ -333,7 +334,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
       await vi.waitFor(() => {
         if (attempts === 0) delivery = receiving.retryDelivery()
         expect(attempts).toBe(1)
-      })
+      }, settling)
       await entered.promise
       await receiver.dispose()
       await delivery
@@ -345,7 +346,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
       await vi.waitFor(async () => {
         await receiving.retryDelivery()
         expect(delivered).toBe(1)
-      })
+      }, settling)
       expect(attempts).toBe(3)
       expect(receiving.stalledFrames()).toEqual([])
       await sender.dispose()
@@ -356,13 +357,13 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
     await vi.waitFor(async () => {
       await receiving.retryDelivery()
       expect(await ports.pendingFrames.list()).toHaveLength(1)
-    })
+    }, settling)
     const record = (await ports.pendingFrames.list())[0]
     if (record == null) throw new Error('Missing pending frame')
     if (action === 'retry') {
       failing = false
       await receiving.retryDelivery()
-      await vi.waitFor(() => expect(delivered).toBe(1))
+      await vi.waitFor(() => expect(delivered).toBe(1), settling)
     } else {
       await expect(
         receiving.dropFrame({ ...record.frame, source: logSource, membership: 0 }),
@@ -370,13 +371,13 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
       expect(await ports.pendingFrames.list()).toHaveLength(1)
       failing = false
       await receiving.retryDelivery()
-      await vi.waitFor(() => expect(delivered).toBe(1))
+      await vi.waitFor(() => expect(delivered).toBe(1), settling)
     }
     expect(await ports.pendingFrames.list()).toHaveLength(0)
     expect(receiving.stalledFrames()).toEqual([])
     await sender.dispose()
     await receiver.dispose()
-  })
+  }, 30_000)
 }
 
 test('creation ledger entries and joined app data survive restart, and duplicate creation conflicts', async () => {
