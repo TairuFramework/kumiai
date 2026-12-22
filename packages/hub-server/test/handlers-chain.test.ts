@@ -123,7 +123,7 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
   return { store, registry, handlers, prove, publish }
 }
 
-const invalid = { code: 'HUB_INVALID_STATEMENT' }
+const invalid = { code: 'KM02', data: { reason: 'INVALID_STATEMENT' } }
 
 function recordingDispatcher(params: {
   store: HubStore
@@ -168,10 +168,12 @@ describe('chain handlers', () => {
       const { handlers } = await setup({ rateLimits: { perDID: { rate: 0, burst: 1 } } })
       const param = { topicID: memberTopic, requireBound: chainID, proof: 'invalid' }
       await expect(handlers[action](context(param))).rejects.toMatchObject({
-        code: 'HUB_TOPIC_NOT_BOUND',
+        code: 'KM05',
+        data: { reason: 'TOPIC_NOT_BOUND' },
       })
       await expect(handlers[action](context(param))).rejects.toMatchObject({
-        code: 'HUB_RATE_LIMITED',
+        code: 'KM07',
+        data: { reason: 'RATE_LIMITED' },
       })
     }
   })
@@ -712,7 +714,7 @@ describe('chain handlers', () => {
         handlers['hub/v1/topic/fetch'](
           context({ topicID: memberTopic, node: rootID, proof: '!', liveHead: true }),
         ),
-      ).rejects.toMatchObject({ code: 'HUB_INVALID_PAYLOAD' })
+      ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
       for (const call of calls) expect(call).not.toHaveBeenCalled()
     } finally {
       for (const call of calls) call.mockRestore()
@@ -806,9 +808,15 @@ describe('chain handlers', () => {
       context({ topicID: memberTopic, node: rootID, requireBound: chainID }),
     )
     if (change === 'unsubscribe-before')
-      await expect(fetch).rejects.toMatchObject({ code: 'HUB_NOT_SUBSCRIBED' })
+      await expect(fetch).rejects.toMatchObject({
+        code: 'KM02',
+        data: { reason: 'NOT_SUBSCRIBED' },
+      })
     else if (change.startsWith('binding'))
-      await expect(fetch).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+      await expect(fetch).rejects.toMatchObject({
+        code: 'KM05',
+        data: { reason: 'TOPIC_NOT_BOUND' },
+      })
     else {
       const result = await fetch
       expect(result.messages.length).toBeGreaterThan(0)
@@ -1303,7 +1311,8 @@ describe('chain handlers', () => {
       expect(omitted).not.toHaveProperty('nodes')
       const unknownChain = context({ chainID: toB64U(key(12).publicKey), nodes })
       await expect(handlers['hub/v1/chain/info'](unknownChain)).rejects.toMatchObject({
-        code: 'HUB_NODE_UNKNOWN',
+        code: 'KM05',
+        data: { reason: 'NODE_UNKNOWN' },
       })
       expect(calls).toEqual({ view: 0, nodes: 0 })
     })
@@ -1708,7 +1717,7 @@ describe('chain handlers', () => {
     }
     await expect(
       handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic })),
-    ).rejects.toMatchObject({ code: 'HUB_TOPIC_IN_USE' })
+    ).rejects.toMatchObject({ code: 'KM06', data: { reason: 'TOPIC_IN_USE' } })
   })
 
   test('live head uses one store fetch regardless of its non-null head', async () => {
@@ -1746,7 +1755,7 @@ describe('chain handlers', () => {
     await handlers['hub/v1/subscribe'](context({ topicID: commitTopic }))
     await expect(
       handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic })),
-    ).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
   })
 
   test('bound subscribes, fetches and receive gates avoid chain views', async () => {
@@ -1893,18 +1902,21 @@ describe('chain handlers', () => {
           context({ topicID: 'unbound', payload: toB64(root.publicKey) }),
         )
       await expect(request()).rejects.toMatchObject({
-        code: procedure === 'publish' ? 'EK02' : 'HUB_TOPIC_DENIED',
+        code: 'KM04',
+        data: { reason: procedure === 'publish' ? 'AUTHORIZATION_DENIED' : 'TOPIC_DENIED' },
         message: 'Host refused',
       })
       allow = true
       await expect(request()).resolves.toBeDefined()
       await expect(request()).rejects.toMatchObject({
-        code: 'HUB_RATE_LIMITED',
+        code: 'KM07',
+        data: { reason: 'RATE_LIMITED' },
         message: `${procedure === 'publish' ? 'Publish' : 'Subscribe'} rate limit exceeded for DID`,
       })
       allow = false
       await expect(request()).rejects.toMatchObject({
-        code: procedure === 'publish' ? 'EK02' : 'HUB_TOPIC_DENIED',
+        code: 'KM04',
+        data: { reason: procedure === 'publish' ? 'AUTHORIZATION_DENIED' : 'TOPIC_DENIED' },
         message: 'Host refused',
       })
     },
@@ -1923,7 +1935,11 @@ describe('chain handlers', () => {
           rotation: '!',
         }),
       ),
-    ).rejects.toMatchObject({ code: 'EK02', message: 'Host refused' })
+    ).rejects.toMatchObject({
+      code: 'KM04',
+      data: { reason: 'AUTHORIZATION_DENIED' },
+      message: 'Host refused',
+    })
   })
 
   test.each([1, 2])(
@@ -1986,7 +2002,8 @@ describe('chain handlers', () => {
       })
       await handlers['hub/v1/chain/info'](context({ chainID }))
       await expect(handlers[`hub/v1/chain/${procedure}`](context({}))).rejects.toMatchObject({
-        code: 'HUB_RATE_LIMITED',
+        code: 'KM07',
+        data: { reason: 'RATE_LIMITED' },
       })
     },
   )
@@ -2004,7 +2021,8 @@ describe('chain handlers', () => {
           context({ topicID: commitTopic, payload: toB64(root.publicKey), proof: '!' }),
         ),
       ).rejects.toMatchObject({
-        code: 'HUB_RATE_LIMITED',
+        code: 'KM07',
+        data: { reason: 'RATE_LIMITED' },
         message: `${procedure === 'publish' ? 'Publish' : procedure === 'subscribe' ? 'Subscribe' : 'Fetch'} rate limit exceeded for DID`,
       })
     },
@@ -2036,7 +2054,7 @@ describe('chain handlers', () => {
       expect(await store.getProof({ chainID, did: DID })).toBeNull()
       await expect(
         handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic, proof: inlineProof })),
-      ).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
+      ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'RATE_LIMITED' } })
       expect(await store.getProof({ chainID, did: DID })).toBeNull()
       expect(chainReads).toBe(0)
     },
@@ -2047,7 +2065,10 @@ describe('chain handlers', () => {
       rateLimits: { perTopic: { rate: 0, burst: 0 } },
       monotonicNow: () => 0,
     })
-    await expect(publish({ proof: '!' })).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
+    await expect(publish({ proof: '!' })).rejects.toMatchObject({
+      code: 'KM07',
+      data: { reason: 'RATE_LIMITED' },
+    })
   })
 
   test('refuses a genesis whose key does not derive its chain ID', async () => {
@@ -2217,7 +2238,10 @@ describe('chain handlers', () => {
 
   test('reports epoch key mismatch for a wrong node key', async () => {
     const { prove } = await setup()
-    await expect(prove(proof({}, child))).rejects.toMatchObject({ code: 'HUB_EPOCH_KEY_MISMATCH' })
+    await expect(prove(proof({}, child))).rejects.toMatchObject({
+      code: 'KM02',
+      data: { reason: 'EPOCH_KEY_MISMATCH' },
+    })
   })
 
   test('replays an accepted rotation ahead of limits and liveness', async () => {
@@ -2278,7 +2302,7 @@ describe('chain handlers', () => {
     }).toEqual(before)
     await expect(
       handlers['hub/v1/publish'](context({ topicID: memberTopic, payload: toB64(root.publicKey) })),
-    ).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'RATE_LIMITED' } })
   })
 
   test('the store replays a rotation accepted after the initial replay lookup', async () => {
@@ -2537,7 +2561,7 @@ describe('chain handlers', () => {
     )
     await expect(
       handlers['hub/v1/subscribe'](context({ topicID: commitTopic })),
-    ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
   })
 
   test('removed members fetch only their path through the removing commit after adoption', async () => {
@@ -2754,10 +2778,10 @@ describe('chain handlers', () => {
         for (const topicID of [commitTopic, memberTopic]) {
           await expect(
             handlers['hub/v1/subscribe'](context({ topicID, requireBound: chainID }, WITNESS)),
-          ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+          ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
           await expect(
             handlers['hub/v1/topic/fetch'](context({ topicID, requireBound: chainID }, WITNESS)),
-          ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+          ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
         }
         await expect(
           handlers['hub/v1/subscribe'](
@@ -2776,7 +2800,7 @@ describe('chain handlers', () => {
       await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
       await expect(
         handlers['hub/v1/topic/fetch'](context({ topicID, liveHead: true })),
-      ).rejects.toMatchObject({ code: 'HUB_INVALID_PAYLOAD' })
+      ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
     },
   )
 
@@ -3000,7 +3024,7 @@ describe('chain handlers', () => {
     })
     await expect(
       handlers['hub/v1/publish'](context({ topicID: memberTopic, payload: toB64(root.publicKey) })),
-    ).rejects.toMatchObject({ code: 'EK02' })
+    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
     expect(seen).toEqual(['publish'])
   })
 })

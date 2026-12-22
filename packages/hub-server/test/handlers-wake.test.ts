@@ -9,7 +9,7 @@ import type {
   WakeRegistry,
   WakeSender,
 } from '@kumiai/hub-protocol'
-import { HUB_ERROR_CODES, openWakeHint } from '@kumiai/hub-protocol'
+import { openWakeHint } from '@kumiai/hub-protocol'
 import { createMemoryWakeRegistry } from '@kumiai/hub-wake'
 import { p256 } from '@noble/curves/nist.js'
 import { fromUTF, toB64, toB64U } from '@sozai/codec'
@@ -285,7 +285,7 @@ describe('hub/v1/wake/register', () => {
           authSecret: recipientAuthSecretB64u,
         },
       }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.wakeNotSupported })
+    ).rejects.toMatchObject({ code: 'KM11', data: { reason: 'WAKE_NOT_SUPPORTED' } })
     await dispose()
   })
 
@@ -302,7 +302,7 @@ describe('hub/v1/wake/register', () => {
           authSecret: recipientAuthSecretB64u,
         },
       }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
     expect(await registry.get(clientDID)).toBeNull()
     await dispose()
   })
@@ -320,7 +320,7 @@ describe('hub/v1/wake/register', () => {
           authSecret: 'BBBB',
         },
       }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
     expect(await registry.get(clientDID)).toBeNull()
     await dispose()
   })
@@ -340,7 +340,7 @@ describe('hub/v1/wake/register', () => {
           authSecret: recipientAuthSecretB64u,
         },
       }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
     expect(await registry.get(clientDID)).toBeNull()
     await dispose()
   })
@@ -358,7 +358,7 @@ describe('hub/v1/wake/register', () => {
           authSecret: recipientAuthSecretB64u,
         },
       }),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
     expect(await registry.get(clientDID)).toBeNull()
     await dispose()
   })
@@ -377,7 +377,7 @@ describe('hub/v1/wake/register', () => {
           authSecret: recipientAuthSecretB64u,
         } as never,
       }),
-    ).rejects.toMatchObject({ code: 'EK08' })
+    ).rejects.toMatchObject({ code: 'EK02', data: { reason: 'INVALID_MESSAGE' } })
     expect(await registry.get('did:key:attacker')).toBeNull()
     await dispose()
   })
@@ -405,7 +405,8 @@ describe('the authorize hook gates both wake procedures', () => {
         },
       }),
     ).rejects.toMatchObject({
-      code: HUB_ERROR_CODES.authorizationDenied,
+      code: 'KM04',
+      data: { reason: 'AUTHORIZATION_DENIED' },
       message: 'no wake here',
     })
 
@@ -474,7 +475,8 @@ describe('the authorize hook gates both wake procedures', () => {
     allowUnregister = false
 
     await expect(client.request('hub/v1/wake/unregister', { param: {} })).rejects.toMatchObject({
-      code: HUB_ERROR_CODES.authorizationDenied,
+      code: 'KM04',
+      data: { reason: 'AUTHORIZATION_DENIED' },
     })
     expect(await registry.get(clientDID)).not.toBeNull()
     expect(seen.map((req) => req.action)).toEqual(['wake/register', 'wake/unregister'])
@@ -531,7 +533,8 @@ describe('hub/v1/wake/unregister', () => {
   test('refuses when the hub has no wake support', async () => {
     const { client, dispose } = await createTestHub({})
     await expect(client.request('hub/v1/wake/unregister', { param: {} })).rejects.toMatchObject({
-      code: HUB_ERROR_CODES.wakeNotSupported,
+      code: 'KM11',
+      data: { reason: 'WAKE_NOT_SUPPORTED' },
     })
     await dispose()
   })
@@ -566,7 +569,8 @@ describe('hub/v1/wake/unregister', () => {
       unregistered: false,
     })
     await expect(client.request('hub/v1/wake/unregister', { param: {} })).rejects.toMatchObject({
-      code: HUB_ERROR_CODES.rateLimited,
+      code: 'KM07',
+      data: { reason: 'RATE_LIMITED' },
     })
     await dispose()
   })

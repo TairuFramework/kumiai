@@ -180,7 +180,7 @@ for (const change of ['prune', 'publish', 'unsubscribe'] as const) {
       } else {
         await expect(
           client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC } }),
-        ).rejects.toMatchObject({ code: 'HUB_NOT_SUBSCRIBED' })
+        ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'NOT_SUBSCRIBED' } })
       }
     }
   })

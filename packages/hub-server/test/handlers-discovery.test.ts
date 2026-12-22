@@ -1,4 +1,4 @@
-import { discoveryTopic, HUB_ERROR_CODES } from '@kumiai/hub-protocol'
+import { discoveryTopic } from '@kumiai/hub-protocol'
 import { expect, test, vi } from 'vitest'
 
 import type { CreateHandlersParams } from '../src/handlers.js'
@@ -31,7 +31,11 @@ function setup(options: Partial<CreateHandlersParams> = {}) {
   return { store, handlers, subscribe, publish }
 }
 
-const denied = { code: 'EK02', message: 'Not authorized to publish to topic' }
+const denied = {
+  code: 'KM04',
+  data: { reason: 'AUTHORIZATION_DENIED' },
+  message: 'Not authorized to publish to topic',
+}
 
 test('owner bypasses a denying hook and excludes other readers permanently', async () => {
   const authorize = vi.fn(() => false)
@@ -39,16 +43,21 @@ test('owner bypasses a denying hook and excludes other readers permanently', asy
   await subscribe()
   await expect(handlers['hub/v1/topic/fetch'](context({ topicID }))).resolves.toBeDefined()
   await expect(subscribe(OTHER)).rejects.toMatchObject({
-    code: HUB_ERROR_CODES.topicDenied,
+    code: 'KM04',
+    data: { reason: 'TOPIC_DENIED' },
     message: 'Not authorized to subscribe to topic',
   })
   await expect(handlers['hub/v1/topic/fetch'](context({ topicID }, OTHER))).rejects.toMatchObject({
-    code: HUB_ERROR_CODES.topicDenied,
+    code: 'KM04',
+    data: { reason: 'TOPIC_DENIED' },
     message: 'Not authorized to fetch topic',
   })
   await expect(publish()).resolves.toHaveProperty('sequenceID')
   await store.unsubscribe({ subscriberDID: OWNER, topicID })
-  await expect(subscribe(OTHER)).rejects.toHaveProperty('code', HUB_ERROR_CODES.topicDenied)
+  await expect(subscribe(OTHER)).rejects.toMatchObject({
+    code: 'KM04',
+    data: { reason: 'TOPIC_DENIED' },
+  })
   await expect(publish()).rejects.toMatchObject(denied)
   expect(authorize).not.toHaveBeenCalled()
 })
@@ -117,7 +126,8 @@ test.each(['maxPerSender', 'maxPerTarget', 'maxTargetBytes'] as const)(
     await subscribe()
     await publish()
     await expect(publish()).rejects.toMatchObject({
-      code: HUB_ERROR_CODES.rateLimited,
+      code: 'KM07',
+      data: { reason: 'RATE_LIMITED' },
       message: 'Discovery publish rate limit exceeded',
     })
   },
@@ -284,7 +294,8 @@ test.each(['subscribe', 'topic/fetch'] as const)(
           ? handlers['hub/v1/subscribe'](request)
           : handlers['hub/v1/topic/fetch'](request)
       await expect(call).rejects.toMatchObject({
-        code: HUB_ERROR_CODES.topicDenied,
+        code: 'KM04',
+        data: { reason: 'TOPIC_DENIED' },
         message:
           reason ??
           (action === 'subscribe'
