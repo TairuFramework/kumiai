@@ -44,7 +44,7 @@ function isPrivateHost(hostname: string): boolean {
     const first = Number.parseInt(hostname.slice(1, hostname.indexOf(':')), 16)
     return (first >= 0xfc00 && first <= 0xfdff) || (first >= 0xfe80 && first <= 0xfebf)
   }
-  return hostname.endsWith('.local')
+  return hostname.length > '.local'.length && hostname.endsWith('.local')
 }
 
 export function createHubAddresses(params: HubAddressesParams = {}): HubAddresses {

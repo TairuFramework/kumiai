@@ -284,3 +284,46 @@ test('identity defaults refuse private HTTP and invalid mappings never reach fet
   await expect(mapped.resolver.dialURL({ hubURL })).rejects.toThrow('HTTPS')
   expect(mapped.fetch).not.toHaveBeenCalled()
 })
+
+test('lookups belong to the address that answered them', async () => {
+  const stored = 'http://127.0.0.1:7439/'
+  let dialled = 'http://10.0.0.8/'
+  const s = await createMemoryDeviceWorld().open()
+  const records = (await s.device(s.base)).hubs
+  const answers = new Map([
+    ['http://10.0.0.8/info', { did: 'did:key:first', protocols: { relay: '/first' } }],
+    ['http://10.0.0.9/info', { did: 'did:key:second', protocols: { relay: '/second' } }],
+  ])
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const answer = answers.get(String(input))
+    if (answer == null) throw new Error('Unreachable')
+    return Response.json(answer)
+  })
+  const resolver = createHubIdentityResolver({
+    addresses: createHubAddresses({ allowPrivateHTTP: true, resolveHubURL: () => dialled }),
+    records: async () => records,
+    runtime: createRuntime({ fetch }),
+    readStoreID: async () => 'store',
+  })
+  expect(await resolver.dialURL({ hubURL: stored })).toBe('http://10.0.0.8/first')
+  dialled = 'http://10.0.0.9/'
+  expect(await resolver.dialURL({ hubURL: stored })).toBe('http://10.0.0.9/second')
+  expect(await resolver.resolve({ hubURL: stored })).toBe('did:key:second')
+  dialled = 'http://10.0.0.7/'
+  expect(await resolver.dialURL({ hubURL: stored })).toBe('http://10.0.0.7/')
+  dialled = 'http://10.0.0.9/'
+  expect(await resolver.dialURL({ hubURL: stored })).toBe('http://10.0.0.9/second')
+})
+
+test('private HTTP does not store a hint that the hub refused', async () => {
+  const privateURL = 'http://10.0.0.1/'
+  const f = await fixture(createHubAddresses({ allowPrivateHTTP: true }))
+  const refreshed = await f.resolver.refresh({
+    hubURL: privateURL,
+    refusedDID: 'did:key:old',
+    expectedStoreID: null,
+  })
+  expect(refreshed).toBe('did:key:old')
+  expect(await f.records.getServerDID(privateURL)).toBeNull()
+  expect(f.readStoreID).not.toHaveBeenCalled()
+})

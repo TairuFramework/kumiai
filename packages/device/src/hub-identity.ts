@@ -74,40 +74,41 @@ export function createHubIdentityResolver(
   const pending = new Map<string, Promise<HubLookup>>()
   const failures = new Map<string, { error: unknown; at: number }>()
   const cached = new Map<string, { result: HubLookup; at: number }>()
-  const lookup = (input: {
+  const lookup = async (input: {
     hubURL: string
     refusedDID?: string
     dialURL?: string
   }): Promise<HubLookup> => {
     const { hubURL, refusedDID } = input
-    const running = pending.get(hubURL)
+    const dialURL = input.dialURL ?? (await addresses.dial(hubURL))
+    const key = JSON.stringify([hubURL, dialURL])
+    const running = pending.get(key)
     if (running != null) return running
-    const held = cached.get(hubURL)
+    const held = cached.get(key)
     if (
       held != null &&
       held.result.info.did !== refusedDID &&
       params.runtime.monotonicNow() - held.at < (params.refreshIntervalMs ?? 10_000)
     )
-      return Promise.resolve(held.result)
-    const failed = failures.get(hubURL)
+      return held.result
+    const failed = failures.get(key)
     if (
       failed != null &&
       params.runtime.monotonicNow() - failed.at < (params.refreshIntervalMs ?? 10_000)
     )
-      return Promise.reject(failed.error)
+      throw failed.error
     const work = (async () => {
-      const dialURL = input.dialURL ?? (await addresses.dial(hubURL))
       const info = await fetchHubInfo({ hubURL: dialURL, fetch: params.runtime.fetch })
       const result = { info, dialURL }
-      cached.set(hubURL, { result, at: params.runtime.monotonicNow() })
+      cached.set(key, { result, at: params.runtime.monotonicNow() })
       return result
     })()
-    pending.set(hubURL, work)
+    pending.set(key, work)
     void work.catch((error: unknown) => {
-      failures.set(hubURL, { error, at: params.runtime.monotonicNow() })
+      failures.set(key, { error, at: params.runtime.monotonicNow() })
     })
     const finish = () => {
-      if (pending.get(hubURL) === work) pending.delete(hubURL)
+      if (pending.get(key) === work) pending.delete(key)
     }
     void work.then(finish, finish)
     return work
@@ -133,13 +134,12 @@ export function createHubIdentityResolver(
     const { info } = result
     if (info.did === previousDID) return previousDID
     const dialled = new URL(result.dialURL)
-    const knownDID = previousDID ?? input.refusedDID
-    if (
-      normalizeDID(info.did) !== normalizeDID(knownDID) &&
-      dialled.protocol === 'http:' &&
-      !isLoopbackHubURL(dialled)
-    )
-      throw new HubIdentityUnverifiedError({ hubURL, knownDID, answeredDID: info.did })
+    if (dialled.protocol === 'http:' && !isLoopbackHubURL(dialled)) {
+      const knownDID = previousDID ?? input.refusedDID
+      if (normalizeDID(info.did) !== normalizeDID(knownDID))
+        throw new HubIdentityUnverifiedError({ hubURL, knownDID, answeredDID: info.did })
+      return knownDID
+    }
     const check = async (serverDID: string) => {
       const observedStoreID = await params.readStoreID({ hubURL, serverDID, signal: input.signal })
       if (input.expectedStoreID != null && observedStoreID !== input.expectedStoreID)
