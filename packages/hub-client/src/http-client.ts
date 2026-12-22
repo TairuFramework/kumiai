@@ -31,7 +31,6 @@ export function createHTTPHubClient(params: CreateHTTPHubClientParams): CreateHu
       transport,
       identity: params.identity,
       serverID: opts?.serverID ?? params.serverID,
-      embedLongForm: true,
       verifyReply: params.verifyReply,
     })
   }

@@ -187,7 +187,6 @@ class HubLikeAdapter {
               identity: authenticatedHub.identity,
               serverID,
               transport,
-              embedLongForm: true,
               verifyReply: isVerifiableHubProcedure,
               requestTimeoutMs: authenticatedHub.requestTimeoutMs,
             })
