@@ -13,6 +13,7 @@ import type { CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
+import { publicHubError } from './public-hub-error.js'
 
 const REQUESTER = 'did:key:requester'
 const TARGET = 'did:key:target'
@@ -50,7 +51,7 @@ describe('authorize dispatch on newly-gated actions', () => {
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 2 } }),
       ),
-    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'AUTHORIZATION_DENIED' }))
     expect(seen[0]).toMatchObject({ action: 'keypackage/fetch', did: REQUESTER, targetDID: TARGET })
   })
 
@@ -60,7 +61,7 @@ describe('authorize dispatch on newly-gated actions', () => {
       (handlers['hub/v1/keypackage/upload'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp'] } }),
       ),
-    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'AUTHORIZATION_DENIED' }))
   })
 
   test('topic/fetch refusal throws with the topic-denied wire code', async () => {
@@ -69,7 +70,7 @@ describe('authorize dispatch on newly-gated actions', () => {
       (handlers['hub/v1/topic/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/topic/fetch', param: { topicID: 't' } }),
       ),
-    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'TOPIC_DENIED' } })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'TOPIC_DENIED' }))
   })
 
   test('subscribe refusal uses the topic-denied reason', async () => {
@@ -78,7 +79,7 @@ describe('authorize dispatch on newly-gated actions', () => {
       (handlers['hub/v1/subscribe'] as any)(
         reqCtx({ prc: 'hub/v1/subscribe', param: { topicID: 't' } }),
       ),
-    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'TOPIC_DENIED' } })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'TOPIC_DENIED' }))
   })
 })
 
@@ -499,7 +500,7 @@ describe('store errors on the key-package fetch path keep their wire code', () =
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
       ),
-    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_QUOTA' } })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM07', reason: 'KEYPACKAGE_QUOTA' }))
   })
 
   test('a named store error from the top-up read reaches the client coded when nothing was consumed', async () => {
@@ -512,7 +513,7 @@ describe('store errors on the key-package fetch path keep their wire code', () =
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 5 } }),
       ),
-    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_QUOTA' } })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM07', reason: 'KEYPACKAGE_QUOTA' }))
   })
 
   test('a broken slot read does not discard packages the pool already gave up', async () => {
@@ -578,7 +579,7 @@ describe('store errors on the key-package fetch path keep their wire code', () =
     const refusal = await (handlers['hub/v1/keypackage/fetch'] as any)(
       reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
     ).catch((error: unknown) => error)
-    expect(refusal).toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
+    expect(refusal).toSatisfy(publicHubError({ code: 'KM07', reason: 'KEYPACKAGE_FETCH_LIMIT' }))
     expect((refusal as { cause?: unknown }).cause).toBeInstanceOf(Error)
     expect(((refusal as { cause?: Error }).cause as Error).message).toBe('store unavailable')
   })
@@ -693,7 +694,7 @@ describe('a store failure during unsubscribe crosses the wire coded', () => {
       (handlers['hub/v1/unsubscribe'] as any)(
         reqCtx({ prc: 'hub/v1/unsubscribe', param: { topicID: 'topic-1' } }),
       ),
-    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'NOT_SUBSCRIBED' } })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM02', reason: 'NOT_SUBSCRIBED' }))
   })
 
   test('anything else passes through untouched', async () => {

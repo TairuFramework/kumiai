@@ -48,8 +48,9 @@ one durable per-device identifier the hub stores. Without a hook, unbound topics
 Every other action is allowed. A hook should refuse those four actions on topics it does not recognise, and allow any action it does not recognise.
 
 A refused subscribe or topic fetch on an unbound topic, by the hook or by the discovery rule, fails with
-`KM04` with reason `TOPIC_DENIED`. Other authorization refusals, including refused publishes, use `KM04` with reason `AUTHORIZATION_DENIED`.
-Clients receive a `RequestError` with the reason in `data.reason`. Internal errors and rethrown peer replies become `EK01` with reason `HANDLER_FAILED`.
+`KM04`, reason `TOPIC_DENIED`. Other authorization refusals, including refused publishes, use `KM04`, reason `AUTHORIZATION_DENIED`.
+When a hook or store throws a public hub error class, the caller receives a `RequestError` with the same code and message and the reason in `data.reason`.
+Any other error, including a rethrown peer reply, becomes `EK01`, reason `HANDLER_FAILED`, with the message "Handler execution failed".
 
 `receive/deliver` is asked before a frame is delivered, with a short cache, and before each wake, without one.
 Hooks must settle: disposing the hub waits for running checks.
@@ -241,7 +242,7 @@ Unbound `topic/fetch` remains unthrottled.
 The store keeps both, so they survive a restart and hubs on one database share them. The memory store still forgets them on restart.
 Windows follow the wall clock and last at most one hour. Hubs whose clocks differ by a full window or more can exceed the limits.
 When the store cannot count a fetch, the fetch fails.
-A request over a limit is refused with `KM07` with reason `RATE_LIMITED` before it takes effect, so the caller waits and retries it.
+A request over a limit is refused with `KM07`, reason `RATE_LIMITED`, before it takes effect, so the caller waits and retries it.
 
 ## A store failure that is not a request failure
 

@@ -23,6 +23,12 @@ import { deviceIdentity } from './fixtures/device.js'
 
 const TOPIC = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const PAYLOAD = 'aGVsbG8='
+const accessDenied = {
+  typ: 'error',
+  code: 'EK04',
+  data: { reason: 'ACCESS_DENIED' },
+  msg: 'Access denied',
+}
 const cleanups: Array<() => Promise<void>> = []
 
 afterEach(async () => {
@@ -239,12 +245,16 @@ describe('hub HTTP server', () => {
       },
     })
     const record = await createRevocationRecord({ signer: identity, jti: jti })
+    const events: Array<unknown> = []
     let revoke: (() => Promise<void>) | undefined
     const probe = definePlugin({
       name: pluginName<void>()('test:revocation'),
-      dependsOn: [ACCESS_REVOCATION],
+      dependsOn: [ACCESS_REVOCATION, KUMIAI_HUB],
       setup(ctx) {
         const { backend } = ctx.use(ACCESS_REVOCATION)
+        ctx.use(KUMIAI_HUB).server.events.on('handlerError', (event) => {
+          events.push(event)
+        })
         revoke = () => backend.add(record)
       },
     })
@@ -284,15 +294,17 @@ describe('hub HTTP server', () => {
     })
     if (revoke == null) throw new Error('revocation backend unavailable')
     await revoke()
-    expect(await subscribe('after')).toMatchObject({
-      typ: 'error',
-      msg: expect.stringMatching(/revoked/i),
+    expect(await subscribe('after')).toMatchObject(accessDenied)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      category: 'auth',
+      error: { cause: { message: expect.stringMatching(/revoked/i) } },
     })
   })
 
   test('composeHubServer composes grant and revocation plugins', async () => {
     const identity = await deviceIdentity()
-    const { server } = await start({
+    const { server, hub } = await start({
       db: ':memory:',
       identity,
       access: { grants: true, revocation: true },
@@ -313,6 +325,7 @@ describe('hub HTTP server', () => {
     })
     const transport = new ClientTransport<HubProtocol>({ url: `${server.url}/hub` })
     cleanups.push(() => transport.dispose())
+    const event = hub.server.events.once('handlerError')
     await transport.write(
       await caller.signToken({
         payload: {
@@ -327,9 +340,10 @@ describe('hub HTTP server', () => {
         } as const,
       }),
     )
-    expect((await transport.read()).value?.payload).toMatchObject({
-      typ: 'error',
-      msg: expect.stringContaining('without jti'),
+    expect((await transport.read()).value?.payload).toMatchObject(accessDenied)
+    expect(await event).toMatchObject({
+      category: 'auth',
+      error: { cause: { message: expect.stringContaining('without jti') } },
     })
   })
 

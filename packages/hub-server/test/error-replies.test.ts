@@ -2,7 +2,12 @@ import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
-import { HeadMismatchError, type HubProtocol, StaleViewError } from '@kumiai/hub-protocol'
+import {
+  AuthorizationDeniedError,
+  HeadMismatchError,
+  type HubProtocol,
+  StaleViewError,
+} from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
@@ -87,4 +92,25 @@ test('authorize cannot relay a peer refusal', async () => {
     throw error
   })
   await refusal(hub.publish(), internal)
+})
+
+test('receive hides private store details', async () => {
+  const hub = connect()
+  vi.spyOn(hub.store, 'fetch').mockRejectedValue(new Error('SQLITE_BUSY: hub.db'))
+  await refusal(hub.receive(), internal)
+})
+
+test('a store cannot relay a peer refusal', async () => {
+  const peer = connect(() => ({ allow: false, reason: denied.message }))
+  const error = await refusal(peer.publish(), denied)
+  const hub = connect()
+  vi.spyOn(hub.store, 'publish').mockRejectedValue(error)
+  await refusal(hub.publish(), internal)
+})
+
+test('authorize can throw a local hub refusal', async () => {
+  const hub = connect(() => {
+    throw new AuthorizationDeniedError(denied.message)
+  })
+  await refusal(hub.publish(), denied)
 })

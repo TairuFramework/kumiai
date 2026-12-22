@@ -7,6 +7,7 @@ import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
 import { createTopicPolicy } from '../src/topic-policy.js'
 import { deviceIdentity } from './fixtures/device.js'
+import { publicHubError } from './public-hub-error.js'
 
 const OWNER = 'did:key:owner'
 const OTHER = 'did:key:other'
@@ -31,34 +32,37 @@ function setup(options: Partial<CreateHandlersParams> = {}) {
   return { store, handlers, subscribe, publish }
 }
 
-const denied = {
+const denied = publicHubError({
   code: 'KM04',
-  data: { reason: 'AUTHORIZATION_DENIED' },
+  reason: 'AUTHORIZATION_DENIED',
   message: 'Not authorized to publish to topic',
-}
+})
 
 test('owner bypasses a denying hook and excludes other readers permanently', async () => {
   const authorize = vi.fn(() => false)
   const { store, handlers, subscribe, publish } = setup({ authorize })
   await subscribe()
   await expect(handlers['hub/v1/topic/fetch'](context({ topicID }))).resolves.toBeDefined()
-  await expect(subscribe(OTHER)).rejects.toMatchObject({
-    code: 'KM04',
-    data: { reason: 'TOPIC_DENIED' },
-    message: 'Not authorized to subscribe to topic',
-  })
-  await expect(handlers['hub/v1/topic/fetch'](context({ topicID }, OTHER))).rejects.toMatchObject({
-    code: 'KM04',
-    data: { reason: 'TOPIC_DENIED' },
-    message: 'Not authorized to fetch topic',
-  })
+  await expect(subscribe(OTHER)).rejects.toSatisfy(
+    publicHubError({
+      code: 'KM04',
+      reason: 'TOPIC_DENIED',
+      message: 'Not authorized to subscribe to topic',
+    }),
+  )
+  await expect(handlers['hub/v1/topic/fetch'](context({ topicID }, OTHER))).rejects.toSatisfy(
+    publicHubError({
+      code: 'KM04',
+      reason: 'TOPIC_DENIED',
+      message: 'Not authorized to fetch topic',
+    }),
+  )
   await expect(publish()).resolves.toHaveProperty('sequenceID')
   await store.unsubscribe({ subscriberDID: OWNER, topicID })
-  await expect(subscribe(OTHER)).rejects.toMatchObject({
-    code: 'KM04',
-    data: { reason: 'TOPIC_DENIED' },
-  })
-  await expect(publish()).rejects.toMatchObject(denied)
+  await expect(subscribe(OTHER)).rejects.toSatisfy(
+    publicHubError({ code: 'KM04', reason: 'TOPIC_DENIED' }),
+  )
+  await expect(publish()).rejects.toSatisfy(denied)
   expect(authorize).not.toHaveBeenCalled()
 })
 
@@ -71,7 +75,7 @@ test('permissive hook decides until ownership is recorded; discovery off ignores
   authorize.mockClear()
   await subscribe()
   expect(await store.getSubscribers({ topicID })).toEqual([OWNER])
-  await expect(publish({ retain: 'log' })).rejects.toMatchObject(denied)
+  await expect(publish({ retain: 'log' })).rejects.toSatisfy(denied)
   expect(authorize).not.toHaveBeenCalled()
   const lookup = vi.spyOn(store, 'getDiscoveryOwner')
   const off = setup({ store, discovery: undefined, authorize }).handlers
@@ -89,7 +93,7 @@ test.each([false, 'throw'] as const)('sender refusal %s spends no quota', async 
   const { store, subscribe, publish } = setup({ discovery: { allowSender }, onStoreError })
   await subscribe()
   const quota = vi.spyOn(store, 'consumeQuota')
-  await expect(publish()).rejects.toMatchObject(denied)
+  await expect(publish()).rejects.toSatisfy(denied)
   expect(quota).not.toHaveBeenCalled()
   expect(allowSender).toHaveBeenCalledWith({ senderDID: OTHER, ownerDID: OWNER })
   if (result === 'throw')
@@ -103,7 +107,7 @@ test('quota is spent before the subscription and retention checks', async () => 
   await subscribe()
   await store.unsubscribe({ subscriberDID: OWNER, topicID })
   const quota = vi.spyOn(store, 'consumeQuota')
-  await expect(publish()).rejects.toMatchObject(denied)
+  await expect(publish()).rejects.toSatisfy(denied)
   expect(quota).toHaveBeenCalledExactlyOnceWith({
     charges: [
       { scope: 'discovery/sender', key: OTHER, amount: 1, limit: 30, windowMs: 60_000 },
@@ -125,11 +129,13 @@ test.each(['maxPerSender', 'maxPerTarget', 'maxTargetBytes'] as const)(
     const { subscribe, publish } = setup({ discovery: { limits: { [field]: 1 } } })
     await subscribe()
     await publish()
-    await expect(publish()).rejects.toMatchObject({
-      code: 'KM07',
-      data: { reason: 'RATE_LIMITED' },
-      message: 'Discovery publish rate limit exceeded',
-    })
+    await expect(publish()).rejects.toSatisfy(
+      publicHubError({
+        code: 'KM07',
+        reason: 'RATE_LIMITED',
+        message: 'Discovery publish rate limit exceeded',
+      }),
+    )
   },
 )
 
@@ -137,7 +143,7 @@ test('empty payload omits the byte charge and owner remains mailbox only', async
   const { subscribe, publish } = setup({ discovery: { limits: { maxTargetBytes: 0 } } })
   await subscribe()
   await expect(publish({ payload: '' })).resolves.toHaveProperty('sequenceID')
-  await expect(publish({ retain: 'log' }, OWNER)).rejects.toMatchObject(denied)
+  await expect(publish({ retain: 'log' }, OWNER)).rejects.toSatisfy(denied)
 })
 
 test.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, Number.POSITIVE_INFINITY])(
@@ -293,15 +299,17 @@ test.each(['subscribe', 'topic/fetch'] as const)(
         action === 'subscribe'
           ? handlers['hub/v1/subscribe'](request)
           : handlers['hub/v1/topic/fetch'](request)
-      await expect(call).rejects.toMatchObject({
-        code: 'KM04',
-        data: { reason: 'TOPIC_DENIED' },
-        message:
-          reason ??
-          (action === 'subscribe'
-            ? 'Not authorized to subscribe to topic'
-            : 'Not authorized to fetch topic'),
-      })
+      await expect(call).rejects.toSatisfy(
+        publicHubError({
+          code: 'KM04',
+          reason: 'TOPIC_DENIED',
+          message:
+            reason ??
+            (action === 'subscribe'
+              ? 'Not authorized to subscribe to topic'
+              : 'Not authorized to fetch topic'),
+        }),
+      )
     }
   },
 )

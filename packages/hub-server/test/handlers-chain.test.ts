@@ -56,6 +56,7 @@ import {
   WITNESS,
 } from './fixtures/chain.js'
 import { deviceIdentity } from './fixtures/device.js'
+import { publicHubError } from './public-hub-error.js'
 
 function delegation(overrides: Partial<Extract<HubStatement, { kind: 'delegation' }>> = {}) {
   return signed(
@@ -123,7 +124,7 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
   return { store, registry, handlers, prove, publish }
 }
 
-const invalid = { code: 'KM02', data: { reason: 'INVALID_STATEMENT' } }
+const invalid = publicHubError({ code: 'KM02', reason: 'INVALID_STATEMENT' })
 
 function recordingDispatcher(params: {
   store: HubStore
@@ -167,14 +168,12 @@ describe('chain handlers', () => {
     for (const action of ['hub/v1/topic/fetch', 'hub/v1/subscribe'] as const) {
       const { handlers } = await setup({ rateLimits: { perDID: { rate: 0, burst: 1 } } })
       const param = { topicID: memberTopic, requireBound: chainID, proof: 'invalid' }
-      await expect(handlers[action](context(param))).rejects.toMatchObject({
-        code: 'KM05',
-        data: { reason: 'TOPIC_NOT_BOUND' },
-      })
-      await expect(handlers[action](context(param))).rejects.toMatchObject({
-        code: 'KM07',
-        data: { reason: 'RATE_LIMITED' },
-      })
+      await expect(handlers[action](context(param))).rejects.toSatisfy(
+        publicHubError({ code: 'KM05', reason: 'TOPIC_NOT_BOUND' }),
+      )
+      await expect(handlers[action](context(param))).rejects.toSatisfy(
+        publicHubError({ code: 'KM07', reason: 'RATE_LIMITED' }),
+      )
     }
   })
 
@@ -1034,7 +1033,7 @@ describe('chain handlers', () => {
     ]) {
       await expect(
         handlers['hub/v1/publish'](context({ payload: toB64(root.publicKey), ...params })),
-      ).rejects.toMatchObject(invalid)
+      ).rejects.toSatisfy(invalid)
     }
     expect(insert).not.toHaveBeenCalled()
     await publish()
@@ -1059,7 +1058,7 @@ describe('chain handlers', () => {
           },
         }),
       ),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
     expect(insert).not.toHaveBeenCalled()
     expect(record).not.toHaveBeenCalled()
   })
@@ -1511,7 +1510,7 @@ describe('chain handlers', () => {
 
   test('a proof for another DID is refused', async () => {
     const { prove } = await setup()
-    await expect(prove(proof({ audience: WITNESS }))).rejects.toMatchObject(invalid)
+    await expect(prove(proof({ audience: WITNESS }))).rejects.toSatisfy(invalid)
   })
 
   test('chain/info reports controllerIndex 0 at genesis', async () => {
@@ -1901,24 +1900,30 @@ describe('chain handlers', () => {
         handlers[`hub/v1/${procedure}`](
           context({ topicID: 'unbound', payload: toB64(root.publicKey) }),
         )
-      await expect(request()).rejects.toMatchObject({
-        code: 'KM04',
-        data: { reason: procedure === 'publish' ? 'AUTHORIZATION_DENIED' : 'TOPIC_DENIED' },
-        message: 'Host refused',
-      })
+      await expect(request()).rejects.toSatisfy(
+        publicHubError({
+          code: 'KM04',
+          reason: procedure === 'publish' ? 'AUTHORIZATION_DENIED' : 'TOPIC_DENIED',
+          message: 'Host refused',
+        }),
+      )
       allow = true
       await expect(request()).resolves.toBeDefined()
-      await expect(request()).rejects.toMatchObject({
-        code: 'KM07',
-        data: { reason: 'RATE_LIMITED' },
-        message: `${procedure === 'publish' ? 'Publish' : 'Subscribe'} rate limit exceeded for DID`,
-      })
+      await expect(request()).rejects.toSatisfy(
+        publicHubError({
+          code: 'KM07',
+          reason: 'RATE_LIMITED',
+          message: `${procedure === 'publish' ? 'Publish' : 'Subscribe'} rate limit exceeded for DID`,
+        }),
+      )
       allow = false
-      await expect(request()).rejects.toMatchObject({
-        code: 'KM04',
-        data: { reason: procedure === 'publish' ? 'AUTHORIZATION_DENIED' : 'TOPIC_DENIED' },
-        message: 'Host refused',
-      })
+      await expect(request()).rejects.toSatisfy(
+        publicHubError({
+          code: 'KM04',
+          reason: procedure === 'publish' ? 'AUTHORIZATION_DENIED' : 'TOPIC_DENIED',
+          message: 'Host refused',
+        }),
+      )
     },
   )
 
@@ -1935,11 +1940,9 @@ describe('chain handlers', () => {
           rotation: '!',
         }),
       ),
-    ).rejects.toMatchObject({
-      code: 'KM04',
-      data: { reason: 'AUTHORIZATION_DENIED' },
-      message: 'Host refused',
-    })
+    ).rejects.toSatisfy(
+      publicHubError({ code: 'KM04', reason: 'AUTHORIZATION_DENIED', message: 'Host refused' }),
+    )
   })
 
   test.each([1, 2])(
@@ -2080,7 +2083,7 @@ describe('chain handlers', () => {
           genesis: toB64(genesis({ chainID: deriveChainID(child.publicKey) })),
         }),
       ),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
   })
 
   test('bound topics bypass the host hook', async () => {
@@ -2111,20 +2114,20 @@ describe('chain handlers', () => {
     await prove()
     await expect(
       handlers['hub/v1/publish'](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
   })
 
   test('refuses a rotation publish without publishID or expectedHead', async () => {
     const { publish, prove } = await setup()
     await prove()
-    await expect(publish({ publishID: undefined })).rejects.toMatchObject(invalid)
-    await expect(publish({ expectedHead: undefined })).rejects.toMatchObject(invalid)
+    await expect(publish({ publishID: undefined })).rejects.toSatisfy(invalid)
+    await expect(publish({ expectedHead: undefined })).rejects.toSatisfy(invalid)
   })
 
   test('refuses a rotation publish with mailbox retention', async () => {
     const { publish, prove } = await setup()
     await prove()
-    await expect(publish({ retain: 'mailbox' })).rejects.toMatchObject(invalid)
+    await expect(publish({ retain: 'mailbox' })).rejects.toSatisfy(invalid)
   })
 
   test('refuses a rotation for another chain or commit topic', async () => {
@@ -2134,16 +2137,14 @@ describe('chain handlers', () => {
       { chainID: deriveChainID(child.publicKey) },
       { commitTopic: memberTopic },
     ]) {
-      await expect(publish({ rotation: toB64(rotation(overrides)) })).rejects.toMatchObject(invalid)
+      await expect(publish({ rotation: toB64(rotation(overrides)) })).rejects.toSatisfy(invalid)
     }
   })
 
   test('refuses a rotation whose epoch does not follow the parent', async () => {
     const { publish, prove } = await setup()
     await prove()
-    await expect(publish({ rotation: toB64(rotation({ epoch: 9 })) })).rejects.toMatchObject(
-      invalid,
-    )
+    await expect(publish({ rotation: toB64(rotation({ epoch: 9 })) })).rejects.toSatisfy(invalid)
   })
 
   test('refuses a rotation whose handover digest does not match', async () => {
@@ -2159,7 +2160,7 @@ describe('chain handlers', () => {
         ),
         handover: toB64(encodeSignedHubStatement(h)),
       }),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
   })
 
   test.each([
@@ -2174,7 +2175,7 @@ describe('chain handlers', () => {
         rotation: toB64(rotation({ handover: digestSignedHubStatement(h) })),
         handover: toB64(encodeSignedHubStatement(h)),
       }),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
   })
 
   test('accepts a delegated rotation once', async () => {
@@ -2201,7 +2202,7 @@ describe('chain handlers', () => {
         expectedHead: result.sequenceID,
         delegation: toB64(delegation()),
       }),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
     expect(
       await store.getNode({
         chainID,
@@ -2222,18 +2223,18 @@ describe('chain handlers', () => {
         rotation: toB64(rotation({}, delegate)),
         delegation: toB64(delegation(overrides)),
       }),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
   })
 
   test('refuses a proof outside the skew window', async () => {
     const { prove } = await setup()
     for (const issuedAt of [NOW - 301, NOW + 301])
-      await expect(prove(proof({ issuedAt }))).rejects.toMatchObject(invalid)
+      await expect(prove(proof({ issuedAt }))).rejects.toSatisfy(invalid)
   })
 
   test('refuses a proof for another audience', async () => {
     const { prove } = await setup()
-    await expect(prove(proof({ audience: WITNESS }))).rejects.toMatchObject(invalid)
+    await expect(prove(proof({ audience: WITNESS }))).rejects.toSatisfy(invalid)
   })
 
   test('reports epoch key mismatch for a wrong node key', async () => {
@@ -2376,7 +2377,7 @@ describe('chain handlers', () => {
       handlers['hub/v1/chain/control'](
         context({ statement: toB64(signed(adoption, nextController)) }),
       ),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
     await expect(
       handlers['hub/v1/chain/control'](context({ statement: toB64(signed(adoption, controller)) })),
     ).resolves.toEqual({ adopted: true })
@@ -2476,7 +2477,7 @@ describe('chain handlers', () => {
       child: nextID,
       seq: 3,
     }
-    await expect(control(statement, nextController)).rejects.toMatchObject(invalid)
+    await expect(control(statement, nextController)).rejects.toSatisfy(invalid)
     await expect(control(statement, controller)).resolves.toEqual({ adopted: true })
   })
 
@@ -2858,7 +2859,7 @@ describe('chain handlers', () => {
 
   test('proofs reject another requester and accept the skew boundaries', async () => {
     const { prove } = await setup()
-    await expect(prove(proof({ requesterDID: WITNESS }))).rejects.toMatchObject(invalid)
+    await expect(prove(proof({ requesterDID: WITNESS }))).rejects.toSatisfy(invalid)
     for (const issuedAt of [NOW - 300, NOW + 300]) {
       await expect(prove(proof({ issuedAt }))).resolves.toEqual({
         node: rootID,
@@ -2883,19 +2884,17 @@ describe('chain handlers', () => {
   test('refuses a rotation signed with another epoch key or committer', async () => {
     const { publish, prove } = await setup()
     await prove()
-    await expect(publish({ rotation: toB64(rotation({}, child)) })).rejects.toMatchObject(invalid)
+    await expect(publish({ rotation: toB64(rotation({}, child)) })).rejects.toSatisfy(invalid)
     await expect(
       publish({ rotation: toB64(rotation({ committerDID: WITNESS })) }),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
   })
 
   test('accepted rotation replay rejects changed bytes and another issuer', async () => {
     const { publish, prove, handlers } = await setup()
     await prove()
     await publish()
-    await expect(publish({ rotation: toB64(rotation({ epoch: 9 })) })).rejects.toMatchObject(
-      invalid,
-    )
+    await expect(publish({ rotation: toB64(rotation({ epoch: 9 })) })).rejects.toSatisfy(invalid)
     await expect(
       handlers['hub/v1/publish'](
         context(
@@ -2909,7 +2908,7 @@ describe('chain handlers', () => {
           WITNESS,
         ),
       ),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
     await expect(
       publish({
         expectedHead: undefined,
@@ -2955,7 +2954,7 @@ describe('chain handlers', () => {
     }
     await expect(
       handlers['hub/v1/chain/control'](context({ statement: toB64(signed(adoption, controller)) })),
-    ).rejects.toMatchObject(invalid)
+    ).rejects.toSatisfy(invalid)
   })
 
   test.each([true, false])(
