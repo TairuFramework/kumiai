@@ -1,13 +1,12 @@
 import type { SignedEvent } from '@kokuin/controller'
 import { normalizeDID } from '@kokuin/token'
+import { HubChainErrors } from '@kumiai/hub-chain'
 import {
-  CommitRejectedError,
-  ControllerHeadUnavailableError,
   createControllerHeadCache,
   defaultCommitPolicy,
   type GroupExtension,
   type GroupHandle,
-  MissingLedgerEntriesError,
+  MLSErrors,
   readHubAnchorKeys,
   readMessageEpoch,
   type VerifiedLedgerEntry,
@@ -19,6 +18,7 @@ import type {
   RecoveryRefusalReason,
   RosterEntry,
 } from '@kumiai/rpc'
+import { getErrorDetails } from '@sozai/error'
 
 import {
   HubTransitionError,
@@ -175,14 +175,24 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     })
   } catch (error) {
     if (
-      error instanceof ControllerHeadUnavailableError ||
-      error instanceof MissingLedgerEntriesError ||
+      MLSErrors.isDirect(error, 'CONTROLLER_HEAD_UNAVAILABLE') ||
+      HubChainErrors.isDirect(error, 'LEDGER_ENTRIES_MISSING') ||
       persistFailed ||
       resolverFailed
     )
       throw error
     threw = true
-    if (error instanceof CommitRejectedError) refusal = error.reason
+    if (MLSErrors.isDirect(error, 'COMMIT_REJECTED')) {
+      const detail = getErrorDetails(error)?.data.detail
+      if (
+        detail === 'binding' ||
+        detail === 'lapse' ||
+        detail === 'floor' ||
+        detail === 'policy' ||
+        detail === 'invalid'
+      )
+        refusal = detail
+    }
     if (error instanceof HubTransitionError) refusal = 'transition'
   } finally {
     entrySlot.install(undefined)

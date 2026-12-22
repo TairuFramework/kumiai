@@ -76,12 +76,12 @@ export type CommitRejectionReason = 'binding' | 'lapse' | 'floor' | 'policy' | '
 export function rejectionReason(error: unknown): CommitRejectionReason {
   if (error instanceof LeafLapsedError) return 'lapse'
   if (error instanceof LeafBindingError) {
-    if (error.reason === 'generation-floor') return 'floor'
-    return ['denied-id', 'identity-change'].includes(error.reason) ? 'invalid' : 'binding'
+    if (error.detail === 'generation-floor') return 'floor'
+    return ['denied-id', 'identity-change'].includes(error.detail) ? 'invalid' : 'binding'
   }
   if (
     error instanceof RevokeProofError &&
-    ['generation-floor', 'time-regression'].includes(error.reason)
+    ['generation-floor', 'time-regression'].includes(error.detail)
   )
     return 'floor'
   return 'invalid'

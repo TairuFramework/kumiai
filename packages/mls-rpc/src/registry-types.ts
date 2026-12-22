@@ -5,10 +5,10 @@ import {
   type GroupHandleEvents,
   type GroupStateMismatchError,
   type LeafBinding,
-  LeafLapsedError,
   type LedgerEntryResolver,
   type LedgerEntrySink,
   type LedgerLogEntry,
+  MLSErrors,
   type ResolveControllerChain,
   type RosterState,
   type SerializedGroupState,
@@ -245,7 +245,7 @@ export async function advanceRestoredSender(handle: GroupHandle, target: number)
   try {
     await handle.advanceSenderGeneration({ target })
   } catch (error) {
-    if (!(error instanceof LeafLapsedError)) throw error
+    if (!MLSErrors.isDirect(error, 'LEAF_LAPSED')) throw error
   }
 }
 

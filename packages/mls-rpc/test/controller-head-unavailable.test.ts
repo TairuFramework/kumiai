@@ -181,7 +181,7 @@ test.each([
         resolveCarriedTokens: async () => committed.carriedTokens,
       },
     }),
-  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
   const crypto = createGroupCrypto({ access })
   const sealed = await crypto.sealEntries(
     encodeLedgerEntries({
@@ -235,7 +235,7 @@ test.each([
       }),
     })
     const error = await processed.promise
-    expect(error).toMatchObject({ reason: 'controller-head-unavailable' })
+    expect(error).toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
     if (phase === 'persistence') expect(error).toBe(original)
     await peer.resync()
     expect(await appOutbox.getCommitCursor()).toEqual(cursor)

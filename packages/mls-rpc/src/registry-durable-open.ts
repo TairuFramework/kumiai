@@ -1,4 +1,4 @@
-import { type GroupHandle, GroupStateMismatchError, serializeGroupState } from '@kumiai/mls'
+import { type GroupHandle, MLSErrors, serializeGroupState } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
 
 import type { GroupHandleRegistry } from './group-handle-registry.js'
@@ -134,7 +134,7 @@ export class RegistryDurableOpen<TScope> {
               await this.#flushDirtyAfterOpen(groupID, captured.entry)
               flushed = true
             } catch (recoveryError) {
-              if (recoveryError instanceof GroupStateMismatchError) throw recoveryError
+              if (MLSErrors.isDirect(recoveryError, 'GROUP_STATE_MISMATCH')) throw recoveryError
               if (error instanceof OpenCASConflictError) throw recoveryError
               if (this.#params.core.entries.get(groupID) === captured.entry)
                 this.#params.receive.scheduleReceiveFlush(groupID, captured.entry)
@@ -171,7 +171,7 @@ export class RegistryDurableOpen<TScope> {
           try {
             await this.#flushDirtyAfterOpen(groupID, captured.entry)
           } catch (recoveryError) {
-            if (recoveryError instanceof GroupStateMismatchError) throw recoveryError
+            if (MLSErrors.isDirect(recoveryError, 'GROUP_STATE_MISMATCH')) throw recoveryError
           } finally {
             if (this.#params.core.entries.get(groupID) === captured.entry)
               this.#params.facade.invalidate(groupID)
@@ -240,7 +240,7 @@ export class RegistryDurableOpen<TScope> {
       try {
         await entry.receiverFlush
       } catch (error) {
-        if (error instanceof GroupStateMismatchError) throw error
+        if (MLSErrors.isDirect(error, 'GROUP_STATE_MISMATCH')) throw error
       }
     }
     let release: (() => void) | undefined

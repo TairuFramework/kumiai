@@ -143,7 +143,7 @@ describe('leaf renewal', () => {
         }),
       ),
     ).rejects.toMatchObject({
-      reason: 'renewal-order',
+      detail: 'renewal-order',
     })
     await expect(
       renewLeaf(
@@ -463,7 +463,7 @@ test('direct-to-chain renewal installs a clock and child renewal cannot lower ia
         binding: await timedBinding({ identity, iat: 109, exp: 220, issuer: trusted, parent }),
       }),
     ),
-  ).rejects.toMatchObject({ reason: 'renewal-order' })
+  ).rejects.toMatchObject({ detail: 'renewal-order' })
 })
 
 test('a lapsed member can renew itself and resume sending', async () => {
@@ -1359,7 +1359,7 @@ test('preservation clock cannot exceed attestedTreeTime', async () => {
         },
       },
     }),
-  ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 })
 
 test('attest clock from a non-member device is refused', async () => {
@@ -1381,7 +1381,7 @@ test('attest clock from a non-member device is refused', async () => {
         },
       },
     }),
-  ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 })
 
 test("attest clock past the member's lease is refused", async () => {
@@ -1406,7 +1406,7 @@ test("attest clock past the member's lease is refused", async () => {
         },
       },
     }),
-  ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 })
 
 test('adding a second effective key keeps tree time', async () => {

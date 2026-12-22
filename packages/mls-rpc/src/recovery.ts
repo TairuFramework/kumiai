@@ -4,16 +4,14 @@ import {
   assertRecoveryBinding,
   assertRetainsKnownEffects,
   type ControllerBinding,
-  ControllerHeadUnavailableError,
   confirmationKey,
   confirmationTag,
   type DeviceRegistry,
   type GroupHandle,
   joinGroupExternal,
   LeafBindingError,
-  LeafLapsedError,
+  MLSErrors,
   parseMLSCredentialIdentity,
-  RevokeProofError,
   recoverySignerEligible,
   type TreeView,
   tokenSetOf,
@@ -116,7 +114,7 @@ export function createRecoveryBindingState({
       })
       return true
     } catch (error) {
-      if (error instanceof ControllerHeadUnavailableError) throw error
+      if (MLSErrors.isDirect(error, 'CONTROLLER_HEAD_UNAVAILABLE')) throw error
       return false
     }
   }
@@ -226,15 +224,11 @@ export function createRecoveryBindingState({
       try {
         return await candidate(binding)
       } catch (error) {
-        if (error instanceof ControllerHeadUnavailableError) throw error
+        if (MLSErrors.isDirect(error, 'CONTROLLER_HEAD_UNAVAILABLE')) throw error
         if (
           !signerEligible ||
           group.anchor.controller == null ||
-          !(
-            error instanceof LeafBindingError ||
-            error instanceof LeafLapsedError ||
-            error instanceof RevokeProofError
-          )
+          !MLSErrors.isDirect(error, 'LEAF_BINDING_INVALID', 'LEAF_LAPSED', 'REVOKE_PROOF_INVALID')
         )
           return null
         binding = await request(group)
@@ -243,11 +237,15 @@ export function createRecoveryBindingState({
         try {
           return await candidate(binding)
         } catch (replacementError) {
-          if (replacementError instanceof ControllerHeadUnavailableError) throw replacementError
+          if (MLSErrors.isDirect(replacementError, 'CONTROLLER_HEAD_UNAVAILABLE'))
+            throw replacementError
           if (!signerEligible) return null
-          return replacementError instanceof LeafBindingError ||
-            replacementError instanceof LeafLapsedError ||
-            replacementError instanceof RevokeProofError
+          return MLSErrors.isDirect(
+            replacementError,
+            'LEAF_BINDING_INVALID',
+            'LEAF_LAPSED',
+            'REVOKE_PROOF_INVALID',
+          )
             ? ({ renewalRequired: true } as const)
             : null
         }

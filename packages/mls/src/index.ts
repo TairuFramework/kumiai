@@ -113,6 +113,7 @@ export {
   type FoldEnvelopeParams,
   foldEnvelope,
 } from './envelope-fold.js'
+export { MLSErrors } from './error-registry.js'
 export {
   ClientStateReservationError,
   DecryptSenderMismatchError,

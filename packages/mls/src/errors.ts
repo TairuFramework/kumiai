@@ -1,4 +1,7 @@
+import { CodedError } from '@sozai/error'
+
 import { MLS_CIPHERSUITE_ID, MLS_CIPHERSUITE_NAME } from './engine/ciphersuite-constants.js'
+import { MLSErrors } from './error-registry.js'
 
 export type LeafBindingReason =
   | 'capability-missing'
@@ -27,17 +30,23 @@ export type LeafBindingReason =
   | 'member-unavailable'
   | 'epoch-cap'
 
-export class LeafBindingError extends Error {
-  #reason: LeafBindingReason
+export class LeafBindingError extends CodedError {
+  #detail: LeafBindingReason
 
   constructor(reason: LeafBindingReason, options?: ErrorOptions) {
-    super(`Invalid leaf binding: ${reason}`, options)
+    super(
+      MLSErrors.params('LEAF_BINDING_INVALID', {
+        ...options,
+        message: `Invalid leaf binding: ${reason}`,
+        data: { detail: reason },
+      }),
+    )
     this.name = 'LeafBindingError'
-    this.#reason = reason
+    this.#detail = reason
   }
 
-  get reason(): LeafBindingReason {
-    return this.#reason
+  get detail(): LeafBindingReason {
+    return this.#detail
   }
 }
 
@@ -60,17 +69,22 @@ export class RecoveryKnowledgeError extends Error {
   }
 }
 
-export class LeafLapsedError extends Error {
-  #reason: LeafLapsedReason
+export class LeafLapsedError extends CodedError {
+  #detail: LeafLapsedReason
 
   constructor(reason: LeafLapsedReason) {
-    super(`Leaf lapsed: ${reason}`)
+    super(
+      MLSErrors.params('LEAF_LAPSED', {
+        message: `Leaf lapsed: ${reason}`,
+        data: { detail: reason },
+      }),
+    )
     this.name = 'LeafLapsedError'
-    this.#reason = reason
+    this.#detail = reason
   }
 
-  get reason(): LeafLapsedReason {
-    return this.#reason
+  get detail(): LeafLapsedReason {
+    return this.#detail
   }
 }
 
@@ -87,17 +101,23 @@ export type RevokeProofReason =
   | 'effects-mismatch'
   | 'removes-mismatch'
 
-export class RevokeProofError extends Error {
-  #reason: RevokeProofReason
+export class RevokeProofError extends CodedError {
+  #detail: RevokeProofReason
 
-  constructor(reason: RevokeProofReason) {
-    super(`Invalid revoke proof: ${reason}`)
+  constructor(reason: RevokeProofReason, options?: ErrorOptions) {
+    super(
+      MLSErrors.params('REVOKE_PROOF_INVALID', {
+        ...options,
+        message: `Invalid revoke proof: ${reason}`,
+        data: { detail: reason },
+      }),
+    )
     this.name = 'RevokeProofError'
-    this.#reason = reason
+    this.#detail = reason
   }
 
-  get reason(): RevokeProofReason {
-    return this.#reason
+  get detail(): RevokeProofReason {
+    return this.#detail
   }
 }
 
@@ -134,11 +154,11 @@ export class ClientStateReservationError extends Error {
 export type GroupStateMismatchField =
   'groupID' | 'epoch' | 'treeHash' | 'leafIndex' | 'reservation' | 'serializedEpoch' | 'ciphersuite'
 
-export class GroupStateMismatchError extends Error {
+export class GroupStateMismatchError extends CodedError {
   #field: GroupStateMismatchField
 
   constructor(field: GroupStateMismatchField) {
-    super(`Group state mismatch: ${field}`)
+    super(MLSErrors.params('GROUP_STATE_MISMATCH', { message: `Group state mismatch: ${field}` }))
     this.name = 'GroupStateMismatchError'
     this.#field = field
   }
@@ -146,20 +166,16 @@ export class GroupStateMismatchError extends Error {
   get field(): GroupStateMismatchField {
     return this.#field
   }
-
-  get code(): 'GROUP_STATE_MISMATCH' {
-    return 'GROUP_STATE_MISMATCH'
-  }
 }
 
-export class StandaloneProposalRefusedError extends Error {
+export class StandaloneProposalRefusedError extends CodedError {
   constructor() {
-    super('Standalone Add and Update proposals are refused')
+    super(
+      MLSErrors.params('STANDALONE_PROPOSAL_REFUSED', {
+        message: 'Standalone Add and Update proposals are refused',
+      }),
+    )
     this.name = 'StandaloneProposalRefusedError'
-  }
-
-  get code(): 'STANDALONE_PROPOSAL_REFUSED' {
-    return 'STANDALONE_PROPOSAL_REFUSED'
   }
 }
 
@@ -170,11 +186,15 @@ export class DecryptSenderMismatchError extends Error {
   }
 }
 
-export class UnsupportedStateVersionError extends Error {
+export class UnsupportedStateVersionError extends CodedError {
   #version: number
 
   constructor({ version }: { version: number }) {
-    super(`Unsupported ClientState version: ${version}`)
+    super(
+      MLSErrors.params('UNSUPPORTED_STATE_VERSION', {
+        message: `Unsupported ClientState version: ${version}`,
+      }),
+    )
     this.name = 'UnsupportedStateVersionError'
     this.#version = version
   }
@@ -182,16 +202,17 @@ export class UnsupportedStateVersionError extends Error {
   get version(): number {
     return this.#version
   }
-  get code(): 'UNSUPPORTED_STATE_VERSION' {
-    return 'UNSUPPORTED_STATE_VERSION'
-  }
 }
 
-export class UnsupportedCredentialError extends Error {
+export class UnsupportedCredentialError extends CodedError {
   #credentialType: number
 
   constructor({ credentialType }: { credentialType: number }) {
-    super(`Unsupported KeyPackage credential type: ${credentialType}`)
+    super(
+      MLSErrors.params('UNSUPPORTED_CREDENTIAL', {
+        message: `Unsupported KeyPackage credential type: ${credentialType}`,
+      }),
+    )
     this.name = 'UnsupportedCredentialError'
     this.#credentialType = credentialType
   }
@@ -199,17 +220,18 @@ export class UnsupportedCredentialError extends Error {
   get credentialType(): number {
     return this.#credentialType
   }
-  get code(): 'UNSUPPORTED_CREDENTIAL' {
-    return 'UNSUPPORTED_CREDENTIAL'
-  }
 }
 
-export class UnsupportedEngineError extends Error {
+export class UnsupportedEngineError extends CodedError {
   #engineID: number
   #engineFormat: number
 
   constructor({ engineID, engineFormat }: { engineID: number; engineFormat: number }) {
-    super(`Unsupported ClientState engine: ${engineID} / ${engineFormat}`)
+    super(
+      MLSErrors.params('UNSUPPORTED_ENGINE', {
+        message: `Unsupported ClientState engine: ${engineID} / ${engineFormat}`,
+      }),
+    )
     this.name = 'UnsupportedEngineError'
     this.#engineID = engineID
     this.#engineFormat = engineFormat
@@ -221,17 +243,16 @@ export class UnsupportedEngineError extends Error {
   get engineFormat(): number {
     return this.#engineFormat
   }
-  get code(): 'UNSUPPORTED_ENGINE' {
-    return 'UNSUPPORTED_ENGINE'
-  }
 }
 
-export class UnsupportedCiphersuiteError extends Error {
+export class UnsupportedCiphersuiteError extends CodedError {
   #ciphersuite: number | string
 
   constructor({ ciphersuite }: { ciphersuite: number | string }) {
     super(
-      `Unsupported ciphersuite ${ciphersuite}; only ${MLS_CIPHERSUITE_NAME} (0x${MLS_CIPHERSUITE_ID.toString(16)}) is supported`,
+      MLSErrors.params('UNSUPPORTED_CIPHERSUITE', {
+        message: `Unsupported ciphersuite ${ciphersuite}; only ${MLS_CIPHERSUITE_NAME} (0x${MLS_CIPHERSUITE_ID.toString(16)}) is supported`,
+      }),
     )
     this.name = 'UnsupportedCiphersuiteError'
     this.#ciphersuite = ciphersuite
@@ -239,9 +260,5 @@ export class UnsupportedCiphersuiteError extends Error {
 
   get ciphersuite(): number | string {
     return this.#ciphersuite
-  }
-
-  get code(): 'UNSUPPORTED_CIPHERSUITE' {
-    return 'UNSUPPORTED_CIPHERSUITE'
   }
 }

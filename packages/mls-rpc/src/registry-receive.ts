@@ -1,6 +1,7 @@
 import {
   type GroupHandle,
-  GroupStateMismatchError,
+  type GroupStateMismatchError,
+  MLSErrors,
   mergeReceiveState,
   type SerializedGroupState,
 } from '@kumiai/mls'
@@ -201,11 +202,14 @@ export class RegistryReceive<TScope> {
     try {
       return mergeReceiveState(durable, volatile)
     } catch (error) {
-      if (error instanceof GroupStateMismatchError) {
+      if (MLSErrors.isDirect(error, 'GROUP_STATE_MISMATCH')) {
         const entry = this.#params.core.entries.get(groupID)
         if (entry != null) entry.uncertainOpen = null
         this.#params.facade.invalidate(groupID)
-        this.#params.facade.reportStateMismatch({ groupID, field: error.field })
+        this.#params.facade.reportStateMismatch({
+          groupID,
+          field: (error as GroupStateMismatchError).field,
+        })
       }
       throw error
     }

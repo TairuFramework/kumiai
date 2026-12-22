@@ -71,7 +71,7 @@ test('effectOf refuses an applied but unrelated event digest', async () => {
         },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
 })
 
 test('effectOf refuses an rmv ref under a deny claim', async () => {
@@ -88,7 +88,7 @@ test('effectOf refuses an rmv ref under a deny claim', async () => {
         },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
 })
 
 test('effectOf checks the incarnation DID and generation of an event ref', async () => {
@@ -109,10 +109,10 @@ test('effectOf checks the incarnation DID and generation of an event ref', async
         claim: { ...claim, member: { ...claim.member, did: f.b.did } },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
   await expect(
     async () => await api.effectOf({ controller: f.did, log: f.merged, claim, genFloor: 1 }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'generation-floor' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'generation-floor' }))
 })
 
 test('settled rmv is proved by chain index', async () => {
@@ -189,7 +189,7 @@ test('settled rmv of a never-snapshotted incarnation keeps its epoch proof', asy
   await expect(
     async () =>
       await api.effectOf({ controller: f.did, log: { ...log, events: [] }, claim, genFloor: 0 }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
   await expect(
     async () =>
       await api.effectOf({
@@ -198,7 +198,7 @@ test('settled rmv of a never-snapshotted incarnation keeps its epoch proof', asy
         claim: { ...claim, ref: { event: digestOf(f.rmv.event) } },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
   expect(
     await api.claimsFor({ controller: f.did, recorded: f.log, merged: log, genFloor: 0 }),
   ).toContainEqual({
@@ -235,7 +235,7 @@ test('member rev of a member DID is never applied', async () => {
           },
           genFloor: 0,
         }),
-    ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+    ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
   }
 })
 
@@ -266,10 +266,10 @@ test('reset snapshot refs authenticate the target, generation and signature', as
         claim: { ...claim, did: (await agent(181)).longForm },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
   await expect(
     async () => await api.effectOf({ controller: f.did, log, claim, genFloor: 2 }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'generation-floor' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'generation-floor' }))
   await expect(
     async () =>
       await api.effectOf({
@@ -278,7 +278,7 @@ test('reset snapshot refs authenticate the target, generation and signature', as
         claim,
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
   await expect(
     async () =>
       await api.effectOf({
@@ -287,7 +287,7 @@ test('reset snapshot refs authenticate the target, generation and signature', as
         claim: { ...claim, ref: { chainIndex: 1 } },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
 })
 
 test('re-revoke after reset is proved at gen 2', async () => {
@@ -325,7 +325,7 @@ test('re-revoke after reset is proved at gen 2', async () => {
         claim: { kind: 'deny', did: target, ref: { chainIndex: 1 } },
         genFloor: 2,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
 })
 
 test('claimsFor output passes effectOf for every claim', async () => {
@@ -572,7 +572,7 @@ test('claimsFor keeps no-rev for an explicit removal without an admissible ref',
   await expect(
     async () =>
       await api.claimsFor({ controller: f.did, recorded: undefined, merged: removed, genFloor: 1 }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
   const reset = {
     chain: [f.inception, await createReset({ seed: f.seed, profile: 0, gen: 1 })],
     events: removed.events,
@@ -580,7 +580,7 @@ test('claimsFor keeps no-rev for an explicit removal without an admissible ref',
   await expect(
     async () =>
       await api.claimsFor({ controller: f.did, recorded: f.log, merged: reset, genFloor: 1 }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
   const settle = async (drop: Array<string>) =>
     await createRotate({
       seed: f.seed,
@@ -597,7 +597,7 @@ test('claimsFor keeps no-rev for an explicit removal without an admissible ref',
         merged: { chain: [...f.log.chain, await settle([f.rmv.event.add])], events: [] },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
   expect(
     await api.claimsFor({
       controller: f.did,

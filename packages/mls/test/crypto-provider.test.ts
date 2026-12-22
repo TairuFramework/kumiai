@@ -302,7 +302,7 @@ describe('leaf authentication', async () => {
           crypto: refusingToken(fixtureToken(binding.capabilityDigest as string)),
         },
       }),
-    ).rejects.toHaveProperty('reason', 'signature-invalid')
+    ).rejects.toHaveProperty('detail', 'signature-invalid')
     await expect(
       verifyLeafCredential({
         credential,
@@ -313,7 +313,7 @@ describe('leaf authentication', async () => {
           crypto: refusing(),
         },
       }),
-    ).rejects.toHaveProperty('reason', 'controller-mismatch')
+    ).rejects.toHaveProperty('detail', 'controller-mismatch')
   })
 
   test('the delegated signature check uses the given provider', async () => {
@@ -344,7 +344,7 @@ describe('leaf authentication', async () => {
           crypto: refusingToken(fixtureToken(binding.capabilityDigest as string)),
         },
       }),
-    ).rejects.toHaveProperty('reason', 'signature-invalid')
+    ).rejects.toHaveProperty('detail', 'signature-invalid')
   })
 
   test('the delegated parent grant is checked with the given provider', async () => {
@@ -366,7 +366,7 @@ describe('leaf authentication', async () => {
           crypto: refusingToken(parent),
         },
       }),
-    ).rejects.toHaveProperty('reason', 'signature-invalid')
+    ).rejects.toHaveProperty('detail', 'signature-invalid')
     await expect(
       verifyLeafCredential({
         credential,
@@ -378,7 +378,7 @@ describe('leaf authentication', async () => {
           judging: () => ({ stage: 'structural', mode: 'rejudge' }),
         },
       }),
-    ).rejects.toHaveProperty('reason', 'signature-invalid')
+    ).rejects.toHaveProperty('detail', 'signature-invalid')
   })
 
   test('the authentication services of a context and of deps use the provider', async () => {
@@ -501,7 +501,7 @@ describe('lifecycle proof', () => {
           crypto: refusing(),
         },
       }),
-    ).rejects.toHaveProperty('reason', 'not-authority-signed')
+    ).rejects.toHaveProperty('detail', 'not-authority-signed')
   })
 
   test('a handle judges a fresh controller log with its own provider, and passes it on', async () => {
@@ -538,7 +538,7 @@ describe('lifecycle proof', () => {
     expect(accepted.group.crypto).toBe(accepted.provider)
     expect(accepted.group.clone().crypto).toBe(accepted.provider)
     expect(accepted.published?.newGroup.crypto).toBe(accepted.provider)
-    await expect(run(true)).rejects.toHaveProperty('reason', 'not-authority-signed')
+    await expect(run(true)).rejects.toHaveProperty('detail', 'not-authority-signed')
   })
 })
 

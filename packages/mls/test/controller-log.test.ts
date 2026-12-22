@@ -12,6 +12,7 @@ import {
   didFromInception,
   digestOf,
   type InceptionEvent,
+  isDetachedFoldReason,
   isEpochEventShape,
   MAX_EPOCH_EVENTS,
   pruneLog,
@@ -35,7 +36,6 @@ import {
   foldChain,
   foldControllerLog,
   hasChainRevoke,
-  isDetachedFoldReason,
   revokeIndices,
 } from '../src/controller-log.js'
 import { createRegistryControllerResolver } from '../src/embedded-resolver.js'

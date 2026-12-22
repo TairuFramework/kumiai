@@ -340,7 +340,7 @@ test('createGroup with a creator log that already denies an edge device seeds th
       keyPackage: publicPackageBytes(deniedBundle.publicPackage),
       invite: next.invite,
     }),
-  ).rejects.toMatchObject({ reason: 'denied-id' })
+  ).rejects.toMatchObject({ detail: 'denied-id' })
 })
 
 test('lifecycle createGroup without controllerLog is refused', async () => {
@@ -355,7 +355,7 @@ test('lifecycle createGroup without controllerLog is refused', async () => {
         controller: await timedBinding({ identity, iat: 100, exp: 900 }),
       }),
     ),
-  ).rejects.toMatchObject({ reason: 'member-unavailable' })
+  ).rejects.toMatchObject({ detail: 'member-unavailable' })
 })
 
 test('renewLeaf with a new grant past the recorded lease succeeds when the bundled renewal covers it', async () => {
@@ -481,7 +481,7 @@ test('commit adding an mbr leaf without the needed log entry is refused', async 
         fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
       message: encode(mlsMessageEncoder, result.commit),
     }),
-  ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'binding' })
+  ).rejects.toMatchObject({ name: 'CommitRejectedError', detail: 'binding' })
 })
 
 test('author refuses to build a commit its receivers would reject', async () => {
@@ -591,7 +591,7 @@ test('log entry from a device bound to another controller is refused', async () 
         },
       },
     }),
-  ).rejects.toMatchObject({ reason: 'wrong-controller' })
+  ).rejects.toMatchObject({ detail: 'wrong-controller' })
 })
 
 test('two log entries in one commit are refused', async () => {
@@ -604,7 +604,7 @@ test('two log entries in one commit are refused', async () => {
       proposals: [],
       enacted: [token, token],
     }),
-  ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 })
 
 test('log entry beside a proof is refused', async () => {
@@ -639,7 +639,7 @@ test('log entry beside a proof is refused', async () => {
       proposals: [],
       enacted: [await logToken({ f, proof: { chain: [], events: [] } }), proof],
     }),
-  ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 })
 
 test('lapsed sender cannot publish a log entry', async () => {
@@ -656,7 +656,7 @@ test('lapsed sender cannot publish a log entry', async () => {
       log: await renewed(f),
     }),
   ).rejects.toMatchObject({
-    reason: 'lapsed',
+    detail: 'lapsed',
   })
 })
 
@@ -713,7 +713,7 @@ test.each(['deny', 'remove', 'generation'] as const)(
     await expect(
       api.publishControllerLog({ identity: identityForGroup(f.group), group: f.group, log }),
     ).rejects.toMatchObject({
-      reason: 'effects-mismatch',
+      detail: 'effects-mismatch',
     })
     expect(f.group.ledger).toHaveLength(1)
   },
@@ -757,7 +757,7 @@ test('controllerLogDelta returns missing events, a chain suffix, null and refuse
         group: result.newGroup,
         log: { chain: [f.inception, fork], events: [] },
       }),
-  ).rejects.toThrowError(expect.objectContaining({ reason: 'detached' }))
+  ).rejects.toThrowError(expect.objectContaining({ detail: 'detached' }))
 })
 
 test('live lifecycle gate refuses a seed after ledger position zero', async () => {
@@ -769,7 +769,7 @@ test('live lifecycle gate refuses a seed after ledger position zero', async () =
       proposals: [],
       enacted: [await logToken({ f, proof: f.log, op: 'seed' })],
     }),
-  ).rejects.toMatchObject({ reason: 'detached' })
+  ).rejects.toMatchObject({ detail: 'detached' })
 })
 
 test('an unchanged evidenced child retains its binding against the candidate registry', async () => {
