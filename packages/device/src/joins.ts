@@ -74,43 +74,64 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
     join: async (bytes: Uint8Array): Promise<GroupRecord> => {
       const { body, requestDigest } = await verify(bytes)
       const inviteDigest = await digest(bytes, device.crypto)
-      const result = await storage.withTransaction(storage.base, async (tx) => {
-        const store = await storage.device(tx)
+      const inspect = async (scope: TScope) => {
+        const store = await storage.device(scope)
         const request = await store.joins.find(requestDigest)
         const current = await store.groups.get(body.groupID)
         if (request?.status === 'consumed' && request.inviteDigest === inviteDigest) {
           if (current == null || current.status === 'forgotten') throw new GroupForgottenError()
-          return current
+          return { current, request }
         }
         if (request?.status !== 'pending' || device.runtime.now() >= request.join.expiresAt)
           throw new UnknownJoinError()
-        const bundle = decodePendingBundle(request.join.keyPackage)
-        const info = readKeyPackageInfo(bundle.publicPackage)
+        return { current, request }
+      }
+      const initial = await inspect(storage.base)
+      if (initial.request?.status === 'consumed') {
+        return await storage.withTransaction(storage.base, async (tx) => {
+          const { current } = await inspect(tx)
+          if (current == null) throw new GroupForgottenError()
+          return current
+        })
+      }
+      const request = initial.request
+      if (request?.status !== 'pending') throw new UnknownJoinError()
+      const bundle = decodePendingBundle(request.join.keyPackage)
+      const info = readKeyPackageInfo(bundle.publicPackage)
+      if (BigInt(Math.floor(device.runtime.now() / 1000)) < info.notBefore)
+        throw new UnknownJoinError()
+      const { group } = await processWelcome({
+        identity: device.identity,
+        invite: body.invite,
+        welcome: body.welcome,
+        keyPackageBundle: bundle,
+        options: {
+          crypto: device.crypto,
+          resolveControllerChain: storage.resolveControllerChain?.(storage.base),
+        },
+      })
+      const summary = readGroupStateSummary(serializeGroupState(group))
+      const expectedGroupID = new TextEncoder().encode(body.groupID)
+      const anchored = readHubAnchorKeys(group.anchor) != null
+      if (
+        summary.groupID.length !== expectedGroupID.length ||
+        !summary.groupID.every((byte, index) => byte === expectedGroupID[index]) ||
+        group.groupID !== body.groupID ||
+        anchored !== body.anchored ||
+        group.findMemberLeafIndex(body.inviter) == null ||
+        group.roster.roles.get(normalizeDID(body.inviter)) !== 'admin'
+      )
+        throw new Error('Welcome differs from invite')
+      const anchor = encodeGroupAnchor(group.anchor)
+      const result = await storage.withTransaction(storage.base, async (tx) => {
+        const { current, request: latest } = await inspect(tx)
+        if (latest?.status === 'consumed') {
+          if (current == null) throw new GroupForgottenError()
+          return current
+        }
         if (BigInt(Math.floor(device.runtime.now() / 1000)) < info.notBefore)
           throw new UnknownJoinError()
-        const { group } = await processWelcome({
-          identity: device.identity,
-          invite: body.invite,
-          welcome: body.welcome,
-          keyPackageBundle: bundle,
-          options: {
-            crypto: device.crypto,
-            resolveControllerChain: storage.resolveControllerChain?.(tx),
-          },
-        })
-        const summary = readGroupStateSummary(serializeGroupState(group))
-        const expectedGroupID = new TextEncoder().encode(body.groupID)
-        const anchored = readHubAnchorKeys(group.anchor) != null
-        if (
-          summary.groupID.length !== expectedGroupID.length ||
-          !summary.groupID.every((byte, index) => byte === expectedGroupID[index]) ||
-          group.groupID !== body.groupID ||
-          anchored !== body.anchored ||
-          group.findMemberLeafIndex(body.inviter) == null ||
-          group.roster.roles.get(normalizeDID(body.inviter)) !== 'admin'
-        )
-          throw new Error('Welcome differs from invite')
-        const anchor = encodeGroupAnchor(group.anchor)
+        const store = await storage.device(tx)
         if (
           current != null &&
           (current.anchored !== anchored ||

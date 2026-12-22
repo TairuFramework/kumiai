@@ -12,6 +12,7 @@ import type {
   ControllerSigner,
   GroupProcedureHandlers,
   GroupProtocolDefinition,
+  PendingCommit,
   ProtocolSurface,
 } from '@kumiai/rpc'
 import type { Logger } from '@sozai/log'
@@ -57,7 +58,9 @@ export type CreateDeviceGroupParams = (
   ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
   appData?: Uint8Array
 }
+export type DeviceControllerChains = NonNullable<PendingCommit['controllerChains']>
 export type InviteParams = {
+  controllerChains?: DeviceControllerChains
   permission?: 'admin' | 'member'
   ledgerEntries?: Array<string>
   appData?: Uint8Array
@@ -70,6 +73,7 @@ export type InviteDetails = {
   appData?: Uint8Array
 }
 export type RemoveParams = {
+  controllerChains?: DeviceControllerChains
   ledgerEntries?: Array<string>
   appData?: Uint8Array
   hubHandover?: RemoveMemberParams['hubHandover']
@@ -81,8 +85,16 @@ export type DeviceCommitBuild = (params: {
   group: GroupHandle
   snapshot: GroupSnapshot
 }) => Promise<DeviceCommitResult>
-export type DeviceCommitParams = { build: DeviceCommitBuild; appData?: Uint8Array }
-export type DeviceLedgerCommitParams = { tokens: Array<string>; appData?: Uint8Array }
+export type DeviceCommitParams = {
+  build: DeviceCommitBuild
+  appData?: Uint8Array
+  controllerChains?: DeviceControllerChains
+}
+export type DeviceLedgerCommitParams = {
+  tokens: Array<string>
+  appData?: Uint8Array
+  controllerChains?: DeviceControllerChains
+}
 export type DeviceFrameRef = {
   source: string
   membership: number

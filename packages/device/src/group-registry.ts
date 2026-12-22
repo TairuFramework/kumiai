@@ -12,6 +12,7 @@ import {
 } from '@kumiai/mls-rpc'
 import type { Runtime } from '@sozai/runtime'
 
+import type { DeviceControllerChains } from './device-types.js'
 import { AnchorMismatchError, GroupRecordConflictError, HubStoreMismatchError } from './errors.js'
 import {
   compareSnapshots,
@@ -23,6 +24,7 @@ import type { DeviceStorage } from './storage.js'
 
 export type StateChangeCause = 'ownCommit' | 'remoteCommit' | 'recovery' | 'ledgerBootstrap'
 export type StateChange = SnapshotChange & {
+  controllerChains?: DeviceControllerChains
   cause: StateChangeCause
   before: GroupSnapshot
   after: GroupSnapshot
@@ -57,19 +59,30 @@ export type SeedDeviceGroupParams<TScope> = InstallGroupParams<TScope> & {
   cause: 'create' | 'join' | 'rejoin'
   appData?: Uint8Array
 }
-export type JournalledCandidate = { handle: GroupHandle; appData?: Uint8Array }
+export type JournalledCandidate = {
+  handle: GroupHandle
+  appData?: Uint8Array
+  controllerChains?: DeviceControllerChains
+}
 export type AdoptJournalledParams<TScope> = {
   groupID: string
   blob: Uint8Array
-  restore(blob: Uint8Array, tx: TScope): Promise<JournalledCandidate>
+  restore(
+    blob: Uint8Array,
+    tx: TScope,
+    chains?: DeviceControllerChains,
+  ): Promise<JournalledCandidate>
 }
 export type DeviceHandleAccessOptions<TScope> = HandleCallOptions & {
   precondition?: (next: GroupHandle) => GroupStatePrecondition<TScope> | undefined
 }
+export type DeviceHandleAccess = HandleAccess & {
+  controllerChains(chains: DeviceControllerChains): void
+}
 export type DeviceGroupRegistry<TScope> = {
   registry: GroupHandleRegistry<TScope>
   stateHooks: GroupStateHooks<TScope>
-  access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): HandleAccess
+  access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): DeviceHandleAccess
   snapshot(groupID: string): Promise<GroupSnapshot>
   seed(params: SeedDeviceGroupParams<TScope>): Promise<void>
   adoptOwn(params: AdoptOwnParams<TScope>): Promise<void>
@@ -84,7 +97,11 @@ type InstallWithOriginParams<TScope> = {
 }
 type SetInstallOriginParams<TScope> = { tx: TScope; groupID: string; value: InstallOrigin }
 type CompareInstallParams<TScope> = { tx: TScope; handle: GroupHandle; seed: boolean }
-type InstallOrigin = { cause: StateChangeCause; appData?: Uint8Array }
+type InstallOrigin = {
+  cause: StateChangeCause
+  appData?: Uint8Array
+  controllerChains?: DeviceControllerChains
+}
 
 const equalBytes = (left: Uint8Array, right: Uint8Array) =>
   left.length === right.length && left.every((value, index) => value === right[index])
@@ -240,19 +257,33 @@ export function createDeviceGroupRegistry<TScope>(
         entrySlot: options?.entrySlot,
         initialEpoch: registry.groupEpoch(groupID) ?? 0,
       })
+      let activeScope: { tx: TScope } | undefined
       return {
         ...delegated,
+        controllerChains: (chains) => {
+          if (activeScope == null) throw new Error('Controller chains require an active mutation')
+          origin({
+            tx: activeScope.tx,
+            groupID,
+            value: { cause: 'remoteCommit', controllerChains: structuredClone(chains) },
+          })
+        },
         mutate: (fn) =>
           registry.withHandleReplacingInTransaction({
             groupID,
             options,
             scope: storage.base,
-            fn: async ({ handle }) => {
+            fn: async ({ handle, scope }) => {
               let updated = handle
-              const result = await fn(handle, async (candidate) => {
-                updated = candidate
-              })
-              return { result, updated }
+              activeScope = { tx: scope }
+              try {
+                const result = await fn(handle, async (candidate) => {
+                  updated = candidate
+                })
+                return { result, updated }
+              } finally {
+                activeScope = undefined
+              }
             },
           }),
         replace: ({ next, guard }) =>
@@ -297,10 +328,14 @@ export function createDeviceGroupRegistry<TScope>(
           throw new Error('Commit journal blob differs')
         const record = await (await storage.device(tx)).groups.get(groupID)
         if (record?.installedPublishID === entry.publishID) return
-        const candidate = await restore(entry.journal.slice(), tx)
+        const candidate = await restore(entry.journal.slice(), tx, entry.controllerChains)
         await install({
           input: { groupID, handle: candidate.handle, scope: tx },
-          source: { cause: 'ownCommit', appData: candidate.appData?.slice() },
+          source: {
+            cause: 'ownCommit',
+            appData: candidate.appData?.slice(),
+            controllerChains: structuredClone(candidate.controllerChains ?? entry.controllerChains),
+          },
           publishID: entry.publishID,
         })
       })

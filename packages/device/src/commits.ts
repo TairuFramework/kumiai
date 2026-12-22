@@ -3,12 +3,14 @@ import type { GroupHandle } from '@kumiai/mls'
 import {
   commitInvite,
   commitLedgerEntries,
+  createControllerHeadCache,
   createInvite,
   encodeGroupAnchor,
   ledgerEntryDigest,
   parseMLSCredentialIdentity,
   readKeyPackageInfo,
   removeMember,
+  resolveControllerHead,
   restoreGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
@@ -79,21 +81,30 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     registry.adoptJournalled({
       groupID,
       blob,
-      restore: async (bytes, tx) => {
+      restore: async (bytes, tx, chains) => {
+        const cache = createControllerHeadCache()
+        for (const chain of chains ?? []) cache.addChainSource(chain)
         const record = decodeCommitRecord(bytes)
         return {
           handle: await restoreGroupState({
             serialized: record.candidate,
             crypto: device.crypto,
-            resolveControllerChain: storage.resolveControllerChain?.(tx),
+            resolveControllerChain: (query) =>
+              resolveControllerHead({
+                ...query,
+                controllerHeadCache: cache,
+                resolveControllerChain: storage.resolveControllerChain?.(tx),
+              }),
             yield: false,
           }),
           appData: record.appData,
+          controllerChains: chains,
         }
       },
     })
   const pending = async (input: DeviceCommitParams): Promise<PendingCommit> =>
     registry.access(groupID).read(async (live) => {
+      const controllerChains = structuredClone(input.controllerChains)
       const before = snapshotOf(live)
       const controller = before.bindings.get(normalizeDID(device.identity.id))?.controller
       if (
@@ -133,6 +144,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         child: next,
         pending: {
           kind: built.kind,
+          controllerChains,
           commit: built.result.commitMessage,
           bodies,
           tokens: built.result.carriedTokens,
@@ -141,7 +153,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             registry.adoptJournalled({
               groupID,
               blob,
-              restore: async () => ({ handle: next, appData: decodeCommitRecord(blob).appData }),
+              restore: async () => ({
+                handle: next,
+                appData: decodeCommitRecord(blob).appData,
+                controllerChains,
+              }),
             }),
         },
       })
@@ -345,6 +361,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       let encoded: Uint8Array | undefined
       await commit(peer, {
         appData: input.appData,
+        controllerChains: input.controllerChains,
         build: async ({ group: handle }) => {
           const { invite } = await createInvite({
             group: handle,
@@ -389,6 +406,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     commitLedger: (peer, input) =>
       commit(peer, {
         appData: input.appData,
+        controllerChains: input.controllerChains,
         build: async ({ group }) => ({
           kind: 'ledger',
           result: await commitLedgerEntries({
@@ -401,6 +419,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     remove: (peer, memberDID, input = {}) =>
       commit(peer, {
         appData: input.appData,
+        controllerChains: input.controllerChains,
         build: async ({ group }: { group: GroupHandle }) => {
           const leafIndex = group.findMemberLeafIndex(memberDID)
           if (leafIndex == null) throw new Error('Member not found')

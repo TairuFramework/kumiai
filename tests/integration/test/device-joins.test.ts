@@ -278,3 +278,93 @@ for (const anchored of [false, true]) {
     expect(record?.source?.hubStoreID).not.toBe(await wire.store.storeID())
   }, 60_000)
 }
+
+for (const race of ['join', 'cancel', 'expiry'] as const) {
+  test(`join rechecks storage after opening the Welcome during ${race}`, async () => {
+    const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+    const identity = await deviceIdentity()
+    const other = await deviceIdentity()
+    const storage = await createMemoryDeviceWorld().open()
+    let now = Date.now()
+    let joined = 0
+    const common = {
+      runtime: createRuntime({
+        now: () => now,
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      createHubTransport: () => wire.openTransport(),
+    }
+    const alice = await createDevice({
+      ...common,
+      identity,
+      storage: await createMemoryDeviceWorld().open(),
+    })
+    const bob = await createDevice({
+      ...common,
+      identity: other,
+      storage,
+      hooks: {
+        joined: async () => {
+          joined++
+        },
+      },
+    })
+    cleanup.push(
+      () => alice.dispose(),
+      () => bob.dispose(),
+    )
+    const group = await alice.createGroup({ hub: hubURL, anchored: false })
+    const request = await bob.prepareJoin()
+    const invite = await group.invite(request.request)
+    const opened = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const original = storage.withTransaction
+    let pause = true
+    let calls = 0
+    storage.withTransaction = async (scope, fn) => {
+      calls++
+      if (pause) {
+        pause = false
+        opened.resolve()
+        await release.promise
+      }
+      return await original(scope, fn)
+    }
+    const pending = bob.join(invite)
+    const outcome = pending.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    )
+    try {
+      await opened.promise
+      if (race === 'cancel') await bob.cancelJoin(request.requestID)
+      if (race === 'expiry') {
+        const digest = toB64U(await nobleCrypto.blake3({ input: request.request, dkLen: 32 }))
+        const record = await (await storage.device(storage.base)).joins.find(digest)
+        if (record?.status !== 'pending') throw new Error('Missing request')
+        now = record.join.expiresAt
+      }
+      const concurrent = race === 'join' ? bob.join(invite) : undefined
+      release.resolve()
+      if (concurrent != null) expect((await concurrent).id).toBe(group.id)
+      const result = await outcome
+      if (race === 'join') {
+        expect(result).toMatchObject({ value: { id: group.id } })
+        expect(joined).toBe(1)
+      } else {
+        expect(result).toMatchObject({ error: { name: 'UnknownJoinError' } })
+        expect(joined).toBe(0)
+        expect(bob.groups()).toEqual([])
+        const before = calls
+        await expect(bob.join(invite)).rejects.toMatchObject({ name: 'UnknownJoinError' })
+        expect(calls).toBe(before)
+      }
+    } finally {
+      release.resolve()
+      await outcome
+      storage.withTransaction = original
+    }
+  }, 60_000)
+}

@@ -23,6 +23,7 @@ for (const custom of [false, true]) {
       hooks: {
         stateChanged: async (tx, change) => {
           expect(change.cause).toBe('ownCommit')
+          expect(change.controllerChains).toEqual([])
           expect(change.appData).toEqual(new Uint8Array([6]))
           await (await storage.device(tx)).hubs.setServerDID({
             hubURL: 'effect',
@@ -42,12 +43,18 @@ for (const custom of [false, true]) {
       if (custom)
         await group.commit({
           appData: new Uint8Array([6]),
+          controllerChains: [],
           build: async ({ group }) => ({
             kind: 'ledger',
             result: await commitLedgerEntries({ group, identity, tokens: [token] }),
           }),
         })
-      else await group.commitLedger({ tokens: [token], appData: new Uint8Array([6]) })
+      else
+        await group.commitLedger({
+          tokens: [token],
+          appData: new Uint8Array([6]),
+          controllerChains: [],
+        })
       expect((await group.snapshot()).epoch).toBe(before.epoch + 1)
       expect(await (await storage.device(storage.base)).hubs.getServerDID('effect')).toBe('applied')
       const record = await (await storage.device(storage.base)).groups.get(group.id)

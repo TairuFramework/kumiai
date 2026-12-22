@@ -61,7 +61,8 @@ When this device is removed, its outbox is cleared and `outboxCleared` fires aft
 `prepareJoin()` stores a private key package and returns `{ requestID, request }` for manual exchange.
 An admin calls `group.invite(request, { permission, ledgerEntries, appData })` and returns the signed bytes.
 The recipient can inspect `readInvite(bytes)`, then accept with `join(bytes)` or cancel with `cancelJoin(requestID)`.
-Joining installs the Welcome, consumes the request and runs `joined` in one transaction.
+Welcome opening uses the base scope resolver before the storage transaction, allowing network chain lookup without holding a transaction.
+The transaction rechecks the request, expiry, group record, epoch and anchor before installing state, consuming the request and running `joined`.
 Repeating the same invite returns the existing group without another hook. Cancelled or expired requests reject with `UnknownJoinError`.
 Requests expire at the key package's expiry. Joining at that instant is refused.
 Joining works offline. The invite's saved hub store ID remains the expected source when the hub returns.
@@ -183,6 +184,19 @@ Dropping `refusedDID` disables identity refresh. Dropping status events prevents
 Connection settings come from the first shared lease, including its transport and authentication configuration.
 
 Own commits report `ownCommit`, including after journal replay. Other handle replacements report `recovery`.
+
+`InviteParams`, `DeviceCommitParams`, `DeviceLedgerCommitParams` and `RemoveParams` accept optional `controllerChains`.
+These signed controller chains travel with the commit and remain in its RPC journal for replay.
+`stateChanged(tx, change)` receives them as `change.controllerChains` for own commits and verified chains for remote commits.
+The app must store those chains using `tx`, together with any roster and ledger projections it needs.
+`storage.resolveControllerChain(scope)` must resolve stored controller heads after restart, including historical heads still referenced by members.
+A hook failure rolls back both the chains and group state.
+Verified remote chains only accompany an epoch advance, which always triggers `stateChanged`.
+
+The inviter can include controller chains in its application-defined `appData` encoding.
+`readInvite(bytes)` exposes that signed `appData` before `join`, giving the recipient everything needed to store those chains first.
+The app decodes and stores them so the base scope resolver can open the Welcome.
+`controllerChains` on commit parameters does not automatically populate invite `appData`.
 
 ## Local log
 
