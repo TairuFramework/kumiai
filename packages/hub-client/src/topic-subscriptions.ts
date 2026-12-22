@@ -229,7 +229,13 @@ export class TopicSubscriptions {
 
   release(topicID: string, ownerSignal?: AbortSignal): boolean {
     const records = this.#retains.get(topicID)
-    if (this.#forgottenTopics.has(topicID) && !this.#topicGenerations.has(topicID)) return false
+    if (
+      this.#forgottenTopics.has(topicID) &&
+      !this.#topicGenerations.has(topicID) &&
+      (records?.length ?? 0) === 0
+    ) {
+      return false
+    }
     const record =
       records?.find((entry) => entry.held && entry.options.ownerSignal === ownerSignal) ??
       records?.find((entry) => entry.options.ownerSignal === ownerSignal)

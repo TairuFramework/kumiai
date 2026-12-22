@@ -4667,3 +4667,48 @@ test('a refused receive connection still ends the adapter', async () => {
     await relay.close()
   }
 })
+
+describe('unsubscribing after a topic refusal', () => {
+  const topicDenied = (): RequestError =>
+    new RequestError({
+      code: HUB_ERROR_CODES.topicDenied,
+      message: 'Not authorized to subscribe to topic',
+    })
+  const createTopics = (fake: FakeClient): TopicSubscriptions => {
+    return new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+  }
+
+  test('a topic refused on first subscribe is released without a hub request', async () => {
+    const fake = createFakeClient({ subscribeError: () => topicDenied() })
+    const topics = createTopics(fake)
+    await expect(topics.subscribe('refused')).rejects.toBeInstanceOf(TopicDeniedError)
+    const sent = fake.requests.length
+    expect(topics.release('refused')).toBe(false)
+    await topics.remove('refused')
+    expect(fake.requests.length).toBe(sent)
+  })
+
+  test('a topic accepted earlier and refused later still sends its unsubscribe', async () => {
+    let refuse = false
+    const fake = createFakeClient({ subscribeError: () => (refuse ? topicDenied() : undefined) })
+    const topics = createTopics(fake)
+    await topics.subscribe('refused')
+    const generation = fake.requests.length
+    refuse = true
+    await expect(topics.resubscribe('refused')).rejects.toBeInstanceOf(RequestError)
+    topics.forget('refused')
+    expect(topics.release('refused')).toBe(true)
+    await topics.remove('refused')
+    const unsubscribes = fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')
+    expect(unsubscribes).toHaveLength(1)
+    expect(
+      fake.requests.slice(generation).filter((r) => r.procedure === 'hub/v1/subscribe'),
+    ).toHaveLength(1)
+  })
+})
