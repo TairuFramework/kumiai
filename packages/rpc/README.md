@@ -187,7 +187,7 @@ re-derived.
 
 | Store | Contract |
 | --- | --- |
-| `journal` | Single slot, written before every publish, cleared on both outcomes |
+| `journal` | Single slot, written before every publish; `clear({ publishID, outcome })` states `installed`, `rebuilding`, `lost` or `recovered` |
 | `anchorStore` | One slot, overwritten on every rotation, read once at construction |
 | `appCursorStore` | A read position per cursor key, written as each drain finishes |
 

@@ -224,7 +224,7 @@ test('a fired retry waits behind write-ahead publication while an in-lane check 
         journal: new Uint8Array([2]),
       })
       published = true
-      await f.journal.clear(second.publishID)
+      await f.journal.clear({ publishID: second.publishID, outcome: 'installed' })
       await c.checkInLane({ trigger: 'adoptedRotation' })
     })
     await entered.promise

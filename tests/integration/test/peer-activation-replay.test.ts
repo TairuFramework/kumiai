@@ -83,9 +83,9 @@ test.each([
               ...journal,
               clear: async (publishID) => {
                 if (settling) {
-                  expect((await duties.list()).some((duty) => duty.publishID === publishID)).toBe(
-                    true,
-                  )
+                  expect(
+                    (await duties.list()).some((duty) => duty.publishID === publishID.publishID),
+                  ).toBe(true)
                   order.push('journal.clear')
                 }
                 await journal.clear(publishID)

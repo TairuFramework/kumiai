@@ -19,7 +19,12 @@ import type { AdoptionObligations } from '../src/adoption-types.js'
 import type { AnchorSlot, AnchorStore } from '../src/anchor.js'
 import type { AppCursorKey, AppCursorStore, AppCursorStoreSaveParams } from '../src/app-cursor.js'
 import type { AppOutbox, AppOutboxEntry, CommitCursor } from '../src/app-outbox.js'
-import type { CommitJournal, CommitJournalMarkAcceptedParams, JournalEntry } from '../src/commit.js'
+import type {
+  CommitJournal,
+  CommitJournalClearParams,
+  CommitJournalMarkAcceptedParams,
+  JournalEntry,
+} from '../src/commit.js'
 import { encodeCommitFrame } from '../src/commit-frame.js'
 import type { HubAnchorKeys } from '../src/crypto.js'
 import {
@@ -84,9 +89,9 @@ class ReceiverCommitJournal extends Recorder implements CommitJournal {
     return this.#inner.get()
   }
 
-  async clear(publishID: string): Promise<void> {
+  async clear(params: CommitJournalClearParams): Promise<void> {
     this.record('clear')
-    await this.#inner.clear(publishID)
+    await this.#inner.clear(params)
   }
 
   slot(): JournalEntry | null {

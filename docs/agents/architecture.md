@@ -12,16 +12,17 @@ the hub subsystem (hub-protocol, hub-client, hub-server, hub-store, hub-http, hu
 hub-wake), rpc, and hub-chain.
 `hub-chain` supplies chain identifiers, key derivations and signed statements shared by the hub side and MLS side.
 Those sides never depend on each other.
-Fifteen packages share one version band while pre-1.0 (young, tightly coupled).
+Eighteen packages share one version band while pre-1.0 (young, tightly coupled).
 
 `hub-store` provides durable SQL storage through Hozon adapters. `hub-http` composes that store
 with the Teikyo database, access and rate-limit plugins, and the Sozai HTTP server. The hub stack
 therefore depends downward on hozon for persistence and teikyo for HTTP hosting integrations.
 
 Alongside them: **mls-rpc**, the real implementation of rpc's two consumer ports over a live MLS
-handle; **mls-hub**, which owns the last-resort key package lifecycle; and two contract suites,
-**rpc-conformance** (`GroupCrypto`, `GroupMLS`) and **hub-conformance** (the hub store and the
-log/mailbox hub views). Both suites run against every implementation and every double.
+handle; **mls-hub**, which owns the last-resort key package lifecycle; **device**, the storage port,
+shared hub connections and local log a group device is built on; and three contract suites,
+**rpc-conformance** (`GroupCrypto`, `GroupMLS`), **hub-conformance** (the hub store and the
+log/mailbox hub views) and **device-conformance** (the device storage port). The suites run against every implementation and every double.
 
 ## Position in the stack
 
