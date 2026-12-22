@@ -4,6 +4,7 @@ import type { OwnIdentity } from '@kokuin/token'
 import { randomIdentity } from '@kokuin/token'
 import { createHubServer } from '@kumiai/hub-http'
 import type { HubStore } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { getHubStore } from '@kumiai/hub-store'
 
 export type TestRelay = {
@@ -20,6 +21,7 @@ export type StartTestRelayParams = {
   allowedDIDs?: Array<string>
   path?: string
   listen?: boolean
+  authorize?: AuthorizeHook
   signReply?: boolean
 }
 
@@ -30,6 +32,7 @@ export async function startTestRelay(params: StartTestRelayParams = {}): Promise
     db,
     identity,
     signReply: params.signReply,
+    authorize: params.authorize,
     path: params.path ?? '/relay',
     port: 0,
     health: { livePath: '/health' },

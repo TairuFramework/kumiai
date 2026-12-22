@@ -5,6 +5,7 @@ import {
   HUB_ERROR_CODES,
   hubErrorFromCode,
   RetentionExceededError,
+  TopicDeniedError,
 } from '@kumiai/hub-protocol'
 
 export function asHubError(error: unknown): unknown {
@@ -25,7 +26,9 @@ export function hubAnswered(result: PromiseSettledResult<unknown>): boolean {
 export function isPermanentSubscribeFailure(error: unknown): boolean {
   return (
     error instanceof RetentionExceededError ||
-    (error instanceof Error && error.name === 'RetentionExceededError')
+    error instanceof TopicDeniedError ||
+    (error instanceof Error &&
+      (error.name === 'RetentionExceededError' || error.name === 'TopicDeniedError'))
   )
 }
 

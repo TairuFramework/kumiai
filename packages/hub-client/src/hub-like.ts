@@ -947,6 +947,13 @@ class HubLikeAdapter {
             return false
           }
           if (result.reason instanceof ServerAuthenticationError) return false
+          if (
+            !isSubscriptionProofFailure(result.reason) &&
+            isPermanentSubscribeFailure(asHubError(result.reason))
+          ) {
+            this.#topics.forget(topicID)
+            this.#failedTopics.delete(topicID)
+          }
         }
       }
       return true
