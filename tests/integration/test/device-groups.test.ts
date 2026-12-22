@@ -10,6 +10,7 @@ import {
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { deriveChainID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { AuthorizeHook } from '@kumiai/hub-server'
+import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import {
   encodeGroupAnchor,
   readHubAnchorKeys,
@@ -1221,5 +1222,169 @@ test('a group failing during retry is rebuilt by a later call', async () => {
   expect(device.failedGroups().map((entry) => entry.groupID)).toEqual([second.id])
   await device.retryHubs()
   await second.protocol('app').dispatch('ping')
+  expect(device.failedGroups()).toEqual([])
+}, 30_000)
+
+for (const anchored of [false, true]) {
+  for (const mode of ['throws', 'hangs'] as const) {
+    for (const delay of [0, 8, 60]) {
+      test(`shutdown after a startup drop, anchored ${anchored}, ${mode}, ${delay}`, async () => {
+        const { params } = await setup({ authorize: !anchored })
+        let down = false
+        const open: Array<{ dispose(): Promise<void> }> = []
+        const config = {
+          ...params,
+          createHubTransport: () => {
+            if (down) {
+              if (mode === 'throws') throw new Error('down')
+              return new Promise<never>(() => {})
+            }
+            const transport = params.createHubTransport()
+            open.push(transport)
+            return transport
+          },
+        }
+        const first = await createDevice(config)
+        const group = await first.createGroup({ hub: hubURL, anchored })
+        await group.protocol('app').dispatch('ping')
+        await first.dispose()
+        open.length = 0
+        const second = await createDevice(config)
+        void second
+          .group(group.id)
+          ?.protocol('app')
+          .dispatch('ping')
+          .catch(() => {})
+        await new Promise((resolve) => setTimeout(resolve, delay))
+        down = true
+        await Promise.all(open.map((transport) => transport.dispose()))
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            second.dispose(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('Shutdown exceeded five seconds')), 5000)
+            }),
+          ])
+        } finally {
+          clearTimeout(timer)
+        }
+        down = false
+        const restarted = await createDevice(config)
+        cleanup.push(() => restarted.dispose())
+        const restored = restarted.group(group.id)
+        if (restored == null) throw new Error('Missing group')
+        await restored.protocol('app').dispatch('ping')
+      }, 30_000)
+    }
+  }
+}
+
+for (const anchored of [false, true]) {
+  test(`lost publish replies retain the durable send for restart, anchored ${anchored}`, async () => {
+    const { wire, params, storage } = await setup({ authorize: !anchored })
+    const hubs = createHubRegistry()
+    const accepted = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<{ sequenceID: string }>()
+    let lose = false
+    let lostTopic: string | undefined
+    const publications: Array<{ topicID: string; sequenceID: string }> = []
+    const publish = wire.store.publish
+    const publishSpy = vi.spyOn(wire.store, 'publish').mockImplementation(async (request) => {
+      const result = await publish(request)
+      publications.push({ topicID: request.topicID, sequenceID: result.sequenceID })
+      return result
+    })
+    cleanup.push(async () => publishSpy.mockRestore())
+    const device = await createDevice({
+      ...params,
+      hubs: {
+        acquire: (input) => {
+          const lease = hubs.acquire(input)
+          return {
+            ...lease,
+            get chain() {
+              return lease.chain
+            },
+            get connectionGate() {
+              return lease.connectionGate
+            },
+            publish: async (request: HubPublishParams) => {
+              const result = await lease.publish(request)
+              if (lose && request.retain === 'log' && request.expectedHead === undefined) {
+                lose = false
+                lostTopic = request.topicID
+                accepted.resolve()
+                return reply.promise
+              }
+              return result
+            },
+          }
+        },
+      },
+    })
+    const group = await device.createGroup({ hub: hubURL, anchored })
+    await group.protocol('app').dispatch('ping')
+    await waitFor(async () =>
+      expect(await (await storage.group(storage.base, group.id)).appOutbox.list()).toHaveLength(0),
+    )
+    lose = true
+    await group.protocol('app').dispatch('ping')
+    await accepted.promise
+    expect(lostTopic).toBeDefined()
+    await device.dispose()
+    expect(await (await storage.group(storage.base, group.id)).appOutbox.list()).toHaveLength(1)
+    const restarted = await createDevice(params)
+    cleanup.push(() => restarted.dispose())
+    await waitFor(async () =>
+      expect(await (await storage.group(storage.base, group.id)).appOutbox.list()).toHaveLength(0),
+    )
+    const replayed = publications.filter((item) => item.topicID === lostTopic)
+    expect(replayed).toHaveLength(3)
+    expect(new Set(replayed.map((item) => item.sequenceID)).size).toBe(3)
+    reply.reject(new Error('late lost reply'))
+    await restarted.group(group.id)?.protocol('app').dispatch('ping')
+  }, 30_000)
+}
+
+test('stopping a refused group preserves its sibling on the shared lease', async () => {
+  let refused: string | undefined
+  const { params } = await setup({
+    authorize: (request) => request.action !== 'subscribe' || request.topicID !== refused,
+  })
+  let connections = 0
+  const device = await createDevice({
+    ...params,
+    createHubTransport: () => {
+      connections++
+      return params.createHubTransport()
+    },
+  })
+  cleanup.push(() => device.dispose())
+  const active = await device.createGroup({ hub: hubURL, anchored: false })
+  await active.protocol('app').dispatch('ping')
+  const connected = connections
+  const createPeer = rpc.createGroupPeer
+  const spy = vi.spyOn(rpc, 'createGroupPeer').mockImplementation((input) => {
+    const original = input.hub.subscribe
+    input.hub.subscribe = (request) => {
+      refused ??= request.topicID
+      return original(request)
+    }
+    return createPeer(input)
+  })
+  cleanup.push(async () => spy.mockRestore())
+  const stopped = await device.createGroup({ hub: hubURL, anchored: false })
+  await waitFor(() =>
+    expect(device.failedGroups().map((entry) => entry.groupID)).toEqual([stopped.id]),
+  )
+  await active.protocol('app').dispatch('ping')
+  expect(connections).toBe(connected)
+  refused = undefined
+  spy.mockRestore()
+  await device.retryHubs()
+  await stopped.protocol('app').dispatch('ping')
+  await active.protocol('app').dispatch('ping')
   expect(device.failedGroups()).toEqual([])
 }, 30_000)
