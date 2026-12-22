@@ -112,10 +112,7 @@ export type VerifiedRecoveryRequest = {
 }
 
 export type RecoveryRequestRejection =
-  | 'unverified'
-  | 'malformed'
-  | 'group-mismatch'
-  | 'not-a-member'
+  'unverified' | 'malformed' | 'group-mismatch' | 'not-a-member'
 
 export type RecoveryRequestErrorParams = {
   reason: RecoveryRequestRejection
@@ -139,10 +136,7 @@ export class RecoveryRequestError extends Error {
 export type SealedReplyRejection = 'not-for-me' | 'malformed'
 
 export type SealedGroupInfoRejection =
-  | SealedReplyRejection
-  | 'unauthenticated'
-  | 'group-mismatch'
-  | 'invalid-delegation'
+  SealedReplyRejection | 'unauthenticated' | 'group-mismatch' | 'invalid-delegation'
 
 export type SealedLedgerRejection = SealedReplyRejection
 

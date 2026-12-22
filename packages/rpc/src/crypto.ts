@@ -48,12 +48,7 @@ export type AppFrameRef = {
 export type ExportSecretResult = { secret: Uint8Array; epoch: number }
 export type SealEntriesResult = { sealed: Uint8Array; epoch: number }
 export type RecoveryRefusalReason =
-  | 'binding'
-  | 'lapse'
-  | 'floor'
-  | 'policy'
-  | 'invalid'
-  | 'transition'
+  'binding' | 'lapse' | 'floor' | 'policy' | 'invalid' | 'transition'
 export type RecoveryVerdict = {
   groupID: string
   requestID: string
@@ -196,8 +191,7 @@ export type PendingRecovery = {
 export type AppliedRecovery = PendingRecovery | { renewalRequired: true } | null
 
 export type SendAdmission =
-  | { epoch: number; admissible: true }
-  | { epoch: number; admissible: false; reason: 'lapsed' }
+  { epoch: number; admissible: true } | { epoch: number; admissible: false; reason: 'lapsed' }
 
 export type VerifiedRecoveryRequest = {
   groupID: string

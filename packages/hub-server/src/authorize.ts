@@ -18,8 +18,7 @@ export type AuthorizeRequest =
   | { action: 'receive/deliver'; did: string; topicID: string }
 
 export type AuthorizeDecision =
-  | boolean
-  | { allow: boolean; reason?: string; code?: string; retryAfterMs?: number }
+  boolean | { allow: boolean; reason?: string; code?: string; retryAfterMs?: number }
 
 export type AuthorizeHook = (
   req: AuthorizeRequest,

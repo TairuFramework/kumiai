@@ -17,8 +17,7 @@ import type { EngineContext, EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
 
 export type EngineProposal =
-  | { kind: 'add'; keyPackage: KeyPackageBytes }
-  | { kind: 'remove'; removed: number }
+  { kind: 'add'; keyPackage: KeyPackageBytes } | { kind: 'remove'; removed: number }
 
 function proposalsForCommit(
   proposals: Array<EngineProposal>,

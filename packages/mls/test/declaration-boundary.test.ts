@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 import { expect, test } from 'vitest'
 
 test('public declarations do not reach vendor declarations', () => {

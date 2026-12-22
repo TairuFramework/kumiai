@@ -27,15 +27,12 @@ import type { ControllerProjection, DeviceRegistry, RevokedEffect } from './regi
 import type { YieldOptions } from './types.js'
 
 export type MemberRoot =
-  | { kind: 'root'; controller: string }
-  | { kind: 'member'; did: string; add: string; gen: number }
+  { kind: 'root'; controller: string } | { kind: 'member'; did: string; add: string; gen: number }
 
 export type EvidenceSlot = 'capability' | 'parent' | 'holder' | 'membership' | 'survivor'
 
 export type ProofRef =
-  | { chainIndex: number }
-  | { snapshot: number }
-  | { event: string; epoch?: string }
+  { chainIndex: number } | { snapshot: number } | { event: string; epoch?: string }
 
 export type EffectClaim =
   | { kind: 'deny'; did: string; ref: ProofRef }

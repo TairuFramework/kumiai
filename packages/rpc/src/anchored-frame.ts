@@ -7,8 +7,7 @@ import {
 } from './handshake.js'
 
 export type AnchoredFrame =
-  | { commit: CommitFrame; undecodable?: undefined }
-  | { commit?: undefined; undecodable: Error }
+  { commit: CommitFrame; undecodable?: undefined } | { commit?: undefined; undecodable: Error }
 
 const undecodable = (message: string, cause?: unknown): AnchoredFrame => ({
   undecodable: new Error(message, cause === undefined ? undefined : { cause }),
