@@ -60,7 +60,9 @@ Supply `accessRules` for every ungated procedure you want to admit.
 Those rules must not overlap the gated patterns. A broad `hub/*` rule overlaps any gated hub procedure.
 An object accepts `{ patterns?, cacheTTLMs? }`, with `patterns` defaulting to `['hub/*']`.
 `cacheTTLMs` configures the grant cache; `0` disables caching.
-Without grant gating, the hub's default rules admit authenticated clients, subject to token checks.
+Without grant gating, procedure access admits authenticated clients, subject to token checks.
+Without an `authorize` hook, unbound topics refuse `publish`, `subscribe`, `topic/fetch` and `receive/deliver`.
+Other actions are allowed.
 
 `access.revocation: true` checks delegated capabilities against the persistent revocation backend.
 An object also accepts `requireJTI` and Kokuin's `RevocationOptions`: `methods`, `resolver` and `cache`.

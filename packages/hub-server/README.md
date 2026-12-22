@@ -44,9 +44,8 @@ The optional `authorize(request)` hook decides access to unbound topics and othe
 It takes one discriminated `AuthorizeRequest` - narrow on `request.action` - and returns `AuthorizeDecision`, either a boolean or
 `{ allow, reason?, code?, retryAfterMs? }`. `AuthorizeRequest` names nine actions, of which only
 `unsubscribe` is not dispatched today; the two `wake/*` actions gate push registration, which is the
-one durable per-device identifier the hub stores. The default allows any authenticated DID, and a
-hook should allow any action it does not recognise, so that a hook written before a variant shipped
-does not start refusing a procedure that used to be ungated.
+one durable per-device identifier the hub stores. Without a hook, unbound topics refuse `publish`, `subscribe`, `topic/fetch` and `receive/deliver`.
+Every other action is allowed. A hook should deny unknown topic actions and allow the rest.
 
 A refused subscribe or topic fetch on an unbound topic, by the hook or by the discovery rule, fails with
 `HUB_TOPIC_DENIED` (`TopicDeniedError`). Other refusals keep `HUB_AUTHORIZATION_DENIED`.
@@ -71,7 +70,7 @@ The default uses the current Unix time.
 
 Bound topics bypass `authorize` for publish, subscribe, topic fetch, receive delivery and wake.
 Chain proofs, signatures, liveness and controller authority determine access instead. Procedure access rules still apply.
-Unbound topics retain the host hook and the allow-all default when omitted.
+Unbound topics use the host hook, or the default refusals when omitted.
 A binding lookup failure or missing bound chain row produces an internal error and never falls back to the hook.
 
 Bound member publishing requires explicit sealing `node`, exact recorded proof at it and liveness.
