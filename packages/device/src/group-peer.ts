@@ -1,4 +1,4 @@
-import { createGroupCrypto, createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createGroupMLS, createLedgerEntrySlot, createRegistryGroupCrypto } from '@kumiai/mls-rpc'
 import { createGroupPeer, type GroupPeer, type GroupPeerParams } from '@kumiai/rpc'
 
 import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
@@ -9,6 +9,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   group: DeviceGroup<Protocols>
+  signal: AbortSignal
   source: GroupSource
 } & DevicePeerNotices
 export type DevicePeerNotices = {
@@ -23,15 +24,15 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
   const ports = await device.storage.group(device.storage.base, group.id)
   const entrySlot = createLedgerEntrySlot()
   const access = registry.access(group.id, { entrySlot })
-  const crypto = createGroupCrypto({
-    access,
+  const crypto = createRegistryGroupCrypto({
+    registry: registry.registry,
+    groupID: group.id,
+    initialEpoch: registry.registry.groupEpoch(group.id) ?? 0,
     runtime: device.runtime,
     pending: {
+      scope: device.storage.base,
       list: () => ports.pendingFrames.list(),
       complete: (id) => ports.pendingFrames.complete(id),
-      persistOpened: async () => {
-        throw new Error('Durable opens require registry access')
-      },
     },
   })
   return createGroupPeer({
@@ -39,7 +40,8 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     crypto,
     localDID: device.identity.id,
     protocols: device.protocols,
-    handlers: device.handlers(group),
+    handlers: device.handlers({ group, signal: params.signal }),
+    controllerSigner: device.controllerSigner,
     runtime: device.runtime,
     mls: createGroupMLS({ access, identity: device.identity, entrySlot, runtime: device.runtime }),
     appOutbox: ports.appOutbox,

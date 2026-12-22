@@ -46,3 +46,24 @@ export class GroupRecordConflictError extends Error {
     return this.#groupID
   }
 }
+
+export class HubUnavailableError extends Error {
+  constructor(hubURL: string) {
+    super(`Hub unavailable: ${hubURL}`)
+    this.name = 'HubUnavailableError'
+  }
+}
+
+export class HubChainsUnsupportedError extends Error {
+  constructor(hubURL: string, options?: ErrorOptions) {
+    super(`Hub ${hubURL} does not support chains; use anchored: false`, options)
+    this.name = 'HubChainsUnsupportedError'
+  }
+}
+
+export class ControllerSignerMissingError extends Error {
+  constructor() {
+    super('Anchored groups require controllerSigner; use anchored: false')
+    this.name = 'ControllerSignerMissingError'
+  }
+}

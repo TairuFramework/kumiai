@@ -1,7 +1,10 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import type { GroupPeer } from '@kumiai/rpc'
+import type { Logger } from '@sozai/log'
 
 import type { DeviceProtocols } from './device-types.js'
+import { HubUnavailableError } from './errors.js'
+import { awaitSourceWork } from './hub-source.js'
 import { createTaskScope } from './tasks.js'
 
 export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string }
@@ -11,14 +14,18 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
   stop(): Promise<void>
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
-  source(): Promise<GroupSource>
-  build(source: GroupSource): Promise<GroupPeer<Protocols>>
+  groupID?: string
+  hubURL?: string
+  logger?: Logger
+  source(signal: AbortSignal): Promise<GroupSource>
+  build(source: GroupSource, signal: AbortSignal): Promise<GroupPeer<Protocols>>
 }
 
 export function createGroupRuntime<Protocols extends DeviceProtocols>(
   params: GroupRuntimeParams<Protocols>,
 ): GroupRuntime<Protocols> {
   const work = createTaskScope()
+  const ready = Promise.withResolvers<void>()
   let peer: GroupPeer<Protocols> | undefined
   let preparing: Promise<void> | undefined
   let starting: Promise<void> | undefined
@@ -26,14 +33,35 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   return {
     run: (fn) =>
       work.run(async () => {
+        if (peer == null && (starting != null || params.hubURL != null)) {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            await awaitSourceWork({
+              work: Promise.race([
+                ready.promise,
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(
+                    () => reject(new HubUnavailableError(params.hubURL ?? 'local')),
+                    30_000,
+                  )
+                }),
+              ]),
+              signal: work.signal,
+            })
+          } finally {
+            clearTimeout(timer)
+          }
+        }
+        work.signal.throwIfAborted()
         if (peer == null) throw new Error('Group has no active peer')
         return await fn(peer)
       }),
     start: () => {
       preparing ??= work.run(async () => {
-        const source = await params.source()
+        const source = await params.source(work.signal)
         work.signal.throwIfAborted()
-        peer = await params.build(source)
+        peer = await params.build(source, work.signal)
+        ready.resolve()
         work.signal.throwIfAborted()
       })
       starting ??= work.run(async () => {
@@ -42,28 +70,43 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         if (peer == null) throw new Error('Group has no active peer')
         await peer.replay()
       })
-      return starting
+      const current = starting
+      void current.catch(() => {
+        starting = undefined
+        if (peer == null) {
+          preparing = undefined
+        }
+      })
+      return current
     },
     stop: () => {
       work.close()
       stopping ??= (async () => {
-        const errors: Array<unknown> = []
-        await preparing?.catch(() => {})
-        if (peer != null) {
-          try {
-            await peer.dispose()
-          } catch (error) {
-            errors.push(error)
+        const timer = setTimeout(
+          () => params.logger?.warn('Group shutdown is still waiting', { groupID: params.groupID }),
+          5000,
+        )
+        try {
+          const errors: Array<unknown> = []
+          await preparing?.catch(() => {})
+          if (peer != null) {
+            try {
+              await peer.dispose()
+            } catch (error) {
+              errors.push(error)
+            }
+            try {
+              await peer.drained()
+            } catch (error) {
+              errors.push(error)
+            }
+            peer = undefined
           }
-          try {
-            await peer.drained()
-          } catch (error) {
-            errors.push(error)
-          }
-          peer = undefined
+          await work.settled()
+          if (errors.length > 0) throw new AggregateError(errors, 'Group shutdown failed')
+        } finally {
+          clearTimeout(timer)
         }
-        await work.settled()
-        if (errors.length > 0) throw new AggregateError(errors, 'Group shutdown failed')
       })()
       return stopping
     },

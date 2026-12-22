@@ -24,7 +24,7 @@ export function createTaskScope(): TaskScope {
           running.delete(task)
         },
         (error: unknown) => {
-          errors.push(error)
+          if (controller.signal.aborted) errors.push(error)
           running.delete(task)
         },
       )

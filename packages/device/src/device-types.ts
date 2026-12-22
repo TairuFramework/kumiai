@@ -1,7 +1,9 @@
 import type { CryptoProvider } from '@kokuin/crypto'
 import type { MultiKeyIdentity } from '@kokuin/token'
+import type { AuthenticatedHubParams, HubLikeEvent } from '@kumiai/hub-client'
 import type {
   AppDeliveryStalled,
+  ControllerSigner,
   GroupProcedureHandlers,
   GroupProtocolDefinition,
   ProtocolSurface,
@@ -10,15 +12,27 @@ import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import type { RegistryDeviceHooks, StateChange } from './group-registry.js'
+import type { HubRegistry } from './hub-registry.js'
+import type { HubAddresses } from './hub-url.js'
 import type { GroupSnapshot } from './snapshot.js'
 import type { DeviceStorage } from './storage.js'
 
 export type DeviceProtocols = Record<string, GroupProtocolDefinition>
-export type DeviceHandlers<Protocols extends DeviceProtocols> = (group: DeviceGroup<Protocols>) => {
+export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
+  group: DeviceGroup<Protocols>
+  signal: AbortSignal
+}) => {
   [Name in keyof Protocols]: GroupProcedureHandlers<Protocols[Name]>
 }
 export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope>
 export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
+  hubs?: HubRegistry
+  addresses?: HubAddresses
+  createHubTransport?: (params: {
+    dialURL: string
+    signal: AbortSignal
+  }) => ReturnType<AuthenticatedHubParams['createTransport']>
+  controllerSigner?: ControllerSigner
   identity: MultiKeyIdentity
   storage: DeviceStorage<TScope>
   runtime: Runtime
@@ -28,7 +42,10 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   hooks?: DeviceHooks<TScope>
   logger?: Logger
 }
-export type CreateDeviceGroupParams = {
+export type CreateDeviceGroupParams = (
+  | { hub: string; anchored?: boolean }
+  | { hub?: never; anchored?: false }
+) & {
   groupID?: string
   ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
   appData?: Uint8Array
@@ -50,6 +67,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   dropFrame(frame: DeviceFrameRef): Promise<void>
 }
 export type DeviceEventMap = {
+  hubStatus: { hubURL: string; status: HubLikeEvent }
   groupJoined: {
     cause: 'create' | 'join' | 'rejoin'
     snapshot: GroupSnapshot
@@ -74,5 +92,6 @@ export type Device<Protocols extends DeviceProtocols> = {
   group(groupID: string): DeviceGroup<Protocols> | undefined
   failedGroups(): Array<{ groupID: string; error: unknown }>
   createGroup(params?: CreateDeviceGroupParams): Promise<DeviceGroup<Protocols>>
+  retryHubs(): Promise<void>
   dispose(): Promise<void>
 }

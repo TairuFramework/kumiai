@@ -1,9 +1,4 @@
-import type {
-  AppDeliveryStalled,
-  GroupProtocolDefinition,
-  PendingAppFrame,
-  ProtocolSurface,
-} from '@kumiai/rpc'
+import type { AppDeliveryStalled, GroupProtocolDefinition, ProtocolSurface } from '@kumiai/rpc'
 
 import type { DeviceGroup, DeviceProtocols } from './device-types.js'
 import type { GroupRuntime } from './group-runtime.js'
@@ -11,10 +6,10 @@ import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 
 export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
-  record: GroupRecord
+  record(): GroupRecord
+  currentRecord(): Promise<GroupRecord>
   runtime: GroupRuntime<Protocols>
   snapshot(): Promise<GroupSnapshot>
-  pending(): Promise<Array<PendingAppFrame>>
   stalled: Map<string, AppDeliveryStalled>
 }
 export function createDeviceGroupView<Protocols extends DeviceProtocols>({
@@ -22,17 +17,17 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
   runtime,
   snapshot,
   stalled,
-  pending,
+  currentRecord,
 }: CreateDeviceGroupViewParams<Protocols>): DeviceGroup<Protocols> {
   return {
     get id() {
-      return record.groupID
+      return record().groupID
     },
     get anchored() {
-      return record.anchored
+      return record().anchored
     },
     get hubURL() {
-      return record.designatedHubURL
+      return record().designatedHubURL
     },
     snapshot,
     protocol: (name) =>
@@ -41,16 +36,13 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     retryDelivery: (topicID) => runtime.run((peer) => peer.retryAppDelivery(topicID)),
     dropFrame: (frame) =>
       runtime.run(async (peer) => {
+        const record = await currentRecord()
         if (
           frame.membership !== record.membership ||
           frame.source !== record.source?.logSource ||
-          (!(await pending()).some(
-            (value) =>
-              value.frame.topicID === frame.topicID && value.frame.position === frame.position,
-          ) &&
-            ![...stalled.values()].some(
-              (value) => value.topicID === frame.topicID && value.position === frame.position,
-            ))
+          ![...stalled.values()].some(
+            (value) => value.topicID === frame.topicID && value.position === frame.position,
+          )
         )
           throw new Error('Unknown stalled frame')
         await peer.dropAppFrame({ topicID: frame.topicID, position: frame.position })
