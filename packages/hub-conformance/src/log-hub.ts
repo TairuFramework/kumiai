@@ -1,7 +1,7 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
-import { hasHubReason } from './hub-error.js'
+import { hasWireHubReason } from './hub-error.js'
 
 export type ConformanceReceiveSubscription = AsyncIterable<StoredMessage> & {
   return?: () => void
@@ -343,7 +343,7 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
           topicID: TOPIC,
           options: { retention: maxRetention + 1 },
         }),
-      ).rejects.toSatisfy(hasHubReason('RETENTION_EXCEEDED'))
+      ).rejects.toSatisfy(hasWireHubReason('RETENTION_EXCEEDED'))
     })
 
     test('a subscribe exactly at the hub maximum is accepted', async () => {
@@ -453,12 +453,12 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
       const requireBound = 'C'.repeat(43)
       await expect(
         hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, requireBound }),
-      ).rejects.toSatisfy(hasHubReason('TOPIC_NOT_BOUND'))
+      ).rejects.toSatisfy(hasWireHubReason('TOPIC_NOT_BOUND'))
       await expect(
         Promise.resolve().then(() =>
           hub.subscribe({ subscriberDID: BOB, topicID: TOPIC, requireBound }),
         ),
-      ).rejects.toSatisfy(hasHubReason('TOPIC_NOT_BOUND'))
+      ).rejects.toSatisfy(hasWireHubReason('TOPIC_NOT_BOUND'))
     })
 
     test('fetch propagates a rejecting proof factory', async () => {
@@ -569,7 +569,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
       })
 
       await expect(hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toSatisfy(
-        hasHubReason('NOT_SUBSCRIBED'),
+        hasWireHubReason('NOT_SUBSCRIBED'),
       )
     })
 
@@ -582,10 +582,10 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
           topicID: TOPIC,
           options: { retention: maxRetention + 1 },
         }),
-      ).rejects.toSatisfy(hasHubReason('RETENTION_EXCEEDED'))
+      ).rejects.toSatisfy(hasWireHubReason('RETENTION_EXCEEDED'))
 
       await expect(hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toSatisfy(
-        hasHubReason('NOT_SUBSCRIBED'),
+        hasWireHubReason('NOT_SUBSCRIBED'),
       )
     })
 
@@ -624,7 +624,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
           retain: 'log',
           expectedHead: null,
         }),
-      ).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
+      ).rejects.toSatisfy(hasWireHubReason('HEAD_MISMATCH'))
 
       const result = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([first])

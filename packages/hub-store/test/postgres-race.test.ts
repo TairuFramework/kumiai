@@ -3,6 +3,7 @@ import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   ControllerStaleError,
   HeadMismatchError,
+  type HubErrorReason,
   HubErrors,
   type HubStore,
   InvalidStatementError,
@@ -13,6 +14,7 @@ import {
   TopicInUseError,
 } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
+import { isPublicError } from '@sozai/error'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore, type HubStoreOptions } from '../src/index.js'
@@ -20,6 +22,15 @@ import { createHubStore } from '../src/store.js'
 import type { HubTables } from '../src/tables.js'
 import { chainFixture, DID, rotationFixture } from './chainFixtures.js'
 import { backends, hubTables } from './databases.js'
+
+function hasStoreRefusal(reason: HubErrorReason) {
+  const { code } = HubErrors.params(reason)
+  return (error: unknown) =>
+    error instanceof Error &&
+    isPublicError(error) &&
+    error.code === code &&
+    HubErrors.isDirect(error, reason)
+}
 
 const postgres = backends().find((backend) => backend.name === 'postgres')
 
@@ -56,18 +67,18 @@ describe.skipIf(postgres == null)('HubStore CAS atomicity (separate Postgres con
     const topicID = data.chain.commitTopicID
     await expect(
       reader.subscribe({ subscriberDID: DID, topicID, requireBound: chainID }),
-    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'TOPIC_NOT_BOUND'))
+    ).rejects.toSatisfy(hasStoreRefusal('TOPIC_NOT_BOUND'))
     await expect(
       reader.fetchTopic({ subscriberDID: DID, topicID, requireBound: chainID }),
-    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'TOPIC_NOT_BOUND'))
+    ).rejects.toSatisfy(hasStoreRefusal('TOPIC_NOT_BOUND'))
     expect(await writer.getSubscribers({ topicID })).toEqual([])
     await writer.registerChain(data)
     await expect(
       reader.subscribe({ subscriberDID: DID, topicID, requireBound: 'other-chain' }),
-    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'TOPIC_NOT_BOUND'))
+    ).rejects.toSatisfy(hasStoreRefusal('TOPIC_NOT_BOUND'))
     await expect(
       reader.fetchTopic({ subscriberDID: DID, topicID, requireBound: chainID }),
-    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'PROOF_REQUIRED'))
+    ).rejects.toSatisfy(hasStoreRefusal('PROOF_REQUIRED'))
     expect(await writer.getSubscribers({ topicID })).toEqual([])
   })
 

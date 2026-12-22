@@ -84,7 +84,7 @@ export class HubStatementError extends CodedError {
   override name = 'Error'
 
   constructor(message = '', options?: ErrorOptions) {
-    super(HubChainErrors.params('HUB_STATEMENT_INVALID', { message, cause: options?.cause }))
+    super(HubChainErrors.params('HUB_STATEMENT_INVALID', { ...options, message }))
   }
 }
 

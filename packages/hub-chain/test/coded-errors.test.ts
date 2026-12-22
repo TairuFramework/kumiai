@@ -22,3 +22,10 @@ test('chain errors stay internal', () => {
   expect(missing.reason).toBe('LEDGER_ENTRIES_MISSING')
   expect(isPublicError(missing)).toBe(false)
 })
+
+test('HubStatementError distinguishes an omitted cause from explicit undefined', () => {
+  expect(Object.hasOwn(new HubStatementError(), 'cause')).toBe(false)
+  const error = new HubStatementError('', { cause: undefined })
+  expect(Object.hasOwn(error, 'cause')).toBe(true)
+  expect(error.cause).toBeUndefined()
+})

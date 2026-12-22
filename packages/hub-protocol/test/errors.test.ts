@@ -125,3 +125,13 @@ test('ignores foreign and unknown reasons', () => {
     expect(getHubErrorReason({ code, data: { reason } })).toBeNull()
   }
 })
+
+test.each([...cases, { ErrorClass: StaleViewError, reason: 'STALE_VIEW' }])(
+  '$reason distinguishes an omitted cause from explicit undefined',
+  ({ ErrorClass }) => {
+    expect(Object.hasOwn(new ErrorClass(), 'cause')).toBe(false)
+    const error = new ErrorClass('', { cause: undefined })
+    expect(Object.hasOwn(error, 'cause')).toBe(true)
+    expect(error.cause).toBeUndefined()
+  },
+)
