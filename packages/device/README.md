@@ -58,7 +58,26 @@ After restart, unresolved losses run `commitLost` with receipt deletion in one t
 A throwing loss hook preserves its receipt. An unreadable journal blocks the group and keeps the stored bytes.
 When this device is removed, its outbox is cleared and `outboxCleared` fires after commit.
 
-Inviting, joining, rejoining, forgetting, hub changes, presence, tunnels and health APIs are not implemented yet.
+`prepareJoin()` stores a private key package and returns `{ requestID, request }` for manual exchange.
+An admin calls `group.invite(request, { permission, ledgerEntries, appData })` and returns the signed bytes.
+The recipient can inspect `readInvite(bytes)`, then accept with `join(bytes)` or cancel with `cancelJoin(requestID)`.
+Joining installs the Welcome, consumes the request and runs `joined` in one transaction.
+Repeating the same invite returns the existing group without another hook. Cancelled or expired requests reject with `UnknownJoinError`.
+Requests expire at the key package's expiry. Joining at that instant is refused.
+Joining works offline. The invite's saved hub store ID remains the expected source when the hub returns.
+Hub identity hints become saved hub identities only after authentication. Inviting a local group rejects with `NoHubError`.
+The device checks the envelope issuer, invite metadata and admin roster.
+Comparing that issuer with the authenticated Welcome signer requires an MLS contract addition: `processWelcome` currently exposes no signer.
+
+Messages, requests and delivery use the peer as soon as it exists, even with an unresolved commit.
+Commit methods wait for replay and settlement. Unreachable hubs retry with backoff without failing the group.
+Unreadable journals and receipts retain their bytes and block the group.
+Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
+A ledger receipt that this device cannot commit is also reported lost.
+If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
+An open journal means the outcome remains unknown: the command rejects, the entry stays, and restart or recovery settles it later.
+
+Rejoining with a newer membership, forgetting, hub changes, presence, tunnels and health APIs are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage

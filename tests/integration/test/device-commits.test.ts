@@ -2,17 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { createDevice } from '@kumiai/device'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
-import type { GroupHandle } from '@kumiai/mls'
-import {
-  commitInvite,
-  createGroup,
-  createInvite,
-  createKeyPackageBundle,
-  encodeGroupAnchor,
-  processWelcome,
-  signLedgerEntry,
-} from '@kumiai/mls'
-import { createHubAnchoredGroup, GroupHandleRegistry } from '@kumiai/mls-rpc'
+import { signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -36,77 +26,30 @@ async function setup(anchored: boolean) {
   const world = createMemoryDeviceWorld()
   const storage = await world.open()
   const otherStorage = await createMemoryDeviceWorld().open()
-  const groupID = `commits-${crypto.randomUUID()}`
-  const bundle = await createKeyPackageBundle({ identity: otherIdentity, now: Date.now })
-  let other: GroupHandle | undefined
-  const addMember = async (group: GroupHandle) => {
-    const { invite } = await createInvite({
-      group,
-      identity,
-      recipientDID: otherIdentity.id,
-      permission: 'member',
-    })
-    const result = await commitInvite({
-      group,
-      identity,
-      invite,
-      keyPackage: bundle.publicPackage,
-      now: Date.now,
-    })
-    other = (
-      await processWelcome({
-        identity: otherIdentity,
-        invite,
-        welcome: result.welcomeMessage,
-        keyPackageBundle: bundle,
-      })
-    ).group
-    return result.newGroup
-  }
-  const group = anchored
-    ? (
-        await createHubAnchoredGroup({
-          identity,
-          groupID,
-          now: Date.now,
-          controllerSigner: {
-            controllerKey: async () => ({ alg: 'Ed25519', bytes: key.publicKey }),
-            signController: async () => null,
-          },
-          registrationStore: (await storage.group(storage.base, groupID)).registration,
-          prepare: async (created) => ({ ...created, group: await addMember(created.group) }),
-          persist: async () => {},
-        })
-      ).group
-    : await addMember((await createGroup({ identity, groupID, now: Date.now })).group)
-  if (other == null) throw new Error('Missing second member')
   const runtime = createRuntime({
     fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
   })
-  for (const [port, handle] of [
-    [storage, group],
-    [otherStorage, other],
-  ] as const) {
-    await (await port.device(port.base)).groups.insert({
-      groupID,
-      revision: 0,
-      status: 'active',
-      membership: 0,
-      anchored,
-      anchor: encodeGroupAnchor(group.anchor),
-      hubStoreID: anchored ? await wire.store.storeID() : null,
-      designatedHubURL: hubURL,
-      source: null,
-      hubChange: null,
-      installedPublishID: null,
-      receipts: [],
-    })
-    const registry = new GroupHandleRegistry({ scopes: port, runtime })
-    await registry.seed({ groupID, handle, scope: port.base })
-    await registry.dispose()
+  const common = {
+    runtime,
+    protocols,
+    handlers,
+    createHubTransport: () => wire.openTransport(),
+    controllerSigner: {
+      controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
+      signController: async () => null,
+    },
   }
-  const common = { runtime, protocols, handlers, createHubTransport: () => wire.openTransport() }
-  return { world, storage, otherStorage, groupID, identity, otherIdentity, common }
+  const alice = await createDevice({ ...common, identity, storage })
+  const bob = await createDevice({ ...common, identity: otherIdentity, storage: otherStorage })
+  try {
+    const group = await alice.createGroup({ hub: hubURL, anchored })
+    const { request } = await bob.prepareJoin()
+    await bob.join(await group.invite(request))
+    return { world, storage, otherStorage, groupID: group.id, identity, otherIdentity, common }
+  } finally {
+    await alice.dispose()
+    await bob.dispose()
+  }
 }
 
 for (const anchored of [false, true]) {
@@ -129,6 +72,7 @@ for (const anchored of [false, true]) {
       entry: { type: 'app.value', groupID: f.groupID, subject: f.identity.id, value: 'value' },
     })
     await expect(b.commitLedger({ tokens: [token] })).rejects.toThrow('admin')
+    await expect(b.invite((await alice.prepareJoin()).request)).rejects.toThrow('admin')
     expect(
       await (await f.otherStorage.group(f.otherStorage.base, f.groupID)).commitJournal.get(),
     ).toBeNull()
@@ -180,6 +124,9 @@ for (const anchored of [false, true]) {
         if (a == null) throw new Error('Missing group')
         await a.protocol('app').dispatch('ping')
         const before = await a.snapshot()
+        const installedBefore = (
+          await (await f.storage.device(f.storage.base)).groups.get(f.groupID)
+        )?.installedPublishID
         const initial = crash.writes()
         if (boundary > 0) crash.crashAfter(boundary)
         const token = await signLedgerEntry({
@@ -198,7 +145,7 @@ for (const anchored of [false, true]) {
         if (row == null || row.deleted || record == null) throw new Error('Missing state')
         const installed = row.serialized.epoch > before.epoch
         expect(effect).toBe(installed ? '1' : null)
-        expect(record.installedPublishID != null).toBe(installed)
+        expect(record.installedPublishID !== installedBefore).toBe(installed)
         expect(record.receipts).toEqual([])
         if (journal != null && installed) expect(journal.publishID).toBe(record.installedPublishID)
         await alice.dispose().catch(() => {})
@@ -248,10 +195,14 @@ for (const anchored of [false, true]) {
           expect(await (await reopened.device(reopened.base)).hubs.getServerDID('effect')).toBe(
             (await restoredGroup.snapshot()).epoch > before.epoch ? '1' : null,
           )
-          expect(
-            (await (await reopened.group(reopened.base, f.groupID)).commitJournal.get()) == null,
-            `journal at boundary ${boundary}`,
-          ).toBe(true)
+          await vi.waitFor(
+            async () =>
+              expect(
+                await (await reopened.group(reopened.base, f.groupID)).commitJournal.get(),
+                `journal at boundary ${boundary}`,
+              ).toBeNull(),
+            { timeout: 20_000 },
+          )
           expect(
             (await (await reopened.device(reopened.base)).groups.get(f.groupID))?.receipts,
           ).toEqual([])

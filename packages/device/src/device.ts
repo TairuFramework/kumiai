@@ -15,6 +15,7 @@ import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime } from './group-runtime.js'
 import { createDeviceHubConnections } from './hub-connections.js'
+import { createDeviceJoins } from './joins.js'
 import { createTaskScope } from './tasks.js'
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
@@ -155,8 +156,10 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     work,
     onStatus: (event) => emitter.fire('hubStatus', event),
   })
+  const joins = createDeviceJoins({ device: params, registry })
   const creating = new Set<string>()
   let retrying: Promise<void> | undefined
+  let joinQueue: Promise<unknown> = Promise.resolve()
   const device: Device<Protocols> = {
     did: normalizeDID(params.identity.id),
     events,
@@ -182,6 +185,22 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } finally {
           if (groupID != null) creating.delete(groupID)
         }
+      }),
+    prepareJoin: () => work.run(() => joins.prepare()),
+    cancelJoin: (requestID) => work.run(() => joins.cancel(requestID)),
+    readInvite: (invite) => work.run(() => joins.read(invite)),
+    join: (invite) =>
+      work.run(() => {
+        const result = joinQueue
+          .catch(() => {})
+          .then(async () => {
+            work.signal.throwIfAborted()
+            const record = await joins.join(invite)
+            work.signal.throwIfAborted()
+            return views.get(record.groupID) ?? (await load(record))
+          })
+        joinQueue = result
+        return result
       }),
     retryHubs: () =>
       work.run(async () => {

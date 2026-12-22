@@ -1,5 +1,6 @@
 import type { AppDeliveryStalled } from '@kumiai/rpc'
 
+import { decodeCommitRecord } from './commit-record.js'
 import { createDeviceGroupCommits } from './commits.js'
 import type {
   CreateDeviceParams,
@@ -55,6 +56,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         logger: params.logger,
         source: async (signal) => {
           await registry.snapshot(record.groupID)
+          await commits.journal.get()
+          for (const receipt of record.receipts) decodeCommitRecord(receipt.journal)
           const latest = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (latest == null) throw new Error('Group record missing')
           Object.assign(record, latest)
@@ -62,10 +65,18 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             const hubURL = record.designatedHubURL
             const hub = await hubs.acquire({
               hubURL,
+              hint: record.hubServerDIDHint,
               hubStoreID: record.source?.hubStoreID ?? record.hubStoreID ?? undefined,
               signal,
-              onStatus: (status) => emit('hubStatus', { hubURL, status }),
+              onStatus: (status) => {
+                emit('hubStatus', { hubURL, status })
+              },
             })
+            const stopStatus = hub.events?.on('status', (status) => {
+              if (status.type === 'connected') created.reconcile()
+            })
+            signal.addEventListener('abort', () => stopStatus?.(), { once: true })
+            if (signal.aborted) stopStatus?.()
             if (record.source != null)
               return {
                 hub,
@@ -99,7 +110,37 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             logSource: record.source.logSource,
           }
         },
-        settle: (peer) => commits.settle(peer).then(() => {}),
+        stopped: async () => {
+          const current = await (await storage.device(storage.base)).groups.get(record.groupID)
+          if (current?.status === 'removed') await commits.settle()
+        },
+        retry: (error) =>
+          error instanceof Error &&
+          (error.name === 'SettlementPendingError' ||
+            error.name === 'RecoveryRequiredError' ||
+            error.name === 'RequestTimeoutError' ||
+            error.name === 'HubUnavailableError' ||
+            error.name === 'TypeError' ||
+            error.message.includes('connection') ||
+            error.message.includes('transport')),
+        onFailure: (error) => {
+          void fail(record.groupID, created, error)
+        },
+        settle: async (peer, signal) => {
+          if (record.designatedHubURL != null) {
+            const hubURL = record.designatedHubURL
+            const hub = await hubs.acquire({
+              hubURL,
+              hint: record.hubServerDIDHint,
+              hubStoreID: record.source?.hubStoreID ?? undefined,
+              signal,
+              onStatus: () => {},
+            })
+            await hubs.source(hubURL, hub, signal)
+            await hubs.confirm(hubURL)
+          }
+          await commits.replay(peer)
+        },
         build: (source, signal) =>
           buildDeviceGroupPeer({
             device: params,
@@ -108,6 +149,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             group: view,
             source,
             signal,
+            onReconcile: () => created.reconcile(),
             onFailure: (error) => {
               if (!signal.aborted)
                 void fail(record.groupID, created, error).catch((error) =>
@@ -166,6 +208,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     runtimes.set(record.groupID, runtime)
     views.set(record.groupID, view)
     if (!background) await registry.snapshot(record.groupID)
+    if (record.status === 'removed') await commits.settle()
     if (background && record.status === 'active') void start(record.groupID, runtime)
     return view
   }

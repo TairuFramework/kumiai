@@ -15,6 +15,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   source: GroupSource
 } & DevicePeerNotices
 export type DevicePeerNotices = {
+  onReconcile?: () => void
   onFailure: (error: unknown) => void
   onAppDeliveryStalled: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryStalled']>
   onAppDeliveryResumed: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryResumed']>
@@ -38,7 +39,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       complete: (id) => ports.pendingFrames.complete(id),
     },
   })
-  return createGroupPeer({
+  const peer = createGroupPeer({
     ...source,
     crypto,
     localDID: device.identity.id,
@@ -56,9 +57,14 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     registrationStore: ports.registration,
     adoptionObligations: ports.adoptionObligations,
     adoptJournalled: params.commits.adoptJournalled,
+    onRecovery: (event) => {
+      if (event.phase === 'succeeded' || event.phase === 'bootstrapped')
+        queueMicrotask(() => params.onReconcile?.())
+    },
     onSubscribeFailed: ({ error }) => params.onFailure(error),
     onReceiveEnded: ({ error }) => params.onFailure(error ?? new Error('Hub receive lane ended')),
     onAppDeliveryStalled: params.onAppDeliveryStalled,
     onAppDeliveryResumed: params.onAppDeliveryResumed,
   })
+  return peer
 }

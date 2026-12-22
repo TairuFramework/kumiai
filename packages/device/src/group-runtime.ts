@@ -11,13 +11,18 @@ export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string 
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
+  reconcile(): void
+  commit<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   stop(error?: unknown): Promise<void>
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
   groupID?: string
   hubURL?: string
   logger?: Logger
-  settle?(peer: GroupPeer<Protocols>): Promise<void>
+  stopped?(): Promise<void>
+  retry?(error: unknown): boolean
+  onFailure?(error: unknown): void
+  settle?(peer: GroupPeer<Protocols>, signal: AbortSignal): Promise<void>
   source(signal: AbortSignal): Promise<GroupSource>
   build(source: GroupSource, signal: AbortSignal): Promise<GroupPeer<Protocols>>
 }
@@ -26,13 +31,19 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   params: GroupRuntimeParams<Protocols>,
 ): GroupRuntime<Protocols> {
   const work = createTaskScope()
+  let reconciled = Promise.withResolvers<void>()
   const ready = Promise.withResolvers<void>()
   let peer: GroupPeer<Protocols> | undefined
   let preparing: Promise<void> | undefined
+  let settled = false
+  let reconciling = false
+  let again = false
   let starting: Promise<void> | undefined
   let stopping: Promise<void> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let attempt = 0
   let failure: unknown
-  return {
+  const runtime: GroupRuntime<Protocols> = {
     run: (fn) =>
       stopping != null
         ? Promise.reject(failure)
@@ -66,25 +77,64 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         work.signal.throwIfAborted()
         peer = await params.build(source, work.signal)
         work.signal.throwIfAborted()
+        ready.resolve()
       })
       starting ??= work.run(async () => {
+        reconciling = true
         await preparing
         work.signal.throwIfAborted()
         if (peer == null) throw new Error('Group has no active peer')
-        await peer.replay()
-        await params.settle?.(peer)
-        ready.resolve()
-      })
-      const current = starting
-      void current.catch(() => {
-        starting = undefined
-        if (peer == null) {
-          preparing = undefined
+        try {
+          if (params.settle == null) await peer.replay()
+          else await params.settle(peer, work.signal)
+          attempt = 0
+          settled = true
+          reconciled.resolve()
+        } catch (error) {
+          if (work.signal.aborted || params.retry?.(error) !== true) throw error
+          clearTimeout(retryTimer)
+          retryTimer = setTimeout(() => runtime.reconcile(), Math.min(20_000, 250 * 2 ** attempt++))
         }
       })
+      const current = starting
+      void current.then(
+        () => {
+          reconciling = false
+          if (again) {
+            again = false
+            runtime.reconcile()
+          }
+        },
+        () => {
+          reconciling = false
+          starting = undefined
+          if (peer == null) preparing = undefined
+        },
+      )
       return current
     },
+    reconcile: () => {
+      if (stopping != null) return
+      if (reconciling) {
+        again = true
+        return
+      }
+      clearTimeout(retryTimer)
+      starting = undefined
+      if (settled) {
+        settled = false
+        reconciled = Promise.withResolvers<void>()
+      }
+      void runtime.start().catch((error) => params.onFailure?.(error))
+    },
+    commit: (fn) =>
+      runtime.run(async (peer) => {
+        await starting
+        await awaitSourceWork({ work: reconciled.promise, signal: work.signal })
+        return await fn(peer)
+      }),
     stop: (error) => {
+      clearTimeout(retryTimer)
       if (stopping == null || error != null) failure = error ?? new DeviceDisposedError()
       work.close(failure)
       stopping ??= (async () => {
@@ -109,6 +159,11 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
             peer = undefined
           }
           await work.settled()
+          try {
+            await params.stopped?.()
+          } catch (error) {
+            errors.push(error)
+          }
           if (errors.length > 0) throw new AggregateError(errors, 'Group shutdown failed')
         } finally {
           clearTimeout(timer)
@@ -117,4 +172,5 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       return stopping
     },
   }
+  return runtime
 }

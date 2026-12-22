@@ -62,3 +62,83 @@ for (const stage of ['source', 'build'] as const) {
     await expect(runtime.run(async () => {})).rejects.toThrow('disposed')
   })
 }
+
+test('messages use a built peer while replay is blocked and commits await settlement', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'replay')).localLog })
+  const release = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const peer: GroupPeer<Record<string, never>> = {
+    protocol: () => {
+      throw new Error('No protocols')
+    },
+    dropAppFrame: async () => {},
+    retryAppDelivery: async () => {},
+    commit: async () => ({}),
+    replay: async () => {
+      entered.resolve()
+      await release.promise
+      return {}
+    },
+    recover: async () => ({ advanced: false, reenact: [] }),
+    resync: async () => {},
+    anchorEpoch: () => 0,
+    reauthorize: () => {},
+    dispose: async () => {},
+    drained: async () => {},
+    reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
+  }
+  const runtime = createGroupRuntime({
+    source: async () => ({ hub, logSource: 'loopback:replay' }),
+    build: async () => peer,
+  })
+  const start = runtime.start()
+  await entered.promise
+  expect(await runtime.run(async () => 'message')).toBe('message')
+  let committed = false
+  const commit = runtime.commit(async () => {
+    committed = true
+  })
+  await Promise.resolve()
+  expect(committed).toBe(false)
+  release.resolve()
+  await start
+  await commit
+  expect(committed).toBe(true)
+  await runtime.stop()
+})
+
+test('a commit waiting on a failed replay is released by its retry', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'retry')).localLog })
+  let attempts = 0
+  const peer: GroupPeer<Record<string, never>> = {
+    protocol: () => {
+      throw new Error('No protocols')
+    },
+    dropAppFrame: async () => {},
+    retryAppDelivery: async () => {},
+    commit: async () => ({}),
+    replay: async () => {
+      if (++attempts === 1) throw new Error('network')
+      return {}
+    },
+    recover: async () => ({ advanced: false, reenact: [] }),
+    resync: async () => {},
+    anchorEpoch: () => 0,
+    reauthorize: () => {},
+    dispose: async () => {},
+    drained: async () => {},
+    reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
+  }
+  const runtime = createGroupRuntime({
+    source: async () => ({ hub, logSource: 'loopback:retry' }),
+    build: async () => peer,
+    retry: () => true,
+  })
+  await runtime.start()
+  const commit = runtime.commit(async () => 'committed')
+  expect(await commit).toBe('committed')
+  expect(attempts).toBe(2)
+  await runtime.stop()
+}, 30_000)

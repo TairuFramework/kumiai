@@ -74,3 +74,22 @@ export class CommitLostError extends Error {
     this.name = 'CommitLostError'
   }
 }
+
+export class NoHubError extends Error {
+  override name = 'NoHubError'
+  constructor() {
+    super('Inviting requires a hub')
+  }
+}
+export class UnknownJoinError extends Error {
+  override name = 'UnknownJoinError'
+  constructor() {
+    super('Unknown, consumed, cancelled or expired join request')
+  }
+}
+export class GroupForgottenError extends Error {
+  override name = 'GroupForgottenError'
+  constructor() {
+    super('Group was forgotten')
+  }
+}

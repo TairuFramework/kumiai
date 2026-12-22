@@ -57,6 +57,18 @@ export type CreateDeviceGroupParams = (
   ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
   appData?: Uint8Array
 }
+export type InviteParams = {
+  permission?: 'admin' | 'member'
+  ledgerEntries?: Array<string>
+  appData?: Uint8Array
+}
+export type InviteDetails = {
+  groupID: string
+  inviter: string
+  anchored: boolean
+  hubURL: string
+  appData?: Uint8Array
+}
 export type RemoveParams = {
   ledgerEntries?: Array<string>
   appData?: Uint8Array
@@ -83,6 +95,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   hubURL: string | null
   snapshot(): Promise<GroupSnapshot>
   protocol<Name extends keyof Protocols>(name: Name): ProtocolSurface<Protocols[Name]>
+  invite(request: Uint8Array, params?: InviteParams): Promise<Uint8Array>
   remove(memberDID: string, params?: RemoveParams): Promise<void>
   commitLedger(params: DeviceLedgerCommitParams): Promise<void>
   commit(params: DeviceCommitParams): Promise<void>
@@ -117,6 +130,10 @@ export type Device<Protocols extends DeviceProtocols> = {
   group(groupID: string): DeviceGroup<Protocols> | undefined
   failedGroups(): Array<{ groupID: string; error: unknown }>
   createGroup(params?: CreateDeviceGroupParams): Promise<DeviceGroup<Protocols>>
+  prepareJoin(): Promise<{ requestID: string; request: Uint8Array }>
+  cancelJoin(requestID: string): Promise<void>
+  readInvite(invite: Uint8Array): Promise<InviteDetails>
+  join(invite: Uint8Array): Promise<DeviceGroup<Protocols>>
   retryHubs(): Promise<void>
   dispose(): Promise<void>
 }

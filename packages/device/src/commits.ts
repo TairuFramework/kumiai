@@ -1,9 +1,13 @@
 import { normalizeDID } from '@kokuin/token'
 import type { GroupHandle } from '@kumiai/mls'
 import {
+  commitInvite,
   commitLedgerEntries,
+  createInvite,
   encodeGroupAnchor,
   ledgerEntryDigest,
+  parseMLSCredentialIdentity,
+  readKeyPackageInfo,
   removeMember,
   restoreGroupState,
   serializeGroupState,
@@ -12,10 +16,12 @@ import { withRotationSigner } from '@kumiai/mls-rpc'
 import type {
   CommitDriverPeer,
   CommitJournal,
+  GroupPeer,
+  LaneResult,
   LaneResultHandlers,
   PendingCommit,
 } from '@kumiai/rpc'
-import { commitThroughPeer, reissueLedgerTokens } from '@kumiai/rpc'
+import { CommitDeadlineError, commitThroughPeer } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 
 import { createDeviceCommitJournal } from './commit-journal.js'
@@ -25,18 +31,31 @@ import type {
   DeviceCommitParams,
   DeviceLedgerCommitParams,
   DeviceProtocols,
+  InviteParams,
   RemoveParams,
 } from './device-types.js'
-import { AnchorMismatchError, CommitLostError, GroupRecordConflictError } from './errors.js'
+import { decodeRequest, digest, signInvite } from './envelope.js'
+import {
+  AnchorMismatchError,
+  CommitLostError,
+  GroupRecordConflictError,
+  NoHubError,
+} from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
+
+class SettlementPendingError extends Error {
+  override name = 'SettlementPendingError'
+}
 
 export type DeviceGroupCommits = {
   journal: CommitJournal
   adoptJournalled(blob: Uint8Array): Promise<void>
-  settle(peer: CommitDriverPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
+  replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
+  settle(peer?: CommitDriverPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
   commit(peer: CommitDriverPeer, params: DeviceCommitParams): Promise<void>
   commitLedger(peer: CommitDriverPeer, params: DeviceLedgerCommitParams): Promise<void>
+  invite(peer: CommitDriverPeer, request: Uint8Array, params?: InviteParams): Promise<Uint8Array>
   remove(peer: CommitDriverPeer, memberDID: string, params?: RemoveParams): Promise<void>
 }
 export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> = {
@@ -52,7 +71,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
 }: DeviceGroupCommitsParams<TScope, Protocols>): DeviceGroupCommits {
   const { storage } = device
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks })
-  let settling: Promise<boolean> | undefined
+  let settling: Promise<unknown> = Promise.resolve()
   let commands: Promise<unknown> = Promise.resolve()
   const readTokens = () =>
     registry.registry.readHandle({ groupID, fn: (group) => [...group.ledgerTokens] })
@@ -77,7 +96,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     registry.access(groupID).read(async (live) => {
       const before = snapshotOf(live)
       const controller = before.bindings.get(normalizeDID(device.identity.id))?.controller
-      if (before.roster.roles.get(controller ?? normalizeDID(device.identity.id)) !== 'admin')
+      if (
+        live.findMemberLeafIndex(device.identity.id) == null ||
+        before.roster.roles.get(controller ?? normalizeDID(device.identity.id)) !== 'admin'
+      )
         throw new Error('Only an admin may commit')
       const built = await input.build({ group: live.clone(), snapshot: structuredClone(before) })
       const next = built.result.newGroup
@@ -127,77 +149,117 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const ledgerBuild = (tokens: Array<string>, appData?: Uint8Array) => () =>
     pending({
       appData,
-      build: async ({ group }) => ({
-        kind: 'ledger',
-        result: await commitLedgerEntries({ group, identity: device.identity, tokens }),
-      }),
+      build: async ({ group }) => {
+        const result = await commitLedgerEntries({ group, identity: device.identity, tokens })
+        const held = new Set(result.newGroup.ledgerTokens.map(ledgerEntryDigest))
+        if (!tokens.every((token) => held.has(ledgerEntryDigest(token))))
+          throw new Error('Ledger entries refused')
+        return { kind: 'ledger', result }
+      },
     })
+  const retainReenact = async (result: LaneResult) => {
+    const bodies = result.reenact
+    if (bodies == null || bodies.length === 0) return
+    const candidate = await registry
+      .access(groupID)
+      .read(async (handle) => serializeGroupState(handle))
+    await storage.withTransaction(storage.base, async (tx) => {
+      const records = (await storage.device(tx)).groups
+      const group = await records.get(groupID)
+      if (group == null) throw new Error('Group record missing')
+      const receipt = {
+        publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
+        outcome: 'recovered' as const,
+        kind: 'ledger' as const,
+        bodies,
+        journal: encodeCommitRecord({ kind: 'ledger', candidate, added: [], removed: [] }),
+      }
+      if (!(await records.replace({ ...group, receipts: [...group.receipts, receipt] })))
+        throw new GroupRecordConflictError(groupID)
+    })
+  }
   const settle = (
-    peer: CommitDriverPeer,
+    peer?: CommitDriverPeer,
     caller?: (blob: Uint8Array) => boolean,
   ): Promise<boolean> => {
-    if (settling != null) return settling
-    settling = (async () => {
-      let lost = false
-      for (;;) {
-        const group = await (await storage.device(storage.base)).groups.get(groupID)
-        const receipt = group?.receipts[0]
-        if (receipt == null) return lost
-        const record = decodeCommitRecord(receipt.journal)
-        const effective = (handle: GroupHandle) => {
-          const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
-          const held = new Set(handle.ledgerTokens.map(ledgerEntryDigest))
-          return (
-            receipt.bodies.every((body) => held.has(ledgerEntryDigest(body))) &&
-            record.added.every((did) => members.has(normalizeDID(did))) &&
-            record.removed.every((did) => !members.has(normalizeDID(did)))
-          )
-        }
-        if (receipt.bodies.length > 0) {
-          for (;;) {
-            const held = new Set((await readTokens()).map(ledgerEntryDigest))
-            if (receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))) break
-            await reissueLedgerTokens({
-              peer,
-              tokens: receipt.bodies,
-              readLedger: readTokens,
-              tokenID: ledgerEntryDigest,
-              build: (tokens) => ledgerBuild(tokens, record.appData),
-            })
+    const run = settling
+      .catch(() => {})
+      .then(async () => {
+        let lost = false
+        for (;;) {
+          const group = await (await storage.device(storage.base)).groups.get(groupID)
+          const receipt = group?.receipts[0]
+          if (receipt == null) return lost
+          const record = decodeCommitRecord(receipt.journal)
+          const effective = (handle: GroupHandle) => {
+            const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
+            const held = new Set(handle.ledgerTokens.map(ledgerEntryDigest))
+            return (
+              receipt.bodies.every((body) => held.has(ledgerEntryDigest(body))) &&
+              record.added.every((did) => members.has(normalizeDID(did))) &&
+              record.removed.every((did) => !members.has(normalizeDID(did)))
+            )
           }
+          if (peer != null && record.kind === 'ledger' && receipt.bodies.length > 0) {
+            for (let attempt = 0; attempt < 3; attempt++) {
+              const held = new Set((await readTokens()).map(ledgerEntryDigest))
+              if (receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))) break
+              let buildFailed = false
+              try {
+                const result = await peer.commit({
+                  build: async () => {
+                    try {
+                      return await ledgerBuild(receipt.bodies, record.appData)()
+                    } catch (error) {
+                      buildFailed = true
+                      throw error
+                    }
+                  },
+                })
+                await retainReenact(result)
+                const held = new Set((await readTokens()).map(ledgerEntryDigest))
+                if (
+                  attempt === 2 &&
+                  !receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))
+                )
+                  throw new SettlementPendingError('Ledger settlement made no progress')
+              } catch (error) {
+                if (!buildFailed && !(error instanceof CommitDeadlineError)) throw error
+                break
+              }
+            }
+          }
+          let missing = false
+          await storage.withTransaction(storage.base, async (tx) => {
+            const records = (await storage.device(tx)).groups
+            const current = await records.get(groupID)
+            if (current == null) throw new Error('Group record missing')
+            if (!current.receipts.some((item) => item.publishID === receipt.publishID)) return
+            missing = !(await registry.registry.readHandle({ groupID, scope: tx, fn: effective }))
+            const waiting = caller?.(receipt.journal) === true
+            if (missing && !waiting)
+              await device.hooks?.commitLost?.(tx, {
+                groupID,
+                publishID: receipt.publishID,
+                kind: record.kind,
+                appData: record.appData,
+                invite: record.invite,
+                added: record.added,
+                removed: record.removed,
+              })
+            if (
+              !(await records.replace({
+                ...current,
+                receipts: current.receipts.filter((item) => item.publishID !== receipt.publishID),
+              }))
+            )
+              throw new GroupRecordConflictError(groupID)
+          })
+          lost ||= missing && caller?.(receipt.journal) === true
         }
-        let missing = false
-        await storage.withTransaction(storage.base, async (tx) => {
-          const records = (await storage.device(tx)).groups
-          const current = await records.get(groupID)
-          if (current == null) throw new Error('Group record missing')
-          if (!current.receipts.some((item) => item.publishID === receipt.publishID)) return
-          missing = !(await registry.registry.readHandle({ groupID, scope: tx, fn: effective }))
-          const waiting = caller?.(receipt.journal) === true
-          if (missing && !waiting)
-            await device.hooks?.commitLost?.(tx, {
-              groupID,
-              publishID: receipt.publishID,
-              kind: record.kind,
-              appData: record.appData,
-              invite: record.invite,
-              added: record.added,
-              removed: record.removed,
-            })
-          if (
-            !(await records.replace({
-              ...current,
-              receipts: current.receipts.filter((item) => item.publishID !== receipt.publishID),
-            }))
-          )
-            throw new GroupRecordConflictError(groupID)
-        })
-        lost ||= missing && caller?.(receipt.journal) === true
-      }
-    })().finally(() => {
-      settling = undefined
-    })
-    return settling
+      })
+    settling = run
+    return run
   }
   const commit = (peer: CommitDriverPeer, input: DeviceCommitParams): Promise<void> => {
     const run = commands
@@ -214,27 +276,40 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           onLostLedger: async () => {
             lost = await settle(peer, waiting)
           },
-          onReenact: async (tokens) =>
-            reissueLedgerTokens({
-              peer,
-              tokens,
-              readLedger: readTokens,
-              tokenID: ledgerEntryDigest,
-              build: (surviving) => ledgerBuild(surviving, input.appData),
-            }),
+          onReenact: async (tokens) => {
+            await retainReenact({ reenact: tokens })
+            lost = (await settle(peer, waiting)) || lost
+          },
           onHousekeepingError: (error) => {
             throw error
           },
         }
-        await commitThroughPeer({
-          peer,
-          build: async () => {
-            const built = await pending(input)
-            callerRecords.add(toB64U(built.journal))
-            return built
-          },
-          handlers,
-        })
+        try {
+          await commitThroughPeer({
+            peer,
+            build: async () => {
+              const built = await pending(input)
+              callerRecords.add(toB64U(built.journal))
+              return built
+            },
+            handlers,
+          })
+        } catch (error) {
+          await storage.withTransaction(storage.base, async (tx) => {
+            const records = (await storage.device(tx)).groups
+            const current = await records.get(groupID)
+            if (current == null) throw new Error('Group record missing')
+            const receipts = current.receipts.filter(
+              (receipt) => receipt.outcome !== 'rebuilding' || !waiting(receipt.journal),
+            )
+            if (
+              receipts.length !== current.receipts.length &&
+              !(await records.replace({ ...current, receipts }))
+            )
+              throw new GroupRecordConflictError(groupID)
+          })
+          throw error
+        }
         lost = (await settle(peer, waiting)) || lost
         if (lost) throw new CommitLostError(groupID)
       })
@@ -244,8 +319,73 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   return {
     journal,
     adoptJournalled,
+    replay: (peer) => {
+      const run = commands
+        .catch(() => {})
+        .then(async () => {
+          await retainReenact(await peer.replay())
+          await settle(peer)
+        })
+      commands = run
+      return run
+    },
     settle,
     commit,
+    invite: async (peer, request, input = {}) => {
+      const group = await (await storage.device(storage.base)).groups.get(groupID)
+      if (group?.designatedHubURL == null) throw new NoHubError()
+      const hubURL = group.designatedHubURL
+      const hubStoreID = group.source?.hubStoreID
+      const hubServerDID = await (await storage.device(storage.base)).hubs.getServerDID(hubURL)
+      if (hubStoreID == null || hubServerDID == null)
+        throw new Error('Hub source is not authenticated')
+      const keyPackage = decodeRequest(request)
+      const recipient = parseMLSCredentialIdentity(readKeyPackageInfo(keyPackage).identity).id
+      const requestDigest = await digest(request, device.crypto)
+      let encoded: Uint8Array | undefined
+      await commit(peer, {
+        appData: input.appData,
+        build: async ({ group: handle }) => {
+          const { invite } = await createInvite({
+            group: handle,
+            identity: device.identity,
+            recipientDID: recipient,
+            permission: input.permission ?? 'member',
+          })
+          const extendedInvite = {
+            ...invite,
+            ledgerEntries: [...invite.ledgerEntries, ...(input.ledgerEntries ?? [])],
+          }
+          const result = await commitInvite({
+            group: handle,
+            identity: device.identity,
+            invite: extendedInvite,
+            keyPackage,
+            now: device.runtime.now,
+          })
+          encoded = await signInvite({
+            identity: device.identity,
+            recipient,
+            requestDigest,
+            crypto: device.crypto,
+            body: {
+              groupID,
+              anchored: group.anchored,
+              hubURL,
+              hubServerDID,
+              hubStoreID,
+              inviter: device.identity.id,
+              invite: result.invite,
+              welcome: result.welcomeMessage,
+              appData: input.appData,
+            },
+          })
+          return { kind: 'invite', result, invite: encoded }
+        },
+      })
+      if (encoded == null) throw new Error('Invite was not built')
+      return encoded
+    },
     commitLedger: (peer, input) =>
       commit(peer, {
         appData: input.appData,

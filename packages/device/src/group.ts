@@ -35,9 +35,11 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     snapshot,
     protocol: (name) =>
       deferredProtocol({ current: (fn) => runtime().run((peer) => fn(peer.protocol(name))) }),
-    commit: (input) => runtime().run((peer) => commits.commit(peer, input)),
-    commitLedger: (input) => runtime().run((peer) => commits.commitLedger(peer, input)),
-    remove: (memberDID, input) => runtime().run((peer) => commits.remove(peer, memberDID, input)),
+    invite: (request, input) => runtime().commit((peer) => commits.invite(peer, request, input)),
+    commit: (input) => runtime().commit((peer) => commits.commit(peer, input)),
+    commitLedger: (input) => runtime().commit((peer) => commits.commitLedger(peer, input)),
+    remove: (memberDID, input) =>
+      runtime().commit((peer) => commits.remove(peer, memberDID, input)),
     stalledFrames: () => structuredClone([...stalled.values()]),
     retryDelivery: (topicID) => runtime().run((peer) => peer.retryAppDelivery(topicID)),
     dropFrame: (frame) =>
