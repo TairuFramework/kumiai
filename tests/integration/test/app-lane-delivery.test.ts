@@ -43,7 +43,7 @@ const lifecycle = (await import('./fixtures/lifecycle.js')) as {
 }
 
 test('the app-lane invite build publishes its preservation clock and delivers the input invite', async () => {
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const aliceID = await lifecycle.agent(41)
   const bobID = await lifecycle.agent(51)
   const carolID = await lifecycle.agent(52)
@@ -203,7 +203,7 @@ test('the app-lane invite build publishes its preservation clock and delivers th
 
 describe('app-lane delivery across a roster rotation, end to end', () => {
   test('an absent member returns and receives every message it missed, in order, exactly once', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
 
     const aliceID = await deviceIdentity()
@@ -365,7 +365,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
   })
 
   test('a removed member cannot derive the group topic the group rotated onto', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
@@ -470,7 +470,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
   })
 
   test('a peer restarted mid-history loses nothing and duplicates nothing', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
@@ -565,7 +565,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
   })
 
   test('a frame published while a peer is mid-walk is delivered, in order, exactly once', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
@@ -656,7 +656,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
   })
 
   test('a peer that dies mid-walk resumes over its persisted state and loses nothing', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')
@@ -785,7 +785,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
   }, 30_000)
 
   test('a restarted admin authors its own commit and seals at the epoch it adopted', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
     const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
     const { commitInvite } = await import('@kumiai/mls')

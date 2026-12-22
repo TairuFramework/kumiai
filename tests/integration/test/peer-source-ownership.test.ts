@@ -10,6 +10,7 @@ import {
   HubStoreChangedError,
 } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubFetchTopicParams, LogHub } from '@kumiai/hub-tunnel'
 import {
@@ -278,7 +279,7 @@ const emptyHandoff = {
   cleanupRecovery: async () => {},
 }
 
-function hubServers() {
+function hubServers(authorize?: AuthorizeHook) {
   const identity = randomIdentity()
   const caller = randomIdentity()
   const runtime = {
@@ -306,7 +307,13 @@ function hubServers() {
       AnyServerMessageOf<HubProtocol>,
       AnyClientMessageOf<HubProtocol>
     >()
-    const server = createHub({ store, identity, transport: initial.server, purge: false })
+    const server = createHub({
+      authorize,
+      store,
+      identity,
+      transport: initial.server,
+      purge: false,
+    })
     const connections: Array<typeof initial> = [initial]
     const close = async () => {
       await server.dispose()
@@ -337,10 +344,11 @@ function hubServers() {
 }
 
 async function stoppedHubJournal(params: {
+  authorize?: AuthorizeHook
   member: { identity: MultiKeyIdentity; group: GroupHandle }
   journal: CommitJournal
 }) {
-  const { start, runtime, caller } = hubServers()
+  const { start, runtime, caller } = hubServers(params.authorize)
   const first = start()
   const client = first.connect()
   const info = await new HubClient({ client }).info()
@@ -448,7 +456,7 @@ test('source ownership is durable before construction and journal writes', async
           await recovery.put(entry)
         },
       }
-      const { start, runtime, caller } = hubServers()
+      const { start, runtime, caller } = hubServers(() => true)
       const first = start()
       const info = await new HubClient({ client: first.connect() }).info()
       const requested = { logSource: `hub:${info.storeID}`, hubStoreID: info.storeID }
@@ -614,7 +622,7 @@ test('accepted journals prevent reassignment until original log clearance', asyn
       await journal.clear(id)
     },
   }
-  const wire = createWireHub()
+  const wire = createWireHub({ authorize: () => true })
   cleanup.push(wire.dispose)
   const a = await peerOn({
     durable: true,
@@ -626,7 +634,11 @@ test('accepted journals prevent reassignment until original log clearance', asyn
     hub: wire.connect(prepared.member.identity),
   })
   const oldOwners = [a]
-  await stoppedHubJournal({ member: prepared.member, journal: guardedJournal })
+  await stoppedHubJournal({
+    authorize: () => true,
+    member: prepared.member,
+    journal: guardedJournal,
+  })
   await expect(a.replay()).rejects.toThrow('clear failed')
   await a.dispose()
   await a.drained()
@@ -702,7 +714,7 @@ test('accepted journals prevent reassignment until original log clearance', asyn
     },
   })
   const bRequestsContainingAcceptedAs100: Array<unknown> = []
-  const bWire = createWireHub()
+  const bWire = createWireHub({ authorize: () => true })
   cleanup.push(bWire.dispose)
   const bConnection = bWire.connect(prepared.member.identity)
   const adopted = a.member()
@@ -769,9 +781,9 @@ test('unaccepted journals replay only against their original source', async () =
   const prepared = await journalledMember({ accepted: false })
   const originalJournal = prepared.entry
   await journal.put(originalJournal)
-  await stoppedHubJournal({ member: prepared.member, journal })
+  await stoppedHubJournal({ authorize: () => true, member: prepared.member, journal })
   const bReplays: Array<unknown> = []
-  const wire = createWireHub()
+  const wire = createWireHub({ authorize: () => true })
   cleanup.push(wire.dispose)
   const connection = wire.connect(prepared.member.identity)
   const aReplays: Array<{ expectedHead?: string | null; payload: Uint8Array }> = []
@@ -813,7 +825,7 @@ test('unaccepted journals replay only against their original source', async () =
   await originalPeer.dispose()
   await originalPeer.drained()
   await connection.disconnect()
-  const bWire = createWireHub()
+  const bWire = createWireHub({ authorize: () => true })
   cleanup.push(bWire.dispose)
   const bConnection = bWire.connect(prepared.member.identity)
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -911,7 +923,7 @@ test('source cleanup and reassignment survive every host crash boundary', async 
       const journal = createMemoryCommitJournal()
       const prepared = await journalledMember({ accepted: true })
       await journal.put(prepared.entry)
-      const wire = createWireHub()
+      const wire = createWireHub({ authorize: () => true })
       cleanup.push(wire.dispose)
       let adopted = false
       const peer = await peerOn({
@@ -1022,7 +1034,7 @@ test('supported unanchored source switches never copy coverage', async () => {
   const commitTopicID = commitTopic(await deriveRecoverySecret(group))
   const outboxes = new Map<string, AppOutbox>()
   const pending = new Map<string, PendingAppFrame>()
-  const { start, runtime, caller } = hubServers()
+  const { start, runtime, caller } = hubServers(() => true)
   const server = start()
   const info = await new HubClient({ client: server.connect() }).info()
   const hubSource = { logSource: `hub:${info.storeID}`, hubStoreID: info.storeID }
@@ -1050,7 +1062,7 @@ test('supported unanchored source switches never copy coverage', async () => {
     expect(await host.source({ groupID, requested: source, anchored: false })).toEqual(source)
     const store = (await cursors.reopen()).appCursorStore
     expect(await store.load({ source: source.logSource, topicID })).toBeNull()
-    const wire = createWireHub()
+    const wire = createWireHub({ authorize: () => true })
     cleanup.push(wire.dispose)
     const adapter =
       source.hubStoreID == null
@@ -1143,7 +1155,7 @@ test('supported unanchored source switches never copy coverage', async () => {
 })
 
 test('saved store expectations gate first connection and every replacement', async () => {
-  const { start, runtime, caller } = hubServers()
+  const { start, runtime, caller } = hubServers(() => true)
   const first = start()
   const direct = new HubClient({ client: first.connect() })
   const info = await direct.info()
@@ -1276,7 +1288,7 @@ test('saved store expectations gate first connection and every replacement', asy
   expect(replacement.calls()).toBe(1)
   expect(matching.calls()).toBe(1)
   const loopback = metadata().open()
-  const wire = createWireHub()
+  const wire = createWireHub({ authorize: () => true })
   cleanup.push(wire.dispose)
   const loopbackSource = await loopback.source({
     groupID,

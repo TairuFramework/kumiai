@@ -1,5 +1,6 @@
 import { createNapiCrypto } from '@kokuin/crypto-napi'
 import type { MultiKeyIdentity } from '@kokuin/token'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import {
   commitInvite,
   createGroup,
@@ -56,8 +57,8 @@ async function completeRecovery(recovery: Promise<unknown>) {
   return completion
 }
 
-async function setup() {
-  const hub = createWireHub()
+async function setup(authorize?: AuthorizeHook) {
+  const hub = createWireHub({ authorize })
   const subscribes: Array<Promise<unknown>> = []
   const publications: Array<{ senderDID: string; topicID: string }> = []
   const observedHub = {
@@ -155,7 +156,7 @@ async function setup() {
 
 test('a restored real MLS handle is recognised as having adopted its recovery commit', async () => {
   controlRecoveryClock()
-  const s = await setup()
+  const s = await setup(() => true)
   const topicID = commitTopic(await s.bob.mls.exportRecoverySecret())
   s.recoveryJournal.crashAt({ method: 'clear', applied: false })
   const recovery = s.bob.peer.recover().catch(() => undefined)

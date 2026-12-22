@@ -65,7 +65,7 @@ function createTestHub(options: TestHubOptions = {}) {
 
 describe('Hub relay: multi-device delivery', () => {
   test('blind relay: device publishes to a peer inbox topic', async () => {
-    const testHub = createTestHub()
+    const testHub = createTestHub({ authorize: () => true })
     const { client: phone } = testHub.connect()
     const { client: laptop, identity: laptopID } = testHub.connect()
     const inbox = fixtureTopic(`inbox:${laptopID.id}`)
@@ -90,7 +90,7 @@ describe('Hub relay: multi-device delivery', () => {
   })
 
   test('store-and-forward: offline device gets messages on reconnect', async () => {
-    const testHub = createTestHub()
+    const testHub = createTestHub({ authorize: () => true })
     const { client: phone } = testHub.connect()
     const laptopID = randomIdentity()
     const inbox = fixtureTopic(`inbox:${laptopID.id}`)

@@ -42,6 +42,7 @@ test('an extra plugin reads HTTP publications from the hub database store', asyn
   const identity = randomIdentity()
   const caller = randomIdentity()
   const { server } = await composeHubServer({
+    authorize: () => true,
     db: ':memory:',
     identity,
     plugins: [

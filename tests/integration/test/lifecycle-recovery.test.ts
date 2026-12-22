@@ -421,7 +421,7 @@ test('a responder floor refusal discards the candidate, requires renewal and inv
   let offered: ControllerBinding | null = null
   const host = vi.fn(async () => offered)
   const s = await setup(host)
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const events: Array<RecoveryEvent> = []
   const aliceAccess = simpleHandleAccess({ handle: s.aliceGroup, adopt: s.installAlice })
   const alice = recoveryPeer({ hub, identity: s.alice, access: aliceAccess, mls: s.responder })
@@ -462,7 +462,7 @@ test('a responder floor refusal discards the candidate, requires renewal and inv
 
 test('an authoritative invalid refusal holds automatic recovery until explicit recover', async () => {
   const s = await setup()
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const events: Array<RecoveryEvent> = []
   const alice = recoveryPeer({
     hub,
@@ -504,7 +504,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
   let fresh: ControllerBinding | null = null
   const host = vi.fn(async () => fresh)
   const s = await setup(host, { aliceExp: 350 })
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const events: Array<RecoveryEvent> = []
   const aliceAccess = simpleHandleAccess({ handle: s.aliceGroup, adopt: s.installAlice })
   const aliceMLS = createGroupMLS({
@@ -843,7 +843,7 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
       ? immediateTimeout(callback, delay, ...args)
       : timedTimeout(callback, delay, ...args),
   )
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const events: Array<RecoveryEvent> = []
   const aliceAccess = simpleHandleAccess({ handle: s.aliceGroup, adopt: s.installAlice })
   const alicePeer = recoveryPeer({
@@ -971,7 +971,7 @@ test('an ineligible attestation cannot impose a renewal-required peer hold', asy
   s.installAlice(ahead.newGroup)
   const started = wallClock()
   vi.spyOn(Date, 'now').mockImplementation(() => 150_000 + wallClock() - started)
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const events: Array<RecoveryEvent> = []
   const alicePeer = recoveryPeer({
     hub,

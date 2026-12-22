@@ -1695,7 +1695,7 @@ describe('chain handlers', () => {
         return await base.fetchTopic(params)
       },
     }
-    const { handlers, prove } = await setup({ store })
+    const { handlers, prove } = await setup({ authorize: () => true, store })
     await prove()
     await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
     for (let index = 0; index < 20; index++) {
@@ -1930,6 +1930,7 @@ describe('chain handlers', () => {
     'unbound fetch never consumes or checks rate limits with burst %s',
     async (burst) => {
       const { handlers, store } = await setup({
+        authorize: () => true,
         rateLimits: { perDID: { rate: 0, burst }, perTopic: { rate: 0, burst: 0 } },
         monotonicNow: () => 0,
       })

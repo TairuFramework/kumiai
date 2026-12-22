@@ -16,7 +16,7 @@ const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('directed RPC over real MLS, end to end', () => {
   test('a directed request reaches the member it names and its reply comes back', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
 
     const aliceID = await deviceIdentity()
@@ -89,7 +89,7 @@ describe('directed RPC over real MLS, end to end', () => {
   })
 
   test('a second request on the same session is answered too', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
 
     const aliceID = await deviceIdentity()
@@ -160,7 +160,7 @@ describe('directed RPC over real MLS, end to end', () => {
 
 describe('a member that reconnects while its old connection is still up', () => {
   test('takes over the push lane and receives what is published after it', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const bodies = createEntryBodies()
 
     const aliceID = await deviceIdentity()

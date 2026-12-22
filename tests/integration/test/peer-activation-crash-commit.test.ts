@@ -819,6 +819,7 @@ for (const boundary of [
             variant,
             cleanup,
             unanchored: true,
+            authorize: () => true,
             metadata: {
               read: async (key) => records.get(key)?.slice() ?? null,
               write: async ({ key, value }) => {
@@ -1185,6 +1186,7 @@ for (const accepted of [false, true]) {
             variant,
             cleanup,
             unanchored: true,
+            authorize: () => true,
             metadata,
             creatorHooks: {
               hub: (hub) => ({
@@ -1226,7 +1228,7 @@ for (const accepted of [false, true]) {
           expect(await f.creator.outbox.getCommitCursor?.()).toBeNull()
           let snapshot = await f.creator.snapshot()
           await f.creator.close()
-          const replacement = wireFixture(cleanup)
+          const replacement = wireFixture(cleanup, { authorize: () => true })
           await replacement.replaceServer()
           const next = { logSource: `hub:${await replacement.store.storeID()}` }
           let constructed = 0
@@ -1475,7 +1477,13 @@ for (const timing of ['before', 'landed'] as const) {
             records.set(key, value.slice())
           },
         }
-        const f = await activationScenario({ variant, cleanup, unanchored: true, metadata })
+        const f = await activationScenario({
+          variant,
+          cleanup,
+          unanchored: true,
+          authorize: () => true,
+          metadata,
+        })
         await f.creator.peer.resync()
         let interrupt = false
         const bob = await f.invite({
@@ -1531,7 +1539,7 @@ for (const timing of ['before', 'landed'] as const) {
         const snapshot = await bob.snapshot()
         await bob.close()
         await f.creator.close()
-        const replacement = wireFixture(cleanup)
+        const replacement = wireFixture(cleanup, { authorize: () => true })
         const next = { logSource: `hub:${await replacement.store.storeID()}` }
         let cleanupFault = true
         const handoff = {
@@ -1591,6 +1599,7 @@ for (const accepted of [false, true]) {
           variant,
           cleanup,
           unanchored: true,
+          authorize: () => true,
           pinHubIdentity: true,
           creatorHooks: {
             hub: (hub) => ({

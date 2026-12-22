@@ -271,7 +271,7 @@ describe('chain receive pump', () => {
     const base = createMemoryStore()
     const fetch = vi.fn(base.fetch)
     const store: HubStore = { ...base, fetch }
-    const f = await fixture({ store })
+    const f = await fixture({ authorize: () => true, store })
     await f.rotate()
     await f.send(120)
     await base.subscribe({ subscriberDID: WITNESS, topicID: 'unbound' })
@@ -336,7 +336,7 @@ describe('chain receive pump', () => {
   })
 
   test('direct live delivery refuses bound frames without chain routing', async () => {
-    const f = await fixture()
+    const f = await fixture({ authorize: () => true })
     await f.rotate()
     const channel = f.open()
     await until(() => f.registry.isOnline(WITNESS))
@@ -1473,7 +1473,7 @@ describe('chain receive pump', () => {
   })
 
   test('shared FIFO credit drains two chains and unbound traffic through timeout and teardown', async () => {
-    const f = await fixture({ receiveWindow: 1, receiveAckTimeout: 20 })
+    const f = await fixture({ authorize: () => true, receiveWindow: 1, receiveAckTimeout: 20 })
     const secondGenesis = genesis({ chainID: deriveChainID(key(45).publicKey) })
     const secondID = toB64U(deriveChainID(key(45).publicKey))
     const secondRootID = toB64U(

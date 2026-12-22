@@ -27,7 +27,7 @@ import { frameMeasurements } from './fixtures/history-frames.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 test('horizon history and a 64 KiB consumer entry fit the real hub with the final recovery seal', async () => {
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const identity = randomIdentity()
   const connection = hub.connect(identity)
   const topicID = commitTopic(new Uint8Array(32).fill(53))
@@ -115,7 +115,7 @@ test('ceiling exploration reports transport ceilings beyond the history horizon 
 }, 120_000)
 
 test('a final frame one byte above the hub cap is rejected before journalling or publication', async () => {
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const identity = await deviceIdentity()
   let group = (
     await createGroup(

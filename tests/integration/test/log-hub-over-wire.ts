@@ -5,6 +5,7 @@ import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { randomIdentity, type SigningIdentity } from '@kokuin/token'
 import { HubClient, type ReceiveMessage } from '@kumiai/hub-client'
 import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 import { fromB64, toB64 } from '@sozai/codec'
@@ -89,7 +90,7 @@ export type WireHub = {
 const crypto = createNapiCrypto()
 
 export function createWireHub(
-  options: { retentionSeconds?: number; authenticated?: boolean } = {},
+  options: { retentionSeconds?: number; authenticated?: boolean; authorize?: AuthorizeHook } = {},
 ): WireHub {
   const store = createMemoryStore({
     retention: { max: options.retentionSeconds ?? 30 * 24 * 60 * 60 },
@@ -98,6 +99,7 @@ export function createWireHub(
   const firstTransports: HubTransports = new DirectTransports()
   const allTransports: Array<HubTransports> = [firstTransports]
   const hub = createHub({
+    authorize: options.authorize,
     crypto,
     identity: hubIdentity,
     store,

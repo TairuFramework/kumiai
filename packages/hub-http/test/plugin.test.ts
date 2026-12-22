@@ -54,6 +54,7 @@ describe('hub HTTP server', () => {
     const writtenBytes: Array<number> = []
     let invocationMessage: unknown
     const { server } = await start({
+      authorize: () => true,
       db: ':memory:',
       identity,
       onInvocation: (ctx) => {
@@ -80,7 +81,7 @@ describe('hub HTTP server', () => {
 
   test('publishes and fetches over HTTP', async () => {
     const identity = randomIdentity()
-    const { server } = await start({ db: ':memory:', identity })
+    const { server } = await start({ authorize: () => true, db: ':memory:', identity })
     const { client } = connect(server.url, identity.id)
     await client.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
     const published = await client.request('hub/v1/publish', {
@@ -95,6 +96,7 @@ describe('hub HTTP server', () => {
     async (grantOptions) => {
       const identity = await deviceIdentity()
       const { server, hub } = await start({
+        authorize: () => true,
         db: ':memory:',
         identity,
         access: { grants: grantOptions, revocation: { requireJTI: false } },
@@ -200,7 +202,7 @@ describe('hub HTTP server', () => {
       plugins: [
         hozonDBPlugin({ db: ':memory:' }),
         accessGrantsPlugin(),
-        hubPlugin({ identity, access: { grants: true } }),
+        hubPlugin({ authorize: () => true, identity, access: { grants: true } }),
         probe,
       ],
     })
@@ -252,7 +254,7 @@ describe('hub HTTP server', () => {
       plugins: [
         hozonDBPlugin({ db: ':memory:' }),
         accessRevocationPlugin(),
-        hubPlugin({ identity, access: { revocation: true } }),
+        hubPlugin({ authorize: () => true, identity, access: { revocation: true } }),
         probe,
       ],
     })
@@ -334,6 +336,7 @@ describe('hub HTTP server', () => {
   test('supports a custom path and configurable HTTP rate limiting', async () => {
     const identity = randomIdentity()
     const { server } = await start({
+      authorize: () => true,
       db: ':memory:',
       identity,
       path: '/custom-hub',
@@ -393,7 +396,11 @@ describe('hub HTTP server', () => {
       port: 0,
       hostname: '127.0.0.1',
       graceMs: 1_000,
-      plugins: [hozonDBPlugin({ db: ':memory:' }), hubPlugin({ identity }), probe],
+      plugins: [
+        hozonDBPlugin({ db: ':memory:' }),
+        hubPlugin({ authorize: () => true, identity }),
+        probe,
+      ],
     })
     cleanups.push(() => server.dispose())
     await server.listen()

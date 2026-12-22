@@ -7,6 +7,7 @@ import type { HubProtocol } from '@kumiai/hub-protocol'
 import { fromUTF, toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
+import type { AuthorizeHook } from '../src/authorize.js'
 import { createHub } from '../src/hub.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 
@@ -20,11 +21,11 @@ const TOPIC = (() => {
   return toB64U(bytes)
 })()
 
-async function subscribeWith(crypto?: CryptoProvider) {
+async function subscribeWith(options: { crypto?: CryptoProvider; authorize?: AuthorizeHook }) {
   const transports: HubTransports = new DirectTransports()
   const hubIdentity = randomIdentity()
   const hub = createHub({
-    crypto,
+    ...options,
     identity: hubIdentity,
     store: createMemoryStore(),
     transport: transports.server,
@@ -44,7 +45,7 @@ async function subscribeWith(crypto?: CryptoProvider) {
 }
 
 test('createHub verifies client tokens with the given provider', async () => {
-  await expect(subscribeWith()).resolves.toBeDefined()
+  await expect(subscribeWith({ authorize: () => true })).resolves.toBeDefined()
 
   const calls = { verify: 0 }
   const counted: CryptoProvider = {
@@ -58,7 +59,7 @@ test('createHub verifies client tokens with the given provider', async () => {
       return await nobleCrypto.verifyBatch(items)
     },
   }
-  await expect(subscribeWith(counted)).resolves.toBeDefined()
+  await expect(subscribeWith({ crypto: counted, authorize: () => true })).resolves.toBeDefined()
   expect(calls.verify).toBeGreaterThan(0)
 
   const refusing: CryptoProvider = {
@@ -66,5 +67,5 @@ test('createHub verifies client tokens with the given provider', async () => {
     verify: async () => false,
     verifyBatch: async (items) => items.map(() => false),
   }
-  await expect(subscribeWith(refusing)).rejects.toThrow()
+  await expect(subscribeWith({ crypto: refusing })).rejects.toThrow()
 })

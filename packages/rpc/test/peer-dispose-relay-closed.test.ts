@@ -4,6 +4,7 @@ import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import { createHubLike } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
@@ -22,11 +23,12 @@ type HubTransports = DirectTransports<
   AnyClientMessageOf<HubProtocol>
 >
 
-function droppableRelay() {
+function droppableRelay(authorize?: AuthorizeHook) {
   const hubIdentity = randomIdentity()
   const device = randomIdentity()
   const relay: HubTransports = new DirectTransports()
   const server = createHub({
+    authorize,
     identity: hubIdentity,
     store: createMemoryStore(),
     transport: relay.server,
@@ -97,7 +99,7 @@ test('dispose and drained settle after the relay closes with nothing in flight',
 }, 5000)
 
 test('dispose and drained settle with a broadcast in flight after the relay closes and the adapter stays open', async () => {
-  const relay = droppableRelay()
+  const relay = droppableRelay(() => true)
   onTestFinished(relay.dispose)
   const alice = makeMLSPeer({
     hub: relay.adapter,
@@ -135,7 +137,7 @@ test('dispose and drained settle with a broadcast in flight after the relay clos
 }, 5000)
 
 test('dispose and drained settle with a commit parked on a hub read after the relay closes', async () => {
-  const relay = droppableRelay()
+  const relay = droppableRelay(() => true)
   onTestFinished(relay.dispose)
   const alice = makeMLSPeer({
     hub: relay.adapter,

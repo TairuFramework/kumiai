@@ -9,7 +9,7 @@ import { createWireHub } from './log-hub-over-wire.js'
 
 describe('peer drain over the wire hub', () => {
   test('drainedResolvesWithParkedWireReceive', async () => {
-    const wire = createWireHub()
+    const wire = createWireHub({ authorize: () => true })
     const identity = await deviceIdentity()
     const connection = wire.connect(identity)
     const publisherIdentity = randomIdentity()

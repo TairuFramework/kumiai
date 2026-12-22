@@ -4,6 +4,7 @@ import { DirectTransports } from '@enkaku/transport'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { createHubLike } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -16,14 +17,14 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-function createTestHub() {
+function createTestHub(authorize?: AuthorizeHook) {
   const identity = randomIdentity()
   const store = createMemoryStore()
   const connect = () => {
     return new DirectTransports<AnyServerMessageOf<HubProtocol>, AnyClientMessageOf<HubProtocol>>()
   }
   const first = connect()
-  const hub = createHub({ identity, store, transport: first.server, purge: false })
+  const hub = createHub({ authorize, identity, store, transport: first.server, purge: false })
   cleanups.push(async () => {
     await hub.dispose()
     await first.dispose()
@@ -84,7 +85,7 @@ function collect({ adapter, did, seen }: { adapter: Adapter; did: string; seen: 
 
 describe('two adapters under one DID', () => {
   test('evict each other but lose no message on an established subscription', async () => {
-    const { createAdapter } = createTestHub()
+    const { createAdapter } = createTestHub(() => true)
     const device = randomIdentity()
     const sender = randomIdentity()
     const topicID = fixtureTopic('eviction')
@@ -114,7 +115,7 @@ describe('two adapters under one DID', () => {
 })
 
 test('a subscribe made while reconnecting receives only messages published after it reaches the hub', async () => {
-  const { store, createAdapter } = createTestHub()
+  const { store, createAdapter } = createTestHub(() => true)
   const device = randomIdentity()
   const sender = randomIdentity()
   const topicID = fixtureTopic('reconnecting')

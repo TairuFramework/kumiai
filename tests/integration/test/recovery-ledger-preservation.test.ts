@@ -381,7 +381,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     { entry: { value: { op: 'clock', time: 180 } } },
   ])
   expect(expected).toHaveLength(4)
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize: () => true })
   const alice = hub.connect(s.alice)
   const bobConnection = hub.connect(s.bob)
   const connect = hub.connect.bind(hub)

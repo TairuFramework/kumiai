@@ -48,20 +48,20 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     await backend.cleanup()
   })
 
-  async function startHub(
-    identity: OwnIdentity,
-    onInvocation?: CreateHubParams['onInvocation'],
-  ): Promise<RunningHub> {
+  async function startHub(options: {
+    identity: OwnIdentity
+    onInvocation?: CreateHubParams['onInvocation']
+    authorize?: CreateHubParams['authorize']
+  }): Promise<RunningHub> {
     const db = open()
     db.register(createHubStoreDefinition())
     const store = await getHubStore(db)
     const initial: HubTransports = new DirectTransports()
     const hub = createHub({
-      identity,
+      ...options,
       store,
       transport: initial.server,
       purge: false,
-      onInvocation,
       limits: { cleanupTimeoutMs: 100 },
     })
     const r: RunningHub = { hub, store, db, transports: [initial] }
@@ -93,13 +93,13 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
   test('store identity lasts for exactly one log lifetime', async () => {
     const identity = randomIdentity()
     const member = randomIdentity()
-    const first = await startHub(identity)
+    const first = await startHub({ identity })
     const before = connect({ r: first, identity: member, serverID: identity.id })
     const originalID = (await before.request('hub/v1/info', { param: {} })).storeID
     expect(originalID).toEqual(expect.stringMatching(/^[\x21-\x7e]+$/))
     expect(originalID).toBe(await first.store.storeID())
     await stopHub(first)
-    const reopened = await startHub(identity)
+    const reopened = await startHub({ identity })
     const after = connect({ r: reopened, identity: member, serverID: identity.id })
     expect(await after.request('hub/v1/info', { param: {} })).toEqual({ storeID: originalID })
     expect(await reopened.store.storeID()).toBe(originalID)
@@ -110,10 +110,14 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     const member = randomIdentity()
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const first = await startHub(identity, async ({ procedure }) => {
-      if (procedure !== 'hub/v1/publish') return
-      entered.resolve()
-      await release.promise
+    const first = await startHub({
+      identity,
+      authorize: () => true,
+      onInvocation: async ({ procedure }) => {
+        if (procedure !== 'hub/v1/publish') return
+        entered.resolve()
+        await release.promise
+      },
     })
     const firstClient = connect({ r: first, identity: member, serverID: identity.id })
     const clients = [firstClient, connect({ r: first, identity: member, serverID: identity.id })]
@@ -131,7 +135,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
       await entered.promise
       await stopHub(first)
       open = await backend.createReopenable()
-      const replacement = await startHub(identity)
+      const replacement = await startHub({ identity, authorize: () => true })
       const current = connect({ r: replacement, identity: member, serverID: identity.id })
       const info = await current.request('hub/v1/info', { param: {} })
       expect(info.storeID).not.toBe(originalID)
@@ -162,7 +166,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
 
   test('reopen preserves exact proofs held deliveries heads and loss maxima', async () => {
     const identity = randomIdentity()
-    const first = await startHub(identity)
+    const first = await startHub({ identity })
     const { chain, root, topicIDs } = chainFixture()
     const chainID = chain.chainID
     const reader = { chainID, did: 'did:key:reader' }
@@ -275,7 +279,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
       removed_through: childFrame.sequenceID,
     })
     await stopHub(first)
-    const reopened = await startHub(identity)
+    const reopened = await startHub({ identity })
     const reopenedSummary = await reopened.store.getProof(reader)
     const reopenedUnion = await union(reopened.store)
     const reopenedMetadata = await metadata(reopened.store)
@@ -323,7 +327,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
 
   test('chain state survives reopen', async () => {
     const identity = randomIdentity()
-    const first = await startHub(identity)
+    const first = await startHub({ identity })
     const { chain, root, topicIDs } = chainFixture()
     await first.store.registerChain({ chain, root })
     const proof = { chainID: chain.chainID, did: DID }
@@ -372,7 +376,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     })
     await stopHub(first)
 
-    const reopened = await startHub(identity)
+    const reopened = await startHub({ identity })
     const store = reopened.store
     expect(await store.getChain({ chainID: chain.chainID })).toEqual(expectedChain)
     expect(await store.getNode({ chainID: chain.chainID, nodeID: root.nodeID })).toEqual({
@@ -492,7 +496,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     const identityA = randomIdentity()
     const identityB = randomIdentity()
 
-    const hub1 = await startHub(hubIdentity)
+    const hub1 = await startHub({ identity: hubIdentity, authorize: () => true })
     const a1 = connect({ r: hub1, identity: identityA, serverID: hubIdentity.id })
     const b1 = connect({ r: hub1, identity: identityB, serverID: hubIdentity.id })
 
@@ -505,7 +509,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
 
     await stopHub(hub1)
 
-    const hub2 = await startHub(hubIdentity)
+    const hub2 = await startHub({ identity: hubIdentity, authorize: () => true })
 
     const a2 = connect({ r: hub2, identity: identityA, serverID: hubIdentity.id })
     expect((await a2.request('hub/v1/subscribe', { param: { topicID } })).subscribed).toBe(true)
@@ -517,7 +521,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     expect(typeof publishResult.sequenceID).toBe('string')
 
     await stopHub(hub2)
-    const hub3 = await startHub(hubIdentity)
+    const hub3 = await startHub({ identity: hubIdentity, authorize: () => true })
 
     const b3 = connect({ r: hub3, identity: identityB, serverID: hubIdentity.id })
     const channel = b3.createChannel('hub/v1/receive', { param: {} })
@@ -550,7 +554,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     const identityA = randomIdentity()
     const identityB = randomIdentity()
 
-    const hub1 = await startHub(hubIdentity)
+    const hub1 = await startHub({ identity: hubIdentity, authorize: () => true })
     const a1 = connect({ r: hub1, identity: identityA, serverID: hubIdentity.id })
     const b1 = connect({ r: hub1, identity: identityB, serverID: hubIdentity.id })
 
@@ -559,7 +563,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
 
     await stopHub(hub1)
 
-    const hub2 = await startHub(hubIdentity)
+    const hub2 = await startHub({ identity: hubIdentity, authorize: () => true })
     const a2 = connect({ r: hub2, identity: identityA, serverID: hubIdentity.id })
     await a2.request('hub/v1/subscribe', { param: { topicID } })
 

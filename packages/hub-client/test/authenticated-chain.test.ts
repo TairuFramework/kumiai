@@ -3,6 +3,7 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { normalizeDID, randomIdentity } from '@kokuin/token'
 import { type HubProtocol, NodeUnknownError } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { createRuntime } from '@sozai/runtime'
@@ -101,7 +102,7 @@ test('the legacy factory has no chain capability', async () => {
   await adapter.dispose()
 })
 
-function reconnectingFixture(onAccessDenied?: () => Promise<boolean>) {
+function reconnectingFixture(onAccessDenied?: () => Promise<boolean>, authorize?: AuthorizeHook) {
   const initial = new DirectTransports<
     AnyServerMessageOf<HubProtocol>,
     AnyClientMessageOf<HubProtocol>
@@ -115,6 +116,7 @@ function reconnectingFixture(onAccessDenied?: () => Promise<boolean>) {
   const hub = createHub({
     identity,
     signReply: true,
+    authorize,
     transport: initial.server,
     store: createMemoryStore(),
     purge: false,
@@ -146,6 +148,7 @@ function reconnectingFixture(onAccessDenied?: () => Promise<boolean>) {
           const replacement = createHub({
             identity,
             signReply: true,
+            authorize,
             transport: next.server,
             store: createMemoryStore(),
             purge: false,
@@ -206,11 +209,14 @@ test('an unapproved identity change closes before creating a transport', async (
 for (const recover of [false, true]) {
   test(`a signed refusal by a restarted hub runs the repair handler (recover: ${recover})`, async () => {
     let repairs = 0
-    const f = reconnectingFixture(async () => {
-      repairs++
-      f.approvePin()
-      return recover
-    })
+    const f = reconnectingFixture(
+      async () => {
+        repairs++
+        f.approvePin()
+        return recover
+      },
+      () => true,
+    )
     const audience = chainOf(f.adapter).audience
     const audiences: Array<string> = []
     await f.adapter.subscribe({

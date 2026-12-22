@@ -13,6 +13,7 @@ import {
   NotSubscribedError,
   RetentionExceededError,
 } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { getHubStore } from '@kumiai/hub-store'
 import { getLogger } from '@sozai/log'
 import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
@@ -33,8 +34,8 @@ function gate(): Gate {
   return { promise, release }
 }
 
-async function setup(backoffBaseMs = 5) {
-  const relay = await startTestRelay()
+async function setup(backoffBaseMs = 5, authorize?: AuthorizeHook) {
+  const relay = await startTestRelay({ authorize })
   const identity = randomIdentity()
   const topicID = createHash('sha256').update('released-topic').digest('base64url')
   const topic = { subscriberDID: identity.id, topicID }
@@ -189,7 +190,7 @@ async function setup(backoffBaseMs = 5) {
 
 describe('durable hub unsubscribe across reconnect', () => {
   test('permanently rejected subscribe preserves the working options across reconnect', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const topic = fixture.otherTopic('rejected-retention-with-holder')
     const subscribe = fixture.store.subscribe.bind(fixture.store)
     vi.spyOn(fixture.store, 'subscribe').mockImplementation(async (params) => {
@@ -222,7 +223,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('permanently rejected subscribe leaves no stale options after release during the request', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const topic = fixture.otherTopic('rejected-retention-without-holder')
     const client = fixture.createClient()
     const subscriptions = new TopicSubscriptions({
@@ -267,7 +268,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('reconnect resubscribe preserves the original subscribe options', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const topic = fixture.otherTopic('retained-on-reconnect')
     try {
       await fixture.adapter.subscribe({ ...topic, retention: 3600 })
@@ -291,7 +292,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('same-connection recovery resubscribe preserves subscribe options', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const topic = fixture.otherTopic('retained-on-recovery')
     const subscribe = fixture.store.subscribe.bind(fixture.store)
     let refused = false
@@ -327,7 +328,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   test.each(['online', 'outage'] as const)(
     'reconnect resubscribe uses the latest options from a second %s subscriber',
     async (mode) => {
-      const fixture = await setup()
+      const fixture = await setup(5, () => true)
       const topic = fixture.otherTopic('latest-retention')
       try {
         await fixture.adapter.subscribe({ ...topic, retention: 3600 })
@@ -359,6 +360,7 @@ describe('durable hub unsubscribe across reconnect', () => {
     const serverIdentity = randomIdentity()
     const db = new HozonDB({ adapter: new NodeSQLiteAdapter({ database: ':memory:' }) })
     const server = await createHubServer({
+      authorize: () => true,
       db,
       identity: serverIdentity,
       path: '/relay',
@@ -405,7 +407,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   }, 15000)
 
   test('a server removal from a dead connection cannot delete recovered membership or deliveries', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const held = gate()
     const entered = gate()
     const completed = gate()
@@ -451,7 +453,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('a replacement release cannot hide an older removal and delete a new delivery', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const held = fixture.holdRemoval(fixture.topic.topicID)
     const publisher = fixture.createClient(fetch, randomIdentity())
     let completed = 0
@@ -491,7 +493,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   test.each(['delivery', 'response'] as const)(
     'a stalled removal %s blocks only its topic until detected connection death',
     async (stage) => {
-      const fixture = await setup(200)
+      const fixture = await setup(200, () => true)
       const held =
         stage === 'delivery'
           ? fixture.holdRemoval(fixture.topic.topicID)
@@ -529,7 +531,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   )
 
   test('an explicit unknown-generation release removes inherited membership and pending deliveries', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const fresh = createHubLike({
       runtime: createClockRuntime(),
       localDID: fixture.topic.subscriberDID,
@@ -564,7 +566,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('another client subscribing after an unknown-generation refresh keeps its newer membership', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const topic = fixture.otherTopic('unknown-refreshed')
     const held = fixture.holdRemoval(topic.topicID)
     const other = fixture.createClient()
@@ -608,7 +610,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   test.each(['online', 'outage-deferred'] as const)(
     'a failed %s unknown-generation fenced removal retains its refresh generation for recovery',
     async (mode) => {
-      const fixture = await setup()
+      const fixture = await setup(5, () => true)
       const topic = fixture.otherTopic('unknown-failed-removal')
       const external = fixture.createClient()
       const subscribe = vi.spyOn(fixture.store, 'subscribe')
@@ -663,7 +665,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   )
 
   test('a subscribe queued before an unknown-generation release gets its turn cancels cleanup', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const topic = fixture.otherTopic('unknown-cancelled-before-turn')
     const pacing = fixture.holdPacing()
     const subscribe = vi.spyOn(fixture.store, 'subscribe')
@@ -691,7 +693,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('release during an in-flight recovery subscribe removes its accepted generation', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const entered = gate()
     const held = gate()
     const subscribe = fixture.store.subscribe.bind(fixture.store)
@@ -717,7 +719,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('re-subscribe after an outage release cannot lose deliveries to an already claimed removal', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const publisher = fixture.createClient(fetch, randomIdentity())
     const held = fixture.holdRemoval(fixture.topic.topicID)
     const unsubscribe = fixture.store.unsubscribe.bind(fixture.store)
@@ -756,7 +758,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('recovery subscribes a topic skipped before pacing then re-declared in the first batch', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const topic = fixture.otherTopic('released-and-redeclared')
     const held = gate()
     const subscribe = fixture.store.subscribe.bind(fixture.store)
@@ -790,7 +792,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('last holder released during reconnect is eventually removed after recovery', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect()
       await fixture.adapter.unsubscribe?.(fixture.topic)
@@ -806,7 +808,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('re-subscribe during the outage cancels the pending removal', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect()
       await fixture.adapter.unsubscribe?.(fixture.topic)
@@ -828,7 +830,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('unsubscribe racing transport disposal retains the failed removal', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect(() => fixture.adapter.unsubscribe?.(fixture.topic))
       outage.recover()
@@ -844,7 +846,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('unsubscribe awaiting first-open readiness survives a reconnect starting during that open', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const firstDial = gate()
     const nextDial = gate()
     let client: Client<HubProtocol> | undefined
@@ -894,7 +896,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('a new holder cancels a removal already waiting for a pacing token', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect()
       await fixture.adapter.unsubscribe?.(fixture.topic)
@@ -914,7 +916,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('only the final holder released during an outage removes the durable subscription', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       await fixture.adapter.subscribe(fixture.topic)
       const outage = await fixture.reconnect()
@@ -940,7 +942,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('release while recovery subscribe waits for pacing cannot resurrect the topic', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect()
       const pacing = fixture.holdPacing()
@@ -959,7 +961,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('a removal paced across recovery rejects while fresh cleanup is attempted once after refusal', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const held = fixture.holdPacing()
     let attempts = 0
     vi.spyOn(fixture.store, 'unsubscribe').mockImplementation(async () => {
@@ -995,7 +997,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('failed recovery removal is retained for the next connection', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const unsubscribe = fixture.store.unsubscribe.bind(fixture.store)
     let attempts = 0
     vi.spyOn(fixture.store, 'unsubscribe').mockImplementation(async (params) => {
@@ -1024,7 +1026,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('a connected listener releasing a topic is included in recovery cleanup', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect()
       fixture.adapter.events?.on('status', async (event) => {
@@ -1042,7 +1044,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('a holder acquired after a recovery removal was sent is restored', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect()
       await fixture.adapter.unsubscribe?.(fixture.topic)
@@ -1061,7 +1063,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('persistent removal rejection leaves unrelated traffic usable and retries on the next recovery', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const unsubscribe = fixture.store.unsubscribe.bind(fixture.store)
     let refused = 0
     vi.spyOn(fixture.store, 'unsubscribe').mockImplementation(async (params) => {
@@ -1118,7 +1120,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   }, 10000)
 
   test('re-subscribe and a new declaration during another recovery removal reach the hub', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const other = fixture.otherTopic('blocked-removal')
     const fresh = fixture.otherTopic('new-during-cleanup')
     try {
@@ -1149,7 +1151,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('a declaration during recovery is accepted before recovery reports connected', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const first = gate()
     const late = gate()
     const fresh = fixture.otherTopic('declared-during-recovery-subscribe')
@@ -1190,7 +1192,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('an older removal response cannot consume a newer release', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const held = fixture.holdRemovalResponse(fixture.topic.topicID)
     try {
       const older = fixture.adapter.unsubscribe?.(fixture.topic)
@@ -1221,7 +1223,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('online unsubscribe awaits the hub and maps a real wire refusal', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     const held = fixture.holdUnsubscribe()
     vi.spyOn(fixture.store, 'unsubscribe').mockRejectedValue(
       new AuthorizationDeniedError('cleanup refused'),
@@ -1244,7 +1246,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('disposal abandons pending cleanup without deleting durable subscriptions', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       const outage = await fixture.reconnect()
       await fixture.adapter.unsubscribe?.(fixture.topic)
@@ -1259,7 +1261,7 @@ describe('durable hub unsubscribe across reconnect', () => {
   })
 
   test('adapter disposal preserves the durable subscription for a subsequent connection', async () => {
-    const fixture = await setup()
+    const fixture = await setup(5, () => true)
     try {
       await fixture.adapter.dispose()
       await expect(fixture.probe()).resolves.toMatchObject({ messages: [] })

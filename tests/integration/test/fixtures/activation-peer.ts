@@ -6,6 +6,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import type { GroupHandle, Invite, KeyPackageBundle, SerializedGroupState } from '@kumiai/mls'
 import {
   createGroup,
@@ -122,12 +123,13 @@ export async function activationScenario(params: {
   approveController?: boolean
   durablePending?: boolean
   unanchored?: boolean
+  authorize?: AuthorizeHook
   pinHubIdentity?: boolean
   associateSource?: (associate: () => Promise<SourceAssociation>) => Promise<SourceAssociation>
   metadata?: ActivationMetadata
   create?: (params: CreateHubAnchoredGroupParams) => Promise<void>
 }) {
-  const wire = wireFixture(params.cleanup)
+  const wire = wireFixture(params.cleanup, { authorize: params.authorize })
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(63))
   const creatorIdentity = params.identity ?? (await deviceIdentity())
   const creatorStores = createMemoryPeerStoresFixture()
