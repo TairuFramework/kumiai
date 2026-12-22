@@ -68,6 +68,15 @@ export function testRecords<TScope>(
       await groups.insert({ ...groupRecord('removed'), status: 'removed' })
       expect((await groups.list()).map((g) => g.groupID).sort()).toEqual(['active', 'removed'])
     })
+    test('detachSource refuses a group with no source', async () => {
+      const s = await open()
+      const { groups } = await s.device(s.base)
+      await groups.insert({ ...groupRecord(), source: null })
+      for (const id of ['g', 'missing'])
+        await expect(
+          s.withTransaction(s.base, async (tx) => s.detachSource(tx, id)),
+        ).rejects.toThrow()
+    })
     test('insert and revision replacement isolate nested input and output', async () => {
       const s = await open()
       const d = await s.device(s.base)
