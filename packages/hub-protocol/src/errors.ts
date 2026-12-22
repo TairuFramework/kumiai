@@ -4,6 +4,7 @@ export const HUB_ERROR_CODES = {
   retentionExceeded: 'HUB_RETENTION_EXCEEDED',
   invalidPayload: 'HUB_INVALID_PAYLOAD',
   authorizationDenied: 'HUB_AUTHORIZATION_DENIED',
+  topicDenied: 'HUB_TOPIC_DENIED',
   keyPackageQuota: 'HUB_KEYPACKAGE_QUOTA',
   subscriptionQuota: 'HUB_SUBSCRIPTION_QUOTA',
   keyPackageFetchLimit: 'HUB_KEYPACKAGE_FETCH_LIMIT',
@@ -83,6 +84,14 @@ export class AuthorizationDeniedError extends HubError {
 
   override get code(): HubErrorCode {
     return HUB_ERROR_CODES.authorizationDenied
+  }
+}
+
+export class TopicDeniedError extends HubError {
+  override name = 'TopicDeniedError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.topicDenied
   }
 }
 
@@ -211,6 +220,7 @@ export function hubErrorCodeOf(error: unknown): HubErrorCode | null {
   if (error instanceof NotSubscribedError) return HUB_ERROR_CODES.notSubscribed
   if (error instanceof RetentionExceededError) return HUB_ERROR_CODES.retentionExceeded
   if (error instanceof InvalidPayloadError) return HUB_ERROR_CODES.invalidPayload
+  if (error instanceof TopicDeniedError) return HUB_ERROR_CODES.topicDenied
   if (error instanceof AuthorizationDeniedError) return HUB_ERROR_CODES.authorizationDenied
   if (error instanceof KeyPackageQuotaExceededError) return HUB_ERROR_CODES.keyPackageQuota
   if (error instanceof SubscriptionQuotaExceededError) return HUB_ERROR_CODES.subscriptionQuota
@@ -245,6 +255,8 @@ export function hubErrorFromCode({ code, message }: HubErrorFromCodeParams): Hub
       return new RetentionExceededError(message)
     case HUB_ERROR_CODES.invalidPayload:
       return new InvalidPayloadError(message)
+    case HUB_ERROR_CODES.topicDenied:
+      return new TopicDeniedError(message)
     case HUB_ERROR_CODES.authorizationDenied:
       return new AuthorizationDeniedError(message)
     case HUB_ERROR_CODES.keyPackageQuota:

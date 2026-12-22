@@ -24,6 +24,7 @@ import {
   StaleEpochError,
   SubscriptionQuotaExceededError,
   SupersededError,
+  TopicDeniedError,
   TopicInUseError,
   TopicNotBoundError,
   WakeNotSupportedError,
@@ -136,6 +137,7 @@ describe('hub retry classification and typed errors', () => {
     HUB_RETENTION_EXCEEDED: RetentionExceededError,
     HUB_INVALID_PAYLOAD: InvalidPayloadError,
     HUB_AUTHORIZATION_DENIED: AuthorizationDeniedError,
+    HUB_TOPIC_DENIED: TopicDeniedError,
     HUB_KEYPACKAGE_QUOTA: KeyPackageQuotaExceededError,
     HUB_SUBSCRIPTION_QUOTA: SubscriptionQuotaExceededError,
     HUB_KEYPACKAGE_FETCH_LIMIT: KeyPackageFetchLimitError,
@@ -182,4 +184,16 @@ describe('hub retry classification and typed errors', () => {
     expect(error.message).toBe('x')
     expect(error.code).toBe('HUB_HEAD_MISMATCH')
   })
+})
+
+test('topic refusal preserves its name, message and wire code without retry', () => {
+  const error = new TopicDeniedError('host policy refusal')
+  expect(HUB_ERROR_CODES.topicDenied).toBe('HUB_TOPIC_DENIED')
+  expect(error.name).toBe('TopicDeniedError')
+  expect(error).toBeInstanceOf(HubError)
+  expect(hubErrorCodeOf(error)).toBe('HUB_TOPIC_DENIED')
+  const rebuilt = hubErrorFromCode({ code: error.code, message: error.message })
+  expect(rebuilt).toBeInstanceOf(TopicDeniedError)
+  expect(rebuilt?.message).toBe(error.message)
+  expect(hubRetryKind(error.code)).toBeNull()
 })

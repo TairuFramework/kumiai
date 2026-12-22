@@ -631,7 +631,7 @@ export function createPolicyHandlers(
       )
       if (!decision.allow) {
         throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
+          code: HUB_ERROR_CODES.topicDenied,
           message: decision.reason ?? 'Not authorized to subscribe to topic',
         })
       }
@@ -675,7 +675,7 @@ export function createPolicyHandlers(
       )
       if (!decision.allow) {
         throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
+          code: HUB_ERROR_CODES.topicDenied,
           message: decision.reason ?? 'Not authorized to fetch topic',
         })
       }

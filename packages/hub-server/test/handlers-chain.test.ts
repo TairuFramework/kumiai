@@ -1893,7 +1893,7 @@ describe('chain handlers', () => {
           context({ topicID: 'unbound', payload: toB64(root.publicKey) }),
         )
       await expect(request()).rejects.toMatchObject({
-        code: procedure === 'publish' ? 'EK02' : 'HUB_AUTHORIZATION_DENIED',
+        code: procedure === 'publish' ? 'EK02' : 'HUB_TOPIC_DENIED',
         message: 'Host refused',
       })
       allow = true
@@ -1904,7 +1904,7 @@ describe('chain handlers', () => {
       })
       allow = false
       await expect(request()).rejects.toMatchObject({
-        code: procedure === 'publish' ? 'EK02' : 'HUB_AUTHORIZATION_DENIED',
+        code: procedure === 'publish' ? 'EK02' : 'HUB_TOPIC_DENIED',
         message: 'Host refused',
       })
     },

@@ -41,7 +41,6 @@ import type {
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
-  AuthorizationDeniedError,
   assertQuotaCharges,
   ChainExistsError,
   ControllerStaleError,
@@ -61,6 +60,7 @@ import {
   StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
+  TopicDeniedError,
   TopicInUseError,
   TopicNotBoundError,
 } from '@kumiai/hub-protocol'
@@ -964,7 +964,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       assertBinding(params.topicID, params.chain)
       const owner = discoveryOwners.get(params.topicID)
       if (params.discovery != null && owner != null && owner !== params.subscriberDID) {
-        throw new AuthorizationDeniedError('Not authorized to subscribe to topic')
+        throw new TopicDeniedError('Not authorized to subscribe to topic')
       }
       const requested = params.retention ?? defaultRetention
       if (requested > maxRetention) {

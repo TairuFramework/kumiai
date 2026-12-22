@@ -2,6 +2,7 @@ import {
   AuthorizationDeniedError,
   NotSubscribedError,
   RetentionExceededError,
+  TopicDeniedError,
 } from '@kumiai/hub-protocol'
 import { DEFAULT_MAX_RETENTION, FakeHub } from '@kumiai/rpc-testing'
 import { fromUTF } from '@sozai/codec'
@@ -61,7 +62,7 @@ describe('a subscribe the hub refuses', () => {
     const hub = new FakeHub()
     hub.subscribe = async () => {
       await gate.promise
-      throw new AuthorizationDeniedError('policy says no')
+      throw new TopicDeniedError('policy says no')
     }
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
     mux.start()
@@ -69,7 +70,7 @@ describe('a subscribe the hub refuses', () => {
 
     const fetch = mux.fetchTopic({ topicID })
     gate.resolve()
-    await expect(fetch).rejects.toThrow(AuthorizationDeniedError)
+    await expect(fetch).rejects.toThrow(TopicDeniedError)
     await mux.dispose()
   })
 
@@ -257,7 +258,7 @@ describe('a subscribe the hub refuses', () => {
     }
   })
 
-  test('an authorization refusal is permanent — no retry storm, latched as answered', async () => {
+  test('a topic refusal is permanent — no retry storm, latched as answered', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
@@ -268,7 +269,7 @@ describe('a subscribe the hub refuses', () => {
     })
     mux.start()
 
-    hub.refuseSubscribeWith('topic:authz', new AuthorizationDeniedError('policy says no'))
+    hub.refuseSubscribeWith('topic:authz', new TopicDeniedError('policy says no'))
     mux.retainTopic('topic:authz', { retention: 50 })
     await flush()
 
@@ -276,10 +277,10 @@ describe('a subscribe the hub refuses', () => {
     expect(hub.subscribeAttempts('topic:authz')).toBe(1)
     expect(failures).toHaveLength(1)
     expect(failures[0]?.permanent).toBe(true)
-    expect(failures[0]?.error).toBeInstanceOf(AuthorizationDeniedError)
+    expect(failures[0]?.error).toBeInstanceOf(TopicDeniedError)
   })
 
-  test('a refusal carrying only the authz name (not the class) is still permanent (two-copies tunnel path)', async () => {
+  test('a refusal carrying only the topic-denied name (not the class) is still permanent (two-copies tunnel path)', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
@@ -291,7 +292,7 @@ describe('a subscribe the hub refuses', () => {
     mux.start()
 
     const nameOnly = new Error('policy says no')
-    nameOnly.name = 'AuthorizationDeniedError'
+    nameOnly.name = 'TopicDeniedError'
     hub.refuseSubscribeWith('topic:authz2', nameOnly)
     mux.retainTopic('topic:authz2', { retention: 50 })
     await flush()
@@ -303,7 +304,7 @@ describe('a subscribe the hub refuses', () => {
 })
 
 describe('rearming a latched refusal', () => {
-  test('an authorization refusal, latched permanent, is re-asked and cleared once the peer is authorized', async () => {
+  test('a topic refusal, latched permanent, is re-asked and cleared once the peer is authorized', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
       hub,
@@ -313,7 +314,7 @@ describe('rearming a latched refusal', () => {
     })
     mux.start()
 
-    hub.refuseSubscribeWith('topic:authz', new AuthorizationDeniedError('not yet a member'))
+    hub.refuseSubscribeWith('topic:authz', new TopicDeniedError('not yet a member'))
     mux.retainTopic('topic:authz', { retention: 50 })
     await flush()
     expect(hub.subscribeAttempts('topic:authz')).toBe(1)
@@ -321,9 +322,7 @@ describe('rearming a latched refusal', () => {
     mux.retainTopic('topic:authz', { retention: 50 })
     await flush()
     expect(hub.subscribeAttempts('topic:authz')).toBe(1)
-    await expect(mux.fetchTopic({ topicID: 'topic:authz' })).rejects.toThrow(
-      AuthorizationDeniedError,
-    )
+    await expect(mux.fetchTopic({ topicID: 'topic:authz' })).rejects.toThrow(TopicDeniedError)
 
     mux.rearmTopic('topic:authz')
     await flush()
@@ -388,8 +387,8 @@ describe('rearming a latched refusal', () => {
     })
     mux.start()
 
-    hub.refuseSubscribeWith('topic:a', new AuthorizationDeniedError('no'))
-    hub.refuseSubscribeWith('topic:b', new AuthorizationDeniedError('no'))
+    hub.refuseSubscribeWith('topic:a', new TopicDeniedError('no'))
+    hub.refuseSubscribeWith('topic:b', new TopicDeniedError('no'))
     mux.retainTopic('topic:a', { retention: 50 })
     mux.retainTopic('topic:b', { retention: 50 })
     mux.retainTopic('topic:ok', { retention: 50 })
@@ -412,7 +411,7 @@ describe('rearming a latched refusal', () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
     mux.start()
-    hub.refuseSubscribeWith('topic:z', new AuthorizationDeniedError('no'))
+    hub.refuseSubscribeWith('topic:z', new TopicDeniedError('no'))
     mux.retainTopic('topic:z', { retention: 50 })
     await flush()
     expect(hub.subscribeAttempts('topic:z')).toBe(1)
@@ -651,6 +650,32 @@ test('targeted rearm retries a local factory refusal with the retained factory',
     expect(factory).toHaveBeenCalledTimes(2)
     expect(replacement).not.toHaveBeenCalled()
     await expect(mux.fetchTopic({ topicID: 'signed' })).rejects.toBe(signerError)
+  } finally {
+    await mux.dispose()
+  }
+})
+
+test.each([
+  new TopicDeniedError('topic refused'),
+  Object.assign(new Error('topic refused'), { name: 'TopicDeniedError' }),
+])('a topic refusal is latched permanently by class or name', async (error) => {
+  const hub = new FakeHub()
+  const failures: Array<SubscribeFailure> = []
+  const mux = createHubMux({
+    hub,
+    localDID: 'bob',
+    subscribeRetryDelaysMs: FAST_RETRIES,
+    onSubscribeFailed: (failure) => failures.push(failure),
+  })
+  mux.start()
+  try {
+    hub.refuseSubscribeWith('topic:denied', error)
+    mux.retainTopic('topic:denied')
+    await flush()
+    expect(hub.subscribeAttempts('topic:denied')).toBe(1)
+    expect(failures).toHaveLength(1)
+    expect(failures[0]?.permanent).toBe(true)
+    await expect(mux.fetchTopic({ topicID: 'topic:denied' })).rejects.toBe(error)
   } finally {
     await mux.dispose()
   }

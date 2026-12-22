@@ -3,6 +3,7 @@ import {
   AuthorizationDeniedError,
   KeyPackageQuotaExceededError,
   RateLimitedError,
+  TopicDeniedError,
 } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
@@ -114,4 +115,14 @@ describe('attempt', () => {
       }),
     ).rejects.toBeInstanceOf(HubRefusedError)
   })
+})
+
+test.each([
+  new TopicDeniedError('topic refused'),
+  Object.assign(new Error('topic refused'), { name: 'TopicDeniedError' }),
+  Object.assign(new Error('topic refused'), { code: 'HUB_TOPIC_DENIED' }),
+])('a topic refusal is permanent by class, name or wire code', (cause) => {
+  expect(() => toRetryableOrThrow(cause, 'status')).toThrow(
+    expect.objectContaining({ code: 'HUB_TOPIC_DENIED', stage: 'status', cause }),
+  )
 })

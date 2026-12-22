@@ -1,7 +1,7 @@
 import {
-  AuthorizationDeniedError,
   RetentionExceededError,
   SubscriptionQuotaExceededError,
+  TopicDeniedError,
 } from '@kumiai/hub-protocol'
 import { expect, test } from 'vitest'
 
@@ -21,13 +21,13 @@ export function testHubStoreDiscoveryConformance(params: HubStoreConformancePara
     for (const discovery of ['other', 'owner'] as const) {
       await expect(
         store.subscribe({ subscriberDID: 'reader', topicID: 'discovery', discovery }),
-      ).rejects.toThrow(new AuthorizationDeniedError('Not authorized to subscribe to topic'))
+      ).rejects.toThrow(new TopicDeniedError('Not authorized to subscribe to topic'))
     }
     await store.unsubscribe(input)
     expect(await store.getDiscoveryOwner({ topicID: 'discovery' })).toBe('owner')
     await expect(
       store.subscribe({ subscriberDID: 'reader', topicID: 'discovery', discovery: 'other' }),
-    ).rejects.toThrow(AuthorizationDeniedError)
+    ).rejects.toThrow(TopicDeniedError)
     await store.subscribe({ subscriberDID: 'reader', topicID: 'discovery' })
     await store.subscribe({ subscriberDID: 'reader', topicID: 'unowned', discovery: 'other' })
   })
