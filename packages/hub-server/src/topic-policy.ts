@@ -43,7 +43,10 @@ export function createTopicPolicy(params: CreateTopicPolicyParams): TopicPolicy 
     onProved: ({ did, chainID }) => registry.onProved(did, chainID),
     now: params.now ?? (() => Math.floor(Date.now() / 1000)),
   })
-  const authorize: AuthorizeHook = params.authorize ?? (() => true)
+  const authorize: AuthorizeHook =
+    params.authorize ??
+    ((request) =>
+      !['publish', 'subscribe', 'topic/fetch', 'receive/deliver'].includes(request.action))
   async function classify({
     did,
     topicID,

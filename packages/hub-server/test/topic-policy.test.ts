@@ -1,9 +1,10 @@
 import { deriveNodeID } from '@kumiai/hub-chain'
 import type { HubStore } from '@kumiai/hub-protocol'
-import { StaleViewError } from '@kumiai/hub-protocol'
+import { discoveryTopic, StaleViewError } from '@kumiai/hub-protocol'
 import { fromB64U, toB64 } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
+import type { AuthorizeRequest } from '../src/authorize.js'
 import type { CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
@@ -96,9 +97,9 @@ test.each([true, false, { allow: false }])(
   },
 )
 
-test('unbound wake allows without a hook and reports a thrown hook', async () => {
+test('unbound wake refuses without a hook and reports a thrown hook', async () => {
   const params = { did: DID, topicID: 'unbound', sequenceID: '1' }
-  expect(await policyFor(createMemoryStore()).policy.canWake(params)).toBe(true)
+  expect(await policyFor(createMemoryStore()).policy.canWake(params)).toBe(false)
   const error = new Error('hook failed')
   const { policy, reportStoreError } = policyFor(createMemoryStore(), () => {
     throw error
@@ -283,4 +284,91 @@ test('commit wake checks the pending frame', async () => {
   expect(
     await policyFor(store).policy.canWake({ did: WITNESS, topicID: commitTopic, sequenceID }),
   ).toBe(true)
+})
+
+const defaultRequests: Array<AuthorizeRequest> = [
+  { action: 'publish', did: DID, topicID: 'unbound', retain: 'log', payloadSize: 1 },
+  { action: 'subscribe', did: DID, topicID: 'unbound' },
+  { action: 'unsubscribe', did: DID, topicID: 'unbound' },
+  { action: 'topic/fetch', did: DID, topicID: 'unbound' },
+  { action: 'receive/deliver', did: DID, topicID: 'unbound' },
+  { action: 'receive', did: DID },
+  { action: 'keypackage/upload', did: DID, count: 1 },
+  { action: 'keypackage/fetch', did: DID, targetDID: WITNESS, count: 1 },
+  { action: 'keypackage/status', did: DID },
+  { action: 'wake/register', did: DID, kind: 'webpush' },
+  { action: 'wake/unregister', did: DID },
+]
+
+test.each(defaultRequests)('default unbound policy: $action', async (request) => {
+  const { policy } = policyFor(createMemoryStore())
+  const denied = ['publish', 'subscribe', 'topic/fetch', 'receive/deliver']
+  expect(await policy.authorizeUnbound(request)).toEqual({
+    allow: !denied.includes(request.action),
+  })
+})
+
+for (const owner of [true, false]) {
+  test.each(defaultRequests)(
+    `default discovery policy owner=${owner}: $action`,
+    async (request) => {
+      const store = createMemoryStore()
+      const topicID = discoveryTopic(DID)
+      await store.subscribe({ subscriberDID: DID, topicID, discovery: 'owner' })
+      const policy = createTopicPolicy({
+        store,
+        registry: new HubClientRegistry(),
+        serverDID: SERVER,
+        discovery: {},
+        reportStoreError: vi.fn(),
+      })
+      const did = owner ? DID : WITNESS
+      const input = 'topicID' in request ? { ...request, did, topicID } : { ...request, did }
+      expect(await policy.authorizeUnbound(input)).toEqual({
+        allow: 'topicID' in request ? owner : true,
+      })
+    },
+  )
+}
+
+test.each(['publish', 'subscribe', 'topic/fetch'] as const)(
+  'default unbound handler refuses %s',
+  async (action) => {
+    const { handlers, store } = await setup()
+    await store.subscribe({ subscriberDID: DID, topicID: 'unbound' })
+    await expect(
+      handlers[`hub/v1/${action}`](
+        context({ topicID: 'unbound', payload: toB64(child.publicKey) }),
+      ),
+    ).rejects.toMatchObject({ code: action === 'publish' ? 'EK02' : 'HUB_TOPIC_DENIED' })
+  },
+)
+
+test.each(defaultRequests)('default bound policy: $action', async (request) => {
+  const { store, prove } = await setup()
+  await prove()
+  const { policy } = policyFor(store)
+  if (request.action === 'publish') {
+    expect(
+      await policy.chain.authorizePublish({
+        did: DID,
+        topicID: rendezvousTopic,
+        binding: { chainID, kind: 'rendezvous' },
+      }),
+    ).toMatchObject({ bound: true })
+  } else if (
+    request.action === 'subscribe' ||
+    request.action === 'topic/fetch' ||
+    request.action === 'receive/deliver'
+  ) {
+    expect(
+      await policy.chain.authorizeRead({
+        action: request.action,
+        did: DID,
+        topicID: rendezvousTopic,
+      }),
+    ).toMatchObject({ kind: 'bound' })
+  } else {
+    expect(await policy.authorize(request)).toBe(true)
+  }
 })

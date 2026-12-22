@@ -71,7 +71,7 @@ The store's `PublishParams.chain` instead carries verified `ChainPublish` data. 
 ## Bound topic authority
 
 Bound topics use chain authority and bypass the host `authorize` hook for publishing, subscribing, topic fetch and receive delivery.
-Procedure access rules still apply. Unbound topics retain the host hook and its allow-all default when omitted.
+Procedure access rules still apply. Unbound topics use the host hook. Without one, `publish`, `subscribe`, `topic/fetch` and `receive/deliver` are refused. Other actions are allowed.
 A failed binding lookup or missing bound chain row fails closed with an internal error.
 Neither condition falls back to the host hook.
 

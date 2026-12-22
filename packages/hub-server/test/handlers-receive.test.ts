@@ -1039,6 +1039,20 @@ describe('hub/v1/receive per-frame gate', () => {
     },
   )
 
+  test('the default drops unbound frames from the backlog drain', async () => {
+    const store = backlogStore([msg('000000000001', 'topicX')])
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+    })
+    const written: Array<unknown> = []
+    const { controller, done } = await runReceive(handlers, written)
+    controller.abort()
+    await done
+    expect(written).toEqual([])
+  })
+
   test('a receive/deliver deny drops that topic from the backlog drain', async () => {
     const store = backlogStore([msg('000000000001', 'topicX'), msg('000000000002', 'topicY')])
     const registry = new HubClientRegistry()
