@@ -1,6 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
-import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { getHubErrorReason } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createKeyedQueue } from '@sozai/async'
 import { fromB64U } from '@sozai/codec'
@@ -128,7 +128,7 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
           return 'bound'
         } catch (error) {
           await check()
-          if (hubErrorCodeOf(error) !== HUB_ERROR_CODES.topicNotBound) throw error
+          if (getHubErrorReason(error) !== 'TOPIC_NOT_BOUND') throw error
           const saved = evidence.get(knownID)
           if (saved != null || known.has(knownID)) {
             const proved = saved ?? position
@@ -155,9 +155,8 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
           .bind({ chainID: identity.chainID, tags: [options.tag] })
           .catch(async (error: unknown) => {
             await check()
-            const code = hubErrorCodeOf(error)
-            if (code === HUB_ERROR_CODES.staleEpoch || code === HUB_ERROR_CODES.superseded)
-              params.onRefusal?.()
+            const reason = getHubErrorReason(error)
+            if (reason === 'STALE_EPOCH' || reason === 'SUPERSEDED') params.onRefusal?.()
             throw error
           })
         await check()

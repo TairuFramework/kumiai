@@ -6,7 +6,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import {
   controlRecoveryClock,
   createMemoryPeerStores,
@@ -306,11 +306,7 @@ test.each([true, false])(
       get.mockRestore()
     }
     const invalid = () => {
-      const error = hubErrorFromCode({
-        code: 'HUB_INVALID_STATEMENT',
-        message: 'Invalid statement',
-      })
-      if (error == null) throw new Error('Missing invalid statement error')
+      const error = HubErrors.create('INVALID_STATEMENT', { message: 'Invalid statement' })
       return error
     }
     s.publications.push(invalid(), invalid())

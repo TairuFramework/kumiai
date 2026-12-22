@@ -183,7 +183,7 @@ test('missing unregistered genesis cannot be reconstructed', async () => {
   const coordinator = createRegistrationCoordinator({ ...f.params, store: undefined })
   const error = await coordinator.verify().catch((error: unknown) => error)
   expect(error).toBe(missing)
-  expect(missing.code).toBe('HUB_NODE_UNKNOWN')
+  expect(missing.reason).toBe('NODE_UNKNOWN')
   expect(f.chain.register).not.toHaveBeenCalled()
   for (const cause of [
     new RateLimitedError('Rate limited'),

@@ -1,6 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import { encodeHubStatement } from '@kumiai/hub-chain'
-import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { getHubErrorReason } from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubChainInfo } from '@kumiai/hub-tunnel'
 import { fromB64U } from '@sozai/codec'
 
@@ -219,7 +219,7 @@ export async function checkAdoption({
   try {
     group = await lookup()
   } catch (error) {
-    if (hubErrorCodeOf(error) !== HUB_ERROR_CODES.nodeUnknown) throw error
+    if (getHubErrorReason(error) !== 'NODE_UNKNOWN') throw error
     const proved = await proof()
     if (proved != null) rollback(proved)
     for (const record of records) {
@@ -289,7 +289,7 @@ export async function checkAdoption({
     try {
       info = await lookup(ids)
     } catch (error) {
-      if (hubErrorCodeOf(error) !== HUB_ERROR_CODES.nodeUnknown) throw error
+      if (getHubErrorReason(error) !== 'NODE_UNKNOWN') throw error
       await unknown({ nodeID: record.parentNodeID, epoch: record.parentEpoch })
       await unknown({ nodeID: record.childNodeID, epoch: record.parentEpoch + 1 })
       defer(record)

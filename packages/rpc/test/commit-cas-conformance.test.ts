@@ -12,6 +12,7 @@ import { testCommitCASConformance } from './fixtures/commit-cas-conformance.js'
 
 testCommitCASConformance({
   label: 'hub-server handlers',
+  remote: true,
   createHub: () => {
     const identity = randomIdentity()
     const store = createMemoryStore()
@@ -58,6 +59,7 @@ testCommitCASConformance({
 
 testCommitCASConformance({
   label: 'ScriptedRecoveryHub',
+  remote: false,
   createHub: ({ genesisKey }) => {
     const hub = new ScriptedRecoveryHub(genesisKey)
     return {

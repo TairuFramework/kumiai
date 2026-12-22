@@ -148,7 +148,10 @@ test('directed calls get a fresh session after a failed reply', async () => {
       }
       return publish(params)
     })
-    await expect(first.request('app/who', { param: {} })).rejects.toBe('TransportDisposed')
+    await expect(first.request('app/who', { param: {} })).rejects.toMatchObject({
+      reason: 'CONNECTION_LOST',
+      message: 'Transport disposed',
+    })
     const fresh = await appPeer.to('bob')
     expect(fresh).not.toBe(first)
     expect(await fresh.request('app/who', { param: {} })).toEqual({ id: 'bob' })
@@ -200,7 +203,10 @@ test('session end aborts both calls before the second publish drains', async () 
     await new Promise<void>((resolve) => setImmediate(resolve))
     const fresh = await appPeer.to('bob')
     expect.soft(fresh).not.toBe(first)
-    expect(failures).toEqual(['TransportDisposed', 'TransportDisposed'])
+    expect(failures).toMatchObject([
+      { reason: 'CONNECTION_LOST', message: 'Transport disposed' },
+      { reason: 'CONNECTION_LOST', message: 'Transport disposed' },
+    ])
     held.resolve()
     await Promise.all(pending)
     await first.disposed

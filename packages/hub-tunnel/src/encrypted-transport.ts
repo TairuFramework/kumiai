@@ -4,12 +4,12 @@ import { fromB64, toB64 } from '@sozai/codec'
 
 import type { Encryptor } from './encryptor.js'
 import { decodeEnvelope, encodeEnvelope, type TunnelEnvelope } from './envelope.js'
+import { TunnelErrors } from './error-registry.js'
 import {
   DecryptError,
-  DuplicateFrameError,
   EncryptError,
   EnvelopeDecodeError,
-  ExpiredFrameError,
+  type ExpiredFrameError,
 } from './errors.js'
 import type { ObservabilityEventListener } from './events.js'
 import { precedesSequenceID } from './sequence.js'
@@ -144,12 +144,12 @@ function wrapHub({
             try {
               plaintext = await decryptWork
             } catch (cause) {
-              if (cause instanceof DuplicateFrameError) {
+              if (TunnelErrors.isDirect(cause, 'FRAME_DUPLICATE')) {
                 onEvent?.({ type: 'frame-dropped', reason: 'dedup' })
                 ackHandled(message.sequenceID)
                 continue
               }
-              if (cause instanceof ExpiredFrameError) {
+              if (isExpiredFrame(cause)) {
                 onEvent?.({ type: 'frame-expired', error: cause })
                 onEvent?.({ type: 'frame-dropped', reason: 'expired' })
                 ackHandled(message.sequenceID)
@@ -286,4 +286,8 @@ export function createEncryptedHubTunnelTransport<R, W>(
     await Promise.allSettled([...drains])
   })
   return transport
+}
+
+function isExpiredFrame(error: unknown): error is ExpiredFrameError {
+  return TunnelErrors.isDirect(error, 'FRAME_EXPIRED')
 }

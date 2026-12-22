@@ -16,10 +16,12 @@ import {
 } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
 import type { Mutex } from '@sozai/async'
+import { CodedError } from '@sozai/error'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import type { DecryptFailure } from './encryptor.js'
+import { GroupStateErrors } from './error-registry.js'
 import type {
   GroupStateHooks,
   GroupStatePrecondition,
@@ -178,12 +180,14 @@ export type StateMismatch = {
   field: GroupStateMismatchError['field']
 }
 
-export class MissingGroupMLSStateError extends Error {
-  get code() {
-    return 'GROUP_MLS_STATE_MISSING'
-  }
-  constructor(groupID: string) {
-    super(`No MLS state for group ${groupID}`)
+export class MissingGroupMLSStateError extends CodedError {
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(
+      GroupStateErrors.params('GROUP_MLS_STATE_MISSING', {
+        ...options,
+        message: `No MLS state for group ${groupID}`,
+      }),
+    )
     this.name = 'MissingGroupMLSStateError'
   }
 }
@@ -309,15 +313,26 @@ export class GroupHandleRegistryDisposedError extends Error {
   }
 }
 
-export class GroupHandleConflictError extends Error {
-  constructor(groupID: string) {
-    super(`MLS state persist was superseded for group ${groupID}; retry the operation`)
+export class GroupHandleConflictError extends CodedError {
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(
+      GroupStateErrors.params('GROUP_HANDLE_CONFLICT', {
+        ...options,
+        message: `MLS state persist was superseded for group ${groupID}; retry the operation`,
+      }),
+    )
+    this.name = 'GroupHandleConflictError'
   }
 }
 
-export class GroupStateUncertainError extends Error {
-  constructor(groupID: string) {
-    super(`MLS state for group ${groupID} is uncertain; retry the operation`)
+export class GroupStateUncertainError extends CodedError {
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(
+      GroupStateErrors.params('GROUP_STATE_UNCERTAIN', {
+        ...options,
+        message: `MLS state for group ${groupID} is uncertain; retry the operation`,
+      }),
+    )
     this.name = 'GroupStateUncertainError'
   }
 }

@@ -1,7 +1,7 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { SignedEvent } from '@kokuin/controller'
 import { decodeHubStatement, decodeSignedHubStatement, deriveNodeID } from '@kumiai/hub-chain'
-import { hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { getHubErrorReason } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
@@ -298,7 +298,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
         const refusal = await state.anchoredCommit?.replayRefusal({ entry, error })
         if (state.disposed) return false
         if (refusal === 'lost') return false
-        if (refusal === 'blocked' && hubErrorCodeOf(error) == null) {
+        if (refusal === 'blocked' && getHubErrorReason(error) == null) {
           const blocked = new HubActivationError({ phase: 'proof', cause: error })
           throw blocked
         }

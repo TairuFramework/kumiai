@@ -1,5 +1,5 @@
 import { RequestError, RequestTimeoutError } from '@enkaku/client'
-import { ErrorCodes } from '@enkaku/protocol'
+import { EnkakuErrors } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import * as hubChain from '@kumiai/hub-chain'
 import {
@@ -488,7 +488,7 @@ test.each([
   ['timeout', () => new RequestTimeoutError('hub/v1/chain/info', 1000)],
   [
     'handler failure',
-    () => new RequestError({ code: ErrorCodes.HANDLER_ERROR, message: 'Store unavailable' }),
+    () => new RequestError(EnkakuErrors.params('HANDLER_FAILED', { message: 'Store unavailable' })),
   ],
 ])(
   'a saved lookup left unanswered by a %s rejects and keeps the proof armed',
@@ -510,7 +510,7 @@ test.each([
   ['a hub refusal', () => new AuthorizationDeniedError()],
   [
     'denied access',
-    () => new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Access denied' }),
+    () => new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Access denied' })),
   ],
   [
     'a changed store',

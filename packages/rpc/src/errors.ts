@@ -1,3 +1,7 @@
+import { CodedError } from '@sozai/error'
+
+import { PeerErrors } from './error-registry.js'
+
 export class PeerDisposedError extends Error {
   override name = 'PeerDisposedError'
 }
@@ -13,25 +17,37 @@ export class CommitBuildHooksError extends Error {
   }
 }
 
-export class AppOutboxFullError extends Error {
+export class AppOutboxFullError extends CodedError {
   override name = 'AppOutboxFullError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(PeerErrors.params('APP_OUTBOX_FULL', { ...options, message }))
+  }
 }
 
-export class AppEntryTooLargeError extends Error {
+export class AppEntryTooLargeError extends CodedError {
   override name = 'AppEntryTooLargeError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(PeerErrors.params('APP_ENTRY_TOO_LARGE', { ...options, message }))
+  }
 }
 
-export class SendNotAdmissibleError extends Error {
+export class SendNotAdmissibleError extends CodedError {
   override name = 'SendNotAdmissibleError'
-  #reason: 'lapsed'
+  #detail: 'lapsed'
 
-  constructor(reason: 'lapsed') {
-    super(`Send is not admissible: ${reason}`)
-    this.#reason = reason
+  constructor(reason: 'lapsed', options?: ErrorOptions) {
+    super(
+      PeerErrors.params('SEND_NOT_ADMISSIBLE', {
+        ...options,
+        message: `Send is not admissible: ${reason}`,
+        data: { detail: reason },
+      }),
+    )
+    this.#detail = reason
   }
 
-  get reason(): 'lapsed' {
-    return this.#reason
+  get detail(): 'lapsed' {
+    return this.#detail
   }
 }
 

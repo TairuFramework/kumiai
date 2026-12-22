@@ -1,0 +1,12 @@
+import { defineErrors } from '@sozai/error'
+
+export const PeerErrors = defineErrors('KM', {
+  APP_OUTBOX_FULL: 'limited',
+  APP_ENTRY_TOO_LARGE: 'invalid',
+  FRAME_TOO_LARGE: 'invalid',
+  SEND_NOT_ADMISSIBLE: 'denied',
+  COMMIT_COMPANION_MALFORMED: 'invalid',
+  FRAME_EPOCH_MISMATCH: 'conflict',
+  APP_FRAME_STORAGE_FAILED: 'unavailable',
+  RECOVERY_REQUIRED: 'conflict',
+})

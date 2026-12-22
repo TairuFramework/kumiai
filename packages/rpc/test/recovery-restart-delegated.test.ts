@@ -1,4 +1,5 @@
-import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import type { HubErrorReason } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
@@ -9,7 +10,7 @@ import { recoveryFlowFixture } from './fixtures/anchored-recovery-flow.js'
 import { publishCommit } from './fixtures/commits.js'
 import { chainInfo, delegatedPeers } from './fixtures/delegated-recovery.js'
 
-const failure = (code: string) => hubErrorFromCode({ code, message: code }) ?? new Error(code)
+const failure = (reason: HubErrorReason) => HubErrors.create(reason)
 const live = ({ nodes }: { nodes?: Array<string> }) =>
   chainInfo(
     (nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head: null, adoptedChild: null })),
@@ -19,7 +20,7 @@ async function storedAttempt(accepted = false, distinctChildren = false) {
   const s = await delegatedPeers({ owed: ['role:carol=admin'], distinctChildren })
   s.lookups.push(live)
   if (accepted) s.alice.recoveryJournal.crashAt({ method: 'markPublished', applied: false })
-  s.publications.push(accepted ? '001' : failure('HUB_RATE_LIMITED'))
+  s.publications.push(accepted ? '001' : failure('RATE_LIMITED'))
   await expect(s.finish()).rejects.toThrow()
   const stored = s.alice.recoveryJournal.record()
   if (stored == null) throw new Error('Missing stored attempt')
@@ -96,9 +97,9 @@ test('a malformed intent blocks recovery and is never overwritten', async () => 
   expect((await s.alice.peer.replay()).reenact).toEqual(['restored'])
 })
 
-test.each(['HUB_SUPERSEDED', 'HUB_HEAD_MISMATCH', 'HUB_INVALID_STATEMENT'])(
+test.each(['SUPERSEDED', 'HEAD_MISMATCH', 'INVALID_STATEMENT'] as const)(
   'a refused stored attempt keeps the intent and clears the row: %s',
-  async (code) => {
+  async (reason) => {
     const { s, stored } = await storedAttempt()
     await s.alice.peer.dispose()
     await s.alice.recoveryJournal.putIntent(awaitingIntent(stored.publishID))
@@ -111,8 +112,8 @@ test.each(['HUB_SUPERSEDED', 'HUB_HEAD_MISMATCH', 'HUB_INVALID_STATEMENT'])(
       })
       await clear(publishID)
     })
-    s.publications.push(failure(code))
-    if (code === 'HUB_INVALID_STATEMENT')
+    s.publications.push(failure(reason))
+    if (reason === 'INVALID_STATEMENT')
       s.lookups.push(({ nodes }) =>
         chainInfo(
           (nodes ?? []).map((nodeID) => ({ nodeID, state: null, head: null, adoptedChild: null })),
@@ -133,7 +134,7 @@ test.each(['HUB_SUPERSEDED', 'HUB_HEAD_MISMATCH', 'HUB_INVALID_STATEMENT'])(
 
 test('a failed lookup keeps the record', async () => {
   const { s, stored } = await storedAttempt()
-  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
   s.lookups.push(new Error('lookup unavailable'), new Error('lookup unavailable'))
   await s.restart()
   await expect(s.alice.peer.replay()).rejects.toThrow('lookup unavailable')
@@ -142,7 +143,7 @@ test('a failed lookup keeps the record', async () => {
 
 test('an invalid statement whose child is this attempt resolves on the second replay', async () => {
   const { s } = await storedAttempt()
-  s.publications.push(failure('HUB_INVALID_STATEMENT'), '001')
+  s.publications.push(failure('INVALID_STATEMENT'), '001')
   s.lookups.push(live)
   await s.restart()
   await s.alice.peer.replay()
@@ -153,7 +154,7 @@ test('an invalid statement whose child is this attempt resolves on the second re
 
 test('a consistency error blocks recovery, keeps the record and suppresses automatic retries', async () => {
   const { s, stored } = await storedAttempt()
-  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
   s.lookups.push(live)
   await s.restart()
   await expect(s.alice.peer.replay()).resolves.toBeDefined()
@@ -303,7 +304,7 @@ test.each(['record', 'intent', 'consistency'] as const)(
       await s.alice.recoveryJournal.putIntent(new Uint8Array([99]))
     }
     if (source === 'consistency') {
-      s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+      s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
       s.lookups.push(live)
     }
     await s.restart()
@@ -343,7 +344,7 @@ test('an expired attempt the hub never accepted is cleared with intent retained'
   await s.alice.peer.dispose()
   await s.alice.recoveryJournal.putIntent(awaitingIntent(stored.publishID))
   vi.setSystemTime(Date.now() + 601_000)
-  s.publications.push(failure('HUB_INVALID_STATEMENT'))
+  s.publications.push(failure('INVALID_STATEMENT'))
   s.lookups.push(({ nodes }) =>
     chainInfo(
       (nodes ?? []).map((nodeID) => ({ nodeID, state: null, head: null, adoptedChild: null })),
@@ -375,7 +376,7 @@ test('an expired attempt the hub never accepted is cleared with intent retained'
 
 test('removing the row lifts a consistency block without recover', async () => {
   const { s, stored } = await storedAttempt()
-  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
   s.lookups.push(live)
   await s.restart()
   await s.alice.peer.replay()
@@ -409,7 +410,7 @@ test.each(['record', 'envelope', 'consistency', 'unanchored'] as const)(
       get.mockResolvedValue({ ...stored, content: new Uint8Array([99]) })
     if (source === 'envelope') get.mockResolvedValue({ ...stored, identity: new Uint8Array(1) })
     if (source === 'consistency') {
-      s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+      s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
       s.lookups.push(live)
     }
     if (source === 'unanchored') vi.spyOn(s.alice.mls, 'hubAnchor').mockResolvedValue(null)
@@ -460,7 +461,7 @@ test('clearing consistency in recover preserves the unresolved publication until
   await s.alice.peer.dispose()
   const intent = awaitingIntent(stored.publishID)
   await s.alice.recoveryJournal.putIntent(intent)
-  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
   s.lookups.push(live)
   await s.restart()
   await s.alice.peer.replay()
@@ -529,7 +530,7 @@ test('a stored attempt never sent before expiry is refused and the next recovery
   s.alice.recoveryJournal.revive()
   await s.alice.recoveryJournal.putIntent(awaitingIntent(stored.publishID))
   vi.setSystemTime(Date.now() + 601_000)
-  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
   const absent = ({ nodes }: { nodes?: Array<string> }) =>
     chainInfo(
       (nodes ?? []).map((nodeID) => ({ nodeID, state: null, head: null, adoptedChild: null })),

@@ -5,7 +5,7 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
-import { HeadMismatchError } from '@kumiai/hub-protocol'
+import { HeadMismatchError, HubErrors } from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubChainInfo, LogHub } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
 import { vi } from 'vitest'
@@ -209,7 +209,7 @@ export function createWriteAheadHarness() {
           trace.push('publish')
           crash('afterPublish')
         } catch (error) {
-          if (!(error instanceof HeadMismatchError)) throw error
+          if (!HubErrors.isDirect(error, 'HEAD_MISMATCH')) throw error
           await journal.clear(record.publishID)
           trace.push('journal.clear')
           crash('afterJournalClear')

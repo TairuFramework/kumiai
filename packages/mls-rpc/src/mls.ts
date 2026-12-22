@@ -31,7 +31,7 @@ import type {
   RecoveryRefusalReason,
   RosterEntry,
 } from '@kumiai/rpc'
-import { MalformedCommitCompanionError } from '@kumiai/rpc'
+import { PeerErrors } from '@kumiai/rpc'
 import { randomBytes } from '@noble/hashes/utils.js'
 import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
@@ -309,7 +309,7 @@ export function createGroupMLSWithKeySource({
           controllerChains = chains.value
         }
       } catch (error) {
-        if (!(error instanceof MalformedCommitCompanionError)) throw error
+        if (!PeerErrors.isDirect(error, 'COMMIT_COMPANION_MALFORMED')) throw error
         const epoch = await access.read((group) => Number(group.epoch))
         return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'binding' }
       }

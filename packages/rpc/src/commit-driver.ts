@@ -1,9 +1,5 @@
-import {
-  type LaneResult,
-  type LostCommit,
-  type PendingCommit,
-  RecoveryRequiredError,
-} from './commit.js'
+import type { LaneResult, LostCommit, PendingCommit } from './commit.js'
+import { PeerErrors } from './error-registry.js'
 import type { GroupPeer } from './peer-types.js'
 import type { GroupProtocolDefinition } from './protocol.js'
 
@@ -62,12 +58,7 @@ async function commitRebuilding(params: CommitRebuildingParams): Promise<LaneRes
 }
 
 export function isRecoveryRequired(error: unknown): boolean {
-  return (
-    error instanceof RecoveryRequiredError ||
-    (typeof error === 'object' &&
-      error != null &&
-      (error as { name?: unknown }).name === 'RecoveryRequiredError')
-  )
+  return PeerErrors.isDirect(error, 'RECOVERY_REQUIRED')
 }
 
 export async function reissueLedgerTokens(params: ReissueLedgerTokensParams): Promise<boolean> {

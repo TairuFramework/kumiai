@@ -37,6 +37,7 @@
   },
   "dependencies": {
     "@enkaku/client": "catalog:",
+    "@enkaku/http-fetch": "catalog:",
     "@enkaku/protocol": "catalog:",
     "@enkaku/server": "catalog:",
     "@enkaku/transport": "catalog:",

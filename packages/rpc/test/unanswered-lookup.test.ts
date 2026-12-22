@@ -1,29 +1,18 @@
 import { RequestTimeoutError } from '@enkaku/client'
-import { ErrorCodes } from '@enkaku/protocol'
 import { AuthorizationDeniedError, NodeUnknownError, RateLimitedError } from '@kumiai/hub-protocol'
 import { expect, test } from 'vitest'
 
 import { isUnansweredLookup } from '../src/unanswered-lookup.js'
+import { retryCases } from './fixtures/retry-cases.js'
 
-const coded = (code: string) => Object.assign(new Error('Request failed'), { code })
-
-test.each([
-  ErrorCodes.HANDLER_ERROR,
-  ErrorCodes.CONTROLLER_LIMIT,
-  ErrorCodes.HANDLER_LIMIT,
-  ErrorCodes.TIMEOUT,
-  ErrorCodes.REQUEST_ABORTED,
-])('a request that ends with %s is unanswered', (code) => {
-  expect(isUnansweredLookup(coded(code))).toBe(true)
+test.each(retryCases)('lookup for %s is unanswered %s', (error, expected) => {
+  expect(isUnansweredLookup(error)).toBe(expected)
 })
-
-test.each([ErrorCodes.ACCESS_DENIED, 'UNLISTED'])(
-  'a request refused with %s is answered',
-  (code) => {
-    expect(isUnansweredLookup(coded(code))).toBe(false)
-  },
-)
-
+test('unlisted code is answered', () => {
+  expect(isUnansweredLookup(Object.assign(new Error('Request failed'), { code: 'UNLISTED' }))).toBe(
+    false,
+  )
+})
 test('connection errors, timeouts and rate limits are unanswered', () => {
   expect(isUnansweredLookup(new Error('Connection replaced'))).toBe(true)
   expect(isUnansweredLookup(new RequestTimeoutError('hub/v1/chain/info', 1000))).toBe(true)
