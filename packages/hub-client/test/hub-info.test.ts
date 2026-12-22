@@ -89,3 +89,14 @@ test('rejects null protocols', async () => {
     }),
   ).rejects.toThrow('unexpected shape')
 })
+
+test.each(['http://hub.example/info', 'ftp://hub.example/info'])(
+  'refuses HTTPS downgrade to %s',
+  async (url) => {
+    const response = Response.json({ did: 'did:key:hub', protocols: {} })
+    Object.defineProperty(response, 'url', { value: url })
+    await expect(
+      fetchHubInfo({ hubURL: 'https://hub.example', fetch: async () => response }),
+    ).rejects.toThrow('HTTPS')
+  },
+)

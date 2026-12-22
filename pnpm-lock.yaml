@@ -1230,6 +1230,9 @@ importers:
       '@kumiai/broadcast':
         specifier: workspace:^
         version: link:../../packages/broadcast
+      '@kumiai/device':
+        specifier: workspace:^
+        version: link:../../packages/device
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../../packages/hub-chain

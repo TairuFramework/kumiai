@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 import type { HubLikeEvent } from '@kumiai/hub-client'
 import {
+  type CreateAuthenticatedHubLikeParams,
   type CreateHubLikeParams,
   createHubLike,
   type ReconnectingDeviceHub,
@@ -19,15 +20,17 @@ export type HubRegistry = {
   acquire: (params: AcquireHubParams) => ReconnectingDeviceHub
 }
 
-export type AcquireHubParams = CreateHubLikeParams & {
+type HubParams = CreateHubLikeParams | CreateAuthenticatedHubLikeParams
+
+export type AcquireHubParams = HubParams & {
   hubURL: string
 }
 
 export type CreateHubRegistryParams = {
-  create?: (params: CreateHubLikeParams) => ReconnectingDeviceHub
+  create?: (params: HubParams) => ReconnectingDeviceHub
 }
 
-type Dialer = Pick<CreateHubLikeParams, 'createClient' | 'onAccessDenied'>
+type Dialer = HubParams
 
 type Entry = {
   hub: ReconnectingDeviceHub
@@ -42,9 +45,15 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
   return {
     acquire(params: AcquireHubParams): ReconnectingDeviceHub {
       const key = `${normalizeDID(params.localDID)} ${canonicalHubURL(params.hubURL)}`
-      const { hubURL: _hubURL, createClient, onAccessDenied, ...adapterParams } = params
-      const dialer: Dialer = { createClient, ...(onAccessDenied != null ? { onAccessDenied } : {}) }
+      const { hubURL: _hubURL, ...adapterParams } = params
+      const dialer: Dialer = adapterParams
       let entry = entries.get(key)
+      if (
+        entry != null &&
+        (entry.dialers[0]?.authenticatedHub != null) !== (params.authenticatedHub != null)
+      ) {
+        throw new Error('Hub leases on one key must use the same form')
+      }
       if (entry == null) {
         const dialers: Array<Dialer> = []
         const current = (): Dialer => {
@@ -53,18 +62,55 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           return latest
         }
         const previous = disposing.get(key)
-        entry = {
-          dialers,
-          hub: create({
-            ...adapterParams,
-            createClient: async (signal) => {
-              if (previous != null) await awaitSourceWork({ work: previous, signal })
-              signal.throwIfAborted()
-              return current().createClient(signal)
-            },
-            onAccessDenied: async () => (await current().onAccessDenied?.()) ?? false,
-          }),
+        const waitForPrevious = async (signal: AbortSignal) => {
+          if (previous != null) {
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const timeout = new Promise<void>((resolve) => {
+              timer = setTimeout(() => {
+                params.logger?.warn('Previous hub connection did not close within five seconds')
+                resolve()
+              }, 5000)
+            })
+            try {
+              await awaitSourceWork({ work: Promise.race([previous, timeout]), signal })
+            } finally {
+              clearTimeout(timer)
+            }
+          }
+          signal.throwIfAborted()
         }
+        const onAccessDenied = async () => (await current().onAccessDenied?.()) ?? false
+        const shared: HubParams =
+          adapterParams.authenticatedHub != null
+            ? {
+                ...adapterParams,
+                authenticatedHub: {
+                  ...adapterParams.authenticatedHub,
+                  getHubDID: () => {
+                    const live = current().authenticatedHub
+                    if (live == null) throw new Error('Expected authenticated lease')
+                    return live.getHubDID()
+                  },
+                  createTransport: async (signal) => {
+                    await waitForPrevious(signal)
+                    const live = current().authenticatedHub
+                    if (live == null) throw new Error('Expected authenticated lease')
+                    return live.createTransport(signal)
+                  },
+                },
+                onAccessDenied,
+              }
+            : {
+                ...adapterParams,
+                createClient: async (signal) => {
+                  await waitForPrevious(signal)
+                  const live = current().createClient
+                  if (live == null) throw new Error('Expected client lease')
+                  return live(signal)
+                },
+                onAccessDenied,
+              }
+        entry = { dialers, hub: create(shared) }
         entries.set(key, entry)
         const created = entry
         entry.hub.events?.on('status', (event) => {

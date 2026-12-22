@@ -31,6 +31,13 @@ export async function fetchHubInfo(params: FetchHubInfoParams): Promise<HubInfo>
   const response = await params.fetch(infoURL, {
     signal: params.signal == null ? timeout : AbortSignal.any([timeout, params.signal]),
   })
+  if (
+    new URL(infoURL).protocol === 'https:' &&
+    response.url !== '' &&
+    new URL(response.url).protocol !== 'https:'
+  ) {
+    throw new Error('hub /info redirected away from HTTPS')
+  }
   if (!response.ok) {
     throw new Error(`hub /info at ${infoURL} responded with status ${response.status}`)
   }

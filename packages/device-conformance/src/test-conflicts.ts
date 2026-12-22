@@ -144,6 +144,24 @@ export function testConflicts<TScope>(
         expect(results.filter(Boolean)).toHaveLength(1)
       },
     )
+    test('detaching conflicts with a concurrent source record change', async () => {
+      const s = await open()
+      const d = await s.device(s.base)
+      await d.groups.insert(groupRecord())
+      const staged = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const losing = s.withTransaction(s.base, async (tx) => {
+        await s.detachSource(tx, 'g')
+        staged.resolve()
+        await resume.promise
+      })
+      await staged.promise
+      await d.groups.replace({ ...groupRecord(), status: 'removed' })
+      const rejected = expect(losing).rejects.toThrow()
+      resume.resolve()
+      await rejected
+      expect((await d.groups.get('g'))?.status).toBe('removed')
+    })
     test('owner and hub identity races agree on one winner', async () => {
       const s = await open()
       const d = await s.device(s.base)

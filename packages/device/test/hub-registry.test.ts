@@ -1,6 +1,12 @@
 import { createMultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
-import type { CreateHubLikeParams, HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
+import type {
+  CreateAuthenticatedHubLikeParams,
+  CreateHubLikeParams,
+  HubLikeEvent,
+  ReconnectingDeviceHub,
+} from '@kumiai/hub-client'
+import { createHubLike } from '@kumiai/hub-client'
 import { EventEmitter } from '@sozai/event'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
@@ -31,36 +37,43 @@ test('leases dial through newest live owner, release once and revoke retained ca
   const events = new EventEmitter<{ status: HubLikeEvent }>()
   const dispose = vi.fn(async () => {})
   let dialer: CreateHubLikeParams | undefined
-  const create = vi.fn((p: CreateHubLikeParams): ReconnectingDeviceHub => {
-    dialer = p
-    return {
-      ...local,
-      events,
-      chain: {
-        audience: 'did:key:hub',
-        register: async () => {
-          throw new Error('Unexpected register')
+  const create = vi.fn(
+    (p: CreateHubLikeParams | CreateAuthenticatedHubLikeParams): ReconnectingDeviceHub => {
+      if (p.createClient == null) throw new Error('Expected client')
+      dialer = p
+      return {
+        ...local,
+        events,
+        chain: {
+          audience: 'did:key:hub',
+          register: async () => {
+            throw new Error('Unexpected register')
+          },
+          bind: async () => {
+            throw new Error('Unexpected bind')
+          },
+          prove: async () => {
+            throw new Error('Unexpected prove')
+          },
+          info: async () => {
+            throw new Error('Unexpected info')
+          },
+          control: async () => {
+            throw new Error('Unexpected control')
+          },
         },
-        bind: async () => {
-          throw new Error('Unexpected bind')
+        connected: true,
+        connectionGate: {
+          expectedStoreID: 'store',
+          ready: async () => {},
+          drained: async () => {},
         },
-        prove: async () => {
-          throw new Error('Unexpected prove')
-        },
-        info: async () => {
-          throw new Error('Unexpected info')
-        },
-        control: async () => {
-          throw new Error('Unexpected control')
-        },
-      },
-      connected: true,
-      connectionGate: { expectedStoreID: 'store', ready: async () => {}, drained: async () => {} },
-      pinStoreID: () => {},
-      retryNow: async () => true,
-      dispose,
-    }
-  })
+        pinStoreID: () => {},
+        retryNow: async () => true,
+        dispose,
+      }
+    },
+  )
   const registry = createHubRegistry({ create })
   const firstDial = vi.fn()
   const secondDial = vi.fn()
@@ -230,6 +243,7 @@ test.each([false, true])('new dialing waits for disposal, including failure %s',
   const adapters: Array<CreateHubLikeParams> = []
   const registry = createHubRegistry({
     create: (p) => {
+      if (p.createClient == null) throw new Error('Expected client')
       adapters.push(p)
       return {
         ...local,
@@ -308,6 +322,7 @@ test('successive releases retain the oldest disposal barrier', async () => {
   const adapters: Array<CreateHubLikeParams> = []
   const registry = createHubRegistry({
     create: (p) => {
+      if (p.createClient == null) throw new Error('Expected client')
       adapters.push(p)
       const first = adapters.length === 1
       return {
@@ -341,4 +356,86 @@ test('successive releases retain the oldest disposal barrier', async () => {
   await pending
   expect(dial).toHaveBeenCalledTimes(1)
   await c.dispose()
+})
+
+test('authenticated leases expose chain and use only live diallers', async () => {
+  const identity = await createMultiKeyIdentity({
+    writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+    authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+    agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+  })
+  let captured: CreateAuthenticatedHubLikeParams | undefined
+  const registry = createHubRegistry({
+    create: (params) => {
+      if (params.authenticatedHub == null) throw new Error('Expected authenticated lease')
+      captured = params
+      return createHubLike(params)
+    },
+  })
+  const firstDID = vi.fn(() => identity.id)
+  const secondDID = vi.fn(() => identity.id)
+  const first = vi.fn()
+  const second = vi.fn()
+  const base = { hubURL: 'https://hub.example', runtime: createRuntime(), localDID: identity.id }
+  const a = registry.acquire({
+    ...base,
+    authenticatedHub: { identity, getHubDID: firstDID, createTransport: first },
+  })
+  expect(a.chain).toBeDefined()
+  const b = registry.acquire({
+    ...base,
+    authenticatedHub: { identity, getHubDID: secondDID, createTransport: second },
+  })
+  expect(() => registry.acquire({ ...base, createClient: vi.fn() })).toThrow('same form')
+  captured?.authenticatedHub.getHubDID()
+  await captured?.authenticatedHub.createTransport(new AbortController().signal)
+  expect(first).not.toHaveBeenCalled()
+  expect(second).toHaveBeenCalledTimes(1)
+  expect(secondDID).toHaveBeenCalled()
+  await a.dispose()
+  await captured?.authenticatedHub.createTransport(new AbortController().signal)
+  expect(first).not.toHaveBeenCalled()
+  expect(second).toHaveBeenCalledTimes(2)
+  expect(b.chain).toBeDefined()
+  await b.dispose()
+})
+
+test('a stuck disposal permits a successor after five seconds', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  const adapters: Array<CreateHubLikeParams> = []
+  const registry = createHubRegistry({
+    create: (p) => {
+      if (p.createClient == null) throw new Error('Expected client')
+      adapters.push(p)
+      return {
+        ...local,
+        connected: false,
+        pinStoreID: () => {},
+        retryNow: async () => true,
+        dispose: () => new Promise(() => {}),
+      }
+    },
+  })
+  vi.useFakeTimers()
+  try {
+    const dial = vi.fn()
+    const base = {
+      hubURL: 'https://hub.example',
+      runtime: createRuntime(),
+      localDID: 'did:key:z6MkDevice',
+      createClient: dial,
+    }
+    const a = registry.acquire(base)
+    void a.dispose()
+    registry.acquire(base)
+    const pending = adapters[1]?.createClient(new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(dial).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(dial).toHaveBeenCalledTimes(1)
+    await pending
+  } finally {
+    vi.useRealTimers()
+  }
 })
