@@ -1,5 +1,6 @@
 import type { ChannelCall, Client } from '@enkaku/client'
 import type { ClientTransportOf } from '@enkaku/protocol'
+import type { CryptoProvider } from '@kokuin/crypto'
 import type { SigningIdentity } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import type {
@@ -16,7 +17,9 @@ import type { RequestPacer } from './request-pacer.js'
 
 export type AuthenticatedHubParams = {
   identity: SigningIdentity
-  getHubDID: () => string
+  getHubDID: () => string | undefined
+  resolveHubDID?: (signal: AbortSignal) => Promise<string>
+  crypto?: CryptoProvider
   createTransport: (
     signal: AbortSignal,
   ) => ClientTransportOf<HubProtocol> | Promise<ClientTransportOf<HubProtocol>>
