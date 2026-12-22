@@ -2,11 +2,12 @@ import type { Client } from '@enkaku/client'
 import { HubClient } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 
-import { canonicalHubURL } from './hub-url.js'
+import { createHubAddresses, type HubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
 
 export async function discoverHubSource(params: {
   hubURL: string
+  addresses?: HubAddresses
   connect: (signal?: AbortSignal) => Promise<Client<HubProtocol>>
   signal?: AbortSignal
 }): Promise<LogSource> {
@@ -19,7 +20,7 @@ export async function discoverHubSource(params: {
     return {
       logSource: `hub:${storeID}`,
       hubStoreID: storeID,
-      hubURL: canonicalHubURL(params.hubURL),
+      hubURL: (params.addresses ?? createHubAddresses()).canonical(params.hubURL),
     }
   } finally {
     await hub.dispose()

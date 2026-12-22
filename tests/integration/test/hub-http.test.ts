@@ -8,7 +8,8 @@ import { HozonDB } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { PostgresAdapter } from '@hozon/postgres'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
-import { createHubLike } from '@kumiai/hub-client'
+import { createHubAddresses, createHubRegistry, discoverHubSource } from '@kumiai/device'
+import { createHTTPHubClient, createHubLike } from '@kumiai/hub-client'
 import { composeHubServer, type HubServerComposition } from '@kumiai/hub-http'
 import { type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import type { AuthorizeHook } from '@kumiai/hub-server'
@@ -120,15 +121,18 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     db,
     identity = randomIdentity(),
     authorize,
+    signReply,
   }: {
     db: HozonDB
     identity?: OwnIdentity
     authorize?: AuthorizeHook
+    signReply?: boolean
   }) {
     const { server } = await composeHubServer({
       authorize,
       db,
       identity,
+      signReply,
       port: 0,
       hostname: '127.0.0.1',
       purge: false,
@@ -163,6 +167,52 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     const fetched = await client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC_ID } })
     return fetched.messages.find((message) => message.payload === PAYLOAD)
   }
+
+  test('a registry lease reaches an HTTP hub through a mapped private stored URL', async () => {
+    const { server, identity } = await start({ db: open(), authorize: () => true, signReply: true })
+    const storedURL = 'http://desktop.local:7439/'
+    const addresses = createHubAddresses({
+      allowPrivateHTTP: true,
+      resolveHubURL: (url) => {
+        expect(url).toBe(storedURL)
+        return `${server.url}/hub`
+      },
+    })
+    const device = randomIdentity()
+    const httpClient = createHTTPHubClient({
+      identity: device,
+      verifyReply: isVerifiableHubProcedure,
+    })
+    const connectMapped = async () => {
+      return httpClient(await addresses.dial(storedURL), {
+        serverID: identity.id,
+      })
+    }
+    const source = await discoverHubSource({ hubURL: storedURL, addresses, connect: connectMapped })
+    expect(source.hubURL).toBe(storedURL)
+    if (source.hubStoreID == null) throw new Error('Hub source has no store ID')
+    const lease = createHubRegistry({ addresses }).acquire({
+      hubURL: storedURL,
+      localDID: device.id,
+      runtime: createRuntime(),
+      hubStoreID: source.hubStoreID,
+      createClient: connectMapped,
+    })
+    try {
+      await lease.subscribe({ subscriberDID: device.id, topicID: TOPIC_ID })
+      await lease.publish({
+        senderDID: device.id,
+        topicID: TOPIC_ID,
+        payload: new TextEncoder().encode('mapped'),
+        retain: 'log',
+      })
+      const page = await lease.fetchTopic({ subscriberDID: device.id, topicID: TOPIC_ID })
+      expect(page.messages).toHaveLength(1)
+      expect(new TextDecoder().decode(page.messages[0]?.payload)).toBe('mapped')
+    } finally {
+      await lease.dispose()
+    }
+  })
 
   test('messages survive a server restart', async () => {
     const db1 = open()

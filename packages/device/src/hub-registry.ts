@@ -14,7 +14,7 @@ import type {
 import { EventEmitter } from '@sozai/event'
 
 import { awaitSourceWork } from './hub-source.js'
-import { canonicalHubURL } from './hub-url.js'
+import { createHubAddresses, type HubAddresses } from './hub-url.js'
 
 export type HubRegistry = {
   acquire: (params: AcquireHubParams) => ReconnectingDeviceHub
@@ -27,6 +27,7 @@ export type AcquireHubParams = HubParams & {
 }
 
 export type CreateHubRegistryParams = {
+  addresses?: HubAddresses
   create?: (params: HubParams) => ReconnectingDeviceHub
 }
 
@@ -39,12 +40,13 @@ type Entry = {
 
 export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
   const create = options.create ?? createHubLike
+  const addresses = options.addresses ?? createHubAddresses()
   const entries = new Map<string, Entry>()
   const disposing = new Map<string, Promise<void>>()
 
   return {
     acquire(params: AcquireHubParams): ReconnectingDeviceHub {
-      const key = `${normalizeDID(params.localDID)} ${canonicalHubURL(params.hubURL)}`
+      const key = `${normalizeDID(params.localDID)} ${addresses.canonical(params.hubURL)}`
       const { hubURL: _hubURL, ...adapterParams } = params
       const dialer: Dialer = adapterParams
       let entry = entries.get(key)

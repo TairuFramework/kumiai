@@ -50,9 +50,28 @@ Anchored groups need a lease acquired with `authenticatedHub`. Leases on one hub
 A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
 
 `createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is checked against the expected store ID when the caller has one.
-Without one, a fresh HTTPS lookup is trusted. The relay must use the hub's own origin. `discoverHubSource` reads the log source from an authenticated connection.
+Without one, a fresh HTTPS lookup is trusted. The relay must use the dialled origin.
+`discoverHubSource` reads the log source from an authenticated connection.
 
-Hub URLs must use HTTPS, except on loopback addresses.
+Hub URLs require HTTPS, except on loopback addresses. `createHubAddresses({ allowPrivateHTTP: true })` also allows HTTP on
+private IPv4 and IPv6 networks, link-local addresses and `.local` names. Public HTTP addresses remain refused.
+Pass the same `addresses` to `createHubRegistry`, `createHubIdentityResolver` and `discoverHubSource`.
+`canonicalHubURL` keeps the default strict rules.
+
+`resolveHubURL` maps a stored hub URL to the address this device dials, synchronously or asynchronously.
+For example, one device can map `http://127.0.0.1:7439/` to `http://192.168.1.2:7439/`.
+Both URLs must pass the address rules. Records, registry keys, lookup caches and `LogSource.hubURL` keep the canonical stored URL.
+Use the resolver's `dialURL` when creating a lease's connection. A bare dialled origin uses the advertised relay path.
+A mapped URL with a path or query is used as given.
+
+Over HTTP off loopback, `refresh` refuses a changed DID with `HubIdentityUnverifiedError` before checking the store. The
+known DID is the stored one, or else the one the hub just refused, such as a DID from an invite. The error carries
+`hubURL`, `knownDID` and `answeredDID`. Pair again to change a known identity.
+An unchanged DID or a first lookup without a stored DID remains allowed. Invite and pairing hints work as before.
+
+WARNING: over plain HTTP, someone on the network can see which topics a device uses.
+They can answer the first lookup in the hub's place unless the invite or pairing already gave the hub's DID.
+Message contents stay encrypted.
 
 ## Local log
 

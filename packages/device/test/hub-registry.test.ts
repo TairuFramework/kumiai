@@ -12,7 +12,7 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { createHubRegistry } from '../src/hub-registry.js'
-import { canonicalHubURL } from '../src/hub-url.js'
+import { canonicalHubURL, createHubAddresses } from '../src/hub-url.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 
 test.each([
@@ -438,4 +438,34 @@ test('a stuck disposal permits a successor after five seconds', async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('private registry keys use stored canonical URLs and never mapped addresses', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  const mapping = vi.fn(() => 'http://10.0.0.2/')
+  const create = vi.fn(
+    (): ReconnectingDeviceHub => ({
+      ...local,
+      connected: false,
+      pinStoreID: () => {},
+      retryNow: async () => true,
+      dispose: async () => {},
+    }),
+  )
+  const registry = createHubRegistry({
+    create,
+    addresses: createHubAddresses({ allowPrivateHTTP: true, resolveHubURL: mapping }),
+  })
+  const base = { localDID: 'did:key:z6MkDevice', runtime: createRuntime(), createClient: vi.fn() }
+  expect(() =>
+    createHubRegistry({ create }).acquire({ ...base, hubURL: 'http://hub.local' }),
+  ).toThrow('HTTPS')
+  const a = registry.acquire({ ...base, hubURL: 'http://hub.local#fragment' })
+  const b = registry.acquire({ ...base, hubURL: 'http://hub.local/' })
+  expect(create).toHaveBeenCalledTimes(1)
+  const c = registry.acquire({ ...base, hubURL: 'http://other.local/' })
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(mapping).not.toHaveBeenCalled()
+  await Promise.all([a.dispose(), b.dispose(), c.dispose()])
 })
