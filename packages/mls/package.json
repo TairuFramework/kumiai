@@ -58,7 +58,7 @@
     "@hpke/hybridkem-x-wing": "catalog:",
     "@kokuin/crypto-napi": "catalog:",
     "@kumiai/mls-testing": "workspace:^",
-    "@typescript/typescript6": "catalog:",
+    "typescript": "catalog:",
     "yaml": "catalog:"
   },
   "publishConfig": {
