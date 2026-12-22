@@ -63,6 +63,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         storage.onCommit(tx, () => {
           emitter.fire('stateChanged', change)
           if (change.selfRemoved) {
+            failures.delete(change.after.groupID)
             emitter.fire('groupLeft', { groupID: change.after.groupID })
             void runtimes
               .get(change.after.groupID)
@@ -76,19 +77,39 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
   })
   const terminalRuntimes = new WeakSet<GroupRuntime<Protocols>>()
+  const fail = async (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => {
+    if (work.signal.aborted || runtimes.get(groupID) !== runtime || terminalRuntimes.has(runtime))
+      return
+    let active = true
+    try {
+      active = (await (await storage.device(storage.base)).groups.get(groupID))?.status === 'active'
+    } catch (error) {
+      params.logger?.warn('Group status read failed', { groupID, error })
+    }
+    if (
+      work.signal.aborted ||
+      !active ||
+      runtimes.get(groupID) !== runtime ||
+      terminalRuntimes.has(runtime)
+    )
+      return
+    terminalRuntimes.add(runtime)
+    failures.set(groupID, error)
+    emitter.fire('groupFailed', { groupID, error })
+    try {
+      await runtime.stop(error)
+    } catch (error) {
+      params.logger?.warn('Group shutdown failed', { groupID, error })
+    }
+  }
   const hubs = createDeviceHubConnections(params, async (hubURL, error) => {
     if (work.signal.aborted) return
     await Promise.all(
       [...views]
         .filter(([, view]) => view.hubURL === hubURL)
         .map(async ([groupID]) => {
-          if (!failures.has(groupID)) failures.set(groupID, error)
-          emitter.fire('groupFailed', { groupID, error: failures.get(groupID) })
           const runtime = runtimes.get(groupID)
-          if (runtime != null) {
-            terminalRuntimes.add(runtime)
-            await runtime.stop(error)
-          }
+          if (runtime != null) await fail(groupID, runtime, error)
         }),
     )
   })
@@ -98,7 +119,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       .run(async () => {
         try {
           await runtime.start()
-          if (runtimes.get(groupID) === runtime) failures.delete(groupID)
+          if (runtimes.get(groupID) === runtime && !terminalRuntimes.has(runtime))
+            failures.delete(groupID)
         } catch (error) {
           if (
             work.signal.aborted ||
@@ -106,8 +128,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             runtimes.get(groupID) !== runtime
           )
             return
-          if (!failures.has(groupID)) failures.set(groupID, error)
-          emitter.fire('groupFailed', { groupID, error: failures.get(groupID) })
+          await fail(groupID, runtime, error)
         }
       })
       .catch(() => {})
@@ -120,6 +141,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     work,
     emit: (name, event) => emitter.fire(name, event),
     start,
+    fail,
     runtimes,
     views,
     restarts,
@@ -163,11 +185,22 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     retryHubs: () =>
       work.run(async () => {
         retrying ??= (async () => {
+          const pending = [...failures.keys()].map((groupID) => ({
+            groupID,
+            runtime: runtimes.get(groupID),
+            restart: restarts.get(groupID),
+          }))
           await hubs.retry()
-          for (const [groupID, restart] of restarts) {
+          for (const { groupID, runtime, restart } of pending) {
             work.signal.throwIfAborted()
-            if (!failures.has(groupID)) continue
-            await restart()
+            if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null)
+              continue
+            try {
+              await restart()
+            } catch (error) {
+              if (work.signal.aborted) throw error
+              params.logger?.warn('Group restart failed', { groupID, error })
+            }
           }
         })().finally(() => {
           retrying = undefined
@@ -222,6 +255,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           try {
             await load(record, false)
           } catch (error) {
+            if (record.status !== 'active') return
             failures.set(record.groupID, error)
             emitter.fire('groupFailed', { groupID: record.groupID, error })
           }

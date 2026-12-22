@@ -23,7 +23,7 @@ import type { TaskScope } from './tasks.js'
 export type GroupCreationParams<TScope, Protocols extends DeviceProtocols> = {
   params: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
-  hubs: DeviceHubConnections<TScope>
+  hubs: DeviceHubConnections
   work: TaskScope
   onStatus: (event: DeviceEventMap['hubStatus']) => void
 }
@@ -50,6 +50,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
       })
       source = await hubs.source(hubURL, hub, work.signal)
       await hubs.checkChains(hubURL, hub, work.signal)
+      await hubs.confirm(hubURL)
     }
     work.signal.throwIfAborted()
     const localStoreID =
@@ -93,7 +94,6 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
           cause: 'create',
           appData: input.appData,
         })
-        if (source != null && hubURL != null) await hubs.confirm(tx, hubURL)
         return value
       }
       const creation = {

@@ -13,6 +13,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   source: GroupSource
 } & DevicePeerNotices
 export type DevicePeerNotices = {
+  onFailure: (error: unknown) => void
   onAppDeliveryStalled: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryStalled']>
   onAppDeliveryResumed: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryResumed']>
 }
@@ -55,6 +56,8 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     adoptJournalled: async () => {
       throw new Error('Local groups have no commit journal codec')
     },
+    onSubscribeFailed: ({ error }) => params.onFailure(error),
+    onReceiveEnded: ({ error }) => params.onFailure(error ?? new Error('Hub receive lane ended')),
     onAppDeliveryStalled: params.onAppDeliveryStalled,
     onAppDeliveryResumed: params.onAppDeliveryResumed,
   })

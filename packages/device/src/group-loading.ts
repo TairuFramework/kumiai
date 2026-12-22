@@ -19,10 +19,11 @@ import type { TaskScope } from './tasks.js'
 export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   params: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
-  hubs: DeviceHubConnections<TScope>
+  hubs: DeviceHubConnections
   work: TaskScope
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   start: (groupID: string, runtime: GroupRuntime<Protocols>) => Promise<void>
+  fail: (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => Promise<void>
   runtimes: Map<string, GroupRuntime<Protocols>>
   views: Map<string, DeviceGroup<Protocols>>
   restarts: Map<string, () => Promise<void>>
@@ -35,6 +36,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   work,
   emit,
   start,
+  fail,
   runtimes,
   views,
   restarts,
@@ -44,8 +46,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
     const stalled = new Map<string, AppDeliveryStalled>()
-    const buildRuntime = () =>
-      createGroupRuntime<Protocols>({
+    const buildRuntime = () => {
+      const created = createGroupRuntime<Protocols>({
         groupID: record.groupID,
         hubURL: record.designatedHubURL ?? undefined,
         logger: params.logger,
@@ -70,13 +72,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
               }
             const source = await hubs.source(hubURL, hub, signal)
             signal.throwIfAborted()
+            await hubs.confirm(hubURL)
             const savedSource = await storage.withTransaction(storage.base, async (tx) => {
               const records = (await storage.device(tx)).groups
               const current = await records.get(record.groupID)
               if (current == null) throw new Error('Group record missing')
               if (current.source == null && !(await records.replace({ ...current, source })))
                 throw new GroupRecordConflictError(record.groupID)
-              await hubs.confirm(tx, hubURL)
               storage.onCommit(tx, () =>
                 Object.assign(record, { ...current, source: current.source ?? source }),
               )
@@ -102,6 +104,12 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             group: view,
             source,
             signal,
+            onFailure: (error) => {
+              if (!signal.aborted)
+                void fail(record.groupID, created, error).catch((error) =>
+                  params.logger?.warn('Group failure handling failed', { error }),
+                )
+            },
             onAppDeliveryStalled: (event) => {
               stalled.set(event.topicID, event)
               emit('deliveryStalled', event)
@@ -112,9 +120,21 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             },
           }),
       })
+      return created
+    }
     let runtime = buildRuntime()
     restarts.set(record.groupID, async () => {
-      await runtime.stop()
+      const current = await (await storage.device(storage.base)).groups.get(record.groupID)
+      if (current?.status !== 'active') {
+        failures.delete(record.groupID)
+        return
+      }
+      Object.assign(record, current)
+      try {
+        await runtime.stop(failures.get(record.groupID))
+      } catch (error) {
+        params.logger?.warn('Group shutdown failed', { groupID: record.groupID, error })
+      }
       work.signal.throwIfAborted()
       runtime = buildRuntime()
       runtimes.set(record.groupID, runtime)

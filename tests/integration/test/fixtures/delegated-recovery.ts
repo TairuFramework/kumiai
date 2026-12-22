@@ -248,6 +248,14 @@ export function wireFixture(
     get identity() {
       return identity
     },
+    rotateIdentity: async () => {
+      await hub.dispose()
+      await Promise.all(transports.map((transport) => transport.dispose()))
+      identity = randomIdentity()
+      const replacement: WireTransport = new DirectTransports()
+      transports.push(replacement)
+      hub = makeHub(replacement.server)
+    },
     replaceServer: async () => {
       await hub.dispose()
       await Promise.all(transports.map((transport) => transport.dispose()))

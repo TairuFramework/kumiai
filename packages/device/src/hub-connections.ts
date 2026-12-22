@@ -17,7 +17,7 @@ import { toB64U } from '@sozai/codec'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { HubChainsUnsupportedError } from './errors.js'
-import { createHubIdentityResolver } from './hub-identity.js'
+import { createHubIdentityResolver, HubIdentityUnverifiedError } from './hub-identity.js'
 import { createHubRegistry } from './hub-registry.js'
 import { awaitSourceWork } from './hub-source.js'
 import { createHubAddresses } from './hub-url.js'
@@ -34,7 +34,32 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   const releasing = new Map<string, Promise<void>>()
   const terminal = new Map<string, unknown>()
   const pins = new Map<string, string>()
-  const confirmed = new Set<string>()
+  const verified = new Map<string, string>()
+  const writes = new Map<string, Promise<void>>()
+  const confirm = (hubURL: string): Promise<void> => {
+    const pending = (writes.get(hubURL) ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        const did = verified.get(hubURL)
+        if (did == null) throw new Error(`Missing verified identity for ${hubURL}`)
+        const records = (await params.storage.device(params.storage.base)).hubs
+        if ((await records.getServerDID(hubURL)) === did) return
+        await params.storage.withTransaction(params.storage.base, async (tx) => {
+          const records = (await params.storage.device(tx)).hubs
+          const previous = await records.getServerDID(hubURL)
+          if (previous === did) return
+          if (!(await records.setServerDID({ hubURL, expected: previous, serverDID: did })))
+            throw new Error(`Hub identity write conflicted: ${hubURL}`)
+        })
+      })
+    writes.set(hubURL, pending)
+    void pending
+      .finally(() => {
+        if (writes.get(hubURL) === pending) writes.delete(hubURL)
+      })
+      .catch(() => {})
+    return pending
+  }
   const transport = async (hubURL: string, signal: AbortSignal) => {
     const dialURL = await resolver.dialURL({ hubURL, signal })
     signal.throwIfAborted()
@@ -54,11 +79,6 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         setServerDID: async ({ hubURL, expected, serverDID }) => {
           const current = pins.get(hubURL) ?? (await records.getServerDID(hubURL))
           if (current !== expected) return false
-          if (confirmed.has(hubURL)) {
-            const previous = await records.getServerDID(hubURL)
-            if (!(await records.setServerDID({ hubURL, expected: previous, serverDID })))
-              return false
-          }
           pins.set(hubURL, serverDID)
           return true
         },
@@ -82,6 +102,55 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       }
     },
   })
+  const source = async (
+    hubURL: string,
+    lease: ReconnectingDeviceHub,
+    signal: AbortSignal,
+  ): Promise<LogSource> => {
+    if (lease.info == null) throw new Error(`Hub ${hubURL} has no authenticated info`)
+    let attempt = 0
+    let storeID: string
+    for (;;) {
+      signal.throwIfAborted()
+      if (terminal.has(hubURL)) throw terminal.get(hubURL)
+      try {
+        storeID = (await awaitSourceWork({ work: lease.info(), signal })).storeID
+        let did = pins.get(hubURL) ?? (await resolver.resolve({ hubURL, signal }))
+        const audience = lease.chain?.audience
+        if (audience == null || normalizeDID(did) !== normalizeDID(audience)) {
+          did = await resolver.refresh({
+            hubURL,
+            refusedDID: did,
+            expectedStoreID: storeID,
+            signal,
+          })
+          if (audience == null || normalizeDID(did) !== normalizeDID(audience))
+            throw new Error(`Hub lookup identity differs from authenticated connection: ${hubURL}`)
+        }
+        pins.set(hubURL, did)
+        verified.set(hubURL, did)
+        break
+      } catch (error) {
+        if (error instanceof HubIdentityUnverifiedError) throw error
+        params.logger?.debug('Hub source lookup failed', { hubURL, error })
+        signal.throwIfAborted()
+        if (terminal.has(hubURL)) throw terminal.get(hubURL)
+        await waitForHub({
+          lease,
+          signal,
+          delay: computeBackoff({
+            attempt: attempt++,
+            base: 100,
+            max: 5000,
+            jitter: 0.2,
+            getRandomValues: params.runtime.getRandomValues,
+          }),
+        })
+      }
+    }
+    lease.pinStoreID(storeID)
+    return { hubURL, logSource: `hub:${storeID}`, hubStoreID: storeID }
+  }
   return {
     canonical: addresses.canonical,
     acquire: async (input: {
@@ -97,9 +166,8 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       const saved = await (await params.storage.device(params.storage.base)).hubs.getServerDID(
         hubURL,
       )
-      if (saved != null) pins.set(hubURL, saved)
-      if (input.resolveDID)
-        pins.set(hubURL, await resolver.resolve({ hubURL, signal: input.signal }))
+      if (saved != null && !pins.has(hubURL)) pins.set(hubURL, saved)
+      if (input.resolveDID) await resolver.resolve({ hubURL, signal: input.signal })
       let lease = leases.get(hubURL)
       if (lease == null) {
         lease = registry.acquire({
@@ -136,6 +204,17 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         const owned = lease
         lease.events?.on('status', (status) => {
           input.onStatus(status)
+          if (status.type === 'connected') {
+            const audience = owned.chain?.audience
+            const did = pins.get(hubURL)
+            if (audience != null && did != null && normalizeDID(did) === normalizeDID(audience)) {
+              verified.set(hubURL, did)
+              void (async () => {
+                const records = (await params.storage.device(params.storage.base)).hubs
+                if ((await records.getServerDID(hubURL)) != null) await confirm(hubURL)
+              })().catch((error) => params.logger?.warn('Hub identity save failed', { error }))
+            }
+          }
           if (
             status.type !== 'disconnected' ||
             status.error == null ||
@@ -162,49 +241,21 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         })
       }
       if (input.hubStoreID != null) lease.pinStoreID(input.hubStoreID)
+      const did = pins.get(hubURL)
+      const audience = lease.chain?.audience
+      if (
+        input.hubStoreID != null &&
+        lease.connected &&
+        did != null &&
+        audience != null &&
+        normalizeDID(did) !== normalizeDID(audience)
+      ) {
+        await source(hubURL, lease, input.signal)
+        await confirm(hubURL)
+      }
       return lease
     },
-    source: async (
-      hubURL: string,
-      lease: ReconnectingDeviceHub,
-      signal: AbortSignal,
-    ): Promise<LogSource> => {
-      if (lease.info == null) throw new Error(`Hub ${hubURL} has no authenticated info`)
-      let attempt = 0
-      let storeID: string
-      for (;;) {
-        signal.throwIfAborted()
-        if (terminal.has(hubURL)) throw terminal.get(hubURL)
-        try {
-          storeID = (await awaitSourceWork({ work: lease.info(), signal })).storeID
-          const did = pins.get(hubURL) ?? (await resolver.resolve({ hubURL, signal }))
-          const audience = lease.chain?.audience
-          if (audience == null || normalizeDID(did) !== normalizeDID(audience)) {
-            pins.delete(hubURL)
-            throw new Error(`Hub lookup identity differs from authenticated connection: ${hubURL}`)
-          }
-          pins.set(hubURL, did)
-          break
-        } catch (error) {
-          params.logger?.debug('Hub source lookup failed', { hubURL, error })
-          signal.throwIfAborted()
-          if (terminal.has(hubURL)) throw terminal.get(hubURL)
-          await waitForHub({
-            lease,
-            signal,
-            delay: computeBackoff({
-              attempt: attempt++,
-              base: 100,
-              max: 5000,
-              jitter: 0.2,
-              getRandomValues: params.runtime.getRandomValues,
-            }),
-          })
-        }
-      }
-      lease.pinStoreID(storeID)
-      return { hubURL, logSource: `hub:${storeID}`, hubStoreID: storeID }
-    },
+    source,
     checkChains: async (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => {
       try {
         if (terminal.has(hubURL)) throw terminal.get(hubURL)
@@ -226,23 +277,15 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         throw error
       }
     },
-    confirm: async (scope: TScope, hubURL: string) => {
-      const did = pins.get(hubURL)
-      if (did == null) throw new Error(`Missing identity for ${hubURL}`)
-      const records = (await params.storage.device(scope)).hubs
-      const saved = await records.setServerDID({
-        hubURL,
-        expected: await records.getServerDID(hubURL),
-        serverDID: did,
-      })
-      if (!saved) throw new Error(`Hub identity write conflicted: ${hubURL}`)
-      params.storage.onCommit(scope, () => {
-        confirmed.add(hubURL)
-      })
-    },
+    confirm,
     retry: async () => {
       await Promise.all([...releasing.values()])
-      await Promise.all([...leases.values()].map((lease) => lease.retryNow()))
+      const results = await Promise.allSettled(
+        [...leases.values()].map((lease) => lease.retryNow()),
+      )
+      for (const result of results)
+        if (result.status === 'rejected')
+          params.logger?.warn('Hub retry failed', { error: result.reason })
     },
     dispose: async () => {
       lifetime.abort()
@@ -256,7 +299,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   }
 }
 
-export type DeviceHubConnections<TScope> = {
+export type DeviceHubConnections = {
   canonical: (url: string) => string
   acquire: (input: {
     hubURL: string
@@ -267,7 +310,7 @@ export type DeviceHubConnections<TScope> = {
   }) => Promise<ReconnectingDeviceHub>
   source: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<LogSource>
   checkChains: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<void>
-  confirm: (scope: TScope, hubURL: string) => Promise<void>
+  confirm: (hubURL: string) => Promise<void>
   retry: () => Promise<void>
   dispose: () => Promise<void>
 }

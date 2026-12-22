@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import {
   ControllerSignerMissingError,
   createDevice,
+  createHubAddresses,
   createHubRegistry,
   GroupRecordConflictError,
   HubChainsUnsupportedError,
@@ -20,6 +21,7 @@ import { createRealGroupFactory, type MemoryScope, type RealMember } from '@kumi
 import type { ControllerSigner } from '@kumiai/rpc'
 import * as rpc from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
+import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -259,7 +261,7 @@ for (const anchored of [false, true]) {
         (await store.hubs.getServerDID('https://effect.example/')) === 'joined',
       )
       const savedDID = await store.hubs.getServerDID(hubURL)
-      expect(savedDID != null).toBe(record?.source != null)
+      if (record?.source != null) expect(savedDID).not.toBeNull()
       if (record?.source != null) {
         expect(record.source.logSource).toMatch(/^hub:/)
         expect(normalizeDID(savedDID ?? '')).toBe(normalizeDID(wire.identity.id))
@@ -791,4 +793,433 @@ test('a rejecting lease shutdown does not poison retry', async () => {
   await device.retryHubs()
   await group.protocol('app').dispatch('ping')
   await waitFor(() => expect(device.failedGroups()).toEqual([]))
+}, 30_000)
+
+for (const anchored of [false, true]) {
+  test(`concurrent first contact saves every source, anchored ${anchored}`, async () => {
+    const { params } = await setup({ authorize: true })
+    const device = await createDevice(params)
+    cleanup.push(() => device.dispose())
+    const groups = await Promise.all(
+      Array.from({ length: 10 }, () => device.createGroup({ hub: hubURL, anchored })),
+    )
+    await waitFor(async () => {
+      expect(device.failedGroups()).toEqual([])
+      for (const group of groups)
+        expect(
+          (await (await params.storage.device(params.storage.base)).groups.get(group.id))?.source,
+        ).not.toBeNull()
+    })
+    await Promise.all(groups.map((group) => group.protocol('app').dispatch('ping')))
+    expect(device.failedGroups()).toEqual([])
+  }, 30_000)
+}
+
+test('verified identity rotation survives restart and new groups', async () => {
+  const { wire, params, storage } = await setup({ authorize: true })
+  const device = await createDevice(params)
+  cleanup.push(() => device.dispose())
+  const group = await device.createGroup({ hub: hubURL, anchored: false })
+  await group.protocol('app').dispatch('ping')
+  const storeID = await wire.store.storeID()
+  await device.dispose()
+  await wire.rotateIdentity()
+  const recovering = await createDevice(params)
+  cleanup.push(() => recovering.dispose())
+  await waitFor(async () =>
+    expect(
+      normalizeDID((await (await storage.device(storage.base)).hubs.getServerDID(hubURL)) ?? ''),
+    ).toBe(normalizeDID(wire.identity.id)),
+  )
+  expect(await wire.store.storeID()).toBe(storeID)
+  await recovering.dispose()
+  const reopened = await createDevice(params)
+  cleanup.push(() => reopened.dispose())
+  const restored = reopened.group(group.id)
+  if (restored == null) throw new Error('Missing group')
+  await restored.protocol('app').dispatch('ping')
+  for (const anchored of [false, true])
+    await (await reopened.createGroup({ hub: hubURL, anchored })).protocol('app').dispatch('ping')
+  expect(reopened.failedGroups()).toEqual([])
+}, 30_000)
+
+for (const plainHTTP of [false, true]) {
+  test(`shared connection refreshes an older stored identity, plain HTTP ${plainHTTP}`, async () => {
+    const { wire, params } = await setup({ authorize: true })
+    const addresses = createHubAddresses({ allowPrivateHTTP: true })
+    const hubs = createHubRegistry({ addresses })
+    const url = plainHTTP ? 'http://hub.local/' : hubURL
+    const a = await createDevice({ ...params, hubs, addresses })
+    cleanup.push(() => a.dispose())
+    await (await a.createGroup({ hub: url, anchored: false })).protocol('app').dispatch('ping')
+    const storage = await createMemoryDeviceWorld().open()
+    const stale = (await deviceIdentity()).id
+    const records = await storage.device(storage.base)
+    await records.hubs.setServerDID({ hubURL: url, expected: null, serverDID: stale })
+    const b = await createDevice({ ...params, storage, hubs, addresses })
+    cleanup.push(() => b.dispose())
+    const group = await b.createGroup({ hub: url, anchored: false })
+    if (plainHTTP) {
+      await waitFor(() =>
+        expect(b.failedGroups()[0]?.error).toMatchObject({ name: 'HubIdentityUnverifiedError' }),
+      )
+      expect(await records.hubs.getServerDID(url)).toBe(stale)
+    } else {
+      await group.protocol('app').dispatch('ping')
+      expect(normalizeDID((await records.hubs.getServerDID(url)) ?? '')).toBe(
+        normalizeDID(wire.identity.id),
+      )
+      await b.dispose()
+      await records.hubs.setServerDID({
+        hubURL: url,
+        expected: await records.hubs.getServerDID(url),
+        serverDID: stale,
+      })
+      const reopened = await createDevice({ ...params, storage, hubs, addresses })
+      cleanup.push(() => reopened.dispose())
+      const restored = reopened.group(group.id)
+      if (restored == null) throw new Error('Missing group')
+      await restored.protocol('app').dispatch('ping')
+      await waitFor(async () =>
+        expect(normalizeDID((await records.hubs.getServerDID(url)) ?? '')).toBe(
+          normalizeDID(wire.identity.id),
+        ),
+      )
+    }
+  }, 30_000)
+}
+
+test('removed groups stay out of hub failure and retry', async () => {
+  let allow = true
+  const { params } = await setup({ authorize: () => allow })
+  const transports: Array<{ dispose(): Promise<void> }> = []
+  const signals: Array<AbortSignal> = []
+  const device = await createDevice({
+    ...params,
+    createHubTransport: () => {
+      const transport = params.createHubTransport()
+      transports.push(transport)
+      return transport
+    },
+    handlers: ({ signal }) => {
+      signals.push(signal)
+      return handlers()
+    },
+  })
+  cleanup.push(() => device.dispose())
+  const removed = await device.createGroup({ hub: hubURL, anchored: false })
+  const active = await device.createGroup({ hub: hubURL, anchored: false })
+  await removed.protocol('app').dispatch('ping')
+  await active.protocol('app').dispatch('ping')
+  const records = (await params.storage.device(params.storage.base)).groups
+  const record = await records.get(removed.id)
+  if (record == null) throw new Error('Missing group')
+  await records.replace({ ...record, status: 'removed' })
+  const failed = vi.fn()
+  device.events.on('groupFailed', failed)
+  allow = false
+  await transports[0]?.dispose()
+  await waitFor(() => expect(device.failedGroups()).toHaveLength(1))
+  expect(device.failedGroups()[0]?.groupID).toBe(active.id)
+  expect(failed).toHaveBeenCalledOnce()
+  allow = true
+  await device.retryHubs()
+  await active.protocol('app').dispatch('ping')
+  expect(signals).toHaveLength(3)
+}, 30_000)
+
+test('final topic refusal fails once and rebuilds after authorization changes', async () => {
+  let topic: string | undefined
+  let allow = false
+  const { params } = await setup({
+    authorize: (request) => {
+      if (request.action !== 'subscribe') return true
+      topic ??= request.topicID
+      return allow || request.topicID !== topic
+    },
+  })
+  const device = await createDevice(params)
+  cleanup.push(() => device.dispose())
+  const failed = vi.fn()
+  device.events.on('groupFailed', failed)
+  const group = await device.createGroup({ hub: hubURL, anchored: false })
+  await waitFor(() => expect(device.failedGroups()).toHaveLength(1))
+  const cause = device.failedGroups()[0]?.error
+  expect(cause).toBeDefined()
+  await expect(group.protocol('app').dispatch('ping')).rejects.toBe(cause)
+  expect(failed).toHaveBeenCalledOnce()
+  allow = true
+  await device.retryHubs()
+  await group.protocol('app').dispatch('ping')
+  expect(device.failedGroups()).toEqual([])
+}, 30_000)
+
+test('rejected peer shutdown waits for drain before retrying every group', async () => {
+  let allow = true
+  const { params } = await setup({ authorize: () => allow })
+  const createPeer = rpc.createGroupPeer
+  const drain = Promise.withResolvers<void>()
+  const disposing = Promise.withResolvers<void>()
+  let peers = 0
+  const spy = vi.spyOn(rpc, 'createGroupPeer').mockImplementation((input) => {
+    const peer = createPeer(input)
+    if (++peers !== 1) return peer
+    return {
+      ...peer,
+      dispose: async () => {
+        await peer.dispose()
+        disposing.resolve()
+        throw new Error('shutdown rejected')
+      },
+      drained: async () => {
+        await drain.promise
+        await peer.drained()
+      },
+    }
+  })
+  cleanup.push(async () => spy.mockRestore())
+  const transports: Array<{ dispose(): Promise<void> }> = []
+  const logger = getLogger('device-shutdown-test')
+  const warn = vi.spyOn(logger, 'warn')
+  cleanup.push(async () => warn.mockRestore())
+  const device = await createDevice({
+    ...params,
+    logger,
+    createHubTransport: () => {
+      const transport = params.createHubTransport()
+      transports.push(transport)
+      return transport
+    },
+  })
+  cleanup.push(() => device.dispose())
+  const groups = []
+  for (let i = 0; i < 2; i++) {
+    const group = await device.createGroup({ hub: hubURL, anchored: false })
+    await group.protocol('app').dispatch('ping')
+    groups.push(group)
+  }
+  allow = false
+  await transports[0]?.dispose()
+  await disposing.promise
+  allow = true
+  const retry = device.retryHubs()
+  await Promise.resolve()
+  expect(peers).toBe(2)
+  drain.resolve()
+  await expect(retry).resolves.toBeUndefined()
+  for (const group of groups) await group.protocol('app').dispatch('ping')
+  expect(peers).toBe(4)
+  expect(warn).toHaveBeenCalled()
+  expect(device.failedGroups()).toEqual([])
+}, 30_000)
+
+for (const endedError of [undefined, new Error('receive failed')]) {
+  test(`ended receive lane reports its failure and restarts, error ${endedError != null}`, async () => {
+    const { params } = await setup({ authorize: true })
+    const hubs = createHubRegistry()
+    const end = Promise.withResolvers<void>()
+    let endFirst = true
+    const device = await createDevice({
+      ...params,
+      hubs: {
+        acquire: (input) => {
+          const lease = hubs.acquire(input)
+          return {
+            ...lease,
+            get chain() {
+              return lease.chain
+            },
+            get connectionGate() {
+              return lease.connectionGate
+            },
+            receive: (request) => {
+              const subscription = lease.receive(request)
+              const iterator = subscription[Symbol.asyncIterator]()
+              const controlled = endFirst
+              endFirst = false
+              return {
+                ...subscription,
+                [Symbol.asyncIterator]: () => ({
+                  next: async () => {
+                    if (!controlled) return iterator.next()
+                    return Promise.race([
+                      iterator.next(),
+                      end.promise.then(() => {
+                        if (endedError != null) throw endedError
+                        return { done: true as const, value: undefined }
+                      }),
+                    ])
+                  },
+                  return: iterator.return?.bind(iterator),
+                }),
+              }
+            },
+          }
+        },
+      },
+    })
+    cleanup.push(() => device.dispose())
+    const failed = vi.fn()
+    device.events.on('groupFailed', failed)
+    const group = await device.createGroup({ hub: hubURL, anchored: false })
+    await group.protocol('app').dispatch('ping')
+    end.resolve()
+    await waitFor(() => expect(device.failedGroups()).toHaveLength(1))
+    const cause = device.failedGroups()[0]?.error
+    if (endedError != null) expect(cause).toBe(endedError)
+    else expect(cause).toMatchObject({ message: 'Hub receive lane ended' })
+    expect(failed).toHaveBeenCalledOnce()
+    await device.retryHubs()
+    await group.protocol('app').dispatch('ping')
+    expect(device.failedGroups()).toEqual([])
+    await device.dispose()
+    expect(failed).toHaveBeenCalledOnce()
+  }, 30_000)
+}
+
+test('temporary subscription errors recover without a group failure', async () => {
+  const { params } = await setup({ authorize: true })
+  const hubs = createHubRegistry()
+  let attempts = 0
+  const device = await createDevice({
+    ...params,
+    hubs: {
+      acquire: (input) => {
+        const lease = hubs.acquire(input)
+        return {
+          ...lease,
+          get chain() {
+            return lease.chain
+          },
+          get connectionGate() {
+            return lease.connectionGate
+          },
+          subscribe: async (request) => {
+            if (++attempts === 1) throw new Error('temporary subscription failure')
+            await lease.subscribe(request)
+          },
+        }
+      },
+    },
+  })
+  cleanup.push(() => device.dispose())
+  const failed = vi.fn()
+  device.events.on('groupFailed', failed)
+  const group = await device.createGroup({ hub: hubURL, anchored: false })
+  await group.protocol('app').dispatch('ping')
+  await waitFor(() => expect(attempts).toBeGreaterThan(1))
+  expect(device.failedGroups()).toEqual([])
+  await device.dispose()
+  expect(failed).not.toHaveBeenCalled()
+}, 30_000)
+
+test('restart rejects a waiting call with the original load failure', async () => {
+  const { params } = await setup({ authorize: true })
+  const original = await createDevice(params)
+  const group = await original.createGroup({ hub: hubURL, anchored: false })
+  await group.protocol('app').dispatch('ping')
+  await original.dispose()
+  const cause = new Error('state read failed')
+  let first = true
+  const device = await createDevice({
+    ...params,
+    storage: {
+      ...params.storage,
+      store: async (scope) => {
+        const store = await params.storage.store(scope)
+        return {
+          ...store,
+          get: async (groupID) => {
+            if (first) {
+              first = false
+              throw cause
+            }
+            return store.get(groupID)
+          },
+        }
+      },
+    },
+  })
+  cleanup.push(() => device.dispose())
+  expect(device.failedGroups()[0]?.error).toBe(cause)
+  const restored = device.group(group.id)
+  if (restored == null) throw new Error('Missing group')
+  const waiting = expect(restored.protocol('app').dispatch('ping')).rejects.toBe(cause)
+  await device.retryHubs()
+  await waiting
+  await restored.protocol('app').dispatch('ping')
+}, 30_000)
+
+test('a group failing during retry is rebuilt by a later call', async () => {
+  const { params } = await setup({ authorize: true })
+  const hubs = createHubRegistry()
+  const endings: Array<PromiseWithResolvers<void>> = []
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let hold = true
+  const device = await createDevice({
+    ...params,
+    hubs: {
+      acquire: (input) => {
+        const lease = hubs.acquire(input)
+        return {
+          ...lease,
+          get chain() {
+            return lease.chain
+          },
+          get connectionGate() {
+            return lease.connectionGate
+          },
+          retryNow: async () => {
+            if (hold) {
+              entered.resolve()
+              await release.promise
+            }
+            return lease.retryNow()
+          },
+          receive: (request) => {
+            const subscription = lease.receive(request)
+            const iterator = subscription[Symbol.asyncIterator]()
+            const ending = Promise.withResolvers<void>()
+            endings.push(ending)
+            return {
+              ...subscription,
+              [Symbol.asyncIterator]: () => ({
+                next: () =>
+                  Promise.race([
+                    iterator.next(),
+                    ending.promise.then(() => ({ done: true as const, value: undefined })),
+                  ]),
+                return: iterator.return?.bind(iterator),
+              }),
+            }
+          },
+        }
+      },
+    },
+  })
+  cleanup.push(() => device.dispose())
+  const groups = []
+  for (let index = 0; index < 2; index++) {
+    const group = await device.createGroup({ hub: hubURL, anchored: false })
+    await group.protocol('app').dispatch('ping')
+    groups.push(group)
+  }
+  endings[0]?.resolve()
+  await waitFor(() => expect(device.failedGroups()).toHaveLength(1))
+  const retry = device.retryHubs()
+  await entered.promise
+  endings[1]?.resolve()
+  await waitFor(() => expect(device.failedGroups()).toHaveLength(2))
+  hold = false
+  release.resolve()
+  await retry
+  const first = groups[0]
+  const second = groups[1]
+  if (first == null || second == null) throw new Error('Missing groups')
+  await first.protocol('app').dispatch('ping')
+  expect(device.failedGroups().map((entry) => entry.groupID)).toEqual([second.id])
+  await device.retryHubs()
+  await second.protocol('app').dispatch('ping')
+  expect(device.failedGroups()).toEqual([])
 }, 30_000)
