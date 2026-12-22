@@ -7,7 +7,7 @@ re-read. Paths are relative to the kumiai root, and line numbers may have drifte
 Status, 2026-12-15: slices 1 (PR #141), 2a and 2b shipped. Slice 3 PR 5 (activation) is
 implemented on `feat/spec-h-activation`; final acceptance and integration are open, so this plan
 stays in `next/`. Requires fresh hub, anchor and cursor stores and the coordinated 0.14 release;
-no legacy migration or controller reset/reopen. Slice 4 owns wake, discovery and default policy.
+no legacy migration or controller reset/reopen. Slice 4 (wake, discovery and default policy) shipped 2026-12-22, see `docs/agents/plans/completed/2026-12-22-spec-h-slice-4.complete.md`.
 Read `docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for slice 1 details and differences from this design.
 
 ## Activation contract
