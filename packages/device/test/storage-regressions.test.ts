@@ -106,6 +106,20 @@ test('outbox and cursor keys merge independently', async () => {
 test('source detachment conflicts with concurrent writes it clears', async () => {
   const s = await createMemoryDeviceWorld().open()
   const base = await s.group(s.base, 'g')
+  await (await s.device(s.base)).groups.insert({
+    groupID: 'g',
+    revision: 0,
+    status: 'active',
+    membership: 1,
+    anchored: false,
+    anchor: new Uint8Array([1]),
+    hubStoreID: null,
+    designatedHubURL: null,
+    source: { logSource: 'hub:old', hubURL: 'https://hub.example/', hubStoreID: 'old' },
+    hubChange: null,
+    installedPublishID: null,
+    receipts: [],
+  })
   await base.recoveryJournal.putIntent(new Uint8Array([1]))
   const entry = {
     seq: 1,

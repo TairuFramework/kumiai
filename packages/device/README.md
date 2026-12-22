@@ -25,7 +25,11 @@ used through the base scope only. One device at a time may use a storage. The po
 | `clearMembership(tx, groupID)` | Empties every group store and deletes the group's announcements. Keeps the group record, joins and MLS state |
 | `detachSource(tx, groupID)` | Clears what belongs to the old log. Keeps the owed intent, commit journal, anchor, messages waiting to be sent, and messages waiting to be handled |
 
-`clearMembership` and `detachSource` refuse the base scope.
+`clearMembership` and `detachSource` refuse the base scope. `detachSource` refuses a group whose record has no source.
+
+**When a write counts.** A refused write returns `false`. A write that returned `true` counts only once `withTransaction`
+resolves: a database may find a conflict as late as the commit, and must then undo the whole transaction. Making the second
+writer wait for a row lock, and then refusing it, is equally correct.
 
 `pendingFrames` must share its data with `GroupStateStore.saveOpened`, which writes the group state and a frame together.
 
@@ -57,4 +61,5 @@ Hub URLs must use HTTPS, except on loopback addresses.
 ## Local log
 
 `createLocalLogHub({ store })` is a `LogHub` over the storage's `localLog`, for a group with no hub. It does not support
-chains, so it cannot hold an anchored group.
+chains, so it cannot hold an anchored group. It may keep messages without a limit: its only reader
+is this device, and trimming could drop a commit it has not read.
