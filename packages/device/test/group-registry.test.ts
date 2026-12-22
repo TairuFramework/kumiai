@@ -102,12 +102,7 @@ async function fixture(anchored = false) {
         return new Uint8Array([1, 2, 3])
       },
       adopt: async ({ result }) =>
-        device.adoptOwn({
-          groupID: group.groupID,
-          handle: result.newGroup,
-          publishID: 'publication',
-          appData: new Uint8Array([9]),
-        }),
+        device.access(group.groupID).replace({ next: result.newGroup, guard: async () => {} }),
     },
   })()
   return {
@@ -129,18 +124,16 @@ async function fixture(anchored = false) {
   }
 }
 
-for (const cause of ['ownCommit', 'recovery'] as const) {
+for (const cause of ['recovery'] as const) {
   test(`${cause} installs atomically, rolls back a throwing hook, and retries once`, async () => {
     const f = await fixture()
     const before = await f.device.snapshot(f.group.groupID)
     f.refuse(true)
     const install = () =>
-      cause === 'ownCommit'
-        ? f.pending.onAccepted()
-        : f.device.access(f.group.groupID).replace({
-            next: f.candidate,
-            guard: async () => {},
-          })
+      f.device.access(f.group.groupID).replace({
+        next: f.candidate,
+        guard: async () => {},
+      })
     await expect(install()).rejects.toThrow('hook refused')
     expect(await f.device.snapshot(f.group.groupID)).toEqual(before)
     const row = await (await f.storage.store(f.storage.base)).get(f.group.groupID)
@@ -155,48 +148,11 @@ for (const cause of ['ownCommit', 'recovery'] as const) {
     expect(f.effects).toEqual([cause])
     expect(f.changes[0]?.before).toEqual(before)
     expect(f.changes[0]?.after.epoch).toBe(Number(f.candidate.epoch))
-    expect(f.changes[0]?.appData).toEqual(cause === 'ownCommit' ? new Uint8Array([9]) : undefined)
+    expect(f.changes[0]?.appData).toBeUndefined()
     expect((await f.device.snapshot(f.group.groupID)).epoch).toBe(Number(f.candidate.epoch))
     await f.device.registry.dispose()
   })
 }
-
-test('journal adoption verifies exact bytes, records the installed marker, and skips repeats', async () => {
-  const f = await fixture()
-  const journal = await (await f.storage.group(f.storage.base, f.group.groupID)).commitJournal
-  await journal.put({
-    publishID: 'publication',
-    kind: 'ledger',
-    commit: f.pending.commit,
-    expectedHead: null,
-    epoch: Number(f.group.epoch),
-    tokens: [],
-    bodies: [],
-    journal: f.pending.journal,
-  })
-  const restore = async () => ({ handle: f.candidate, appData: new Uint8Array([4]) })
-  await expect(
-    f.device.adoptJournalled({ groupID: f.group.groupID, blob: new Uint8Array([8]), restore }),
-  ).rejects.toThrow('journal')
-  f.refuse(true)
-  await expect(
-    f.device.adoptJournalled({ groupID: f.group.groupID, blob: f.pending.journal, restore }),
-  ).rejects.toThrow('hook refused')
-  expect(
-    (await (await f.storage.device(f.storage.base)).groups.get(f.group.groupID))
-      ?.installedPublishID,
-  ).toBeNull()
-  expect(f.effects).toEqual([])
-  f.refuse(false)
-  await f.device.adoptJournalled({ groupID: f.group.groupID, blob: f.pending.journal, restore })
-  await f.device.adoptJournalled({ groupID: f.group.groupID, blob: f.pending.journal, restore })
-  expect(f.effects).toEqual(['ownCommit'])
-  expect(
-    (await (await f.storage.device(f.storage.base)).groups.get(f.group.groupID))
-      ?.installedPublishID,
-  ).toBe('publication')
-  await f.device.registry.dispose()
-})
 
 test('a save without a handle cannot advance the epoch', async () => {
   const f = await fixture()
@@ -215,35 +171,15 @@ test('a save without a handle cannot advance the epoch', async () => {
   await f.device.registry.dispose()
 })
 
-for (const path of ['own', 'recovery', 'seed', 'journal'] as const) {
+for (const path of ['recovery', 'seed'] as const) {
   test(`${path} refuses a different retained anchor`, async () => {
     const f = await fixture()
     const other = await createRealGroupFactory(createLedgerEntrySlot)(0, f.group.groupID)
     const handle = other.committer.handle
-    if (path === 'journal') {
-      await (await f.storage.group(f.storage.base, f.group.groupID)).commitJournal.put({
-        publishID: 'other',
-        expectedHead: null,
-        epoch: Number(handle.epoch),
-        commit: f.pending.commit,
-        tokens: [],
-        bodies: [],
-        kind: 'ledger',
-        journal: f.pending.journal,
-      })
-    }
     const install =
-      path === 'own'
-        ? f.device.adoptOwn({ groupID: handle.groupID, handle, publishID: 'other' })
-        : path === 'recovery'
-          ? f.device.replaceRecovery({ groupID: handle.groupID, handle })
-          : path === 'seed'
-            ? f.device.seed({ groupID: handle.groupID, handle, cause: 'rejoin' })
-            : f.device.adoptJournalled({
-                groupID: handle.groupID,
-                blob: f.pending.journal,
-                restore: async () => ({ handle }),
-              })
+      path === 'recovery'
+        ? f.device.access(f.group.groupID).replace({ next: handle, guard: async () => {} })
+        : f.device.seed({ groupID: f.group.groupID, handle: handle, cause: 'rejoin' })
     await expect(install).rejects.toThrow('anchor')
     expect(f.effects).toEqual([])
     await f.device.registry.dispose()
@@ -253,10 +189,9 @@ for (const path of ['own', 'recovery', 'seed', 'journal'] as const) {
 test('two saves in the same transaction compare against the last installed snapshot', async () => {
   const f = await fixture()
   await f.storage.withTransaction(f.storage.base, async (tx) => {
-    await f.device.adoptOwn({
+    await f.device.registry.replaceHandle({
       groupID: f.group.groupID,
       handle: f.candidate,
-      publishID: 'publication',
       scope: tx,
     })
     await f.device.registry.replaceHandle({
@@ -266,7 +201,7 @@ test('two saves in the same transaction compare against the last installed snaps
     })
     expect((await f.device.snapshot(f.group.groupID)).epoch).toBe(Number(f.group.epoch))
   })
-  expect(f.effects).toEqual(['ownCommit'])
+  expect(f.effects).toEqual(['remoteCommit'])
   await f.device.registry.dispose()
 })
 
@@ -326,7 +261,7 @@ test('a rejoin runs joined atomically and emits no stateChanged effect', async (
   await f.device.registry.dispose()
 })
 
-for (const path of ['own', 'recovery', 'seed', 'journal'] as const) {
+for (const path of ['recovery', 'seed'] as const) {
   test(`${path} refuses a different anchored hub store`, async () => {
     const f = await fixture(true)
     const records = (await f.storage.device(f.storage.base)).groups
@@ -340,30 +275,10 @@ for (const path of ['own', 'recovery', 'seed', 'journal'] as const) {
         hubStoreID: 'other-store',
       },
     })
-    if (path === 'journal')
-      await (await f.storage.group(f.storage.base, f.group.groupID)).commitJournal.put({
-        publishID: 'other',
-        expectedHead: null,
-        epoch: Number(f.group.epoch),
-        commit: f.pending.commit,
-        tokens: [],
-        bodies: [],
-        kind: 'ledger',
-        journal: f.pending.journal,
-      })
-    const input = { groupID: f.group.groupID, handle: f.candidate }
     const install =
-      path === 'own'
-        ? f.device.adoptOwn({ ...input, publishID: 'other' })
-        : path === 'recovery'
-          ? f.device.replaceRecovery(input)
-          : path === 'seed'
-            ? f.device.seed({ ...input, cause: 'rejoin' })
-            : f.device.adoptJournalled({
-                groupID: f.group.groupID,
-                blob: f.pending.journal,
-                restore: async () => ({ handle: f.candidate }),
-              })
+      path === 'recovery'
+        ? f.device.access(f.group.groupID).replace({ next: f.candidate, guard: async () => {} })
+        : f.device.seed({ groupID: f.group.groupID, handle: f.candidate, cause: 'rejoin' })
     await expect(install).rejects.toThrow('hub store')
     expect(f.effects).toEqual([])
     await f.device.registry.dispose()

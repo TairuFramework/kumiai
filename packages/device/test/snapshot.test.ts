@@ -78,3 +78,21 @@ test('new ledger entries exclude control entries while still reporting control-o
   const controlOnly = { ...before, ledger: snapshotOf(group).ledger }
   expect(compareSnapshots({ before, after: controlOnly })?.ledgerEntries).toEqual([])
 })
+
+test('reports the first role grant and role removal for an existing member', async () => {
+  const real = await createRealGroup(1, 'snapshot-first-role')
+  const before = snapshotOf(real.committer.handle)
+  const member = before.members[1]
+  if (member == null) throw new Error('Missing member')
+  const roles = new Map(before.roster.roles)
+  roles.delete(member.id)
+  before.roster = { roles }
+  const after = structuredClone(before)
+  after.roster = { roles: new Map([...after.roster.roles, [member.id, 'admin']]) }
+  expect(compareSnapshots({ before, after })?.roleChanged).toEqual([
+    { member, before: undefined, after: 'admin' },
+  ])
+  expect(compareSnapshots({ before: after, after: before })?.roleChanged).toEqual([
+    { member, before: 'admin', after: undefined },
+  ])
+})

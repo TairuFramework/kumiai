@@ -3,7 +3,7 @@ import type { GroupPeer } from '@kumiai/rpc'
 import type { Logger } from '@sozai/log'
 
 import type { DeviceProtocols } from './device-types.js'
-import { HubUnavailableError } from './errors.js'
+import { DeviceDisposedError, HubUnavailableError } from './errors.js'
 import { awaitSourceWork } from './hub-source.js'
 import { createTaskScope } from './tasks.js'
 
@@ -11,7 +11,7 @@ export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string 
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
-  stop(): Promise<void>
+  stop(error?: unknown): Promise<void>
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
   groupID?: string
@@ -30,32 +30,35 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let preparing: Promise<void> | undefined
   let starting: Promise<void> | undefined
   let stopping: Promise<void> | undefined
+  let failure: unknown
   return {
     run: (fn) =>
-      work.run(async () => {
-        if (peer == null && (starting != null || params.hubURL != null)) {
-          let timer: ReturnType<typeof setTimeout> | undefined
-          try {
-            await awaitSourceWork({
-              work: Promise.race([
-                ready.promise,
-                new Promise<never>((_, reject) => {
-                  timer = setTimeout(
-                    () => reject(new HubUnavailableError(params.hubURL ?? 'local')),
-                    30_000,
-                  )
-                }),
-              ]),
-              signal: work.signal,
-            })
-          } finally {
-            clearTimeout(timer)
-          }
-        }
-        work.signal.throwIfAborted()
-        if (peer == null) throw new Error('Group has no active peer')
-        return await fn(peer)
-      }),
+      stopping != null
+        ? Promise.reject(failure)
+        : work.run(async () => {
+            if (peer == null && (starting != null || params.hubURL != null)) {
+              let timer: ReturnType<typeof setTimeout> | undefined
+              try {
+                await awaitSourceWork({
+                  work: Promise.race([
+                    ready.promise,
+                    new Promise<never>((_, reject) => {
+                      timer = setTimeout(
+                        () => reject(new HubUnavailableError(params.hubURL ?? 'local')),
+                        30_000,
+                      )
+                    }),
+                  ]),
+                  signal: work.signal,
+                })
+              } finally {
+                clearTimeout(timer)
+              }
+            }
+            work.signal.throwIfAborted()
+            if (peer == null) throw new Error('Group has no active peer')
+            return await fn(peer)
+          }),
     start: () => {
       preparing ??= work.run(async () => {
         const source = await params.source(work.signal)
@@ -79,8 +82,9 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       })
       return current
     },
-    stop: () => {
-      work.close()
+    stop: (error) => {
+      if (stopping == null || error != null) failure = error ?? new DeviceDisposedError()
+      work.close(failure)
       stopping ??= (async () => {
         const timer = setTimeout(
           () => params.logger?.warn('Group shutdown is still waiting', { groupID: params.groupID }),

@@ -8,6 +8,8 @@ import type {
   DeviceGroup,
   DeviceProtocols,
 } from './device-types.js'
+import { DeviceDisposedError, GroupRecordConflictError } from './errors.js'
+import { copyDeviceEvent } from './events.js'
 import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
@@ -36,7 +38,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     ) =>
       emitter.on(name, (event) => {
         try {
-          void Promise.resolve(listener(structuredClone(event))).catch((error) => {
+          void Promise.resolve(listener(copyDeviceEvent(event))).catch((error) => {
             params.logger?.warn('Device listener failed', { error })
           })
         } catch (error) {
@@ -64,7 +66,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             emitter.fire('groupLeft', { groupID: change.after.groupID })
             void runtimes
               .get(change.after.groupID)
-              ?.stop()
+              ?.stop(new Error('Group is no longer active'))
               .catch((error) => {
                 params.logger?.warn('Removed group shutdown failed', { error })
               })
@@ -75,31 +77,37 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   })
   const terminalRuntimes = new WeakSet<GroupRuntime<Protocols>>()
   const hubs = createDeviceHubConnections(params, async (hubURL, error) => {
+    if (work.signal.aborted) return
     await Promise.all(
       [...views]
         .filter(([, view]) => view.hubURL === hubURL)
         .map(async ([groupID]) => {
-          failures.set(groupID, error)
-          emitter.fire('groupFailed', { groupID, error })
+          if (!failures.has(groupID)) failures.set(groupID, error)
+          emitter.fire('groupFailed', { groupID, error: failures.get(groupID) })
           const runtime = runtimes.get(groupID)
           if (runtime != null) {
             terminalRuntimes.add(runtime)
-            await runtime.stop()
+            await runtime.stop(error)
           }
         }),
     )
   })
   let disposing: Promise<void> | undefined
   const start = (groupID: string, runtime: GroupRuntime<Protocols>) => {
-    void work
+    return work
       .run(async () => {
         try {
           await runtime.start()
-          failures.delete(groupID)
+          if (runtimes.get(groupID) === runtime) failures.delete(groupID)
         } catch (error) {
-          if (work.signal.aborted || terminalRuntimes.has(runtime)) return
-          failures.set(groupID, error)
-          emitter.fire('groupFailed', { groupID, error })
+          if (
+            work.signal.aborted ||
+            terminalRuntimes.has(runtime) ||
+            runtimes.get(groupID) !== runtime
+          )
+            return
+          if (!failures.has(groupID)) failures.set(groupID, error)
+          emitter.fire('groupFailed', { groupID, error: failures.get(groupID) })
         }
       })
       .catch(() => {})
@@ -115,6 +123,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     runtimes,
     views,
     restarts,
+    failures,
   })
   const create = createDeviceGroupCreator({
     params,
@@ -123,6 +132,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     work,
     onStatus: (event) => emitter.fire('hubStatus', event),
   })
+  const creating = new Set<string>()
+  let retrying: Promise<void> | undefined
   const device: Device<Protocols> = {
     did: normalizeDID(params.identity.id),
     events,
@@ -131,14 +142,37 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
     createGroup: (input = {}) =>
       work.run(async () => {
-        const record = await create(input)
-        work.signal.throwIfAborted()
-        return await load(record)
+        const groupID = input.groupID
+        if (groupID != null) {
+          if (creating.has(groupID)) throw new GroupRecordConflictError(groupID)
+          creating.add(groupID)
+        }
+        try {
+          if (
+            groupID != null &&
+            (await (await storage.device(storage.base)).groups.get(groupID)) != null
+          )
+            throw new GroupRecordConflictError(groupID)
+          const record = await create(input)
+          work.signal.throwIfAborted()
+          return await load(record)
+        } finally {
+          if (groupID != null) creating.delete(groupID)
+        }
       }),
     retryHubs: () =>
       work.run(async () => {
-        await hubs.retry()
-        for (const [groupID, restart] of restarts) if (failures.has(groupID)) await restart()
+        retrying ??= (async () => {
+          await hubs.retry()
+          for (const [groupID, restart] of restarts) {
+            work.signal.throwIfAborted()
+            if (!failures.has(groupID)) continue
+            await restart()
+          }
+        })().finally(() => {
+          retrying = undefined
+        })
+        await retrying
       }),
     dispose: () => {
       work.close()
@@ -146,7 +180,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         const errors: Array<unknown> = []
         const stop = async (runtime: GroupRuntime<Protocols>) => {
           try {
-            await runtime.stop()
+            await runtime.stop(new DeviceDisposedError())
           } catch (error) {
             errors.push(error)
           }
@@ -196,7 +230,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     }
     for (const record of records) {
       const runtime = runtimes.get(record.groupID)
-      if (runtime != null && record.status === 'active') start(record.groupID, runtime)
+      if (runtime != null && record.status === 'active' && !failures.has(record.groupID))
+        start(record.groupID, runtime)
     }
     return device
   } catch (error) {

@@ -1,5 +1,6 @@
 import { Client, RequestError, RequestTimeoutError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
+import { normalizeDID } from '@kokuin/token'
 import {
   computeBackoff,
   HubClient,
@@ -43,6 +44,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   }
   const resolver = createHubIdentityResolver({
     addresses,
+    refreshIntervalMs: 0,
     runtime: params.runtime,
     logger: params.logger,
     records: async () => {
@@ -142,15 +144,21 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
             return
           terminal.set(hubURL, status.error)
           leases.delete(hubURL)
-          const closing = Promise.resolve().then(async () => {
-            try {
-              await onFailure(hubURL, status.error)
-            } finally {
-              await owned.dispose()
-            }
-          })
+          const closing = Promise.resolve()
+            .then(async () => {
+              try {
+                await onFailure(hubURL, status.error)
+              } finally {
+                await owned.dispose()
+              }
+            })
+            .catch((error) => {
+              params.logger?.warn('Hub shutdown failed', { error })
+            })
+            .finally(() => {
+              if (releasing.get(hubURL) === closing) releasing.delete(hubURL)
+            })
           releasing.set(hubURL, closing)
-          void closing.catch((error) => params.logger?.warn('Hub shutdown failed', { error }))
         })
       }
       if (input.hubStoreID != null) lease.pinStoreID(input.hubStoreID)
@@ -169,7 +177,13 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         if (terminal.has(hubURL)) throw terminal.get(hubURL)
         try {
           storeID = (await awaitSourceWork({ work: lease.info(), signal })).storeID
-          if (!pins.has(hubURL)) pins.set(hubURL, await resolver.resolve({ hubURL, signal }))
+          const did = pins.get(hubURL) ?? (await resolver.resolve({ hubURL, signal }))
+          const audience = lease.chain?.audience
+          if (audience == null || normalizeDID(did) !== normalizeDID(audience)) {
+            pins.delete(hubURL)
+            throw new Error(`Hub lookup identity differs from authenticated connection: ${hubURL}`)
+          }
+          pins.set(hubURL, did)
           break
         } catch (error) {
           params.logger?.debug('Hub source lookup failed', { hubURL, error })
@@ -193,6 +207,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     },
     checkChains: async (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => {
       try {
+        if (terminal.has(hubURL)) throw terminal.get(hubURL)
         if (lease.chain == null) throw new HubChainsUnsupportedError(hubURL)
         await awaitSourceWork({
           work: lease.chain.info({

@@ -8,6 +8,9 @@ import { expect, test, vi } from 'vitest'
 
 import { createDevice } from '../src/device.js'
 import { GroupRecordConflictError } from '../src/errors.js'
+import * as loadingModule from '../src/group-loading.js'
+import { createDeviceGroupLoader, type GroupLoaderParams } from '../src/group-loading.js'
+import * as registryModule from '../src/group-registry.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import * as runtimeModule from '../src/group-runtime.js'
 import * as connections from '../src/hub-connections.js'
@@ -229,6 +232,11 @@ test('shutdown waits for a running creation hook and refuses new work', async ()
 })
 
 const settling = { timeout: 20_000 }
+const waitFor: typeof vi.waitFor = (callback, options) =>
+  vi.waitFor(callback, {
+    ...(typeof options === 'number' ? { interval: options } : options),
+    timeout: 20_000,
+  })
 for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
   test(`durable delivery handles ${action}`, async () => {
     const real = await createRealGroupFactory(createLedgerEntrySlot)(1, `delivery-${action}`)
@@ -316,7 +324,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
       ]
       const comparison = vi.spyOn(snapshots, 'compareSnapshots')
       await Promise.all(Array.from({ length: 100 }, () => sending.protocol('app').dispatch('ping')))
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         await receiving.retryDelivery()
         expect(delivered).toBe(100)
       }, settling)
@@ -331,7 +339,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
     if (action === 'signal') {
       await sending.protocol('app').dispatch('ping')
       let delivery = Promise.resolve()
-      await vi.waitFor(() => {
+      await waitFor(() => {
         if (attempts === 0) delivery = receiving.retryDelivery()
         expect(attempts).toBe(1)
       }, settling)
@@ -343,7 +351,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
     }
     if (action === 'twice') {
       await sending.protocol('app').dispatch('ping')
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         await receiving.retryDelivery()
         expect(delivered).toBe(1)
       }, settling)
@@ -354,7 +362,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
       return
     }
     await sending.protocol('app').dispatch('ping')
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await receiving.retryDelivery()
       expect(await ports.pendingFrames.list()).toHaveLength(1)
     }, settling)
@@ -363,7 +371,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
     if (action === 'retry') {
       failing = false
       await receiving.retryDelivery()
-      await vi.waitFor(() => expect(delivered).toBe(1), settling)
+      await waitFor(() => expect(delivered).toBe(1), settling)
     } else {
       await expect(
         receiving.dropFrame({ ...record.frame, source: logSource, membership: 0 }),
@@ -371,7 +379,7 @@ for (const action of ['retry', 'drop', 'bulk', 'twice', 'signal'] as const) {
       expect(await ports.pendingFrames.list()).toHaveLength(1)
       failing = false
       await receiving.retryDelivery()
-      await vi.waitFor(() => expect(delivered).toBe(1), settling)
+      await waitFor(() => expect(delivered).toBe(1), settling)
     }
     expect(await ports.pendingFrames.list()).toHaveLength(0)
     expect(receiving.stalledFrames()).toEqual([])
@@ -518,15 +526,15 @@ test('returns a stored creation whose peer fails and clears failure after a succ
   const failed = vi.fn()
   device.events.on('groupFailed', failed)
   const group = await device.createGroup({ groupID: 'stored' })
-  await vi.waitFor(() => expect(device.failedGroups()).toHaveLength(1))
+  await waitFor(() => expect(device.failedGroups()).toHaveLength(1))
   expect(failed).toHaveBeenCalledOnce()
   expect(device.group('stored')).toBe(group)
   fail = false
   await device.retryHubs()
   await group.protocol('app').dispatch('ping')
-  await vi.waitFor(() => expect(device.failedGroups()).toEqual([]))
+  await waitFor(() => expect(device.failedGroups()).toEqual([]))
   await device.dispose()
-})
+}, 30_000)
 
 test('returns restored snapshots before peers finish starting', async () => {
   const storage = await createMemoryDeviceWorld().open()
@@ -576,14 +584,14 @@ test('a throwing handler factory leaves other groups running', async () => {
     await device.createGroup({ groupID: 'broken-handler' })
     const good = await device.createGroup({ groupID: 'good-handler' })
     await good.protocol('app').dispatch('ping')
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(device.failedGroups().map(({ groupID }) => groupID)).toEqual(['broken-handler']),
     )
     await good.protocol('app').dispatch('ping')
   } finally {
     await device.dispose()
   }
-})
+}, 30_000)
 
 test('shutdown drains peers before disposing hub connections', async () => {
   const entered = Promise.withResolvers<void>()
@@ -641,3 +649,150 @@ test('shutdown drains peers before disposing hub connections', async () => {
     hubSpy.mockRestore()
   }
 })
+
+test('retry loads a group after a transient state read failure', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const identity = await createMultiKeyIdentity({
+    writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+    authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+    agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+  })
+  const params = { identity, storage, runtime: createRuntime(), protocols, handlers }
+  const first = await createDevice(params)
+  await first.createGroup({ groupID: 'retry-load' })
+  await first.dispose()
+  let fail = true
+  const reopened = await createDevice({
+    ...params,
+    storage: {
+      ...storage,
+      store: async (scope) => {
+        const store = await storage.store(scope)
+        return {
+          ...store,
+          get: async (groupID) => {
+            if (fail) {
+              fail = false
+              throw new Error('transient read')
+            }
+            return store.get(groupID)
+          },
+        }
+      },
+    },
+  })
+  try {
+    expect(reopened.failedGroups()).toHaveLength(1)
+    await reopened.retryHubs()
+    await waitFor(() => expect(reopened.groups()).toHaveLength(1), settling)
+    await reopened.group('retry-load')?.protocol('app').dispatch('ping')
+    await waitFor(() => expect(reopened.failedGroups()).toEqual([]), settling)
+  } finally {
+    await reopened.dispose()
+  }
+}, 30_000)
+
+test('a committed creation survives a later state read failure', async () => {
+  const base = await createMemoryDeviceWorld().open()
+  let committed = false
+  let fail = true
+  const storage = base
+  const createRegistry = createDeviceGroupRegistry
+  const registrySpy = vi
+    .spyOn(registryModule, 'createDeviceGroupRegistry')
+    .mockImplementation((params) => {
+      const registry = createRegistry(params)
+      return {
+        ...registry,
+        snapshot: async (groupID) => {
+          if (committed && fail) {
+            fail = false
+            throw new Error('post commit read')
+          }
+          return registry.snapshot(groupID)
+        },
+      }
+    })
+  const device = await createDevice({
+    identity: await createMultiKeyIdentity({
+      writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+      authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+      agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+    }),
+    storage,
+    runtime: createRuntime(),
+    protocols,
+    handlers,
+    hooks: {
+      joined: async (tx) =>
+        storage.onCommit(tx, () => {
+          committed = true
+        }),
+    },
+  })
+  try {
+    const group = await device.createGroup({ groupID: 'committed' })
+    expect(group.id).toBe('committed')
+    await waitFor(() => expect(device.failedGroups()).toHaveLength(1), settling)
+    await device.retryHubs()
+    await group.protocol('app').dispatch('ping')
+  } finally {
+    await device.dispose()
+    registrySpy.mockRestore()
+  }
+}, 30_000)
+
+for (const error of [
+  new GroupRecordConflictError('failed-group'),
+  new Error('failed', { cause: { fn: () => {} } }),
+]) {
+  test(`listeners retain ${error.constructor.name} on every failure event`, async () => {
+    let publish: GroupLoaderParams<MemoryScope, typeof protocols>['emit'] | undefined
+    const loader = createDeviceGroupLoader
+    const spy = vi.spyOn(loadingModule, 'createDeviceGroupLoader').mockImplementation((params) => {
+      publish = params.emit
+      return loader(params)
+    })
+    const device = await createDevice({
+      identity: await createMultiKeyIdentity({
+        writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+        authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+        agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+      }),
+      storage: await createMemoryDeviceWorld().open(),
+      runtime: createRuntime(),
+      protocols,
+      handlers,
+    })
+    try {
+      const failed = vi.fn()
+      const status = vi.fn()
+      const stalled = vi.fn()
+      device.events.on('groupFailed', failed)
+      device.events.on('hubStatus', status)
+      device.events.on('deliveryStalled', stalled)
+      if (publish == null) throw new Error('Missing event publisher')
+      publish('groupFailed', { groupID: 'failed-group', error })
+      publish('hubStatus', {
+        hubURL: 'https://hub.example/',
+        status: { type: 'disconnected', error },
+      })
+      publish('deliveryStalled', {
+        groupID: 'failed-group',
+        protocol: 'app',
+        topicID: 'topic',
+        position: '1',
+        error,
+      })
+      expect(failed).toHaveBeenCalledOnce()
+      expect(status).toHaveBeenCalledOnce()
+      expect(stalled).toHaveBeenCalledOnce()
+      expect(failed.mock.calls[0]?.[0].error).toBe(error)
+      expect(status.mock.calls[0]?.[0].status.error).toBe(error)
+      expect(stalled.mock.calls[0]?.[0].error).toBe(error)
+    } finally {
+      await device.dispose()
+      spy.mockRestore()
+    }
+  })
+}

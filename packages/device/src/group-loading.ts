@@ -22,10 +22,11 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   hubs: DeviceHubConnections<TScope>
   work: TaskScope
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
-  start: (groupID: string, runtime: GroupRuntime<Protocols>) => void
+  start: (groupID: string, runtime: GroupRuntime<Protocols>) => Promise<void>
   runtimes: Map<string, GroupRuntime<Protocols>>
   views: Map<string, DeviceGroup<Protocols>>
   restarts: Map<string, () => Promise<void>>
+  failures: Map<string, unknown>
 }
 export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
   params,
@@ -37,10 +38,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   runtimes,
   views,
   restarts,
+  failures,
 }: GroupLoaderParams<TScope, Protocols>) {
   const { storage } = params
   const load = async (record: GroupRecord, background = true) => {
-    await registry.snapshot(record.groupID)
     work.signal.throwIfAborted()
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () =>
@@ -49,6 +50,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         hubURL: record.designatedHubURL ?? undefined,
         logger: params.logger,
         source: async (signal) => {
+          await registry.snapshot(record.groupID)
           const latest = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (latest == null) throw new Error('Group record missing')
           Object.assign(record, latest)
@@ -113,9 +115,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     let runtime = buildRuntime()
     restarts.set(record.groupID, async () => {
       await runtime.stop()
+      work.signal.throwIfAborted()
       runtime = buildRuntime()
       runtimes.set(record.groupID, runtime)
-      start(record.groupID, runtime)
+      failures.delete(record.groupID)
+      void start(record.groupID, runtime)
     })
     const view: DeviceGroup<Protocols> = createDeviceGroupView({
       record: () => record,
@@ -136,7 +140,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     })
     runtimes.set(record.groupID, runtime)
     views.set(record.groupID, view)
-    if (background && record.status === 'active') start(record.groupID, runtime)
+    if (!background) await registry.snapshot(record.groupID)
+    if (background && record.status === 'active') void start(record.groupID, runtime)
     return view
   }
   return load

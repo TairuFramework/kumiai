@@ -66,7 +66,9 @@ export function compareSnapshots({ before, after }: CompareSnapshotsParams): Sna
     const did = normalizeDID(member.id)
     const prior = before.roster.roles.get(did)
     const next = after.roster.roles.get(did)
-    return prior == null || prior === next ? [] : [{ member, before: prior, after: next }]
+    return !before.members.some((previous) => normalizeDID(previous.id) === did) || prior === next
+      ? []
+      : [{ member, before: prior, after: next }]
   })
   const oldEntries = new Set(before.ledger.map((entry) => entry.entryID))
   const ledgerChanged =

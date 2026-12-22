@@ -49,19 +49,9 @@ export type InstallGroupParams<TScope> = {
   guard?: (live: GroupHandle) => void | Promise<void>
   precondition?: GroupStatePrecondition<TScope>
 }
-export type AdoptOwnParams<TScope> = InstallGroupParams<TScope> & {
-  publishID: string
-  appData?: Uint8Array
-}
 export type SeedDeviceGroupParams<TScope> = InstallGroupParams<TScope> & {
   cause: 'create' | 'join' | 'rejoin'
   appData?: Uint8Array
-}
-export type JournalledCandidate = { handle: GroupHandle; appData?: Uint8Array }
-export type AdoptJournalledParams = {
-  groupID: string
-  blob: Uint8Array
-  restore(blob: Uint8Array): Promise<JournalledCandidate>
 }
 export type DeviceHandleAccessOptions<TScope> = HandleCallOptions & {
   precondition?: (next: GroupHandle) => GroupStatePrecondition<TScope> | undefined
@@ -72,15 +62,11 @@ export type DeviceGroupRegistry<TScope> = {
   access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): HandleAccess
   snapshot(groupID: string): Promise<GroupSnapshot>
   seed(params: SeedDeviceGroupParams<TScope>): Promise<void>
-  adoptOwn(params: AdoptOwnParams<TScope>): Promise<void>
-  adoptJournalled(params: AdoptJournalledParams): Promise<void>
-  replaceRecovery(params: InstallGroupParams<TScope>): Promise<void>
 }
 type ValidateGroupParams<TScope> = { tx: TScope; handle: GroupHandle; hubStoreID?: string | null }
 type InstallWithOriginParams<TScope> = {
   input: InstallGroupParams<TScope>
   source: InstallOrigin
-  publishID?: string
 }
 type SetInstallOriginParams<TScope> = { tx: TScope; groupID: string; value: InstallOrigin }
 type CompareInstallParams<TScope> = { tx: TScope; handle: GroupHandle; seed: boolean }
@@ -205,21 +191,11 @@ export function createDeviceGroupRegistry<TScope>(
     crypto: params.crypto,
     hooks: stateHooks,
   })
-  const install = async ({ input, source, publishID }: InstallWithOriginParams<TScope>) => {
+  const install = async ({ input, source }: InstallWithOriginParams<TScope>) => {
     if (input.groupID !== input.handle.groupID) throw new Error('Group ID differs')
     await storage.withTransaction(input.scope ?? storage.base, async (tx) => {
       await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
       origin({ tx, groupID: input.groupID, value: source })
-      if (publishID != null) {
-        const records = (await storage.device(tx)).groups
-        const record = await records.get(input.groupID)
-        if (record?.installedPublishID === publishID) return
-        if (
-          record == null ||
-          !(await records.replace({ ...record, installedPublishID: publishID }))
-        )
-          throw new GroupRecordConflictError(input.groupID)
-      }
       const replaced = await registry.replaceHandle({
         ...input,
         guard: input.guard ?? retainsKnownEffects(input.handle),
@@ -277,31 +253,6 @@ export function createDeviceGroupRegistry<TScope>(
           cause: input.cause,
           snapshot: snapshotOf(input.handle),
           ...(input.appData == null ? {} : { appData: input.appData.slice() }),
-        })
-      })
-    },
-    adoptOwn: (input) =>
-      install({
-        input,
-        source: {
-          cause: 'ownCommit',
-          ...(input.appData == null ? {} : { appData: input.appData.slice() }),
-        },
-        publishID: input.publishID,
-      }),
-    replaceRecovery: (input) => install({ input, source: { cause: 'recovery' } }),
-    adoptJournalled: async ({ groupID, blob, restore }) => {
-      await storage.withTransaction(storage.base, async (tx) => {
-        const entry = await (await storage.group(tx, groupID)).commitJournal.get()
-        if (entry == null || !equalBytes(entry.journal, blob))
-          throw new Error('Commit journal blob differs')
-        const record = await (await storage.device(tx)).groups.get(groupID)
-        if (record?.installedPublishID === entry.publishID) return
-        const candidate = await restore(entry.journal.slice())
-        await install({
-          input: { groupID, handle: candidate.handle, scope: tx },
-          source: { cause: 'ownCommit', appData: candidate.appData?.slice() },
-          publishID: entry.publishID,
         })
       })
     },
