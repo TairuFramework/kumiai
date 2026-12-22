@@ -9,6 +9,7 @@ import {
 } from '@kokuin/token'
 import { HubClient } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import {
   commitInvite,
@@ -49,11 +50,12 @@ type HubTransports = DirectTransports<
   AnyClientMessageOf<HubProtocol>
 >
 
-function createTestHub() {
+function createTestHub(authorize?: AuthorizeHook) {
   const hubIdentity = randomIdentity()
   const firstTransports: HubTransports = new DirectTransports()
   const allTransports: Array<HubTransports> = [firstTransports]
   const hub = createHub({
+    authorize,
     identity: hubIdentity,
     store: createMemoryStore(),
     transport: firstTransports.server,
@@ -189,7 +191,7 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
       leafIndex: carolLeaf,
     })
 
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client: aliceHub } = testHub.connect(alice)
     const { client: bobHub } = testHub.connect(bob)
     const topic = groupTopic(groupID)
@@ -271,7 +273,7 @@ describe('a promotion travels with the commit that relies on it', () => {
       tokens: [promoteBob],
     })
 
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client: aliceHub } = testHub.connect(alice)
     const { client: bobHub } = testHub.connect(bob)
     const topic = groupTopic(groupID)
@@ -352,7 +354,7 @@ describe('a missing ledger entry blocks a commit until it is resolved out of ban
       tokens: [promoteBob],
     })
 
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client: aliceHub } = testHub.connect(alice)
     const { client: bobHub } = testHub.connect(bob)
     const topic = groupTopic(groupID)
@@ -399,7 +401,7 @@ describe('a roster member may resync; a stranger may not', () => {
     })
     const bobCredential = bobGroupInitial.credential
 
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client: aliceHub } = testHub.connect(alice)
     const { client: bobHub } = testHub.connect(bob)
     const topic = groupTopic(groupID)

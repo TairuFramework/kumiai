@@ -8,6 +8,7 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import {
   type ControllerBinding,
   commitInvite,
@@ -51,7 +52,7 @@ const controller = (await import('./fixtures/lifecycle.js')) as {
 
 afterEach(() => vi.restoreAllMocks())
 
-async function setup(anchored = false) {
+async function setup(anchored = false, authorize?: AuthorizeHook) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = await fixture.agent(41)
   const subjectIdentity = await fixture.agent(61)
@@ -129,7 +130,7 @@ async function setup(anchored = false) {
     chain: [fixture.inception],
     subject: subject,
   })
-  const hub = createWireHub({ authenticated: anchored })
+  const hub = createWireHub({ authenticated: anchored, authorize })
   const stores = createActivationPeerStores()
   const otherStores = createActivationPeerStores()
   const metadata = anchored ? hub.connect(identity) : undefined
@@ -191,7 +192,7 @@ async function setup(anchored = false) {
 
 test('publisher lands one proof commit and a duplicate is already revoked', async () => {
   expect(adapter).toHaveProperty('publishRevokeProof')
-  const s = await setup()
+  const s = await setup(false, () => true)
   try {
     const epoch = Number(s.member.handle().epoch)
     const result = await adapter.publishRevokeProof({
@@ -229,7 +230,7 @@ test('publisher lands one proof commit and a duplicate is already revoked', asyn
 
 test('restart adopts the journalled derived state with its proof ledger entries', async () => {
   expect(adapter).toHaveProperty('publishRevokeProof')
-  const s = await setup()
+  const s = await setup(false, () => true)
   let replacement: Member | undefined
   try {
     const before = [...s.member.handle().ledgerTokens]
@@ -290,7 +291,7 @@ test('restart adopts the journalled derived state with its proof ledger entries'
 })
 
 test('a lost epoch race rebuilds and serialises the proof against the winning recorded log', async () => {
-  const s = await setup()
+  const s = await setup(false, () => true)
   const target = (await fixture.agent(71)).id
   const prior = s.log[1]
   if (prior == null) throw new Error('Missing revoke event')
@@ -349,7 +350,7 @@ test('a lost epoch race rebuilds and serialises the proof against the winning re
 })
 
 test('a winning duplicate proof returns already revoked after the race', async () => {
-  const s = await setup()
+  const s = await setup(false, () => true)
   let builds = 0
   try {
     expect(
@@ -389,7 +390,7 @@ testCommitJournalConformance({
 })
 
 test('non-building outcomes do not serialize or advance', async () => {
-  const s = await setup()
+  const s = await setup(false, () => true)
   let serializations = 0
   const options = {
     serializeJournal: (group: GroupHandle) => {
@@ -449,7 +450,7 @@ test('non-building outcomes do not serialize or advance', async () => {
 })
 
 test('a serializer failure publishes nothing and the caller can rerun', async () => {
-  const s = await setup()
+  const s = await setup(false, () => true)
   try {
     const epoch = s.member.handle().epoch
     await expect(

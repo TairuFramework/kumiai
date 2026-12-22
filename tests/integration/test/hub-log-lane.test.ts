@@ -14,6 +14,7 @@ import {
   RetentionExceededError,
   type SubscribeParams,
 } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { describe, expect, test } from 'vitest'
 
@@ -48,11 +49,12 @@ function recordingStore(): {
   return { store, publishes, subscribes }
 }
 
-function createTestHub(store: HubStore) {
+function createTestHub(store: HubStore, authorize?: AuthorizeHook) {
   const hubIdentity = randomIdentity()
   const firstTransports: HubTransports = new DirectTransports()
   const allTransports: Array<HubTransports> = [firstTransports]
   const hub = createHub({
+    authorize,
     identity: hubIdentity,
     store,
     transport: firstTransports.server,
@@ -95,7 +97,7 @@ function payloadOf(text: string): Uint8Array {
 describe('Topic log over the wire', () => {
   test('removal coverage crosses the wire from the same store snapshot', async () => {
     const store = createMemoryStore()
-    const ctx = createTestHub(store)
+    const ctx = createTestHub(store, () => true)
     const { client: alice } = ctx.connect()
     const { client: bob, identity } = ctx.connect()
     try {
@@ -130,7 +132,7 @@ describe('Topic log over the wire', () => {
 
   test('a peer subscribing after the fact pulls frames published with zero subscribers', async () => {
     const { store } = recordingStore()
-    const ctx = createTestHub(store)
+    const ctx = createTestHub(store, () => true)
     const { client: alice } = ctx.connect()
 
     const first = await alice.publish({
@@ -170,7 +172,7 @@ describe('Topic log over the wire', () => {
 
   test('the retention class crosses the wire: a log frame survives every subscriber acking it', async () => {
     const { store, publishes } = recordingStore()
-    const ctx = createTestHub(store)
+    const ctx = createTestHub(store, () => true)
     const { client: alice, identity: aliceIdentity } = ctx.connect()
     const { client: bob, identity: bobIdentity } = ctx.connect()
 
@@ -200,7 +202,7 @@ describe('Topic log over the wire', () => {
 
   test('expectedHead crosses the wire: the loser gets a HeadMismatchError it can act on', async () => {
     const { store, publishes } = recordingStore()
-    const ctx = createTestHub(store)
+    const ctx = createTestHub(store, () => true)
     const { client: alice } = ctx.connect()
     const { client: bob } = ctx.connect()
     await bob.subscribe({ topicID: TOPIC })
@@ -238,7 +240,7 @@ describe('Topic log over the wire', () => {
 
   test('publishID crosses the wire: a replay returns the original sequenceID', async () => {
     const { store, publishes } = recordingStore()
-    const ctx = createTestHub(store)
+    const ctx = createTestHub(store, () => true)
     const { client: alice } = ctx.connect()
     const { client: bob } = ctx.connect()
     await bob.subscribe({ topicID: TOPIC })
@@ -269,7 +271,7 @@ describe('Topic log over the wire', () => {
 
   test('retention crosses the wire: a subscribe above the maximum is refused, not clamped', async () => {
     const { store, subscribes } = recordingStore()
-    const ctx = createTestHub(store)
+    const ctx = createTestHub(store, () => true)
     const { client: bob } = ctx.connect()
 
     await bob.subscribe({ topicID: TOPIC, retention: MAX_RETENTION })
@@ -291,7 +293,7 @@ describe('Topic log over the wire', () => {
 
   test('the topic log is gated on subscription: a non-subscriber is refused', async () => {
     const { store } = recordingStore()
-    const ctx = createTestHub(store)
+    const ctx = createTestHub(store, () => true)
     const { client: alice } = ctx.connect()
     const { client: carol } = ctx.connect()
 

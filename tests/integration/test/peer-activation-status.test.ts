@@ -108,6 +108,7 @@ test.each(['ordinary', 'registry'] as const)(
       variant,
       cleanup,
       unanchored: true,
+      authorize: () => true,
       creatorHooks: {
         params: (params) => {
           const registration = params.registrationStore

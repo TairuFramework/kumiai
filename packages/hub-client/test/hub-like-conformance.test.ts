@@ -10,6 +10,7 @@ import {
   testLogHubConformance,
 } from '@kumiai/hub-conformance'
 import type { HubProtocol, HubStore, StoredMessage } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { LogHub, MailboxHub } from '@kumiai/hub-tunnel'
 import { createRuntime as createClockRuntime } from '@sozai/runtime'
@@ -44,10 +45,13 @@ type HubTransports = DirectTransports<
 
 type DeviceHub = LogHub & MailboxHub & { dispose: () => Promise<void> }
 
-function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): ConformanceLogHub {
+function hubLikeOverRelay(
+  limits: HubLimits & { authenticated?: boolean; authorize?: AuthorizeHook },
+): ConformanceLogHub {
   const hubIdentity = randomIdentity()
   const serverTransports: HubTransports = new DirectTransports()
   const hub = createHub({
+    authorize: limits.authorize,
     transport: serverTransports.server,
     store: storeFor(limits),
     identity: hubIdentity,
@@ -217,7 +221,7 @@ function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): Conf
 
 testLogHubConformance({
   supportsInfo: true,
-  createHub: hubLikeOverRelay,
+  createHub: (limits) => hubLikeOverRelay({ ...limits, authorize: () => true }),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
   label: 'hub-like over a relay',
@@ -225,7 +229,11 @@ testLogHubConformance({
 
 describe('hub-like over a relay', () => {
   test('a fetched log frame names the position it was served at', async () => {
-    const hub = hubLikeOverRelay({ maxRetention: MAX_RETENTION, maxDepth: MAX_DEPTH })
+    const hub = hubLikeOverRelay({
+      authorize: () => true,
+      maxRetention: MAX_RETENTION,
+      maxDepth: MAX_DEPTH,
+    })
     const reader = 'did:key:reader'
     const writer = 'did:key:writer'
     const topicID = 'topic:fetched-log-position'
@@ -254,7 +262,8 @@ describe('hub-like over a relay', () => {
 
 testLogHubConformance({
   supportsInfo: true,
-  createHub: (limits) => hubLikeOverRelay({ ...limits, authenticated: true }),
+  createHub: (limits) =>
+    hubLikeOverRelay({ ...limits, authenticated: true, authorize: () => true }),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
   label: 'authenticated hub-like over a relay',

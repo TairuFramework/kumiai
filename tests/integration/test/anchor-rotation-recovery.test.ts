@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { commitInvite, commitLedgerEntries, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
@@ -45,14 +46,16 @@ afterEach(async () => {
 
 async function setup({
   deadlineMs,
+  authorize,
   beforeAdopt,
   adminBob = false,
 }: {
   deadlineMs: number
+  authorize?: AuthorizeHook
   beforeAdopt?: Member['adopt']
   adminBob?: boolean
 }) {
-  const hub = createWireHub()
+  const hub = createWireHub({ authorize })
   cleanup.push(() => hub.dispose())
   const bodies = createEntryBodies()
   const aliceID = await deviceIdentity()
@@ -186,7 +189,7 @@ function topic(member: Member): string {
 test.each([false, true])(
   'throwing adoption repairs the exact epoch, restart=%s',
   async (restart) => {
-    const state = await setup({ deadlineMs: 10_000 })
+    const state = await setup({ authorize: () => true, deadlineMs: 10_000 })
     const { alice, bob, carolID, bobReceived } = state
     const epochBefore = Number(alice.handle().epoch)
     const build = buildRemoveCommit(alice, carolID.id)
@@ -226,7 +229,7 @@ test.each([false, true])(
 )
 
 test('fresh startup with a lost anchor secret resolves readiness before confirmed recovery', async () => {
-  const state = await setup({ deadlineMs: 10_000, adminBob: true })
+  const state = await setup({ authorize: () => true, deadlineMs: 10_000, adminBob: true })
   const { alice, bob, carolID, received, events, hub } = state
   const original = bob.anchorStore.stored()
   if (original == null) throw new Error('Missing anchor')
@@ -357,6 +360,7 @@ testAnchorStoreConformance({
 test('persisted but not adopted repairs from the durable handle before a queued send on restart', async () => {
   let refused = false
   const state = await setup({
+    authorize: () => true,
     deadlineMs: 10_000,
     beforeAdopt: async () => {
       if (refused) throw new Error('adoption unavailable')
@@ -392,7 +396,7 @@ test('persisted but not adopted repairs from the durable handle before a queued 
 })
 
 test('a failed anchor save repairs before the restarted worker seals and reaches the receiver', async () => {
-  const state = await setup({ deadlineMs: 10_000 })
+  const state = await setup({ authorize: () => true, deadlineMs: 10_000 })
   const { alice, bob, carolID, bobReceived } = state
   const epochBefore = Number(alice.handle().epoch)
   const save = alice.anchorStore.save
@@ -437,7 +441,10 @@ test('losing the rotation secret in process forces automatic confirmed recovery 
       ? nativeTimeout(callback, delay, ...args)
       : timedTimeout(callback, delay, ...args)
   })
-  const { alice, bob, carolID, received, events } = await setup({ deadlineMs: 10_000 })
+  const { alice, bob, carolID, received, events } = await setup({
+    authorize: () => true,
+    deadlineMs: 10_000,
+  })
   const epochBefore = Number(bob.handle().epoch)
   const handle = bob.handle()
   const exportSecret = handle.exportSecret.bind(handle)

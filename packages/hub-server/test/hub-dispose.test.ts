@@ -157,6 +157,7 @@ describe('createHub dispose', () => {
     const verifyToken = vi.fn()
     const transports: HubTransports = new DirectTransports()
     const hub = createHub({
+      authorize: () => true,
       transport: transports.server,
       store: createMemoryStore(),
       identity: hubIdentity,

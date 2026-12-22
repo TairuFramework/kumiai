@@ -123,7 +123,7 @@ describe('createHubLike — round-trip against a real relay', () => {
 
   test('publish fans out to a subscriber; ack stops redelivery; empty topic drops', async () => {
     const hubIdentity = await randomIdentity()
-    hub = await startTestRelay({ identity: hubIdentity })
+    hub = await startTestRelay({ authorize: () => true, identity: hubIdentity })
 
     const alice = await randomIdentity()
     const bob = await randomIdentity()
@@ -231,7 +231,7 @@ describe('createHubLike — round-trip against a real relay', () => {
 
   test('a transport failure on a publish is followed by a fresh client, and later publishes land', async () => {
     const hubIdentity = await randomIdentity()
-    hub = await startTestRelay({ identity: hubIdentity })
+    hub = await startTestRelay({ authorize: () => true, identity: hubIdentity })
     const alice = await randomIdentity()
     const bob = await randomIdentity()
 
@@ -319,7 +319,7 @@ describe('createHubLike — round-trip against a real relay', () => {
 
   test('a pushed log frame carries its log position across the wire, on the channel-open drain and the live push', async () => {
     const hubIdentity = await randomIdentity()
-    hub = await startTestRelay({ identity: hubIdentity })
+    hub = await startTestRelay({ authorize: () => true, identity: hubIdentity })
     const hubURL = hub.url
 
     const alice = await randomIdentity()

@@ -127,7 +127,7 @@ async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setu
         resolveCarriedTokens: async () => promoted.carriedTokens,
       })
   }
-  const wire = wireFixture(cleanup, NOW)
+  const wire = wireFixture(cleanup, { now: NOW })
   const a = wire.connect(alice.identity)
   const b = wire.connect(bob.identity)
   const c = wire.connect(carol.identity)

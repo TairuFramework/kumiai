@@ -22,7 +22,7 @@ afterEach(async () => {
 })
 
 test('identity precedes receive proof replay and readiness', async () => {
-  const relay = await startTestRelay()
+  const relay = await startTestRelay({ authorize: () => true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const calls: Array<string> = []
@@ -67,7 +67,7 @@ test('identity precedes receive proof replay and readiness', async () => {
 })
 
 test('store mismatch permanently closes this adapter', async () => {
-  const relay = await startTestRelay()
+  const relay = await startTestRelay({ authorize: () => true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   let creations = 0
@@ -138,7 +138,7 @@ test('store mismatch permanently closes this adapter', async () => {
 })
 
 test('offline and shared views retain one immutable expectation', async () => {
-  const relay = await startTestRelay()
+  const relay = await startTestRelay({ authorize: () => true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const held = defer<void>()
@@ -201,7 +201,7 @@ test('offline and shared views retain one immutable expectation', async () => {
 })
 
 test('replaced connections cannot dispatch prepared work', async () => {
-  const relay = await startTestRelay()
+  const relay = await startTestRelay({ authorize: () => true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const clients: Array<Client<HubProtocol>> = []
@@ -264,7 +264,7 @@ test('replaced connections cannot dispatch prepared work', async () => {
 })
 
 test('checked identity precedes retained replay and chain pacing after reconnect', async () => {
-  const relay = await startTestRelay({ signReply: true })
+  const relay = await startTestRelay({ authorize: () => true, signReply: true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const clients: Array<ClientTransport<HubProtocol>> = []
@@ -358,8 +358,8 @@ test('checked identity precedes retained replay and chain pacing after reconnect
 
 test('a reconnect mismatch blocks retained subscriptions and all new work', async () => {
   const identity = randomIdentity()
-  const first = await startTestRelay({ identity })
-  const replacement = await startTestRelay({ identity })
+  const first = await startTestRelay({ authorize: () => true, identity })
+  const replacement = await startTestRelay({ authorize: () => true, identity })
   cleanup.push(first.close, replacement.close)
   const caller = randomIdentity()
   const clients: Array<Client<HubProtocol>> = []
@@ -434,7 +434,7 @@ test('a reconnect mismatch blocks retained subscriptions and all new work', asyn
 })
 
 test('late identity success after disposal cannot expose a connection', async () => {
-  const relay = await startTestRelay()
+  const relay = await startTestRelay({ authorize: () => true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const held = defer<void>()
@@ -472,7 +472,7 @@ test('late identity success after disposal cannot expose a connection', async ()
 
 for (const suspension of ['queue', 'pacer', 'proof'] as const) {
   test(`subscription ${suspension} work cannot cross a checked connection replacement`, async () => {
-    const relay = await startTestRelay()
+    const relay = await startTestRelay({ authorize: () => true })
     cleanup.push(relay.close)
     const identity = randomIdentity()
     const clients = Array.from(
@@ -536,7 +536,7 @@ for (const suspension of ['queue', 'pacer', 'proof'] as const) {
 
 for (const suspension of ['pacer', 'proof'] as const) {
   test(`drain waits for disposed publication ${suspension} work`, async () => {
-    const relay = await startTestRelay()
+    const relay = await startTestRelay({ authorize: () => true })
     cleanup.push(relay.close)
     const identity = randomIdentity()
     const held = defer<void>()
@@ -592,7 +592,7 @@ for (const suspension of ['pacer', 'proof'] as const) {
 
 for (const suspension of ['pacer', 'proof'] as const) {
   test(`subscription drain waits for held replay ${suspension} work`, async () => {
-    const relay = await startTestRelay()
+    const relay = await startTestRelay({ authorize: () => true })
     cleanup.push(relay.close)
     const identity = randomIdentity()
     const client = new Client<HubProtocol>({
@@ -646,7 +646,7 @@ for (const suspension of ['pacer', 'proof'] as const) {
 }
 
 test('late identity transport success cannot expose a superseded client', async () => {
-  const relay = await startTestRelay()
+  const relay = await startTestRelay({ authorize: () => true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const firstHeld = defer<void>()
@@ -720,7 +720,7 @@ test('late identity transport success cannot expose a superseded client', async 
 
 for (const suspension of ['pacer', 'proof'] as const) {
   test(`replacement identity gates queued subscription ${suspension} continuations`, async () => {
-    const relay = await startTestRelay()
+    const relay = await startTestRelay({ authorize: () => true })
     cleanup.push(relay.close)
     const identity = randomIdentity()
     const held = defer<void>()
@@ -814,7 +814,7 @@ for (const suspension of ['pacer', 'proof'] as const) {
 test.each(['connected', 'opening', 'reconnecting'] as const)(
   'late pin checks the current %s connection before new operations',
   async (phase) => {
-    const relay = await startTestRelay({ signReply: true })
+    const relay = await startTestRelay({ authorize: () => true, signReply: true })
     cleanup.push(relay.close)
     const identity = randomIdentity()
     const clients: Array<Client<HubProtocol>> = []
@@ -944,7 +944,7 @@ test('pinning after disposal fails without opening a connection', async () => {
 test.each(['publish', 'subscribe', 'fetch', 'chain'] as const)(
   'late pin fences %s work already suspended before dispatch',
   async (operation) => {
-    const relay = await startTestRelay({ signReply: true })
+    const relay = await startTestRelay({ authorize: () => true, signReply: true })
     cleanup.push(relay.close)
     const identity = randomIdentity()
     const held = defer<void>()
@@ -1022,7 +1022,7 @@ test.each(['publish', 'subscribe', 'fetch', 'chain'] as const)(
 )
 
 test('a late pin mismatch closes existing receivers and remains terminal', async () => {
-  const relay = await startTestRelay({ signReply: true })
+  const relay = await startTestRelay({ authorize: () => true, signReply: true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const createClient = vi.fn(
@@ -1056,7 +1056,7 @@ test('a late pin mismatch closes existing receivers and remains terminal', async
 test.each(['construction', 'late'] as const)(
   '%s pin retains offline subscriptions while publish and fetch reject promptly',
   async (pin) => {
-    const relay = await startTestRelay({ signReply: true })
+    const relay = await startTestRelay({ authorize: () => true, signReply: true })
     cleanup.push(relay.close)
     const identity = randomIdentity()
     const hubStoreID = await relay.store.storeID()
@@ -1134,7 +1134,7 @@ test.each(['construction', 'late'] as const)(
 )
 
 test('connected agrees with lifecycle events across open drop reconnect and disposal', async () => {
-  const relay = await startTestRelay({ signReply: true })
+  const relay = await startTestRelay({ authorize: () => true, signReply: true })
   cleanup.push(relay.close)
   const identity = randomIdentity()
   const clients: Array<Client<HubProtocol>> = []

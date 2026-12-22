@@ -4,6 +4,7 @@ import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import type { FetchTopicResult, HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import { keyPackageDigest } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore, type HubInstance } from '@kumiai/hub-server'
 import { fromUTF, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
@@ -34,11 +35,12 @@ function encodePayload(value: string): string {
 
 type TestHub = { hub: HubInstance; hubID: string; store: HubStore; transports: HubTransports }
 
-function createTestHub(): TestHub {
+function createTestHub(authorize?: AuthorizeHook): TestHub {
   const store = createMemoryStore()
   const hubIdentity = randomIdentity()
   const transports: HubTransports = new DirectTransports()
   const hub = createHub({
+    authorize,
     transport: transports.server,
     store,
     identity: hubIdentity,
@@ -60,7 +62,7 @@ function createTestClient(testHub: TestHub, identity = randomIdentity()) {
 
 describe('HubClient', () => {
   test('fetch refuses more messages than the wire page maximum', async () => {
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client, transports } = createTestClient(testHub)
     testHub.store.fetchTopic = async () => ({
       messages: Array.from({ length: 501 }, (_, index) => ({
@@ -87,7 +89,7 @@ describe('HubClient', () => {
   test.each([undefined, 'false', 0, null])(
     'fetch refuses a wire result without boolean coverage (%s)',
     async (gap) => {
-      const testHub = createTestHub()
+      const testHub = createTestHub(() => true)
       const { client, transports } = createTestClient(testHub)
       testHub.store.fetchTopic = async () =>
         ({ messages: [], head: null, oldest: null, gap }) as unknown as FetchTopicResult
@@ -106,7 +108,7 @@ describe('HubClient', () => {
   )
 
   test('publish to a topic and receive', async () => {
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client: alice, transports: aliceT } = createTestClient(testHub)
     const { client: bob, transports: bobT } = createTestClient(testHub)
 
@@ -132,7 +134,7 @@ describe('HubClient', () => {
   })
 
   test('receive across multiple subscribed topics', async () => {
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client: alice, transports: aliceT } = createTestClient(testHub)
     const { client: bob, transports: bobT } = createTestClient(testHub)
 
@@ -160,7 +162,7 @@ describe('HubClient', () => {
   })
 
   test('fenced unsubscribe keeps a newer subscription and its pending delivery', async () => {
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client, identity, transports } = createTestClient(testHub)
     try {
       const older = await client.subscribe({ topicID: TOPIC })
@@ -187,7 +189,7 @@ describe('HubClient', () => {
   })
 
   test('subscribe then unsubscribe stops delivery', async () => {
-    const testHub = createTestHub()
+    const testHub = createTestHub(() => true)
     const { client: alice, transports: aliceT } = createTestClient(testHub)
     const { client: bob, identity: bobIdentity, transports: bobT } = createTestClient(testHub)
 

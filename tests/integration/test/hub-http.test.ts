@@ -11,6 +11,7 @@ import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { createHubLike } from '@kumiai/hub-client'
 import { composeHubServer, type HubServerComposition } from '@kumiai/hub-http'
 import { type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, beforeEach, describe, expect, inject, test, vi } from 'vitest'
 
@@ -115,8 +116,17 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     await backend.cleanup()
   })
 
-  async function start(db: HozonDB, identity = randomIdentity()) {
+  async function start({
+    db,
+    identity = randomIdentity(),
+    authorize,
+  }: {
+    db: HozonDB
+    identity?: OwnIdentity
+    authorize?: AuthorizeHook
+  }) {
     const { server } = await composeHubServer({
+      authorize,
       db,
       identity,
       port: 0,
@@ -156,7 +166,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
 
   test('messages survive a server restart', async () => {
     const db1 = open()
-    const { server: server1, identity } = await start(db1)
+    const { server: server1, identity } = await start({ db: db1, authorize: () => true })
     const sender = connect({ url: server1.url, serverID: identity.id })
     const recipientIdentity = randomIdentity()
     const recipient = connect({
@@ -173,7 +183,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     await server1.dispose()
     await db1.close()
     const db2 = open()
-    const { server: server2 } = await start(db2, identity)
+    const { server: server2 } = await start({ db: db2, identity, authorize: () => true })
     const reconnectedRecipient = connect({
       url: server2.url,
       serverID: identity.id,
@@ -185,7 +195,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
 
   test('the same adapter receives after a restart changes the hub DID', async () => {
     const db = open()
-    const { server: first, identity } = await start(db)
+    const { server: first, identity } = await start({ db, authorize: () => true })
     const url = first.url
     const replacement = randomIdentity()
     const device = randomIdentity()
@@ -214,6 +224,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
       await first.dispose()
       await db.close()
       const { server: second } = await composeHubServer({
+        authorize: () => true,
         db: open(),
         identity: replacement,
         port: Number(new URL(url).port),
@@ -260,6 +271,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
       const topics = changed ? [TOPIC_ID] : [TOPIC_ID, 'B'.repeat(43)]
       const db = open()
       const { server: first } = await composeHubServer({
+        authorize: () => true,
         db,
         identity,
         signReply: documents ? isVerifiableHubProcedure : true,
@@ -303,6 +315,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
         await first.dispose()
         await db.close()
         const { server: second } = await composeHubServer({
+          authorize: () => true,
           db: open(),
           identity: replacement,
           signReply: documents ? isVerifiableHubProcedure : true,
@@ -344,7 +357,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
 
   test('reconnects fail fast during shutdown', async () => {
     const db = open()
-    const { server, identity } = await start(db)
+    const { server, identity } = await start({ db, authorize: () => true })
     const client = connect({ url: server.url, serverID: identity.id })
     const disposal = server.dispose()
     const request = client.request('hub/v1/subscribe', { param: { topicID: TOPIC_ID } })
@@ -387,6 +400,7 @@ describe.skipIf(postgresBackend == null)('hub HTTP deployment (postgres)', () =>
     const dbA = open()
     const identity = randomIdentity()
     const { server: serverA } = await composeHubServer({
+      authorize: () => true,
       db: dbA,
       identity,
       port: 0,
@@ -397,6 +411,7 @@ describe.skipIf(postgresBackend == null)('hub HTTP deployment (postgres)', () =>
     await serverA.listen()
     const dbB = open()
     const { server: serverB } = await composeHubServer({
+      authorize: () => true,
       db: dbB,
       identity,
       port: 0,

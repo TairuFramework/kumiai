@@ -77,6 +77,7 @@ test.each(chainErrors)('%s leaves the hub-like adapter usable', async (_code, Er
     },
   }
   const hub = createHub({
+    authorize: () => true,
     identity: serverIdentity,
     store,
     transport: transports.server,

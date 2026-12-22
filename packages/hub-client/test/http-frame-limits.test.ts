@@ -9,6 +9,7 @@ import {
   MAX_KEY_PACKAGES_PER_UPLOAD,
   MAX_PAYLOAD_LENGTH,
 } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { afterEach, expect, test } from 'vitest'
 
 const TOPIC = 'A'.repeat(43)
@@ -20,18 +21,22 @@ afterEach(async () => {
 })
 
 async function start(
-  transportOptions?: {
-    maxRequestBodySize?: number
-    maxSessionBufferBytes?: number
-    requestHeadroom?: boolean
-  },
-  slow = false,
+  options: {
+    authorize?: AuthorizeHook
+    transport?: {
+      maxRequestBodySize?: number
+      maxSessionBufferBytes?: number
+      requestHeadroom?: boolean
+    }
+    slow?: boolean
+  } = {},
 ) {
-  const { requestHeadroom, ...serverTransportOptions } = transportOptions ?? {}
+  const { requestHeadroom, ...serverTransportOptions } = options.transport ?? {}
   const identity = randomIdentity()
   const sessions: Array<string> = []
   const sizes: Array<{ kind: string; bytes: number }> = []
   const server = await createHubServer({
+    authorize: options.authorize,
     db: ':memory:',
     identity,
     signReply: true,
@@ -66,7 +71,7 @@ async function start(
         }
         const sessionID = response.headers.get('enkaku-session-id')
         if (sessionID != null) sessions.push(sessionID)
-        if (slow && response.body != null && sessionID != null) {
+        if (options.slow && response.body != null && sessionID != null) {
           return new Response(
             response.body.pipeThrough(
               new TransformStream<Uint8Array, Uint8Array>({
@@ -98,7 +103,7 @@ async function start(
 }
 
 test('publishes, pushes and fetches a maximum payload with signed HTTP messages', async () => {
-  const { connect, sessions, sizes } = await start()
+  const { connect, sessions, sizes } = await start({ authorize: () => true })
   const { client: receiver } = connect()
   const { client: publisher, identity: publisherIdentity } = connect()
   await receiver.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
@@ -144,7 +149,7 @@ test.each(['A'])(
 )
 
 test('keeps a single session during a maximum payload burst read slowly', async () => {
-  const { connect, sessions } = await start(undefined, true)
+  const { connect, sessions } = await start({ authorize: () => true, slow: true })
   const { client: receiver } = connect()
   const { client: publisher } = connect()
   await receiver.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
@@ -179,7 +184,7 @@ test('keeps a single session during a maximum payload burst read slowly', async 
 }, 20_000)
 
 test('honours a caller request body limit', async () => {
-  const { connect } = await start({ maxRequestBodySize: 1024 })
+  const { connect } = await start({ transport: { maxRequestBodySize: 1024 } })
   const { client } = connect()
   await expect(
     client.request('hub/v1/publish', { param: { topicID: TOPIC, payload: PAYLOAD } }),
@@ -195,6 +200,7 @@ test('buffers a signed maximum frame before the receive body starts draining', a
   let frames = 0
   const identity = randomIdentity()
   const server = await createHubServer({
+    authorize: () => true,
     db: ':memory:',
     identity,
     signReply: true,
@@ -260,7 +266,7 @@ test('buffers a signed maximum frame before the receive body starts draining', a
 }, 20_000)
 
 test('reads twenty maximum frames completely in order at default HTTP limits', async () => {
-  const { connect, sizes } = await start()
+  const { connect, sizes } = await start({ authorize: () => true })
   const { client } = connect()
   await client.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
   const expected: Array<string> = []
@@ -292,7 +298,7 @@ test('reads twenty maximum frames completely in order at default HTTP limits', a
 }, 90_000)
 
 test('a maximum publish has twenty-five percent HTTP request headroom', async () => {
-  const { connect } = await start({ requestHeadroom: true })
+  const { connect } = await start({ authorize: () => true, transport: { requestHeadroom: true } })
   const { client } = connect()
   await expect(
     client.request('hub/v1/publish', {

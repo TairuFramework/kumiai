@@ -10,6 +10,7 @@ import {
   testLogHubConformance,
 } from '@kumiai/hub-conformance'
 import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { createSharedHub } from '@kumiai/hub-tunnel'
 import { fromB64, fromUTF, toB64, toB64U } from '@sozai/codec'
@@ -28,7 +29,11 @@ type WireLogHub = ConformanceLogHub & {
   backingStoreID: () => Promise<string>
 }
 
-function createWireLogHub(options: { maxRetention: number; maxDepth: number }): WireLogHub {
+function createWireLogHub(options: {
+  maxRetention: number
+  maxDepth: number
+  authorize?: AuthorizeHook
+}): WireLogHub {
   const store = createMemoryStore({
     maxDepth: options.maxDepth,
     retention: { max: options.maxRetention },
@@ -36,7 +41,13 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
   const identity = randomIdentity()
   const first: HubTransports = new DirectTransports()
   const transports = [first]
-  const hub = createHub({ identity, store, transport: first.server, purge: false })
+  const hub = createHub({
+    authorize: options.authorize,
+    identity,
+    store,
+    transport: first.server,
+    purge: false,
+  })
   const clients = new Map<string, HubClient>()
   const aliases = new Map<string, string>()
   const topics = new Map<string, string>()
@@ -204,25 +215,29 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
   }
 }
 
-testLogHubConformance({
+testLogHubConformance<WireLogHub>({
   supportsInfo: true,
   label: 'HubClient over hub-server wire',
   expectedStoreID: (hub) => hub.backingStoreID(),
-  createHub: createWireLogHub,
+  createHub: (options): WireLogHub => createWireLogHub({ ...options, authorize: () => true }),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
 })
 
-testAckConformance({
+testAckConformance<WireLogHub>({
   label: 'shared HubClient over hub-server wire',
-  createHub: createWireLogHub,
+  createHub: (options): WireLogHub => createWireLogHub({ ...options, authorize: () => true }),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
   redeliver: ({ hub, subscriberDID }) => hub.redeliver(subscriberDID),
 })
 
 test('shared wire claims preserve abandoned mail across lane reopening', async () => {
-  const hub = createWireLogHub({ maxRetention: MAX_RETENTION, maxDepth: MAX_DEPTH })
+  const hub = createWireLogHub({
+    authorize: () => true,
+    maxRetention: MAX_RETENTION,
+    maxDepth: MAX_DEPTH,
+  })
   const subscriberDID = 'did:key:bob'
   const topicID = 'topic:shared-claims'
   await hub.subscribe({ subscriberDID, topicID })

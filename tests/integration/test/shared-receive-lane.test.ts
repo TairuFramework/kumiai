@@ -39,7 +39,7 @@ function message(text: string): HubFrameMessageBody {
 }
 
 test('one host connection keeps peers and directed tunnels live across rotation and teardown', async () => {
-  const wire = createWireHub()
+  const wire = createWireHub({ authorize: () => true })
   const bodies = createEntryBodies()
   const aliceID = await deviceIdentity()
   const bobID = await deviceIdentity()
@@ -188,7 +188,7 @@ test('one host connection keeps peers and directed tunnels live across rotation 
 })
 
 test('traffic for a disposed peer stays durable without ending a surviving tunnel', async () => {
-  const wire = createWireHub()
+  const wire = createWireHub({ authorize: () => true })
   const aliceID = await deviceIdentity()
   const bobID = await deviceIdentity()
   const aliceWire = wire.connect(aliceID)

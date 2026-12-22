@@ -157,7 +157,10 @@ describe('rate limits on mutating operations', () => {
   })
 
   test('subscribe is throttled by the per-DID limiter', async () => {
-    const { handlers } = setup({ rateLimits: { perDID: { rate: 0, burst: 1 } } })
+    const { handlers } = setup({
+      authorize: () => true,
+      rateLimits: { perDID: { rate: 0, burst: 1 } },
+    })
     await (handlers['hub/v1/subscribe'] as any)(
       reqCtx({ prc: 'hub/v1/subscribe', param: { topicID: 't1' } }),
     )

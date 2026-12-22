@@ -9,7 +9,7 @@ const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('LogHub over the real hub-server wire', () => {
   test('publish, fetchTopic and push delivery all cross the wire', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const aliceID = randomIdentity()
     const bobID = randomIdentity()
     const alice = hub.connect(aliceID)
@@ -50,7 +50,7 @@ describe('LogHub over the real hub-server wire', () => {
 
 describe('Durable ack over the wire', () => {
   test('a mailbox frame every recipient acks is reclaimed: not redelivered to a fresh receive', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const aliceID = randomIdentity()
     const bobID = randomIdentity()
     const alice = hub.connect(aliceID)
@@ -89,7 +89,7 @@ describe('Durable ack over the wire', () => {
   })
 
   test('a mailbox frame that is not acked is redelivered to a fresh receive', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const aliceID = randomIdentity()
     const bobID = randomIdentity()
     const alice = hub.connect(aliceID)
@@ -125,7 +125,7 @@ describe('Durable ack over the wire', () => {
   })
 
   test('a log-class frame survives every ack and still serves from fetchTopic', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const aliceID = randomIdentity()
     const bobID = randomIdentity()
     const alice = hub.connect(aliceID)

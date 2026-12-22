@@ -245,6 +245,7 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
       const topicID = 'topic:empty-snapshot'
       await store.subscribe({ subscriberDID: DID, topicID })
       const handlers = createHandlers({
+        authorize: () => true,
         serverDID: 'did:key:hub',
         registry: new HubClientRegistry(),
         store,
@@ -450,6 +451,7 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
       const topicID = 'topic:delayed'
       await store.subscribe({ subscriberDID: DID, topicID })
       const handlers = createHandlers({
+        authorize: () => true,
         serverDID: 'did:key:hub',
         registry: new HubClientRegistry(),
         store,
@@ -556,6 +558,7 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     const topicID = 'topic:delayed-live'
     await store.subscribe({ subscriberDID: DID, topicID })
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
@@ -607,7 +610,12 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     })
     const { store } = drainGateStore([[frame('000000000001'), frame('000000000002')]], gate)
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
+    const handlers = createHandlers({
+      authorize: () => true,
+      serverDID: 'did:key:hub',
+      registry,
+      store,
+    })
 
     const controller = new AbortController()
     const written: Array<{ sequenceID: string }> = []
@@ -641,7 +649,12 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     })
     const { store } = drainGateStore([[frame('000000000001')], [frame('000000000002')]], gate)
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
+    const handlers = createHandlers({
+      authorize: () => true,
+      serverDID: 'did:key:hub',
+      registry,
+      store,
+    })
 
     const controller = new AbortController()
     const written: Array<{ sequenceID: string }> = []
@@ -671,7 +684,12 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     })
     const { store } = drainGateStore([[frame('000000000001')]], drainGate)
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
+    const handlers = createHandlers({
+      authorize: () => true,
+      serverDID: 'did:key:hub',
+      registry,
+      store,
+    })
 
     let openFlushWrite: () => void = () => {}
     const flushWriteGate = new Promise<void>((resolve) => {
@@ -829,6 +847,7 @@ describe('hub/v1/receive per-frame gate', () => {
       }
       const registry = new HubClientRegistry()
       const handlers = createHandlers({
+        authorize: () => true,
         serverDID: 'did:key:hub',
         registry,
         store: backlogStore([message]),
@@ -867,6 +886,7 @@ describe('hub/v1/receive per-frame gate', () => {
     const store = backlogStore(messages)
     const lookup = vi.spyOn(store, 'getTopicBinding')
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,

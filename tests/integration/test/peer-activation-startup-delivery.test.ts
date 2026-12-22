@@ -1,3 +1,4 @@
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { describe, expect, test } from 'vitest'
 
 import { cleanup } from './fixtures/activation-crash.js'
@@ -15,12 +16,19 @@ const settling = { timeout: 20_000 }
 type StartupParams = {
   variant: ActivationVariant
   unanchored?: boolean
+  authorize?: AuthorizeHook
 }
 
-async function startupScenario({ variant, unanchored = false }: StartupParams) {
+async function startupScenario({ variant, unanchored = false, authorize }: StartupParams) {
   const deliveries: Array<Delivery> = []
   const startup = { refusing: true, proofsFail: false, failedProofs: 0, onConstruct: () => {} }
-  const f = await activationScenario({ variant, unanchored, cleanup, durablePending: true })
+  const f = await activationScenario({
+    variant,
+    unanchored,
+    authorize,
+    cleanup,
+    durablePending: true,
+  })
   await f.creator.peer.resync()
   const bob = await f.invite({
     member: f.creator,
@@ -91,8 +99,8 @@ async function startupScenario({ variant, unanchored = false }: StartupParams) {
 
 describe('startup delivery without a host trigger', () => {
   test.each([
-    { variant: 'ordinary', unanchored: true },
-    { variant: 'registry', unanchored: true },
+    { variant: 'ordinary', unanchored: true, authorize: () => true },
+    { variant: 'registry', unanchored: true, authorize: () => true },
     { variant: 'ordinary', unanchored: false },
     { variant: 'registry', unanchored: false },
   ] as const)('restored records drain (%o)', async (params) => {
@@ -105,8 +113,8 @@ describe('startup delivery without a host trigger', () => {
   })
 
   test.each([
-    { variant: 'ordinary', unanchored: true },
-    { variant: 'registry', unanchored: true },
+    { variant: 'ordinary', unanchored: true, authorize: () => true },
+    { variant: 'registry', unanchored: true, authorize: () => true },
     { variant: 'ordinary', unanchored: false },
     { variant: 'registry', unanchored: false },
   ] as const)('frames published while the peer was closed arrive (%o)', async (params) => {

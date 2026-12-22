@@ -19,7 +19,7 @@ test.each(['garbage ciphertext', 'undecodable plaintext'])(
   'peer refuses a member commit with %s and receives the next valid frame',
   async (kind) => {
     const f = await createDelegatedGroup()
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const entrySlot = createLedgerEntrySlot()
     const receiver = makeMember({
       hub,

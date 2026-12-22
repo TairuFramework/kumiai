@@ -80,6 +80,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 300 })
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
@@ -105,6 +106,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 10, bytes: 3000 })
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
@@ -127,6 +129,7 @@ describe('hub/v1/receive ack window', () => {
     const bigWritten: Array<Frame> = []
     const bigRun = open({
       handlers: createHandlers({
+        authorize: () => true,
         serverDID: 'did:key:hub',
         registry: new HubClientRegistry(),
         store: big,
@@ -145,6 +148,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 600 })
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
@@ -173,6 +177,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 200 })
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
@@ -216,6 +221,7 @@ describe('hub/v1/receive ack window', () => {
       claimed.push(sequenceID)
     }
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
@@ -273,6 +279,7 @@ describe('hub/v1/receive ack window', () => {
     const ids = await seed({ store, count: 20 })
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry,
       store,
@@ -313,6 +320,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 40 })
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
@@ -337,7 +345,13 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     await store.subscribe({ subscriberDID: DID, topicID: TOPIC })
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store, receiveWindow: 4 })
+    const handlers = createHandlers({
+      authorize: () => true,
+      serverDID: 'did:key:hub',
+      registry,
+      store,
+      receiveWindow: 4,
+    })
     const feed = ackFeed()
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })
@@ -395,6 +409,7 @@ test('transition bytes consume the receive window', async () => {
   const feed = ackFeed()
   const run = open({
     handlers: createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry,
       store,

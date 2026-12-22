@@ -1,5 +1,6 @@
 import { createNapiCrypto } from '@kokuin/crypto-napi'
 import type { MultiKeyIdentity } from '@kokuin/token'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import {
   commitInvite,
   confirmationTag,
@@ -111,8 +112,15 @@ async function completeRecovery(recovery: ReturnType<GroupPeer<Protocols>['recov
   return completion
 }
 
-async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?: number } = {}) {
-  const hub = createWireHub()
+async function setup(
+  options: {
+    authorize?: AuthorizeHook
+    third?: boolean
+    deadlineMs?: number
+    timeoutMs?: number
+  } = {},
+) {
+  const hub = createWireHub({ authorize: options.authorize })
   const subscribes: Array<Promise<unknown>> = []
   const connect = (identity: MultiKeyIdentity) => {
     const connection = hub.connect(identity)
@@ -347,7 +355,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
 
 test('publication keeps the old handle until a survivor confirms, then delivers at the confirmed epoch', async () => {
   controlRecoveryClock()
-  const s = await setup({ deadlineMs: 10_000, timeoutMs: 60 })
+  const s = await setup({ authorize: () => true, deadlineMs: 10_000, timeoutMs: 60 })
   const pause = gate()
   cleanup.push(async () => pause.release())
   const seal = s.aliceMLS.sealRecoveryVerdict.bind(s.aliceMLS)
@@ -407,7 +415,7 @@ test('publication keeps the old handle until a survivor confirms, then delivers 
 
 test('lost confirmations through the deadline leave an orphan which the next rejoin collects', async () => {
   controlRecoveryClock()
-  const s = await setup({ timeoutMs: 60 })
+  const s = await setup({ authorize: () => true, timeoutMs: 60 })
   const publish = s.aliceConnection.publish.bind(s.aliceConnection)
   let dropping = true
   let dropped = false
@@ -451,7 +459,7 @@ test('lost confirmations through the deadline leave an orphan which the next rej
 
 test('simultaneous recovery releases both lanes while a third member confirms', async () => {
   controlRecoveryClock()
-  const s = await setup({ third: true, deadlineMs: 10_000, timeoutMs: 60 })
+  const s = await setup({ authorize: () => true, third: true, deadlineMs: 10_000, timeoutMs: 60 })
   const pause = gate()
   cleanup.push(async () => pause.release())
   const fetch = s.bobConnection.fetchTopic.bind(s.bobConnection)
@@ -492,7 +500,7 @@ test('simultaneous recovery releases both lanes while a third member confirms', 
 
 test('stale GroupInfo is superseded and retried without adopting the stale candidate', async () => {
   controlRecoveryClock()
-  const s = await setup({ deadlineMs: 10_000, timeoutMs: 60 })
+  const s = await setup({ authorize: () => true, deadlineMs: 10_000, timeoutMs: 60 })
   const source = s.aliceGroup()
   const stalePort = createGroupMLS({
     access: simpleHandleAccess({ handle: () => source, adopt: () => {} }),
@@ -565,7 +573,7 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
 })
 
 test('an invalid verdict envelope and a copied request for another position suppress nothing', async () => {
-  const s = await setup({ deadlineMs: 10_000 })
+  const s = await setup({ authorize: () => true, deadlineMs: 10_000 })
   let previous: RecoveryConfirmRequest | undefined
   const publish = s.bobConnection.publish.bind(s.bobConnection)
   s.bobConnection.publish = async (value) => {
@@ -622,7 +630,7 @@ test('an invalid verdict envelope and a copied request for another position supp
 
 test('forged confirmations are ignored and an unknown signer refusal is advisory', async () => {
   controlRecoveryClock()
-  const s = await setup({ timeoutMs: 60 })
+  const s = await setup({ authorize: () => true, timeoutMs: 60 })
   const outsider = await deviceIdentity({ crypto })
   let refusalOpened = false
   const open = s.bobMLS.openRecoveryVerdict.bind(s.bobMLS)
@@ -707,7 +715,7 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
 })
 
 test('a ratchet of the old handle while pending invalidates adoption on revalidation', async () => {
-  const s = await setup({ deadlineMs: 10_000 })
+  const s = await setup({ authorize: () => true, deadlineMs: 10_000 })
   const source = s.aliceGroup()
   const carol = await deviceIdentity({ crypto })
   const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
@@ -764,7 +772,7 @@ test('a ratchet of the old handle while pending invalidates adoption on revalida
 
 test('confirmation requests received during another recovery preflight pull after the lane releases', async () => {
   controlRecoveryClock()
-  const s = await setup({ third: true, deadlineMs: 10_000, timeoutMs: 60 })
+  const s = await setup({ authorize: () => true, third: true, deadlineMs: 10_000, timeoutMs: 60 })
   const pause = gate()
   cleanup.push(async () => pause.release())
   const prepare = s.bobMLS.prepareRecovery.bind(s.bobMLS)
@@ -789,7 +797,7 @@ test('confirmation requests received during another recovery preflight pull afte
 test.each(['policy', 'invalid'] as const)(
   'authoritative %s refusal holds until explicit recovery',
   async (reason) => {
-    const s = await setup({ deadlineMs: 10_000 })
+    const s = await setup({ authorize: () => true, deadlineMs: 10_000 })
     const process = s.aliceMLS.processCommit.bind(s.aliceMLS)
     vi.spyOn(s.aliceMLS, 'processCommit').mockImplementation(async () => {
       const epoch = await s.aliceMLS.readEpoch()
@@ -819,6 +827,7 @@ test.each([false, true])(
   'a removed last-known signer is advisory with survivors silent: %s',
   async (silent) => {
     const s = await setup({
+      authorize: () => true,
       third: true,
       deadlineMs: silent ? 2000 : 10_000,
     })
@@ -918,7 +927,7 @@ test.each([false, true])(
 test.each(['policy', 'invalid'] as const)(
   'real adapter refuses external recovery rejected by %s checks',
   async (reason) => {
-    const s = await setup({ deadlineMs: 10_000 })
+    const s = await setup({ authorize: () => true, deadlineMs: 10_000 })
     const original = s.aliceGroup()
     if (reason === 'policy') {
       const rejector = original.clone()
@@ -976,7 +985,7 @@ test.each(['policy', 'invalid'] as const)(
 )
 
 test('a lost verdict is retransmitted using the cached seal', async () => {
-  const s = await setup({ deadlineMs: 10_000 })
+  const s = await setup({ authorize: () => true, deadlineMs: 10_000 })
   const publish = s.aliceConnection.publish.bind(s.aliceConnection)
   let lost = false
   const verdicts: Array<Uint8Array> = []
@@ -998,7 +1007,7 @@ test('a lost verdict is retransmitted using the cached seal', async () => {
 
 test('an expired unconfirmed request recovers after the responder advances without a restart', async () => {
   controlRecoveryClock()
-  const s = await setup({ timeoutMs: 60 })
+  const s = await setup({ authorize: () => true, timeoutMs: 60 })
   const publish = s.aliceConnection.publish.bind(s.aliceConnection)
   let dropping = true
   let verdicts = 0

@@ -586,6 +586,7 @@ describe('wake on publish', () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, dispose } = await createTestHubPair({
+      authorize: () => true,
       wake: { registry, sender },
     })
     await registry.put({
@@ -613,6 +614,7 @@ describe('wake on publish', () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, bringOnline, dispose } = await createTestHubPair({
+      authorize: () => true,
       wake: { registry, sender },
     })
     await registry.put({
@@ -633,6 +635,7 @@ describe('wake on publish', () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, dispose } = await createTestHubPair({
+      authorize: () => true,
       wake: { registry, sender },
     })
     await registry.put({
@@ -653,6 +656,7 @@ describe('wake on publish', () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, publisherDID, dispose } = await createTestHubPair({
+      authorize: () => true,
       wake: { registry, sender },
     })
     await registry.put({
@@ -672,6 +676,7 @@ describe('wake on publish', () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, bringOnline, dispose } = await createTestHubPair({
+      authorize: () => true,
       wake: { registry, sender, debounceMs: 300 },
     })
     await registry.put({
@@ -695,6 +700,7 @@ describe('wake on publish', () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, dispose } = await createTestHubPair({
+      authorize: () => true,
       wake: { registry, sender, debounceMs: 300 },
     })
     await registry.put({
@@ -853,6 +859,7 @@ describe('createHub wake wiring', () => {
     const registry = createMemoryWakeRegistry()
     const events: Array<{ method: string; did?: string; error?: unknown }> = []
     const { publisher, offlineDID, dispose } = await createTestHubPair({
+      authorize: () => true,
       onStoreError: (event) => events.push(event),
       wake: { registry, sender: { send: async () => 'retry' } },
     })
@@ -875,6 +882,7 @@ describe('createHub wake wiring', () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, dispose } = await createTestHubPair({
+      authorize: () => true,
       wake: { registry, sender, debounceMs: 500 },
     })
     await registry.put({
@@ -924,6 +932,7 @@ describe('a throwing wake dispatcher', () => {
     }
     const storeErrors: Array<{ method: string; did?: string }> = []
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       registry,
       store,

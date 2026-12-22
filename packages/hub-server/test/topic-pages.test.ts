@@ -7,12 +7,13 @@ import type { FetchTopicParams, HubProtocol, HubStore } from '@kumiai/hub-protoc
 import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
 import { expect, onTestFinished, test } from 'vitest'
 
+import type { AuthorizeHook } from '../src/authorize.js'
 import { createHub } from '../src/hub.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 
 const TOPIC = 'A'.repeat(43)
 
-function setup(store: HubStore) {
+function setup(store: HubStore, authorize?: AuthorizeHook) {
   const transports = new DirectTransports<
     AnyServerMessageOf<HubProtocol>,
     AnyClientMessageOf<HubProtocol>
@@ -20,6 +21,7 @@ function setup(store: HubStore) {
   const identity = randomIdentity({ crypto: nodeCrypto })
   const caller = randomIdentity()
   const hub = createHub({
+    authorize,
     identity,
     store,
     transport: transports.server,
@@ -60,7 +62,7 @@ test('bounds a signed page including encoded transitions and reads through exclu
       }
     },
   }
-  const { client, did } = setup(store)
+  const { client, did } = setup(store, () => true)
   await base.subscribe({ subscriberDID: did, topicID: TOPIC })
   const expected: Array<string> = []
   for (let index = 0; index < 20; index++) {
@@ -88,13 +90,16 @@ test('bounds a signed page including encoded transitions and reads through exclu
 test('serves five hundred small frames with at most thirty two bounded store reads', async () => {
   const base = createMemoryStore()
   const reads: Array<FetchTopicParams> = []
-  const { client, did } = setup({
-    ...base,
-    fetchTopic: async (params) => {
-      reads.push(params)
-      return await base.fetchTopic(params)
+  const { client, did } = setup(
+    {
+      ...base,
+      fetchTopic: async (params) => {
+        reads.push(params)
+        return await base.fetchTopic(params)
+      },
     },
-  })
+    () => true,
+  )
   await base.subscribe({ subscriberDID: did, topicID: TOPIC })
   for (let index = 0; index < 500; index++) {
     await base.publish({
@@ -118,33 +123,36 @@ for (const change of ['prune', 'publish', 'unsubscribe'] as const) {
     const published: Array<string> = []
     let firstHead: string | null = null
     let firstOldest: string | null = null
-    const { client, did } = setup({
-      ...base,
-      fetchTopic: async (params) => {
-        if (++reads === 2) {
-          if (change === 'prune') {
-            const before = published[20]
-            if (before == null) throw new Error('Prune boundary missing')
-            await base.trim({ topicID: TOPIC, before })
+    const { client, did } = setup(
+      {
+        ...base,
+        fetchTopic: async (params) => {
+          if (++reads === 2) {
+            if (change === 'prune') {
+              const before = published[20]
+              if (before == null) throw new Error('Prune boundary missing')
+              await base.trim({ topicID: TOPIC, before })
+            }
+            if (change === 'unsubscribe')
+              await base.unsubscribe({ subscriberDID: did, topicID: TOPIC })
+            if (change === 'publish')
+              await base.publish({
+                senderDID: did,
+                topicID: TOPIC,
+                payload: new Uint8Array([99]),
+                retain: 'log',
+              })
           }
-          if (change === 'unsubscribe')
-            await base.unsubscribe({ subscriberDID: did, topicID: TOPIC })
-          if (change === 'publish')
-            await base.publish({
-              senderDID: did,
-              topicID: TOPIC,
-              payload: new Uint8Array([99]),
-              retain: 'log',
-            })
-        }
-        const result = await base.fetchTopic(params)
-        if (reads === 1) {
-          firstHead = result.head
-          firstOldest = result.oldest
-        }
-        return result
+          const result = await base.fetchTopic(params)
+          if (reads === 1) {
+            firstHead = result.head
+            firstOldest = result.oldest
+          }
+          return result
+        },
       },
-    })
+      () => true,
+    )
     await base.subscribe({ subscriberDID: did, topicID: TOPIC })
     for (let index = 0; index < 40; index++) {
       const result = await base.publish({
@@ -180,7 +188,7 @@ for (const change of ['prune', 'publish', 'unsubscribe'] as const) {
 
 test('preserves the first batch gap when later batches have no gap', async () => {
   const store = createMemoryStore()
-  const { client, did } = setup(store)
+  const { client, did } = setup(store, () => true)
   await store.subscribe({ subscriberDID: did, topicID: TOPIC })
   const ids: Array<string> = []
   for (let index = 0; index < 40; index++) {

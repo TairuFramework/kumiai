@@ -10,6 +10,7 @@ import {
 import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type { HubProtocol, PublishParams, StoredMessage } from '@kumiai/hub-protocol'
 import { RateLimitedError } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import type { GroupMLS, GroupMLSProcessCommitParams } from '@kumiai/rpc'
@@ -108,9 +109,9 @@ type WireTransport = DirectTransports<
 
 export function wireFixture(
   cleanup: Array<() => Promise<unknown>>,
-  initialNow = Math.floor(Date.now() / 1000),
+  options: { now?: number; authorize?: AuthorizeHook } = {},
 ) {
-  let now = initialNow
+  let now = options.now ?? Math.floor(Date.now() / 1000)
   let identity = randomIdentity()
   const first: WireTransport = new DirectTransports()
   const transports = [first]
@@ -119,6 +120,7 @@ export function wireFixture(
   const limitedTopics = new Set<string>()
   const makeHub = (transport: WireTransport['server']) =>
     createHub({
+      authorize: options.authorize,
       identity,
       signReply: true,
       replay: { now: () => Date.now() },

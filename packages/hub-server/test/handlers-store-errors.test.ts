@@ -272,6 +272,7 @@ describe('a publish whose fan-out cannot read its subscribers still succeeds', (
     const store = failingStore('getSubscribers', boom)
     const seen: Array<HubStoreErrorEvent> = []
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       store,
       registry: new HubClientRegistry(),
@@ -301,6 +302,7 @@ describe('a publish whose fan-out cannot read its subscribers still succeeds', (
   test('a hook that throws does not fail the publish', async () => {
     const store = failingStore('getSubscribers', new Error('subscriber index is gone'))
     const handlers = createHandlers({
+      authorize: () => true,
       serverDID: 'did:key:hub',
       store,
       registry: new HubClientRegistry(),

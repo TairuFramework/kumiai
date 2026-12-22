@@ -137,7 +137,7 @@ describe('topicID schema is enforced at the wire boundary', () => {
   })
 
   test('a schema-valid 43-char topicID is accepted at the same boundary', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client: alice } = ctx.connect()
 
     await expect(
@@ -209,12 +209,14 @@ describe('hub replay protection across restarts', () => {
     hubIdentity,
     message,
     replay,
+    authorize,
   }: {
     hubIdentity: OwnIdentity
     message: AnyClientMessageOf<HubProtocol>
     replay?: HubReplayOptions
+    authorize?: CreateHubParams['authorize']
   }) {
-    const ctx = createTestHub({ hubIdentity, replay })
+    const ctx = createTestHub({ hubIdentity, replay, authorize })
     const transports: HubTransports = new DirectTransports()
     ctx.hub.server.handle(transports.server)
     try {
@@ -244,12 +246,26 @@ describe('hub replay protection across restarts', () => {
     })
 
     const signedMessage = message as unknown as AnyClientMessageOf<HubProtocol>
-    expect(await sendReplayRequest({ hubIdentity, message: signedMessage, replay })).toMatchObject({
+    expect(
+      await sendReplayRequest({
+        authorize: () => true,
+        hubIdentity,
+        message: signedMessage,
+        replay,
+      }),
+    ).toMatchObject({
       typ: 'result',
       rid: 'replay-request',
       val: { subscribed: true },
     })
-    expect(await sendReplayRequest({ hubIdentity, message: signedMessage, replay })).toMatchObject({
+    expect(
+      await sendReplayRequest({
+        authorize: () => true,
+        hubIdentity,
+        message: signedMessage,
+        replay,
+      }),
+    ).toMatchObject({
       typ: 'error',
       rid: 'replay-request',
       code: 'EK09',
@@ -274,14 +290,24 @@ describe('hub replay protection across restarts', () => {
 
     const signedMessage = message as unknown as AnyClientMessageOf<HubProtocol>
     expect(
-      await sendReplayRequest({ hubIdentity, message: signedMessage, replay: { cache } }),
+      await sendReplayRequest({
+        authorize: () => true,
+        hubIdentity,
+        message: signedMessage,
+        replay: { cache },
+      }),
     ).toMatchObject({
       typ: 'result',
       rid: 'replay-request',
       val: { subscribed: true },
     })
     expect(
-      await sendReplayRequest({ hubIdentity, message: signedMessage, replay: { cache } }),
+      await sendReplayRequest({
+        authorize: () => true,
+        hubIdentity,
+        message: signedMessage,
+        replay: { cache },
+      }),
     ).toMatchObject({
       typ: 'error',
       rid: 'replay-request',
@@ -305,12 +331,16 @@ describe('hub replay protection across restarts', () => {
     })
 
     const signedMessage = message as unknown as AnyClientMessageOf<HubProtocol>
-    expect(await sendReplayRequest({ hubIdentity, message: signedMessage })).toMatchObject({
+    expect(
+      await sendReplayRequest({ authorize: () => true, hubIdentity, message: signedMessage }),
+    ).toMatchObject({
       typ: 'result',
       rid: 'replay-request',
       val: { subscribed: true },
     })
-    expect(await sendReplayRequest({ hubIdentity, message: signedMessage })).toMatchObject({
+    expect(
+      await sendReplayRequest({ authorize: () => true, hubIdentity, message: signedMessage }),
+    ).toMatchObject({
       typ: 'result',
       rid: 'replay-request',
       val: { subscribed: true },
@@ -320,7 +350,7 @@ describe('hub replay protection across restarts', () => {
 
 describe('hub pub/sub', () => {
   test('publish fans out to subscribers (live)', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bob } = ctx.connect(bobIdentity)
@@ -347,7 +377,7 @@ describe('hub pub/sub', () => {
 
   test('publish to a topic with no subscribers stores nothing', async () => {
     const store = createMemoryStore()
-    const ctx = createTestHub({ store })
+    const ctx = createTestHub({ authorize: () => true, store })
     const { client: alice } = ctx.connect()
 
     await alice.request('hub/v1/publish', {
@@ -361,7 +391,7 @@ describe('hub pub/sub', () => {
   })
 
   test('offline subscriber receives queued messages on connect', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
 
@@ -388,7 +418,7 @@ describe('hub pub/sub', () => {
   test('ack drains the store', async () => {
     const store = createMemoryStore()
     const ackSpy = vi.spyOn(store, 'ack')
-    const ctx = createTestHub({ store })
+    const ctx = createTestHub({ authorize: () => true, store })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bobSetup } = ctx.connect(bobIdentity)
@@ -415,7 +445,7 @@ describe('hub pub/sub', () => {
   })
 
   test('redelivers unacked messages on reconnect', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bobSetup } = ctx.connect(bobIdentity)
@@ -448,7 +478,7 @@ describe('hub pub/sub', () => {
   })
 
   test('does not deliver or store messages for unsubscribed topics', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bob } = ctx.connect(bobIdentity)
@@ -486,7 +516,7 @@ describe('hub pub/sub', () => {
   })
 
   test('unsubscribe stops further delivery', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bob } = ctx.connect(bobIdentity)
@@ -517,7 +547,7 @@ describe('hub pub/sub', () => {
   })
 
   test('a second hub/v1/receive for the same DID takes over the push lane', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bob } = ctx.connect(bobIdentity)
@@ -553,7 +583,10 @@ describe('hub pub/sub', () => {
   })
 
   test('a backlog larger than one page drains fully and in order, once each', async () => {
-    const ctx = createTestHub({ rateLimits: { perDID: { rate: 1000, burst: 1000 } } })
+    const ctx = createTestHub({
+      authorize: () => true,
+      rateLimits: { perDID: { rate: 1000, burst: 1000 } },
+    })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bobSetup } = ctx.connect(bobIdentity)
@@ -626,6 +659,7 @@ describe('hub invocation and attribution', () => {
     let message: unknown
     const resolveAttribution = vi.fn(async () => attribution)
     const ctx = createTestHub({
+      authorize: () => true,
       store,
       onInvocation: (invocation) => {
         message = invocation.message
@@ -658,6 +692,7 @@ describe('hub invocation and attribution', () => {
       const store = createMemoryStore()
       const publish = vi.spyOn(store, 'publish')
       const ctx = createTestHub({
+        authorize: () => true,
         store,
         ...(configured ? { resolveAttribution: () => undefined } : {}),
       })
@@ -788,7 +823,10 @@ describe('hub authorization', () => {
 
 describe('hub rate limiting', () => {
   test('rejects publishes beyond the per-DID burst', async () => {
-    const ctx = createTestHub({ rateLimits: { perDID: { rate: 0, burst: 2 } } })
+    const ctx = createTestHub({
+      authorize: () => true,
+      rateLimits: { perDID: { rate: 0, burst: 2 } },
+    })
     const { client: alice } = ctx.connect()
     await alice.request('hub/v1/publish', {
       param: { topicID: TOPIC, payload: encodePayload('1') },
@@ -886,7 +924,7 @@ describe('a store failure the hub declines to turn into a request failure is rep
 
 describe('subscription fencing at the signed wire boundary', () => {
   test('unfenced unsubscribe preserves its legacy success response for absent membership', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client } = ctx.connect()
     const topicID = fixtureTopic('unfenced-no-op')
     try {
@@ -906,7 +944,7 @@ describe('subscription fencing at the signed wire boundary', () => {
   })
 
   test('returns the generation and accepts only canonical decimal fences', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     const { client } = ctx.connect()
     const topicID = fixtureTopic('fenced-subscription')
     try {
@@ -941,7 +979,7 @@ describe('subscription fencing at the signed wire boundary', () => {
 })
 
 test('topic fetch defaults to the protocol cap and rejects oversized requests', async () => {
-  const testHub = createTestHub()
+  const testHub = createTestHub({ authorize: () => true })
   const { client, identity } = testHub.connect()
   try {
     await testHub.store.subscribe({ subscriberDID: identity.id, topicID: TOPIC })
@@ -976,7 +1014,7 @@ test('topic fetch defaults to the protocol cap and rejects oversized requests', 
 
 describe('sequence cursor validation at the wire boundary', () => {
   test.each(['', 'abc', '00000000000a'])('fetch rejects after %j', async (after) => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     onTestFinished(() => ctx.dispose())
     const { client } = ctx.connect()
     await client.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
@@ -999,7 +1037,7 @@ describe('sequence cursor validation at the wire boundary', () => {
   })
 
   test('accepts a 12-digit after for fetch and receive', async () => {
-    const ctx = createTestHub()
+    const ctx = createTestHub({ authorize: () => true })
     onTestFinished(() => ctx.dispose())
     const { client, identity } = ctx.connect()
     await ctx.store.subscribe({ subscriberDID: identity.id, topicID: TOPIC })

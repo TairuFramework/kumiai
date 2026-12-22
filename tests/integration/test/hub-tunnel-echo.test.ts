@@ -32,7 +32,7 @@ type Protocol = typeof protocol
 
 describe('hub-tunnel echo', () => {
   test('client → server round-trip via the real hub wire', async () => {
-    const hub = createWireHub()
+    const hub = createWireHub({ authorize: () => true })
     const clientID = randomIdentity()
     const serverID = randomIdentity()
     const clientHub = hub.connect(clientID)

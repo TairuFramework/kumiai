@@ -24,7 +24,7 @@ import { createWireHub } from './log-hub-over-wire.js'
 
 test('two peers add a controller-bound delegated leaf through the hub and retain equal token digests', async () => {
   const f = await createDelegatedGroup()
-  const wire = createWireHub()
+  const wire = createWireHub({ authorize: () => true })
   const frames: Array<Uint8Array> = []
   const hub: WireHub = {
     dispose: wire.dispose,

@@ -203,7 +203,7 @@ test('existing limiters run after sender admission and before discovery quota', 
 })
 
 test('claim stops live delivery to a removed reader', async () => {
-  const { handlers, subscribe, publish } = setup()
+  const { handlers, subscribe, publish } = setup({ authorize: () => true })
   await subscribe(OTHER)
   const written: Array<unknown> = []
   const controller = new AbortController()

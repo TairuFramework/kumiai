@@ -254,6 +254,7 @@ test('an unsubscribe carries no document once both sides know each other', async
   const hub = await deviceIdentity()
   const db = new HozonDB({ adapter: new NodeSQLiteAdapter({ database: ':memory:' }) })
   const { server } = await composeHubServer({
+    authorize: () => true,
     db,
     identity: hub,
     signReply: isVerifiableHubProcedure,

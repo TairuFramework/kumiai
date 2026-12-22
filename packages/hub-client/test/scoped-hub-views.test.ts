@@ -4,6 +4,7 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { normalizeDID, randomIdentity, type SigningIdentity } from '@kokuin/token'
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
+import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubReceiveSubscription, MailboxHub } from '@kumiai/hub-tunnel'
 import { TimeoutInterruption } from '@sozai/async'
@@ -45,12 +46,13 @@ async function peer4() {
 
 type DeviceOptions = { embedLongForm?: boolean }
 
-function startHub(): {
+function startHub(authorize?: AuthorizeHook): {
   device: (identity: SigningIdentity, options?: DeviceOptions) => ReconnectingDeviceHub
 } {
   const hubIdentity = randomIdentity()
   const serverTransports: HubTransports = new DirectTransports()
   const hub = createHub({
+    authorize,
     transport: serverTransports.server,
     store: createMemoryStore(),
     identity: hubIdentity,
@@ -111,7 +113,7 @@ async function publish({ device, sender, topicID, payload }: PublishParams): Pro
 
 describe('createPeerScopedHubView', () => {
   test("peer-scoped view drops another sender's frame before the consumer sees it", async () => {
-    const hub = startHub()
+    const hub = startHub(() => true)
     const receiver = randomIdentity()
     const peer = randomIdentity()
     const other = randomIdentity()
@@ -132,7 +134,7 @@ describe('createPeerScopedHubView', () => {
   })
 
   test('peer-scoped view receives the canonical sender from a long-form authenticated issuer', async () => {
-    const hub = startHub()
+    const hub = startHub(() => true)
     const receiver = randomIdentity()
     const peer = await peer4()
     const other = await peer4()
@@ -208,7 +210,7 @@ describe('createPeerScopedHubView', () => {
   })
 
   test('peer-scoped view subscribes once per topic and never unsubscribes', async () => {
-    const hub = startHub()
+    const hub = startHub(() => true)
     const receiver = randomIdentity()
     const peer = randomIdentity()
     const first = wireTopic('peer-scoped:armed-1')
@@ -246,7 +248,7 @@ describe('createPeerScopedHubView', () => {
 
 describe('createSenderScopedHubView', () => {
   test("sender-scoped view forwards the caller's topic scope and adds senderDID", async () => {
-    const hub = startHub()
+    const hub = startHub(() => true)
     const receiver = randomIdentity()
     const peer = randomIdentity()
     const other = randomIdentity()
