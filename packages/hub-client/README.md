@@ -286,10 +286,10 @@ An approval granted after that connection's denial survives. Failed and unverifi
 Long and short forms of the same did:peer:4 compare as one identity.
 Approval accepts a new audience, without asserting continuity of its stored chain state.
 
-Reply authentication failures formerly numbered EK11 through EK14 now share EK09.
-A local `ServerAuthenticationError` with `REPLY_IDENTITY_MISMATCH` (formerly EK13) counts as
-access denial. For `REPLY_UNSIGNED` (EK11), `REPLY_INVALID_SIGNATURE` (EK12) and
-`REPLY_UNBOUND` (EK14), retained subscriptions retry with backoff. A direct subscribe rejects its original
+Reply authentication failures share `EK09`.
+A local `ServerAuthenticationError` with `REPLY_IDENTITY_MISMATCH` counts as
+access denial. For `REPLY_UNSIGNED`, `REPLY_INVALID_SIGNATURE` and
+`REPLY_UNBOUND`, retained subscriptions retry with backoff. A direct subscribe rejects its original
 authentication error even while receive remains open. Its topic is retained and retried on reconnect or `retryNow()`.
 Call `unsubscribe` to drop the retained topic, but only when no other subscriber on the adapter holds it.
 A rejected subscribe is not counted, so that call would release the other subscription.

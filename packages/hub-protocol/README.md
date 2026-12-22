@@ -11,10 +11,9 @@ that cross the wire. Types, schemas and pure chain rules - no client, no server,
   `hub/v1/keypackage/upload`, `hub/v1/keypackage/fetch`, `hub/v1/keypackage/status`.
 - `HubStore` and its params/result types - the storage contract, verified by
   `@kumiai/hub-conformance`.
-- `HeadMismatchError`, `NotSubscribedError`, `RetentionExceededError`, `HUB_ERROR_CODES`,
-  `hubErrorCodeOf`, `hubErrorFromCode` - the named errors and their wire codes, so a caller can tell
-  "I lost the compare-and-set, rebase and retry" from "the hub is unreachable". A transport failure
-  carries no hub code at all.
+- `HubErrors`, `HubErrorReason` and `getHubErrorReason` identify refusals from local stores
+  and remote hubs. For example, `HEAD_MISMATCH` means a competing publish won the race.
+  Fetch the new head and rebuild the publish before retrying.
 - `discoveryTopic(did)` - the topic on which a DID can be reached before it shares a group. Pass the DID as `normalizeDID` returns it.
 - `keyPackageDigest` - SHA-256 hex digest of a stored key package string, used to compare a client's
   retained last-resort record against `hub/v1/keypackage/status`'s `lastResort` field.
@@ -123,34 +122,34 @@ Welcome readers gain no unproved parent history. MLS opening still requires the 
 
 ## Chain errors
 
-`HUB_ERROR_CODES`, `hubErrorCodeOf` and `hubErrorFromCode` include these exported errors.
-The named wire errors extend the exported abstract `HubError` class.
-Its `code` getter returns a `HubErrorCode`. `hubErrorFromCode({ code, message })` returns `HubError | null`.
-`hubErrorCodeOf(error)` returns a recognised code or null.
+Local hub errors extend `HubError`. A remote refusal arrives as an Enkaku `RequestError`
+with the same category code, message and exact reason in `data.reason`.
+`getHubErrorReason(error)` returns a `HubErrorReason` for a direct hub refusal or null.
+For a single case, use `HubErrors.isDirect(error, 'HEAD_MISMATCH')`.
 
-`hubRetryKind(code)` returns a `HubRetryKind` or null.
+`hubRetryKind(reason)` returns a `HubRetryKind` or null.
 
-| Code | Retry kind |
+| Reason | Retry kind |
 | --- | --- |
-| `HUB_RATE_LIMITED` | `same` |
-| `HUB_STALE_EPOCH`, `HUB_CONTROLLER_STALE` | `refresh` |
-| `HUB_HEAD_MISMATCH` | `rebuild` |
-| `HUB_NODE_UNKNOWN` | `conditional` |
-| Other hub codes | null |
+| `RATE_LIMITED` | `same` |
+| `STALE_EPOCH`, `CONTROLLER_STALE` | `refresh` |
+| `HEAD_MISMATCH` | `rebuild` |
+| `NODE_UNKNOWN`, `TOPIC_NOT_BOUND` | `conditional` |
+| Other hub reasons | null |
 
 The classifier describes retry handling. It does not retry requests.
 
-| Error | Wire code | Meaning |
+| Error | Code and reason | Meaning |
 | --- | --- | --- |
-| `ChainExistsError` | `HUB_CHAIN_EXISTS` | Conflicting genesis for an existing chain. |
-| `TopicInUseError` | `HUB_TOPIC_IN_USE` | A requested binding conflicts with occupied or bound topics. |
-| `StaleEpochError` | `HUB_STALE_EPOCH` | An action uses a superseded node. |
-| `SupersededError` | `HUB_SUPERSEDED` | An action uses a dead node, or rotation/adoption uses a superseded or dead parent. |
-| `NodeUnknownError` | `HUB_NODE_UNKNOWN` | The requested chain or node is unknown. |
-| `ControllerStaleError` | `HUB_CONTROLLER_STALE` | The controller key or adoption sequence is stale. |
-| `EpochKeyMismatchError` | `HUB_EPOCH_KEY_MISMATCH` | An epoch proof fails verification under the recorded node key. |
-| `ProofRequiredError` | `HUB_PROOF_REQUIRED` | The caller lacks the required recorded proof. |
-| `InvalidStatementError` | `HUB_INVALID_STATEMENT` | A statement, signature, binding or replay identity is invalid. |
+| `ChainExistsError` | `KM06 CHAIN_EXISTS` | Conflicting genesis for an existing chain. |
+| `TopicInUseError` | `KM06 TOPIC_IN_USE` | A requested binding conflicts with occupied or bound topics. |
+| `StaleEpochError` | `KM06 STALE_EPOCH` | An action uses a superseded node. |
+| `SupersededError` | `KM06 SUPERSEDED` | An action uses a dead node, or rotation/adoption uses a superseded or dead parent. |
+| `NodeUnknownError` | `KM05 NODE_UNKNOWN` | The requested chain or node is unknown. |
+| `ControllerStaleError` | `KM06 CONTROLLER_STALE` | The controller key or adoption sequence is stale. |
+| `EpochKeyMismatchError` | `KM02 EPOCH_KEY_MISMATCH` | An epoch proof fails verification under the recorded node key. |
+| `ProofRequiredError` | `KM02 PROOF_REQUIRED` | The caller lacks the required recorded proof. |
+| `InvalidStatementError` | `KM02 INVALID_STATEMENT` | A statement, signature, binding or replay identity is invalid. |
 
 ## Chain store contract
 
@@ -384,7 +383,7 @@ DID/protocol discovery.
 ## Guarded reads
 
 `requireBound?: string` on fetch and subscribe names the expected chain ID (43 base64url
-characters). An absent or other-chain binding returns `HUB_TOPIC_NOT_BOUND`
+characters). An absent or other-chain binding returns `KM05 TOPIC_NOT_BOUND`
 (`TopicNotBoundError`, retry kind `conditional`), disclosing no owner, kind or frames. A guard
 failure consumes the bound-read DID budget once, before inline proofs, host hooks, frame reads or
 subscription writes. Stores recheck within their read snapshot or subscription transaction. Fetch

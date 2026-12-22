@@ -71,7 +71,12 @@ import type { GroupExtension, YieldOptions } from './types.js'
 
 export { leafAt } from './engine/lifecycle.js'
 
-export type CommitRejectionReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
+const commitRejectionReasons = ['binding', 'lapse', 'floor', 'policy', 'invalid'] as const
+export type CommitRejectionReason = (typeof commitRejectionReasons)[number]
+
+export function isCommitRejectionReason(value: unknown): value is CommitRejectionReason {
+  return commitRejectionReasons.some((reason) => reason === value)
+}
 
 export function rejectionReason(error: unknown): CommitRejectionReason {
   if (error instanceof LeafLapsedError) return 'lapse'

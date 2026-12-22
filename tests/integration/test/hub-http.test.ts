@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Client } from '@enkaku/client'
+import { Client, RequestError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import { HozonDB } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
@@ -163,6 +163,45 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     const fetched = await client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC_ID } })
     return fetched.messages.find((message) => message.payload === PAYLOAD)
   }
+
+  test('the peer that loses a publish race rebuilds against the winning head', async () => {
+    const { server, identity } = await start({ db: open(), authorize: () => true })
+    const peer = () => connect({ url: server.url, serverID: identity.id })
+    const peers = [peer(), peer()]
+    await Promise.all(
+      peers.map((client) => client.request('hub/v1/subscribe', { param: { topicID: TOPIC_ID } })),
+    )
+    function publish(client: Client<HubProtocol>, expectedHead: string | null) {
+      const payload = btoa(JSON.stringify({ parent: expectedHead, author: peers.indexOf(client) }))
+      return client.request('hub/v1/publish', {
+        param: { topicID: TOPIC_ID, payload, retain: 'log', expectedHead },
+      })
+    }
+    const results = await Promise.allSettled(peers.map((client) => publish(client, null)))
+    const winner = results.find((result) => result.status === 'fulfilled')
+    const index = results.findIndex((result) => result.status === 'rejected')
+    const loser = peers[index]
+    const failure = results[index]
+    if (!winner || !loser || failure?.status !== 'rejected')
+      throw new Error('Expected one winning publish')
+    expect(failure.reason).toBeInstanceOf(RequestError)
+    expect(failure.reason).toMatchObject({ code: 'KM06', data: { reason: 'HEAD_MISMATCH' } })
+    const fetchLog = () => loser.request('hub/v1/topic/fetch', { param: { topicID: TOPIC_ID } })
+    const { messages } = await fetchLog()
+    expect(messages.map((message) => message.sequenceID)).toEqual([winner.value.sequenceID])
+    const head = messages.at(-1)
+    if (!head) throw new Error('Missing winning head')
+    const retry = await publish(loser, head.sequenceID)
+    const log = await fetchLog()
+    expect(log.messages.map((message) => message.sequenceID)).toEqual([
+      head.sequenceID,
+      retry.sequenceID,
+    ])
+    expect(JSON.parse(atob(log.messages[1]?.payload ?? ''))).toEqual({
+      parent: head.sequenceID,
+      author: index,
+    })
+  })
 
   test('messages survive a server restart', async () => {
     const db1 = open()
@@ -343,7 +382,11 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
           }
         } else {
           await vi.waitFor(() => {
-            expect(terminal).toMatchObject({ code: 'EK02', message: 'Invalid audience' })
+            expect(terminal).toMatchObject({
+              code: 'EK04',
+              data: { reason: 'ACCESS_DENIED' },
+              message: 'Invalid audience',
+            })
           })
           await expect(adapter.retryNow()).rejects.toBe(terminal)
           await expect(stream[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: true })

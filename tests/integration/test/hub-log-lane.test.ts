@@ -1,19 +1,9 @@
-import { Client } from '@enkaku/client'
+import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { HubClient } from '@kumiai/hub-client'
-import {
-  HeadMismatchError,
-  HUB_ERROR_CODES,
-  type HubProtocol,
-  type HubStore,
-  hubErrorFromCode,
-  NotSubscribedError,
-  type PublishParams,
-  RetentionExceededError,
-  type SubscribeParams,
-} from '@kumiai/hub-protocol'
+import type { HubProtocol, HubStore, PublishParams, SubscribeParams } from '@kumiai/hub-protocol'
 import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { describe, expect, test } from 'vitest'
@@ -200,7 +190,7 @@ describe('Topic log over the wire', () => {
     await ctx.dispose()
   })
 
-  test('expectedHead crosses the wire: the loser gets a HeadMismatchError it can act on', async () => {
+  test('expectedHead crosses the wire: the loser gets a HEAD_MISMATCH refusal it can act on', async () => {
     const { store, publishes } = recordingStore()
     const ctx = createTestHub(store, () => true)
     const { client: alice } = ctx.connect()
@@ -225,11 +215,8 @@ describe('Topic log over the wire', () => {
       })
       .catch((error: unknown) => error)
 
-    const error = rejected as { code?: string; message?: string }
-    expect(error.code).toBe(HUB_ERROR_CODES.headMismatch)
-    expect(
-      hubErrorFromCode({ code: error.code as string, message: error.message ?? '' }),
-    ).toBeInstanceOf(HeadMismatchError)
+    expect(rejected).toBeInstanceOf(RequestError)
+    expect(rejected).toMatchObject({ code: 'KM06', data: { reason: 'HEAD_MISMATCH' } })
 
     const result = await bob.fetchTopic({ topicID: TOPIC })
     expect(result.messages.map((message) => message.sequenceID)).toEqual([first.sequenceID])
@@ -281,11 +268,8 @@ describe('Topic log over the wire', () => {
     const rejected = await bob
       .subscribe({ topicID: fixtureTopic('greedy'), retention: MAX_RETENTION + 1 })
       .catch((error: unknown) => error)
-    const error = rejected as { code?: string; message?: string }
-    expect(error.code).toBe(HUB_ERROR_CODES.retentionExceeded)
-    expect(
-      hubErrorFromCode({ code: error.code as string, message: error.message ?? '' }),
-    ).toBeInstanceOf(RetentionExceededError)
+    expect(rejected).toBeInstanceOf(RequestError)
+    expect(rejected).toMatchObject({ code: 'KM02', data: { reason: 'RETENTION_EXCEEDED' } })
     expect(await store.getSubscribers({ topicID: fixtureTopic('greedy') })).toEqual([])
 
     await ctx.dispose()
@@ -300,11 +284,8 @@ describe('Topic log over the wire', () => {
     await alice.publish({ topicID: TOPIC, payload: payloadOf('commit-1'), retain: 'log' })
 
     const rejected = await carol.fetchTopic({ topicID: TOPIC }).catch((error: unknown) => error)
-    const error = rejected as { code?: string; message?: string }
-    expect(error.code).toBe(HUB_ERROR_CODES.notSubscribed)
-    expect(
-      hubErrorFromCode({ code: error.code as string, message: error.message ?? '' }),
-    ).toBeInstanceOf(NotSubscribedError)
+    expect(rejected).toBeInstanceOf(RequestError)
+    expect(rejected).toMatchObject({ code: 'KM02', data: { reason: 'NOT_SUBSCRIBED' } })
 
     await ctx.dispose()
   })

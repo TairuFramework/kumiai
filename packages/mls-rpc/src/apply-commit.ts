@@ -6,6 +6,7 @@ import {
   defaultCommitPolicy,
   type GroupExtension,
   type GroupHandle,
+  isCommitRejectionReason,
   MLSErrors,
   readHubAnchorKeys,
   readMessageEpoch,
@@ -184,14 +185,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     threw = true
     if (MLSErrors.isDirect(error, 'COMMIT_REJECTED')) {
       const detail = getErrorDetails(error)?.data.detail
-      if (
-        detail === 'binding' ||
-        detail === 'lapse' ||
-        detail === 'floor' ||
-        detail === 'policy' ||
-        detail === 'invalid'
-      )
-        refusal = detail
+      if (isCommitRejectionReason(detail)) refusal = detail
     }
     if (error instanceof HubTransitionError) refusal = 'transition'
   } finally {
