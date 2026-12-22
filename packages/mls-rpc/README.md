@@ -132,6 +132,8 @@ A `GroupStatePrecondition` forces replacement into a transaction and checks the 
 A false precondition refuses replacement without saving.
 `settled(groupID)` waits for the current write gate and transaction intent.
 `refresh(groupID)` reloads through the base scope for host work after commit.
+Use `GroupStateErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 Cold transaction-scope reads publish restored state to the shared cache before commit. A rollback can leave that state cached, including a tombstone.
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
 A newer epoch can revive a deleted group. A replayed old Welcome cannot.

@@ -199,8 +199,9 @@ which sends queued subscriptions first. Await one before telling another peer to
 
 Remote hub refusals remain Enkaku `RequestError` instances with a `KM` code and a reason in
 `data.reason`. Use `getHubErrorReason(error)` from `@kumiai/hub-protocol` to identify a refusal.
-`isRateLimited(error)` also searches causes for `RATE_LIMITED`. Paced requests retry only
-when the failure itself has that reason. Quota errors and handler limits do not trigger this retry.
+`isRateLimited(error)` searches the cause chain for `RATE_LIMITED` and stops at the first coded error.
+Paced requests retry only when the failure itself has that reason.
+Quota errors and handler limits do not trigger this retry.
 
 ## Recovering from access denial
 

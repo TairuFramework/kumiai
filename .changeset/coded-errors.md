@@ -14,12 +14,52 @@
 "@kumiai/rpc-conformance": patch
 ---
 
-Remote hub refusals now arrive as Enkaku `RequestError` instances with a `KM` category code and the exact reason in `data.reason`. Local stores still throw the hub error classes. When a host hook or store throws a public hub error class, its message now reaches the caller. Keep private details in the cause.
+Upgrade hubs and all peers together with the matching Enkaku and Kokuin releases.
 
-In `@kumiai/hub-protocol`, replace `HUB_ERROR_CODES`, `HubErrorCode`, `hubErrorCodeOf`, `hubErrorFromCode` and `HubErrorFromCodeParams` with `HubErrors`, `HubErrorReason` and `getHubErrorReason`. Pass a reason to `hubRetryKind`. For example, `HubErrors.isDirect(error, 'HEAD_MISMATCH')` identifies a publish that needs rebuilding.
+### Hub protocol and server
 
-In `@kumiai/hub-client`, replace `rateLimitCode(error)` with the boolean `isRateLimited(error)`. It matches `RATE_LIMITED` and returns false for `EK01`. An HTTP failure from a proxy no longer counts as an answer from the hub. Peer retries count a closed connection as unanswered.
+In `@kumiai/hub-protocol`, local hub error classes now use `KM` category codes in `.code`. The old `HUB_` names lose their prefix and move to `.reason`. Remote refusals arrive as Enkaku `RequestError` instances with the category in `.code` and the exact reason in `data.reason`.
 
-In `@kumiai/mls-hub`, `HubRetryableError` and `HubRefusedError` lose their `code` property. The original hub error is available through `cause`.
+Replace `HUB_ERROR_CODES`, `HubErrorCode`, `hubErrorCodeOf`, `hubErrorFromCode` and `HubErrorFromCodeParams` with `HubErrors`, `HubErrorReason` and `getHubErrorReason`. Pass a reason to `hubRetryKind`. For example, `HubErrors.isDirect(error, 'HEAD_MISMATCH')` identifies a publish that needs rebuilding.
 
-In `@kumiai/mls` and `@kumiai/rpc`, use `detail` for the previous `reason` value on `CommitRejectedError`, `LeafBindingError`, `LeafLapsedError`, `RevokeProofError` and `SendNotAdmissibleError`. Their `reason` now identifies the coded error. MLS also exports `isCommitRejectionReason` to validate commit rejection details.
+When `@kumiai/hub-server` refuses permission to publish, it now returns `KM04 AUTHORIZATION_DENIED` instead of `EK02`. If a host hook or store throws a public hub error, the caller now sees its message. Keep private details in the cause.
+
+### Hub client, chain and tunnel
+
+`@kumiai/hub-client` exports `HubClientErrors`. Replace `rateLimitCode(error)` with the boolean `isRateLimited(error)`. It matches `RATE_LIMITED` and returns false for `EK01`.
+
+`isAccessDenied` no longer matches `FORBIDDEN` or `UNAUTHORIZED`. It matches `ACCESS_DENIED`, `TOKEN_EXPIRED` and `AUTHORIZATION_DENIED`. It also matches `REPLY_IDENTITY_MISMATCH` on a local `ServerAuthenticationError`.
+
+`@kumiai/hub-chain` exports `HubChainErrors` and `@kumiai/hub-tunnel` exports `TunnelErrors`.
+
+### RPC
+
+`@kumiai/rpc` exports `PeerErrors`. Peer retries count a closed connection as unanswered. When a session closes, pending directed client requests now reject with a `ConnectionError` (`EK09 CONNECTION_LOST`) instead of the string `'TransportDisposed'`.
+
+Without `verifyReply`, both `@kumiai/rpc` and `@kumiai/hub-client` now treat an HTTP failure from a proxy as no answer. With `verifyReply`, the client receives `REPLY_UNSIGNED` instead.
+
+`SendNotAdmissibleError.reason` now identifies the coded error. Read the previous value from `.detail`.
+
+### MLS
+
+`@kumiai/mls` exports `MLSErrors`. The following errors now carry a `KM` category in `.code` and the old code in `.reason`.
+
+- `GroupStateMismatchError` and `StandaloneProposalRefusedError`
+- `UnsupportedStateVersionError` and `UnsupportedCredentialError`
+- `UnsupportedEngineError` and `UnsupportedCiphersuiteError`
+
+`ControllerHeadUnavailableError.reason` changes from `'controller-head-unavailable'` to `'CONTROLLER_HEAD_UNAVAILABLE'`.
+
+For `CommitRejectedError`, `LeafBindingError`, `LeafLapsedError` and `RevokeProofError`, read the previous `.reason` value from `.detail`. The new `.reason` identifies the coded error. Use the new `isCommitRejectionReason` export to validate commit rejection details.
+
+### MLS RPC and hub
+
+`@kumiai/mls-rpc` exports `GroupStateErrors`. On `MissingGroupMLSStateError`, `.code` now holds a `KM` category and `.reason` holds the old code. The check `error.code === 'GROUP_MLS_STATE_MISSING'` still compiles but never matches. Use `GroupStateErrors.isDirect(error, 'GROUP_MLS_STATE_MISSING')` instead.
+
+Instances of `GroupHandleConflictError` now have `.name` set to `'GroupHandleConflictError'` instead of `'Error'`.
+
+In `@kumiai/mls-hub`, `HubRetryableError` and `HubRefusedError` lose their `code` property. Read the original hub error from `cause`.
+
+### Conformance suites
+
+`@kumiai/hub-conformance` now checks the exact reason. For public reasons it also requires the public marker on local errors. `@kumiai/rpc-conformance` now requires the reason `FRAME_EPOCH_MISMATCH` for frame epoch errors.

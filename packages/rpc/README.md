@@ -31,6 +31,8 @@ contract every implementation and every double must pass.
 `sealEntries`/`openEntries` fail silently: keyed off anything but the epoch secret, they still
 work while a removed member keeps reading the app topic and later ledger-entry blobs.
 
+Use `PeerErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 Constraints the suite pins:
 - **`epoch()` is a hint; decisions use the epoch a result reports**, read under the host's handle
   lock: `exportSecret` returns `{ secret, epoch }`, `sealEntries` `{ sealed, epoch }`, `unwrap`
