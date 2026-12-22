@@ -40,13 +40,20 @@ async function retiredRemoval() {
     profile: 0,
     did: fixture.did,
     prior: fixture.inception.event,
+    state: fixture.head,
     snapshot: snapshotOf({ state: fixture.head }),
   })
+  const carried = await foldLog({
+    did: fixture.did,
+    input: { chain: [fixture.inception, membership], events: [] },
+  })
+  if (!carried.ok) throw new Error(carried.reason)
   const settlement = await createRotate({
     seed: fixture.seed,
     profile: 0,
     did: fixture.did,
     prior: membership.event,
+    state: carried.head,
     snapshot: snapshotOf({ state: folded.head }),
   })
   const reset = await createReset({ seed: fixture.seed, profile: 0, gen: 1 })
