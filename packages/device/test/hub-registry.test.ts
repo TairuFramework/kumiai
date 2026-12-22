@@ -1,7 +1,6 @@
 import { createMultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { CreateHubLikeParams, HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
-import { HubStoreChangedError } from '@kumiai/hub-client'
 import { EventEmitter } from '@sozai/event'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
@@ -10,12 +9,15 @@ import { createHubRegistry } from '../src/hub-registry.js'
 import { canonicalHubURL } from '../src/hub-url.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 
-test.each(['http://example.com', 'ftp://localhost', 'file:///tmp/x'])(
-  'refuses insecure hub %s',
-  (url) => {
-    expect(() => canonicalHubURL(url)).toThrow()
-  },
-)
+test.each([
+  'https://user@hub.example',
+  'https://:password@hub.example',
+  'http://example.com',
+  'ftp://localhost',
+  'file:///tmp/x',
+])('refuses insecure hub %s', (url) => {
+  expect(() => canonicalHubURL(url)).toThrow()
+})
 test.each(['http://localhost', 'http://127.2.3.4', 'http://[::1]', 'https://example.com'])(
   'accepts hub %s',
   (url) => {
@@ -83,6 +85,10 @@ test('leases dial through newest live owner, release once and revoke retained ca
   const next = receive[Symbol.asyncIterator]().next()
   await a.dispose()
   await a.dispose()
+  expect(a.connected).toBe(false)
+  expect(a.chain).toBeUndefined()
+  expect(a.connectionGate).toBeUndefined()
+  expect(a.events).toBeDefined()
   expect(dispose).not.toHaveBeenCalled()
   expect(await next).toMatchObject({ done: true })
   b.events?.on('status', () => {
@@ -146,7 +152,7 @@ test('store conflicts are refused and a failed adapter is evicted', async () => 
   expect(() => registry.acquire({ ...base, hubStoreID: 'different' })).toThrow('conflicting')
   events.emit('status', {
     type: 'disconnected',
-    error: new HubStoreChangedError({ expectedStoreID: 'store', observedStoreID: 'other' }),
+    error: new Error('terminal'),
   })
   const b = registry.acquire(base)
   expect(create).toHaveBeenCalledTimes(2)
@@ -181,6 +187,7 @@ test('long and short DIDs share a registry entry', async () => {
     }),
   )
   expect(create).toHaveBeenCalledTimes(1)
+  expect(leases[0]?.events).toBeUndefined()
   await Promise.all(leases.map((lease) => lease.dispose()))
 })
 
@@ -210,4 +217,128 @@ test('releasing an older lease leaves the replacement subscription alive', async
   await a.dispose()
   expect(await b.fetchTopic(member)).toMatchObject({ messages: [] })
   await b.dispose()
+})
+
+test('canonical URLs discard fragments', () => {
+  expect(canonicalHubURL('https://hub.example/#fragment')).toBe('https://hub.example/')
+})
+
+test.each([false, true])('new dialing waits for disposal, including failure %s', async (fail) => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  const closing = Promise.withResolvers<void>()
+  const adapters: Array<CreateHubLikeParams> = []
+  const registry = createHubRegistry({
+    create: (p) => {
+      adapters.push(p)
+      return {
+        ...local,
+        connected: false,
+        pinStoreID: () => {},
+        retryNow: async () => true,
+        dispose: () => closing.promise,
+      }
+    },
+  })
+  const dial = vi.fn()
+  const base = {
+    hubURL: 'https://hub.example',
+    runtime: createRuntime(),
+    localDID: 'did:key:z6MkDevice',
+    createClient: dial,
+  }
+  const a = registry.acquire(base)
+  const released = a.dispose().catch(() => {})
+  const b = registry.acquire(base)
+  const controller = new AbortController()
+  const cancelled = adapters[1]?.createClient(controller.signal)
+  controller.abort(new Error('cancelled'))
+  await expect(cancelled).rejects.toThrow('cancelled')
+  const pending = adapters[1]?.createClient(new AbortController().signal)
+  await Promise.resolve()
+  expect(dial).not.toHaveBeenCalled()
+  if (fail) closing.reject(new Error('close failed'))
+  else closing.resolve()
+  await released
+  await pending
+  expect(dial).toHaveBeenCalledTimes(1)
+  await b.dispose().catch(() => {})
+})
+
+test('failed and unsubscribed bindings are forgotten', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  const unsubscribe = vi.fn(async () => {})
+  let fail = true
+  const registry = createHubRegistry({
+    create: () => ({
+      ...local,
+      connected: true,
+      subscribe: async () => {
+        if (fail) throw new Error('failed')
+      },
+      unsubscribe,
+      pinStoreID: () => {},
+      retryNow: async () => true,
+      dispose: async () => {},
+    }),
+  })
+  const lease = registry.acquire({
+    localDID: 'did:key:z6MkDevice',
+    hubURL: 'https://hub.example',
+    runtime: createRuntime(),
+    createClient: vi.fn(),
+  })
+  const member = { subscriberDID: 'reader', topicID: 'topic' }
+  await expect(lease.subscribe(member)).rejects.toThrow('failed')
+  await lease.unsubscribe?.(member)
+  expect(unsubscribe).not.toHaveBeenCalled()
+  fail = false
+  await lease.subscribe(member)
+  await lease.unsubscribe?.(member)
+  await lease.unsubscribe?.(member)
+  expect(unsubscribe).toHaveBeenCalledTimes(1)
+  await lease.dispose()
+})
+
+test('successive releases retain the oldest disposal barrier', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  const closing = Promise.withResolvers<void>()
+  const adapters: Array<CreateHubLikeParams> = []
+  const registry = createHubRegistry({
+    create: (p) => {
+      adapters.push(p)
+      const first = adapters.length === 1
+      return {
+        ...local,
+        connected: false,
+        pinStoreID: () => {},
+        retryNow: async () => true,
+        dispose: async () => {
+          if (first) await closing.promise
+        },
+      }
+    },
+  })
+  const dial = vi.fn()
+  const base = {
+    hubURL: 'https://hub.example',
+    runtime: createRuntime(),
+    localDID: 'did:key:z6MkDevice',
+    createClient: dial,
+  }
+  const a = registry.acquire(base)
+  const released = a.dispose()
+  const b = registry.acquire(base)
+  await b.dispose()
+  const c = registry.acquire(base)
+  const pending = adapters[2]?.createClient(new AbortController().signal)
+  await Promise.resolve()
+  expect(dial).not.toHaveBeenCalled()
+  closing.resolve()
+  await released
+  await pending
+  expect(dial).toHaveBeenCalledTimes(1)
+  await c.dispose()
 })

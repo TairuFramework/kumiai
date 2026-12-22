@@ -116,7 +116,7 @@ test('unreadable info falls back for dial and refresh, while resolve rejects', a
   expect(
     await f.resolver.refresh({ hubURL, refusedDID: 'did:key:old', expectedStoreID: 'store' }),
   ).toBe('did:key:old')
-  expect(await f.resolver.dialURL({ hubURL })).toBe(hubURL)
+  expect(await f.resolver.dialURL({ hubURL })).toBe('https://hub.example/relay')
   await expect(f.resolver.resolve({ hubURL: 'https://other.example' })).rejects.toThrow('offline')
 })
 
@@ -131,5 +131,14 @@ test('a relay address that leaves HTTPS is refused', async () => {
     }),
     readStoreID: async () => 'store',
   })
-  await expect(resolver.dialURL({ hubURL })).rejects.toThrow('HTTPS')
+  await expect(resolver.dialURL({ hubURL })).rejects.toThrow('http://relay.example')
+})
+
+test('relay must share the hub origin', async () => {
+  const f = await fixture()
+  f.fetch.mockImplementation(async () =>
+    Response.json({ did: 'did:key:hub', protocols: { relay: 'https://other.example/relay' } }),
+  )
+  await expect(f.resolver.dialURL({ hubURL })).rejects.toThrow('https://hub.example')
+  await expect(f.resolver.dialURL({ hubURL })).rejects.toThrow('https://other.example')
 })

@@ -65,20 +65,20 @@ export function groupPorts(
       get: async () => structuredClone(data().journal),
       put: async (entry) => {
         return write((touch) => {
-          touch('group')
+          touch('journal')
           data().journal = structuredClone(entry)
         })
       },
       markAccepted: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('journal')
           const r = data().journal
           if (r?.publishID === p.publishID) r.acceptedAs = p.sequenceID
         })
       },
       clear: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('journal')
           if (data().journal?.publishID === p.publishID) data().journal = null
         })
       },
@@ -87,7 +87,7 @@ export function groupPorts(
       get: async () => structuredClone(data().recovery),
       put: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('recovery')
           const r = data().recovery
           if (
             ('position' in p && p.position !== null) ||
@@ -111,7 +111,7 @@ export function groupPorts(
       },
       markPublished: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('recovery')
           const r = data().recovery
           if (r?.publishID !== p.publishID) return
           if (r.abandoned) throw new Error('Abandoned')
@@ -122,7 +122,8 @@ export function groupPorts(
       },
       markAbandoned: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('recovery')
+          touch('abandoned')
           const r = data().recovery
           if (r?.publishID !== p.publishID) return
           if (r.position != null && r.position !== p.position) throw new Error('Position differs')
@@ -139,27 +140,27 @@ export function groupPorts(
       },
       clear: async (id) => {
         return write((touch) => {
-          touch('group')
+          touch('recovery')
           if (data().recovery?.publishID === id) data().recovery = null
         })
       },
       abandoned: async () => structuredClone(data().abandoned),
       forgetAbandonedBefore: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('abandoned')
           data().abandoned = data().abandoned.filter((v) => v.position >= p.position)
         })
       },
       getIntent: async () => structuredClone(data().intent),
       putIntent: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('intent')
           data().intent = new Uint8Array(p)
         })
       },
       clearIntent: async () => {
         return write((touch) => {
-          touch('group')
+          touch('intent')
           data().intent = null
         })
       },
@@ -168,7 +169,7 @@ export function groupPorts(
       load: async () => structuredClone(data().anchor),
       save: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('anchor')
           data().anchor = structuredClone(p)
         })
       },
@@ -177,7 +178,7 @@ export function groupPorts(
       load: async (p) => data().cursors.get(key(p)) ?? null,
       save: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch(`cursors/${JSON.stringify(key(p))}`)
           const old = data().cursors.get(key(p))
           if (old != null && old > p.position) throw new Error('Cursor moved back')
           data().cursors.set(key(p), p.position)
@@ -188,26 +189,26 @@ export function groupPorts(
       getCommitCursor: async () => structuredClone(data().cursor),
       putCommitCursor: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('cursor')
           data().cursor = structuredClone(p)
         })
       },
       list: async () => structuredClone([...data().outbox.values()].sort((a, b) => a.seq - b.seq)),
       put: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch(`outbox/${p.seq}`)
           data().outbox.set(p.seq, structuredClone(p))
         })
       },
       remove: async (seq) => {
         return write((touch) => {
-          touch('group')
+          touch(`outbox/${seq}`)
           data().outbox.delete(seq)
         })
       },
       clear: async () => {
         return write((touch) => {
-          touch('group')
+          touch('outbox/*')
           data().outbox.clear()
         })
       },
@@ -216,7 +217,7 @@ export function groupPorts(
       get: async () => structuredClone(data().registration),
       put: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch('registration')
           if (data().registration != null && !equal(data().registration, p))
             throw new Error('Conflicting registration')
           data().registration = new Uint8Array(p)
@@ -224,7 +225,7 @@ export function groupPorts(
       },
       clear: async () => {
         return write((touch) => {
-          touch('group')
+          touch('registration')
           data().registration = null
         })
       },
@@ -233,7 +234,7 @@ export function groupPorts(
       list: async () => structuredClone([...data().obligations.values()]),
       put: async (p) => {
         return write((touch) => {
-          touch('group')
+          touch(`obligations/${JSON.stringify(p.publishID)}`)
           const old = data().obligations.get(p.publishID)
           if (old != null && !equal(old, p)) throw new Error('Conflicting obligation')
           data().obligations.set(p.publishID, structuredClone(p))
@@ -241,7 +242,7 @@ export function groupPorts(
       },
       clear: async (id) => {
         return write((touch) => {
-          touch('group')
+          touch(`obligations/${JSON.stringify(id)}`)
           data().obligations.delete(id)
         })
       },

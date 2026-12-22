@@ -66,6 +66,52 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
     write(scope, (mark) => {
       mark(unit)
     })
+  const groupUnit = (id: string, field: string) => `group:${JSON.stringify(id)}/${field}`
+  const overlaps = (a: string, b: string): boolean =>
+    a === b ||
+    (a.endsWith('*') && b.startsWith(a.slice(0, -1))) ||
+    (b.endsWith('*') && a.startsWith(b.slice(0, -1)))
+  const publishGroup = (transaction: Transaction, unit: string) => {
+    for (const [id, source] of transaction.data.groups) {
+      const prefix = groupUnit(id, '')
+      if (!unit.startsWith(prefix)) continue
+      const field = unit.slice(prefix.length)
+      const target = groupData(scopes.base, id)
+      const copyMap = <TKey, TValue>(from: Map<TKey, TValue>, to: Map<TKey, TValue>, key: TKey) => {
+        const value = from.get(key)
+        if (value === undefined) to.delete(key)
+        else to.set(key, structuredClone(value))
+      }
+      if (field === '*') data.groups.set(id, structuredClone(source))
+      else if (field === 'journal') target.journal = structuredClone(source.journal)
+      else if (field === 'recovery') target.recovery = structuredClone(source.recovery)
+      else if (field === 'abandoned') target.abandoned = structuredClone(source.abandoned)
+      else if (field === 'intent') target.intent = structuredClone(source.intent)
+      else if (field === 'anchor') target.anchor = structuredClone(source.anchor)
+      else if (field === 'cursor') target.cursor = structuredClone(source.cursor)
+      else if (field === 'registration') target.registration = structuredClone(source.registration)
+      else {
+        const split = field.indexOf('/')
+        const name = field.slice(0, split)
+        const key = field.slice(split + 1)
+        if (name === 'outbox') {
+          if (key === '*') target.outbox = structuredClone(source.outbox)
+          else copyMap(source.outbox, target.outbox, Number(key))
+        } else {
+          const parsed: unknown = key === '*' ? null : JSON.parse(key)
+          if (name === 'cursors') {
+            if (key === '*') target.cursors = structuredClone(source.cursors)
+            else if (typeof parsed === 'string') copyMap(source.cursors, target.cursors, parsed)
+          } else if (name === 'obligations' && typeof parsed === 'string')
+            copyMap(source.obligations, target.obligations, parsed)
+          else if (name === 'detached') {
+            if (key === '*') target.detached = structuredClone(source.detached)
+            else if (typeof parsed === 'string') copyMap(source.detached, target.detached, parsed)
+          }
+        }
+      }
+    }
+  }
   const publish = (transaction: Transaction) => {
     for (const unit of transaction.writes) {
       const split = unit.indexOf(':')
@@ -82,9 +128,10 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
       else if (kind === 'local') target.local = structuredClone(source.local)
       else if (kind === 'record') copyEntry(source.groups, target.groups)
       else if (kind === 'join') copyEntry(source.joins, target.joins)
-      else if (kind === 'announcement') copyEntry(source.announcements, target.announcements)
+      else if (kind === 'announcement' && !key.endsWith('*'))
+        copyEntry(source.announcements, target.announcements)
       else if (kind === 'hub') copyEntry(source.hubs, target.hubs)
-      else if (kind === 'group') copyEntry(transaction.data.groups, data.groups)
+      else if (kind === 'group') publishGroup(transaction, unit)
       revisions.set(unit, (revisions.get(unit) ?? 0) + 1)
     }
   }
@@ -134,8 +181,11 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
           while (reserved != null && reserved !== tx)
             await new Promise<void>((resolve) => waiters.push(resolve))
           if (
-            [...transaction.writes].some(
-              (unit) => (revisions.get(unit) ?? 0) !== (transaction.revisions.get(unit) ?? 0),
+            [...transaction.writes].some((unit) =>
+              [...revisions].some(
+                ([changed, revision]) =>
+                  overlaps(unit, changed) && revision !== (transaction.revisions.get(changed) ?? 0),
+              ),
             )
           )
             throw new Error('Storage conflict')
@@ -154,20 +204,42 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
     group: async (scope, id) => {
       state(scope)
       const frames = await scopes.store(scope)
+      const baseLog = () => {
+        if (scope !== scopes.base) throw new Error('Local log requires base scope')
+        return log(id)
+      }
       const localLog: ConformanceLocalLogStore = {
-        storeID: () => log(id).storeID(),
-        subscribe: (p) => log(id).subscribe(p),
-        unsubscribe: (p) => log(id).unsubscribe(p),
-        publish: (p) => log(id).publish(p),
-        fetchTopic: (p) => log(id).fetchTopic(p),
+        storeID: async () => baseLog().storeID(),
+        subscribe: async (p) => {
+          const store = baseLog()
+          return write(scope, (mark) => {
+            mark(groupUnit(id, 'localLog'))
+            return store.subscribe(p)
+          })
+        },
+        unsubscribe: async (p) => {
+          const store = baseLog()
+          return write(scope, (mark) => {
+            mark(groupUnit(id, 'localLog'))
+            return store.unsubscribe(p)
+          })
+        },
+        publish: async (p) => {
+          const store = baseLog()
+          return write(scope, (mark) => {
+            mark(groupUnit(id, 'localLog'))
+            return store.publish(p)
+          })
+        },
+        fetchTopic: async (p) => baseLog().fetchTopic(p),
       }
       return {
         ...groupPorts(
           () => groupData(scope, id),
           (fn) =>
             write(scope, (mark) =>
-              fn(() => {
-                mark(`group:${id}`)
+              fn((field) => {
+                mark(groupUnit(id, field))
               }),
             ),
         ),
@@ -190,7 +262,7 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
           complete: async (frameID) => {
             await frames.completeOpened(id, frameID)
             await write(scope, (mark) => {
-              mark(`group:${id}`)
+              mark(groupUnit(id, `detached/${JSON.stringify(frameID)}`))
               groupData(scope, id).detached.delete(frameID)
             })
           },
@@ -205,7 +277,8 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
     },
     clearMembership: async (scope, id) => {
       const tx = requireTransaction(scope)
-      await touch(scope, `group:${id}`)
+      await touch(scope, groupUnit(id, '*'))
+      await touch(scope, `announcement:${JSON.stringify([id]).slice(0, -1)},*`)
       const store = await scopes.store(scope)
       for (const frame of await store.listOpened(id)) await store.completeOpened(id, frame.frame.id)
       state(scope).groups.set(id, createGroupData())
@@ -218,7 +291,15 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
     },
     detachSource: async (scope, id) => {
       requireTransaction(scope)
-      await touch(scope, `group:${id}`)
+      for (const field of [
+        'detached/*',
+        'cursor',
+        'cursors/*',
+        'recovery',
+        'abandoned',
+        'outbox/*',
+      ])
+        await touch(scope, groupUnit(id, field))
       const d = groupData(scope, id)
       const source = state(scope).records.groups.get(id)?.source?.logSource
       const frames = await (await scopes.store(scope)).listOpened(id)

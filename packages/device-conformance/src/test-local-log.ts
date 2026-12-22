@@ -8,6 +8,29 @@ export function testLocalLog<TScope>(
   open: () => Promise<ConformanceDeviceStorage<TScope>>,
 ): void {
   describe(`Device local log - ${params.label}`, () => {
+    test('groups have isolated local logs and membership cleanup', async () => {
+      const s = await open()
+      const a = (await s.group(s.base, 'a')).localLog
+      const b = (await s.group(s.base, 'b')).localLog
+      const member = { subscriberDID: 'reader', topicID: 'topic' }
+      await a.subscribe(member)
+      await b.subscribe(member)
+      await a.publish({
+        senderDID: 'writer',
+        topicID: 'topic',
+        payload: new Uint8Array([1]),
+        retain: 'log',
+      })
+      expect((await b.fetchTopic(member)).messages).toEqual([])
+      await b.publish({
+        senderDID: 'writer',
+        topicID: 'topic',
+        payload: new Uint8Array([2]),
+        retain: 'log',
+      })
+      await s.withTransaction(s.base, async (tx) => s.clearMembership(tx, 'a'))
+      expect((await b.fetchTopic(member)).messages).toHaveLength(1)
+    })
     test('local log identity dedupe expected head and fetch positions persist', async () => {
       const s = await open()
       const { localLog: log } = await s.group(s.base, 'g')

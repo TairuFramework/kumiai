@@ -80,3 +80,12 @@ describe('fetchHubInfo', () => {
     ).rejects.toMatchObject({ name: 'TimeoutError' })
   })
 })
+
+test('rejects null protocols', async () => {
+  await expect(
+    fetchHubInfo({
+      hubURL: 'https://hub.example',
+      fetch: async () => Response.json({ did: 'did:key:hub', protocols: null }),
+    }),
+  ).rejects.toThrow('unexpected shape')
+})

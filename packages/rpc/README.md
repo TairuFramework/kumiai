@@ -191,6 +191,11 @@ re-derived.
 | `anchorStore` | One slot, overwritten on every rotation, read once at construction |
 | `appCursorStore` | A read position per cursor key, written as each drain finishes |
 
+`installed` means the commit is in the group state. `rebuilding` means another commit won and the lane intends to build again.
+The call can still end in an error, so `rebuilding` alone means neither success nor final loss.
+`lost` means a replayed commit lost. `recovered` means recovery replaced the state, so the commit may or may not have taken effect.
+A journal that does not need these outcomes may ignore them.
+
 MLS peers require the per-group `recoveryJournal: RecoveryJournal` peer parameter.
 It stores opaque recovery content and owed re-enact intent, commit identities, publication positions,
 adoption fingerprints, and abandoned publication identities.

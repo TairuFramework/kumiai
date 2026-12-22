@@ -3,7 +3,6 @@ import type { HubLikeEvent } from '@kumiai/hub-client'
 import {
   type CreateHubLikeParams,
   createHubLike,
-  HubStoreChangedError,
   type ReconnectingDeviceHub,
 } from '@kumiai/hub-client'
 import type {
@@ -13,6 +12,7 @@ import type {
 } from '@kumiai/hub-tunnel'
 import { EventEmitter } from '@sozai/event'
 
+import { awaitSourceWork } from './hub-source.js'
 import { canonicalHubURL } from './hub-url.js'
 
 export type HubRegistry = {
@@ -37,6 +37,7 @@ type Entry = {
 export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
   const create = options.create ?? createHubLike
   const entries = new Map<string, Entry>()
+  const disposing = new Map<string, Promise<void>>()
 
   return {
     acquire(params: AcquireHubParams): ReconnectingDeviceHub {
@@ -51,11 +52,16 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           if (latest == null) throw new Error('shared hub adapter has no live lease')
           return latest
         }
+        const previous = disposing.get(key)
         entry = {
           dialers,
           hub: create({
             ...adapterParams,
-            createClient: (signal) => current().createClient(signal),
+            createClient: async (signal) => {
+              if (previous != null) await awaitSourceWork({ work: previous, signal })
+              signal.throwIfAborted()
+              return current().createClient(signal)
+            },
             onAccessDenied: async () => (await current().onAccessDenied?.()) ?? false,
           }),
         }
@@ -64,7 +70,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
         entry.hub.events?.on('status', (event) => {
           if (
             event.type === 'disconnected' &&
-            event.error instanceof HubStoreChangedError &&
+            event.error != null &&
             entries.get(key) === created
           ) {
             entries.delete(key)
@@ -96,11 +102,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
       const subscriptions = new Set<HubReceiveSubscription>()
       return {
         get connected() {
-          assertLive()
-          return hub.connected
+          return !released && hub.connected
         },
         get connectionGate() {
-          assertLive()
+          if (released) return undefined
           const gate = hub.connectionGate
           if (gate == null) return undefined
           const held = gates.get(gate)
@@ -123,7 +128,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           return guarded
         },
         get chain() {
-          assertLive()
+          if (released) return undefined
           const chain = hub.chain
           if (chain == null) return undefined
           const held = chains.get(chain)
@@ -181,11 +186,15 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
             options.ownerSignal == null
               ? owner.signal
               : AbortSignal.any([owner.signal, options.ownerSignal])
-          bindings.set(JSON.stringify([subscriberDID, topicID]), {
-            original: options.ownerSignal,
-            signal,
-          })
-          await hub.subscribe({ subscriberDID, topicID, ...options, ownerSignal: signal })
+          const key = JSON.stringify([subscriberDID, topicID])
+          const binding = { original: options.ownerSignal, signal }
+          bindings.set(key, binding)
+          try {
+            await hub.subscribe({ subscriberDID, topicID, ...options, ownerSignal: signal })
+          } catch (error) {
+            if (bindings.get(key) === binding) bindings.delete(key)
+            throw error
+          }
         },
         unsubscribe: async (params) => {
           assertLive()
@@ -196,6 +205,8 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           )
             return
           await hub.unsubscribe?.({ ...params, ownerSignal: binding.signal })
+          const key = JSON.stringify([params.subscriberDID, params.topicID])
+          if (bindings.get(key) === binding) bindings.delete(key)
         },
         receive: ({ subscriberDID, ...receiveOptions }) => {
           assertLive()
@@ -231,8 +242,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           return guarded
         },
         get events() {
-          assertLive()
-          return events
+          return hub.events == null ? undefined : events
         },
         pinStoreID: (storeID) => {
           assertLive()
@@ -246,6 +256,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           if (released) return
           released = true
           owner.abort()
+          bindings.clear()
           stopEvents?.()
           for (const subscription of subscriptions) {
             if (subscription.return != null) subscription.return()
@@ -256,7 +267,13 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           if (index !== -1) owned.dialers.splice(index, 1)
           if (owned.dialers.length > 0) return
           if (entries.get(key) === owned) entries.delete(key)
-          await hub.dispose()
+          const work = Promise.resolve().then(() => hub.dispose())
+          const settled = Promise.allSettled([disposing.get(key), work]).then(() => {})
+          disposing.set(key, settled)
+          void settled.then(() => {
+            if (disposing.get(key) === settled) disposing.delete(key)
+          })
+          await work
         },
       }
     },
