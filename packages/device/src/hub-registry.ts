@@ -93,6 +93,16 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                     if (live == null) throw new Error('Expected authenticated lease')
                     return live.getHubDID()
                   },
+                  resolveHubDID: async (signal) => {
+                    const live = current().authenticatedHub
+                    if (live == null) throw new Error('Expected authenticated lease')
+                    const did =
+                      live.resolveHubDID == null
+                        ? live.getHubDID()
+                        : await live.resolveHubDID(signal)
+                    if (did == null) throw new Error('Hub DID is unavailable before connection')
+                    return did
+                  },
                   createTransport: async (signal) => {
                     await waitForPrevious(signal)
                     const live = current().authenticatedHub

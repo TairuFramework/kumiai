@@ -1,3 +1,4 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import { createMultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type {
@@ -372,6 +373,8 @@ test('authenticated leases expose chain and use only live diallers', async () =>
       return createHubLike(params)
     },
   })
+  const firstResolve = vi.fn(async () => identity.id)
+  const secondResolve = vi.fn(async () => identity.id)
   const firstDID = vi.fn(() => identity.id)
   const secondDID = vi.fn(() => identity.id)
   const first = vi.fn()
@@ -379,12 +382,23 @@ test('authenticated leases expose chain and use only live diallers', async () =>
   const base = { hubURL: 'https://hub.example', runtime: createRuntime(), localDID: identity.id }
   const a = registry.acquire({
     ...base,
-    authenticatedHub: { identity, getHubDID: firstDID, createTransport: first },
+    authenticatedHub: {
+      identity,
+      crypto: nobleCrypto,
+      getHubDID: firstDID,
+      resolveHubDID: firstResolve,
+      createTransport: first,
+    },
   })
   expect(a.chain).toBeDefined()
   const b = registry.acquire({
     ...base,
-    authenticatedHub: { identity, getHubDID: secondDID, createTransport: second },
+    authenticatedHub: {
+      identity,
+      getHubDID: secondDID,
+      resolveHubDID: secondResolve,
+      createTransport: second,
+    },
   })
   expect(() => registry.acquire({ ...base, createClient: vi.fn() })).toThrow('same form')
   captured?.authenticatedHub.getHubDID()
@@ -392,11 +406,28 @@ test('authenticated leases expose chain and use only live diallers', async () =>
   expect(first).not.toHaveBeenCalled()
   expect(second).toHaveBeenCalledTimes(1)
   expect(secondDID).toHaveBeenCalled()
+  await captured?.authenticatedHub.resolveHubDID?.(new AbortController().signal)
+  expect(secondResolve).toHaveBeenCalledTimes(1)
+  expect(firstResolve).not.toHaveBeenCalled()
   await a.dispose()
+  await captured?.authenticatedHub.resolveHubDID?.(new AbortController().signal)
+  expect(secondResolve).toHaveBeenCalledTimes(2)
   await captured?.authenticatedHub.createTransport(new AbortController().signal)
   expect(first).not.toHaveBeenCalled()
   expect(second).toHaveBeenCalledTimes(2)
   expect(b.chain).toBeDefined()
+  expect(captured?.authenticatedHub.crypto).toBe(nobleCrypto)
+  const thirdDID = vi.fn(() => identity.id)
+  const c = registry.acquire({
+    ...base,
+    authenticatedHub: { identity, getHubDID: thirdDID, createTransport: second },
+  })
+  await expect(
+    captured?.authenticatedHub.resolveHubDID?.(new AbortController().signal),
+  ).resolves.toBe(identity.id)
+  expect(thirdDID).toHaveBeenCalledTimes(1)
+  expect(secondResolve).toHaveBeenCalledTimes(2)
+  await c.dispose()
   await b.dispose()
 })
 

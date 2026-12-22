@@ -231,6 +231,8 @@ const adapter = createHubLike({
   authenticatedHub: {
     identity,
     getHubDID: () => pinnedHubDID,
+    resolveHubDID: (signal) => discoverHubDID(signal),
+    crypto,
     createTransport: (signal) => transportForConnection(signal),
     requestTimeoutMs: 30_000,
   },
@@ -240,7 +242,12 @@ const adapter = createHubLike({
 
 The identity must be a resolved `SigningIdentity`. The adapter builds a client per connection,
 embeds the requester's long-form DID and verifies every request reply against the configured pin.
-`getHubDID()` is read once before transport creation. Keep a did:peer:4 long form in the pin so
+`getHubDID()` returns the currently known DID, or `undefined`.
+Optional `resolveHubDID(signal)` runs once per connection attempt, before transport creation.
+Its result pins reply verification for that connection. Lookup failures follow reconnect backoff.
+Disposal aborts the lookup signal and prevents transport creation.
+Without a resolver, an undefined DID fails the connection attempt.
+Optional `crypto` supplies the client's `CryptoProvider` for signing and verification. Keep a did:peer:4 long form in the pin so
 Enkaku can resolve its signing key; `chain.audience` always exposes the normalised short form.
 The capability exists before opening, so a creator can call `register` before subscribing.
 Legacy `createClient` adapters have no chain capability.
@@ -252,7 +259,7 @@ A request interrupted by replacement or disposal can reject with the connection-
 The connection check also applies after reply settlement. An interrupted request is never replayed onto another connection.
 Denied chain calls reject to their caller without invoking the repair handler.
 
-`audience` follows the connection being opened or in use. Before opening, it reads the configured pin.
+`audience` follows the connection being opened or in use. Before opening, it reads the configured pin, returning an empty string when unknown.
 After a drop, it retains the last connection's DID until another connection starts.
 After approving a DID change, wait for the `connected` event before signing prove bytes. An earlier proof names the old hub, and the new hub refuses it.
 Sign prove bytes for that audience. Success means the pinned hub accepted those bytes; a different
