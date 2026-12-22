@@ -9,22 +9,11 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import type { ChainNodeRecord, ChainRecord, HubStore, PublishParams } from '@kumiai/hub-protocol'
-import {
-  ChainExistsError,
-  ControllerStaleError,
-  HeadMismatchError,
-  InvalidStatementError,
-  NodeUnknownError,
-  NotSubscribedError,
-  ProofRequiredError,
-  pathHead,
-  StaleEpochError,
-  StaleViewError,
-  SupersededError,
-  TopicInUseError,
-} from '@kumiai/hub-protocol'
+import { pathHead } from '@kumiai/hub-protocol'
 import { fromB64U, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
+
+import { hasHubReason } from './hub-error.js'
 
 export type ChainConformanceStoreOptions = {
   now?: () => number
@@ -331,7 +320,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           expectedHead,
           chain: { chainID: chain.chainID, kind: 'member', nodeID: root.nodeID },
         })
-        await expect(result).rejects.toBeInstanceOf(HeadMismatchError)
+        await expect(result).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
         await expect(result).rejects.toMatchObject({ message: 'Head mismatch' })
         await expect(result).rejects.not.toThrow(hidden.sequenceID)
       }
@@ -348,7 +337,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const result = store.publish(
         rotationFixture({ chain, parent: root, seed: 21, delegationNonce: 'second-delegation' }),
       )
-      await expect(result).rejects.toBeInstanceOf(HeadMismatchError)
+      await expect(result).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
       await expect(result).rejects.toMatchObject({ message: 'Head mismatch' })
       await expect(result).rejects.not.toThrow(hidden.sequenceID)
     })
@@ -494,7 +483,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         const requireBound = guardedTopic === topicID ? 'different-chain' : chainID
         await expect(
           store.fetchTopic({ ...params, topicID: guardedTopic, requireBound }),
-        ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+        ).rejects.toSatisfy(hasHubReason('TOPIC_NOT_BOUND'))
         await expect(
           store.subscribe({
             subscriberDID: DID,
@@ -502,13 +491,13 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             requireBound,
             chain: { chainID, kind: 'member' },
           }),
-        ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+        ).rejects.toSatisfy(hasHubReason('TOPIC_NOT_BOUND'))
       }
       await expect(
         store.fetchTopic({ subscriberDID: DID, topicID, requireBound: chainID }),
-      ).rejects.toThrow(ProofRequiredError)
+      ).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       await store.unsubscribe({ subscriberDID: DID, topicID })
-      await expect(store.fetchTopic(params)).rejects.toThrow(NotSubscribedError)
+      await expect(store.fetchTopic(params)).rejects.toSatisfy(hasHubReason('NOT_SUBSCRIBED'))
       const did = 'did:key:rendezvous-only'
       await store.recordRendezvousProof({ chainID, did })
       const expectRead = await expectation({ store, chainID, did })
@@ -542,7 +531,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           read: { chainID, expect: expectRead },
         })
         .catch((error: unknown) => error)
-      expect(rOnlyCommitError).toHaveProperty('code', 'HUB_PROOF_REQUIRED')
+      expect(rOnlyCommitError).toSatisfy(hasHubReason('PROOF_REQUIRED'))
     })
 
     test('stale revision, version, identity, binding and subscription fail closed', async () => {
@@ -555,7 +544,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await expect(store.fetchTopic(params)).resolves.toMatchObject({ gap: false })
       await store.recordProof({ chainID, did: DID, nodeID: rotation.chain.child.nodeID })
       await store.recordProof({ chainID, did: DID, nodeID: root.nodeID })
-      await expect(store.fetchTopic(params)).rejects.toThrow(StaleViewError)
+      await expect(store.fetchTopic(params)).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       const fresh = await read({ did: DID })
       await expect(
         store.fetchTopic({
@@ -565,20 +554,22 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             expect: { ...fresh.expect, proof: { ...fresh.expect.proof, did: 'did:key:other' } },
           },
         }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       await expect(
         store.fetchTopic({ ...params, read: fresh, expectedBinding: { chainID, kind: 'commit' } }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       const summary = await store.getProof({ chainID, did: DID })
       await expect(
         store.fetchTopic({ ...params, read: { ...fresh, node: 'unknown-without-proof' } }),
-      ).rejects.toThrow(ProofRequiredError)
+      ).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       expect(await store.getProof({ chainID, did: DID })).toEqual(summary)
-      await expect(store.fetchTopic({ subscriberDID: DID, topicID })).rejects.toThrow(
-        ProofRequiredError,
+      await expect(store.fetchTopic({ subscriberDID: DID, topicID })).rejects.toSatisfy(
+        hasHubReason('PROOF_REQUIRED'),
       )
       await store.unsubscribe({ subscriberDID: DID, topicID })
-      await expect(store.fetchTopic({ ...params, read: fresh })).rejects.toThrow(NotSubscribedError)
+      await expect(store.fetchTopic({ ...params, read: fresh })).rejects.toSatisfy(
+        hasHubReason('NOT_SUBSCRIBED'),
+      )
     })
 
     test('pending rejects a same-chain stale version without deleting deliveries', async () => {
@@ -596,7 +587,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.publish(rotation)
       expect(await store.getProof({ chainID, did })).toEqual(summary)
       expect(await store.getChainVersion({ chainID })).toBeGreaterThan(params.expect.version)
-      await expect(store.fetchPending(params)).rejects.toThrow(StaleViewError)
+      await expect(store.fetchPending(params)).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       expect(await store.fetch({ recipientDID: did })).toEqual(mailbox)
       const after = await store.fetchPending({ ...params, expect: (await read({ did })).expect })
       expect(after.messages).toEqual(before.messages)
@@ -638,7 +629,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             proof: { did, revision: 0 },
           },
         }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       await store.recordRendezvousProof({ chainID, did })
       expect(
         (
@@ -662,9 +653,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           ...params,
           expect: { ...params.expect, proof: { ...params.expect.proof, did: DID } },
         }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       await store.recordProof({ chainID, did, nodeID: root.nodeID })
-      await expect(store.fetchPending(params)).rejects.toThrow(StaleViewError)
+      await expect(store.fetchPending(params)).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       const released = await store.fetchPending({
         ...params,
         limit: 200,
@@ -785,7 +776,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
               expect: await expectation({ store, chainID: foreign.chain.chainID, did }),
             },
           }),
-        ).rejects.toThrow(StaleViewError)
+        ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       },
     )
 
@@ -1389,7 +1380,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       await expect(
         store.fetchTopic({ subscriberDID: DID, topicID, expectedBinding: null }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
     })
 
     test('member replay refuses a different proved sender before and after payload deletion', async () => {
@@ -1399,9 +1390,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const senderDID = 'did:key:other-member'
       await store.recordProof({ chainID: chain.chainID, did: senderDID, nodeID: root.nodeID })
       const conflicting = { ...input, senderDID }
-      await expect(store.publish(conflicting)).rejects.toThrow(InvalidStatementError)
+      await expect(store.publish(conflicting)).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
       await store.trim({ topicID, before: '999999999999' })
-      await expect(store.publish(conflicting)).rejects.toThrow(InvalidStatementError)
+      await expect(store.publish(conflicting)).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
       await expect(store.publish(input)).resolves.toMatchObject({
         sequenceID: accepted.sequenceID,
         nodeID: root.nodeID,
@@ -1460,7 +1451,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         const topic = kind === 'member' ? topicID : chain.rendezvousTopicID
         await expect(
           store.fetchTopic({ subscriberDID: DID, topicID: topic, liveHead }),
-        ).rejects.toThrow(InvalidStatementError)
+        ).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
         await expect(
           store.fetchTopic({
             subscriberDID: DID,
@@ -1470,7 +1461,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
               expect: { ...liveHead.expect, version: liveHead.expect.version + 1 },
             },
           }),
-        ).rejects.toThrow(StaleViewError)
+        ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       },
     )
 
@@ -1517,14 +1508,16 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const first = await store.publish(input)
       await expect(
         store.publish({ ...input, topicID: 'second', expectedHead: first.sequenceID }),
-      ).rejects.toThrow(HeadMismatchError)
+      ).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
     })
 
     test('bound fetch refuses a stale chain version', async () => {
       const { store, rotation, topicID, makeReader } = await readSetup()
       const reader = await makeReader()
       await store.publish(rotation)
-      await expect(store.fetchTopic({ topicID, ...reader })).rejects.toThrow(StaleViewError)
+      await expect(store.fetchTopic({ topicID, ...reader })).rejects.toSatisfy(
+        hasHubReason('STALE_VIEW'),
+      )
     })
 
     test.each([false, true])(
@@ -1535,7 +1528,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         await store.publish(rotation)
         await publish(rotation.chain.child.nodeID)
         if (removed) await store.trim({ topicID, before: '999999999999' })
-        await expect(store.fetchTopic({ topicID, ...reader })).rejects.toThrow(StaleViewError)
+        await expect(store.fetchTopic({ topicID, ...reader })).rejects.toSatisfy(
+          hasHubReason('STALE_VIEW'),
+        )
       },
     )
 
@@ -1582,7 +1577,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
                 },
               }),
         }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
     })
 
     test('liveHead refuses a stale version', async () => {
@@ -1599,7 +1594,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             expect: reader.read.expect,
           },
         }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
     })
 
     test('a reader starting at a child can exhaust the commit log below its head without a gap', async () => {
@@ -1888,7 +1883,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
       await expect(
         store.publish(rotationFixture({ chain, parent, seed: 23, expectedHead: result.head })),
-      ).rejects.toThrow(HeadMismatchError)
+      ).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
       await expect(
         store.publish(
           rotationFixture({ chain, parent, seed: 23, expectedHead: accepted.sequenceID }),
@@ -2200,7 +2195,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).toEqual([])
       await expect(
         store.fetchPending({ ...params, chainID: fixture(30).chain.chainID }),
-      ).rejects.toThrow(StaleViewError)
+      ).rejects.toSatisfy(hasHubReason('STALE_VIEW'))
       await store.ack({
         recipientDID,
         sequenceIDs: [first.sequenceID, second.sequenceID, third.sequenceID, otherFrame.sequenceID],
@@ -2273,15 +2268,15 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         store.publish(
           rotationFixture({ chain: fixture().chain, parent: fixture().root, seed: 21 }),
         ),
-      ).rejects.toThrow(HeadMismatchError)
+      ).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
     })
 
     test("refuses a rotation without the publisher's proof at the parent", async () => {
       const store = await createStore()
       const { chain, root } = fixture()
       await store.registerChain({ chain, root })
-      await expect(store.publish(rotationFixture({ chain, parent: root }))).rejects.toThrow(
-        ProofRequiredError,
+      await expect(store.publish(rotationFixture({ chain, parent: root }))).rejects.toSatisfy(
+        hasHubReason('PROOF_REQUIRED'),
       )
     })
 
@@ -2319,7 +2314,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const before = await node(rotation.chain.child.nodeID)
       await expect(
         store.publish(rotationFixture({ chain, parent: root, expectedHead: accepted.sequenceID })),
-      ).rejects.toThrow(InvalidStatementError)
+      ).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
       expect(await node(rotation.chain.child.nodeID)).toEqual(before)
     })
 
@@ -2342,14 +2337,14 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const { store, rotation } = await setup()
       await store.publish(rotation)
       rotation.chain.child.rotation = fixture(10).chain.genesis
-      await expect(store.publish(rotation)).rejects.toThrow(InvalidStatementError)
+      await expect(store.publish(rotation)).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
     })
 
     test('refuses a publishID replay from a different committer', async () => {
       const { store, rotation } = await setup()
       await store.publish(rotation)
-      await expect(store.publish({ ...rotation, senderDID: 'did:key:bob' })).rejects.toThrow(
-        InvalidStatementError,
+      await expect(store.publish({ ...rotation, senderDID: 'did:key:bob' })).rejects.toSatisfy(
+        hasHubReason('INVALID_STATEMENT'),
       )
     })
 
@@ -2359,7 +2354,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await adopt()
       await expect(
         store.publish(rotationFixture({ chain, parent: root, seed: 21 })),
-      ).rejects.toThrow(SupersededError)
+      ).rejects.toSatisfy(hasHubReason('SUPERSEDED'))
     })
 
     test('refuses a spent delegation nonce and writes nothing', async () => {
@@ -2373,7 +2368,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         expectedHead: first.sequenceID,
         delegationNonce: rotation.chain.delegationNonce,
       })
-      await expect(store.publish(next)).rejects.toThrow(InvalidStatementError)
+      await expect(store.publish(next)).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
       expect(await node(next.chain.child.nodeID)).toBeNull()
       await store.subscribe({
         subscriberDID: DID,
@@ -2422,7 +2417,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
               nodeID: state === 'dead' ? sibling.chain.child.nodeID : root.nodeID,
             },
           }),
-        ).rejects.toThrow(state === 'dead' ? SupersededError : StaleEpochError)
+        ).rejects.toSatisfy(hasHubReason(state === 'dead' ? 'SUPERSEDED' : 'STALE_EPOCH'))
       })
     }
 
@@ -2540,8 +2535,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     test('controller adoption requires the next sequence', async () => {
       const { store, rotation, adopt, chain } = await setup()
       await store.publish(rotation)
-      await expect(adopt({ childID: rotation.chain.child.nodeID, seq: 2 })).rejects.toThrow(
-        ControllerStaleError,
+      await expect(adopt({ childID: rotation.chain.child.nodeID, seq: 2 })).rejects.toSatisfy(
+        hasHubReason('CONTROLLER_STALE'),
       )
       await adopt()
       expect((await store.getChain({ chainID: chain.chainID }))?.chain.controllerSeq).toBe(1)
@@ -2556,7 +2551,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           seq: 1,
           controllerKey: fixture(10).chain.controllerKey,
         }),
-      ).rejects.toThrow(ControllerStaleError)
+      ).rejects.toSatisfy(hasHubReason('CONTROLLER_STALE'))
     })
 
     test('controller adoption of an adopted child is a no-op', async () => {
@@ -2578,8 +2573,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       await store.publish(sibling)
       await adopt()
-      await expect(adopt({ childID: sibling.chain.child.nodeID, seq: 2 })).rejects.toThrow(
-        SupersededError,
+      await expect(adopt({ childID: sibling.chain.child.nodeID, seq: 2 })).rejects.toSatisfy(
+        hasHubReason('SUPERSEDED'),
       )
     })
 
@@ -2632,7 +2627,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           controllerKey: chain.controllerKey,
           parentID: second.chain.child.nodeID,
         }),
-      ).rejects.toThrow(ControllerStaleError)
+      ).rejects.toSatisfy(hasHubReason('CONTROLLER_STALE'))
       await adopt({
         childID: third.chain.child.nodeID,
         seq: 2,
@@ -2656,7 +2651,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
                 retain: 'log',
               })
             : store.subscribe({ subscriberDID: DID, topicID })
-        await expect(result).rejects.toThrow(ProofRequiredError)
+        await expect(result).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
         expect(await store.getSubscribers({ topicID })).toEqual([])
       })
 
@@ -2676,7 +2671,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
                   chain: authority,
                 })
               : store.subscribe({ subscriberDID: DID, topicID, chain: authority })
-          await expect(result).rejects.toThrow(InvalidStatementError)
+          await expect(result).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
         }
       })
     }
@@ -2685,7 +2680,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const { store, chain, rotation } = await setup()
       await expect(
         store.publish({ ...rotation, topicID: chain.rendezvousTopicID }),
-      ).rejects.toThrow(InvalidStatementError)
+      ).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
     })
 
     test('controller adoption of a missing chain reports an unknown node', async () => {
@@ -2698,7 +2693,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           seq: 1,
           controllerKey: chain.controllerKey,
         }),
-      ).rejects.toThrow(NodeUnknownError)
+      ).rejects.toSatisfy(hasHubReason('NODE_UNKNOWN'))
     })
 
     test('historical proofs at a rejected child are recorded regardless of parent proof history', async () => {
@@ -2770,8 +2765,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         parentID: sibling.chain.child.nodeID,
         seq: 3,
       }
-      await expect(adopt({ ...target, controllerKey: firstKey })).rejects.toThrow(
-        ControllerStaleError,
+      await expect(adopt({ ...target, controllerKey: firstKey })).rejects.toSatisfy(
+        hasHubReason('CONTROLLER_STALE'),
       )
       await adopt({ ...target, controllerKey: chain.controllerKey })
     })
@@ -2807,8 +2802,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
                     },
                   })
                   .catch((error: unknown) => {
-                    if (error instanceof StaleViewError || error instanceof ProofRequiredError)
-                      return error.name
+                    if (hasHubReason('STALE_VIEW')(error)) return 'STALE_VIEW'
+                    if (hasHubReason('PROOF_REQUIRED')(error)) return 'PROOF_REQUIRED'
                     throw error
                   })
               : null,
@@ -2940,44 +2935,46 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await adopt()
       const input = declaredMember({ chainID: chain.chainID, topicID, nodeID: root.nodeID })
       for (const [nodeID, error] of [
-        ['unknown', NodeUnknownError],
-        [rotation.chain.child.nodeID, ProofRequiredError],
-        [root.nodeID, StaleEpochError],
-        [sibling.chain.child.nodeID, SupersededError],
+        ['unknown', 'NODE_UNKNOWN'],
+        [rotation.chain.child.nodeID, 'PROOF_REQUIRED'],
+        [root.nodeID, 'STALE_EPOCH'],
+        [sibling.chain.child.nodeID, 'SUPERSEDED'],
       ] as const) {
         for (const publishID of [input.publishID, undefined]) {
           const beforeRejectedAttempt = await memberState(store, data)
           await expect(
             store.publish({ ...input, publishID, chain: { ...input.chain, nodeID } }),
-          ).rejects.toBeInstanceOf(error)
+          ).rejects.toSatisfy(hasHubReason(error))
           const afterRejectedAttempt = await memberState(store, data)
           expect(afterRejectedAttempt).toEqual(beforeRejectedAttempt)
         }
       }
       for (const [did, nodes, rendezvous, error] of [
-        ['did:key:none', [], false, ProofRequiredError],
-        ['did:key:r-only', [], true, ProofRequiredError],
-        ['did:key:dead', [sibling.chain.child.nodeID], false, SupersededError],
-        ['did:key:mixed', [root.nodeID, sibling.chain.child.nodeID], false, StaleEpochError],
+        ['did:key:none', [], false, 'PROOF_REQUIRED'],
+        ['did:key:r-only', [], true, 'PROOF_REQUIRED'],
+        ['did:key:dead', [sibling.chain.child.nodeID], false, 'SUPERSEDED'],
+        ['did:key:mixed', [root.nodeID, sibling.chain.child.nodeID], false, 'STALE_EPOCH'],
       ] as const) {
         for (const nodeID of nodes) await store.recordProof({ ...proof, did, nodeID })
         if (rendezvous) await store.recordRendezvousProof({ chainID: chain.chainID, did })
         const beforeRejectedAttempt = await memberState(store, data)
         await expect(
           store.bindTopics({ chainID: chain.chainID, did, topicIDs: [topicIDs[3]] }),
-        ).rejects.toBeInstanceOf(error)
+        ).rejects.toSatisfy(hasHubReason(error))
         await expect(
           store.publish({
             ...input,
             senderDID: did,
             chain: { ...input.chain, nodeID: nodes[0] ?? root.nodeID },
           }),
-        ).rejects.toBeInstanceOf(
-          nodes.length === 0
-            ? ProofRequiredError
-            : nodes[0] === root.nodeID
-              ? StaleEpochError
-              : SupersededError,
+        ).rejects.toSatisfy(
+          hasHubReason(
+            nodes.length === 0
+              ? 'PROOF_REQUIRED'
+              : nodes[0] === root.nodeID
+                ? 'STALE_EPOCH'
+                : 'SUPERSEDED',
+          ),
         )
         expect(await store.getTopicBinding({ topicID: topicIDs[3] })).toBeNull()
         expect(await memberState(store, data)).toEqual(beforeRejectedAttempt)
@@ -3027,7 +3024,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       await expect(
         store.publish({ ...input, chain: { ...input.chain, nodeID: C } }),
-      ).rejects.toBeInstanceOf(ProofRequiredError)
+      ).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       await store.recordProof({ ...proof, nodeID: C })
       const beforeRetry = await memberState(store, data)
       for (const nodeID of [root.nodeID, C]) {
@@ -3050,18 +3047,18 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).toEqual(input.payload)
       await expect(
         store.publish({ ...input, chain: { ...input.chain, nodeID: 'unknown' } }),
-      ).rejects.toBeInstanceOf(NodeUnknownError)
-      await expect(store.publish({ ...input, senderDID: 'did:key:bob' })).rejects.toBeInstanceOf(
-        ProofRequiredError,
+      ).rejects.toSatisfy(hasHubReason('NODE_UNKNOWN'))
+      await expect(store.publish({ ...input, senderDID: 'did:key:bob' })).rejects.toSatisfy(
+        hasHubReason('PROOF_REQUIRED'),
       )
       await store.recordProof({ ...proof, did: 'did:key:bob', nodeID: C })
       const afterBobProof = await memberState(store, data)
       await expect(
         store.publish({ ...input, senderDID: 'did:key:bob', chain: { ...input.chain, nodeID: C } }),
-      ).rejects.toBeInstanceOf(InvalidStatementError)
-      await expect(
-        store.publish({ ...input, publishID: crypto.randomUUID() }),
-      ).rejects.toBeInstanceOf(StaleEpochError)
+      ).rejects.toSatisfy(hasHubReason('INVALID_STATEMENT'))
+      await expect(store.publish({ ...input, publishID: crypto.randomUUID() })).rejects.toSatisfy(
+        hasHubReason('STALE_EPOCH'),
+      )
       expect(await memberState(store, data)).toEqual(afterBobProof)
       const parent = await store.getNode({ chainID: chain.chainID, nodeID: C })
       if (parent == null) throw new Error('Missing child')
@@ -3076,9 +3073,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         deduped: true,
         storedBytes: 0,
       })
-      await expect(
-        store.publish({ ...input, publishID: crypto.randomUUID() }),
-      ).rejects.toBeInstanceOf(StaleEpochError)
+      await expect(store.publish({ ...input, publishID: crypto.randomUUID() })).rejects.toSatisfy(
+        hasHubReason('STALE_EPOCH'),
+      )
       await expect(
         store.publish({ ...deadInput, payload: new Uint8Array([9]) }),
       ).resolves.toMatchObject({
@@ -3089,7 +3086,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       await expect(
         store.publish({ ...deadInput, publishID: crypto.randomUUID() }),
-      ).rejects.toBeInstanceOf(SupersededError)
+      ).rejects.toSatisfy(hasHubReason('SUPERSEDED'))
       expect(await memberState(store, data)).toEqual(beforeRecoveryRetry)
     })
 
@@ -3126,12 +3123,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             payload: input.payload,
           })
         } else {
-          expect(insert.reason).toBeInstanceOf(StaleEpochError)
+          expect(insert.reason).toSatisfy(hasHubReason('STALE_EPOCH'))
           expect(frames.some((frame) => frame.topicID === input.topicID)).toBe(false)
         }
-        await expect(
-          store.publish({ ...input, publishID: crypto.randomUUID() }),
-        ).rejects.toBeInstanceOf(StaleEpochError)
+        await expect(store.publish({ ...input, publishID: crypto.randomUUID() })).rejects.toSatisfy(
+          hasHubReason('STALE_EPOCH'),
+        )
       }
     })
 
@@ -3156,9 +3153,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         retain: 'log',
         chain: { kind: 'member', chainID: chain.chainID, nodeID: root.nodeID },
       }
-      await expect(store.publish(input)).rejects.toThrow(ProofRequiredError)
+      await expect(store.publish(input)).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       await store.recordRendezvousProof({ chainID: chain.chainID, did: DID })
-      await expect(store.publish(input)).rejects.toThrow(ProofRequiredError)
+      await expect(store.publish(input)).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: root.nodeID })
       await store.publish(input)
       await expect(
@@ -3177,7 +3174,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         retain: 'log',
         chain: { kind: 'rendezvous', chainID: chain.chainID },
       }
-      await expect(store.publish(input)).rejects.toThrow(ProofRequiredError)
+      await expect(store.publish(input)).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       await store.recordRendezvousProof({ chainID: chain.chainID, did: DID })
       await expect(store.publish(input)).resolves.toMatchObject({ outcome: 'inserted' })
       await store.recordProof({ chainID: chain.chainID, did: 'did:key:bob', nodeID: root.nodeID })
@@ -3224,8 +3221,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
       const member = await store.publish(rotationFixture({ chain, parent, seed: 24 }))
       await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
-      await expect(store.publish(rotationFixture({ chain, parent, seed: 22 }))).rejects.toThrow(
-        HeadMismatchError,
+      await expect(store.publish(rotationFixture({ chain, parent, seed: 22 }))).rejects.toSatisfy(
+        hasHubReason('HEAD_MISMATCH'),
       )
       await expect(
         store.publish(
@@ -3247,7 +3244,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             )?.acceptedSeq,
           }),
         ),
-      ).rejects.toThrow(HeadMismatchError)
+      ).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
     })
 
     test('a witness handover swaps the controller without advancing its sequence', async () => {
@@ -3369,7 +3366,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.registerChain({ chain, root })
       await expect(
         store.registerChain({ chain: { ...chain, genesis: fixture(10).chain.genesis }, root }),
-      ).rejects.toThrow(ChainExistsError)
+      ).rejects.toSatisfy(hasHubReason('CHAIN_EXISTS'))
       expect((await store.getChain({ chainID: chain.chainID }))?.chain).toEqual(chain)
     })
 
@@ -3393,7 +3390,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             chain: { ...other.chain, commitTopicID: chain.commitTopicID },
           })
         }
-        await expect(store.registerChain({ chain, root })).rejects.toThrow(TopicInUseError)
+        await expect(store.registerChain({ chain, root })).rejects.toSatisfy(
+          hasHubReason('TOPIC_IN_USE'),
+        )
         expect(await store.getChain({ chainID: chain.chainID })).toBeNull()
         expect(await store.getNode({ chainID: chain.chainID, nodeID: root.nodeID })).toBeNull()
         expect(await store.getTopicBinding({ topicID: chain.rendezvousTopicID })).toBeNull()
@@ -3404,7 +3403,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const store = await createStore()
       const { chain, root } = fixture()
       await store.subscribe({ subscriberDID: DID, topicID: chain.rendezvousTopicID })
-      await expect(store.registerChain({ chain, root })).rejects.toThrow(TopicInUseError)
+      await expect(store.registerChain({ chain, root })).rejects.toSatisfy(
+        hasHubReason('TOPIC_IN_USE'),
+      )
       expect(await store.getTopicBinding({ topicID: chain.commitTopicID })).toBeNull()
       expect(await store.getChain({ chainID: chain.chainID })).toBeNull()
       expect(await store.getNode({ chainID: chain.chainID, nodeID: root.nodeID })).toBeNull()
@@ -3415,9 +3416,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const { chain, root, topicIDs } = fixture()
       await store.registerChain({ chain, root })
       const input = { chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) }
-      await expect(store.bindTopics(input)).rejects.toThrow(ProofRequiredError)
+      await expect(store.bindTopics(input)).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       await store.recordRendezvousProof({ chainID: chain.chainID, did: DID })
-      await expect(store.bindTopics(input)).rejects.toThrow(ProofRequiredError)
+      await expect(store.bindTopics(input)).rejects.toSatisfy(hasHubReason('PROOF_REQUIRED'))
       expect(
         await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: root.nodeID }),
       ).toEqual({ node: root.nodeID, live: true, adoptedChild: null })
@@ -3468,14 +3469,15 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           expect((await store.getNode({ chainID: chain.chainID, nodeID }))?.state).toBe(state)
         }
         const input = { chainID: chain.chainID, did, topicIDs: topicIDs.slice(2) }
-        const error =
-          state === 'dead' ? new SupersededError(nodeIDs[0]) : new StaleEpochError(nodeIDs[0])
+        const reason = state === 'dead' ? 'SUPERSEDED' : 'STALE_EPOCH'
         const binding = store.bindTopics(input)
-        await expect(binding).rejects.toBeInstanceOf(error.constructor)
-        await expect(binding).rejects.toHaveProperty('message', error.message)
+        await expect(binding).rejects.toSatisfy(hasHubReason(reason))
+        await expect(binding).rejects.toHaveProperty('message', nodeIDs[0])
         if (state === 'dead') {
           await store.recordProof({ chainID: chain.chainID, did, nodeID: root.nodeID })
-          await expect(store.bindTopics(input)).rejects.toThrow(new StaleEpochError(root.nodeID))
+          await expect(store.bindTopics(input)).rejects.toSatisfy(
+            hasHubReason('STALE_EPOCH', root.nodeID),
+          )
         }
         expect(await store.getTopicBinding({ topicID: topicIDs[2] })).toBeNull()
         expect(await store.getTopicBinding({ topicID: topicIDs[3] })).toBeNull()
@@ -3492,8 +3494,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         ).toBe(false)
         await expect(
           store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) }),
-        ).rejects.toThrow(
-          state === 'dead' ? new SupersededError(root.nodeID) : new StaleEpochError(root.nodeID),
+        ).rejects.toSatisfy(
+          hasHubReason(state === 'dead' ? 'SUPERSEDED' : 'STALE_EPOCH', root.nodeID),
         )
         expect(await store.getTopicBinding({ topicID: topicIDs[2] })).toBeNull()
       })
@@ -3515,7 +3517,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         else await store.subscribe({ subscriberDID: DID, topicID: topicIDs[3] })
         await expect(
           store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) }),
-        ).rejects.toThrow(TopicInUseError)
+        ).rejects.toSatisfy(hasHubReason('TOPIC_IN_USE'))
         expect(await store.getTopicBinding({ topicID: topicIDs[2] })).toBeNull()
       })
     }
@@ -3533,7 +3535,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           did: DID,
           topicIDs: [first.topicIDs[2], second.chain.commitTopicID],
         }),
-      ).rejects.toThrow(TopicInUseError)
+      ).rejects.toSatisfy(hasHubReason('TOPIC_IN_USE'))
       expect(await store.getTopicBinding({ topicID: first.topicIDs[2] })).toBeNull()
     })
 
@@ -3569,7 +3571,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const input = { chainID: chain.chainID, did: DID }
       await expect(
         store.recordProof({ ...input, nodeID: fixture(10).root.nodeID }),
-      ).rejects.toThrow(NodeUnknownError)
+      ).rejects.toSatisfy(hasHubReason('NODE_UNKNOWN'))
       expect(await store.getProof(input)).toBeNull()
       expect(
         await store.getNode({ chainID: fixture(10).chain.chainID, nodeID: root.nodeID }),

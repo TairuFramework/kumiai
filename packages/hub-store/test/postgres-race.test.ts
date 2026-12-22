@@ -3,6 +3,7 @@ import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   ControllerStaleError,
   HeadMismatchError,
+  HubErrors,
   type HubStore,
   InvalidStatementError,
   ProofRequiredError,
@@ -55,18 +56,18 @@ describe.skipIf(postgres == null)('HubStore CAS atomicity (separate Postgres con
     const topicID = data.chain.commitTopicID
     await expect(
       reader.subscribe({ subscriberDID: DID, topicID, requireBound: chainID }),
-    ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'TOPIC_NOT_BOUND'))
     await expect(
       reader.fetchTopic({ subscriberDID: DID, topicID, requireBound: chainID }),
-    ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'TOPIC_NOT_BOUND'))
     expect(await writer.getSubscribers({ topicID })).toEqual([])
     await writer.registerChain(data)
     await expect(
       reader.subscribe({ subscriberDID: DID, topicID, requireBound: 'other-chain' }),
-    ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'TOPIC_NOT_BOUND'))
     await expect(
       reader.fetchTopic({ subscriberDID: DID, topicID, requireBound: chainID }),
-    ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+    ).rejects.toSatisfy((error: unknown) => HubErrors.isDirect(error, 'PROOF_REQUIRED'))
     expect(await writer.getSubscribers({ topicID })).toEqual([])
   })
 

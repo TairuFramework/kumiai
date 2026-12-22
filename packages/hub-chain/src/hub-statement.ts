@@ -3,8 +3,10 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes, equalBytes } from '@sozai/bytes'
 import { LRUCache } from '@sozai/cache'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 
 import { assertHubPublicKey } from './chain.js'
+import { HubChainErrors } from './error-registry.js'
 
 const VERIFIED_HUB_STATEMENTS = new LRUCache<string, true>({ maxEntries: 4096 })
 
@@ -78,7 +80,13 @@ export type VerifyHubStatementParams<TKind extends HubStatementKind> = {
   kind: TKind
 }
 
-export class HubStatementError extends Error {}
+export class HubStatementError extends CodedError {
+  override name = 'Error'
+
+  constructor(message = '', options?: ErrorOptions) {
+    super(HubChainErrors.params('HUB_STATEMENT_INVALID', { message, cause: options?.cause }))
+  }
+}
 
 const DOMAIN = fromUTF('kumiai/hub-statement/v1')
 
