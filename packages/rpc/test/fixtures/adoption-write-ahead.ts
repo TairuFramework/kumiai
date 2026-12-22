@@ -103,7 +103,7 @@ export function createWriteAheadHarness() {
       accepted = true
     }
     trace.push('adopt')
-    await journal.clear(saved.publishID)
+    await journal.clear({ publishID: saved.publishID, outcome: 'installed' })
     trace.push('journal.clear')
   }
   const chain: HubChainCapability = {
@@ -210,7 +210,7 @@ export function createWriteAheadHarness() {
           crash('afterPublish')
         } catch (error) {
           if (!HubErrors.isDirect(error, 'HEAD_MISMATCH')) throw error
-          await journal.clear(record.publishID)
+          await journal.clear({ publishID: record.publishID, outcome: 'lost' })
           trace.push('journal.clear')
           crash('afterJournalClear')
           await storage.port.clear(record.publishID)
@@ -221,7 +221,7 @@ export function createWriteAheadHarness() {
         trace.push('accepted')
         crash('beforeAdopt')
         trace.push('adopt')
-        await journal.clear(record.publishID)
+        await journal.clear({ publishID: record.publishID, outcome: 'installed' })
         trace.push('journal.clear')
         crash('afterJournalClear')
         adopted = true

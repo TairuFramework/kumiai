@@ -367,6 +367,80 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
+  packages/device:
+    dependencies:
+      '@enkaku/client':
+        specifier: 'catalog:'
+        version: 0.23.16(@logtape/logtape@2.4.2)
+      '@kokuin/token':
+        specifier: 'catalog:'
+        version: 0.9.4(@logtape/logtape@2.4.2)
+      '@kumiai/hub-client':
+        specifier: workspace:^
+        version: link:../hub-client
+      '@kumiai/hub-protocol':
+        specifier: workspace:^
+        version: link:../hub-protocol
+      '@kumiai/hub-tunnel':
+        specifier: workspace:^
+        version: link:../hub-tunnel
+      '@kumiai/mls-rpc':
+        specifier: workspace:^
+        version: link:../mls-rpc
+      '@kumiai/rpc':
+        specifier: workspace:^
+        version: link:../rpc
+      '@sozai/event':
+        specifier: 'catalog:'
+        version: 0.1.7(@logtape/logtape@2.4.2)
+      '@sozai/log':
+        specifier: 'catalog:'
+        version: 0.4.0(@logtape/logtape@2.4.2)
+      '@sozai/runtime':
+        specifier: 'catalog:'
+        version: 0.1.1
+    devDependencies:
+      '@kumiai/device-conformance':
+        specifier: workspace:^
+        version: link:../device-conformance
+      '@kumiai/device-testing':
+        specifier: workspace:^
+        version: link:../device-testing
+      '@kumiai/hub-conformance':
+        specifier: workspace:^
+        version: link:../hub-conformance
+
+  packages/device-conformance:
+    dependencies:
+      '@kumiai/hub-protocol':
+        specifier: workspace:^
+        version: link:../hub-protocol
+      '@kumiai/rpc-conformance':
+        specifier: workspace:^
+        version: link:../rpc-conformance
+    devDependencies:
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.12)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+
+  packages/device-testing:
+    dependencies:
+      '@kumiai/device-conformance':
+        specifier: workspace:^
+        version: link:../device-conformance
+      '@kumiai/hub-protocol':
+        specifier: workspace:^
+        version: link:../hub-protocol
+      '@kumiai/hub-server':
+        specifier: workspace:^
+        version: link:../hub-server
+      '@kumiai/mls-rpc-testing':
+        specifier: workspace:^
+        version: link:../mls-rpc-testing
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.12)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+
   packages/hub-chain:
     dependencies:
       '@noble/curves':
@@ -1156,6 +1230,9 @@ importers:
       '@kumiai/broadcast':
         specifier: workspace:^
         version: link:../../packages/broadcast
+      '@kumiai/device':
+        specifier: workspace:^
+        version: link:../../packages/device
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../../packages/hub-chain

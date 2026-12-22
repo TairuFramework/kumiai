@@ -1,4 +1,5 @@
 ---
+"@kumiai/device-conformance": patch
 "@kumiai/hub-chain": patch
 "@kumiai/hub-client": patch
 "@kumiai/hub-conformance": patch
@@ -54,7 +55,7 @@ For `CommitRejectedError`, `LeafBindingError`, `LeafLapsedError` and `RevokeProo
 
 ### MLS RPC and hub
 
-`@kumiai/mls-rpc` exports `GroupStateErrors`. On `MissingGroupMLSStateError`, `.code` now holds a `KM` category and `.reason` holds the old code. The check `error.code === 'GROUP_MLS_STATE_MISSING'` still compiles but never matches. Use `GroupStateErrors.isDirect(error, 'GROUP_MLS_STATE_MISSING')` instead.
+`@kumiai/mls-rpc` exports `GroupStateErrors`. On `MissingGroupMLSStateError`, `.code` now holds a `KM` category and `.reason` holds the old code. The check `error.code === 'GROUP_MLS_STATE_MISSING'` still compiles but never matches. Use `GroupStateErrors.isDirect(error, 'GROUP_MLS_STATE_MISSING')` instead. A replacement that its precondition refuses now fails with `GROUP_STATE_PRECONDITION_REFUSED` instead of a plain error with the same message.
 
 Instances of `GroupHandleConflictError` now have `.name` set to `'GroupHandleConflictError'` instead of `'Error'`.
 

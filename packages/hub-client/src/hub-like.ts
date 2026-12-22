@@ -33,6 +33,7 @@ import type {
   CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHubReceiveParams,
+  HubAccessDenial,
   HubConnectionRequestParams,
   HubLikeEvent,
   HubLikeEvents,
@@ -53,6 +54,7 @@ export type {
   DeviceHub,
   DeviceHubReceiveOptions,
   DeviceHubReceiveParams,
+  HubAccessDenial,
   HubLikeEvent,
   HubLikeEvents,
   ReconnectingDeviceHub,
@@ -116,7 +118,8 @@ class HubLikeAdapter {
   #identityChangeApproved = false
   #chain?: HubChainCapability
   #localDID: string
-  #onAccessDenied?: () => Promise<boolean>
+  #dialledDID: string | undefined
+  #onAccessDenied?: (denial: HubAccessDenial) => Promise<boolean>
   #logger?: Logger
   #backoffBaseMs: number
   #backoffMaxMs: number
@@ -161,7 +164,23 @@ class HubLikeAdapter {
       params.authenticatedHub != null
         ? async (signal) => {
             const authenticatedHub = params.authenticatedHub
-            const serverID = authenticatedHub.getHubDID()
+            signal.throwIfAborted()
+            let onAbort: () => void = () => {}
+            const aborted = new Promise<never>((_resolve, reject) => {
+              onAbort = () => reject(signal.reason)
+              signal.addEventListener('abort', onAbort, { once: true })
+            })
+            let serverID: string | undefined
+            try {
+              serverID =
+                authenticatedHub.resolveHubDID == null
+                  ? authenticatedHub.getHubDID()
+                  : await Promise.race([authenticatedHub.resolveHubDID(signal), aborted])
+            } finally {
+              signal.removeEventListener('abort', onAbort)
+            }
+            signal.throwIfAborted()
+            if (serverID == null) throw new Error('Hub DID is unavailable before connection')
             const audience = normalizeDID(serverID)
             if (
               this.#lastAudience != null &&
@@ -181,9 +200,11 @@ class HubLikeAdapter {
               throw error
             }
             this.#audience = audience
+            this.#dialledDID = serverID
             const transport = await authenticatedHub.createTransport(signal)
             return new Client<HubProtocol>({
               identity: authenticatedHub.identity,
+              crypto: authenticatedHub.crypto,
               serverID,
               transport,
               verifyReply: isVerifiableHubProcedure,
@@ -215,7 +236,11 @@ class HubLikeAdapter {
         assertCurrent: (client, connection) => {
           this.#assertCurrent(client, connection)
         },
-        getAudience: () => this.#audience ?? normalizeDID(authenticatedHub.getHubDID()),
+        getAudience: () => {
+          if (this.#audience != null) return this.#audience
+          const did = authenticatedHub.getHubDID()
+          return did == null ? '' : normalizeDID(did)
+        },
         pacer: this.#pacer,
         signal: this.#controller.signal,
       })
@@ -395,6 +420,7 @@ class HubLikeAdapter {
 
   async #decideDenial(error: unknown): Promise<boolean> {
     this.#connected = false
+    const refusedDID = this.#dialledDID
     const hold = this.#reconnectGate == null ? defer<void>() : null
     if (hold != null) this.#reconnectGate = hold.promise
     this.#recoveryClient = null
@@ -410,7 +436,7 @@ class HubLikeAdapter {
     this.#controller.signal.addEventListener('abort', onAbort, { once: true })
     try {
       const decision = Promise.resolve()
-        .then(() => this.#onAccessDenied?.())
+        .then(() => this.#onAccessDenied?.(refusedDID == null ? {} : { refusedDID }))
         .then(
           (result) => result === true,
           (handlerError: unknown) => {

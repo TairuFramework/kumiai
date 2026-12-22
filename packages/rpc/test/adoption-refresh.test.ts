@@ -543,7 +543,7 @@ test('matching journal replay precedes fresh child classification', async () => 
   f.params.replayJournal = async () => {
     actions.push('replay')
     replayed = true
-    await f.journal.clear(f.record.publishID)
+    await f.journal.clear({ publishID: f.record.publishID, outcome: 'lost' })
   }
   const info = f.chain.info
   f.chain.info = async (params) => {

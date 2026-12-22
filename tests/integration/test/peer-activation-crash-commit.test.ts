@@ -109,7 +109,7 @@ for (const boundary of [
                           const slot = await store.load()
                           clearBeforeProof ||= slot?.proved?.epoch !== parent.epoch + 1
                           dutyLostAcrossClear ||= !(await obligations.list()).some(
-                            (record) => record.publishID === publishID,
+                            (record) => record.publishID === publishID.publishID,
                           )
                         }
                         await journal.clear(publishID)
@@ -459,7 +459,7 @@ for (const caller of ['normal', 'accepted replay'] as const) {
                       clearBeforeProof ||=
                         (await store.load())?.proved?.epoch !== (parent?.epoch ?? -1) + 1
                       dutyLostAcrossClear ||= !(await duties.list()).some(
-                        (duty) => duty.publishID === publishID,
+                        (duty) => duty.publishID === publishID.publishID,
                       )
                     }
                     await journal.clear(publishID)

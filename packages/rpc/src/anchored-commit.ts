@@ -84,7 +84,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
   }
   const rejectHead: AnchoredCommitLane['rejectHead'] = async ({ entry, pending }) => {
     const { check } = await context()
-    await params.journal.clear(entry.publishID)
+    await params.journal.clear({ publishID: entry.publishID, outcome: 'lost' })
     params.onLost?.(entry)
     check()
     pending?.onDiscarded()

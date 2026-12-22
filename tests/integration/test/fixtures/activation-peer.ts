@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { MultiKeyIdentity } from '@kokuin/token'
+import type { HubRegistry } from '@kumiai/device'
 import {
   decodeHubStatement,
   encodeSignedHubStatement,
@@ -117,6 +118,7 @@ export async function activationDeviceIdentities() {
 
 export async function activationScenario(params: {
   variant: ActivationVariant
+  hubRegistry?: HubRegistry
   identity?: MultiKeyIdentity
   cleanup: Array<() => Promise<unknown>>
   creatorHooks?: ActivationHooks
@@ -129,7 +131,10 @@ export async function activationScenario(params: {
   metadata?: ActivationMetadata
   create?: (params: CreateHubAnchoredGroupParams) => Promise<void>
 }) {
-  const wire = wireFixture(params.cleanup, { authorize: params.authorize })
+  const wire = wireFixture(params.cleanup, {
+    authorize: params.authorize,
+    registry: params.hubRegistry,
+  })
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(63))
   const creatorIdentity = params.identity ?? (await deviceIdentity())
   const creatorStores = createMemoryPeerStoresFixture()

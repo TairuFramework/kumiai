@@ -673,7 +673,7 @@ async function composeStartupHistory(f: Awaited<ReturnType<typeof fixture>>) {
     f.mls.adopt(entry.journal)
     trace.push('replay.advance')
     await commitLane.adopted()
-    await f.host.journal.clear(entry.publishID)
+    await f.host.journal.clear({ publishID: entry.publishID, outcome: 'installed' })
     appLane.reset()
   })
   f.catchUp.mockImplementationOnce(async () => {

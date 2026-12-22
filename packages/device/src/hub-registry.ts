@@ -1,0 +1,341 @@
+import { normalizeDID } from '@kokuin/token'
+import type { HubLikeEvent } from '@kumiai/hub-client'
+import {
+  type CreateAuthenticatedHubLikeParams,
+  type CreateHubLikeParams,
+  createHubLike,
+  type HubAccessDenial,
+  type ReconnectingDeviceHub,
+} from '@kumiai/hub-client'
+import type {
+  HubChainCapability,
+  HubConnectionGate,
+  HubReceiveSubscription,
+} from '@kumiai/hub-tunnel'
+import { EventEmitter } from '@sozai/event'
+
+import { awaitSourceWork } from './hub-source.js'
+import { createHubAddresses, type HubAddresses } from './hub-url.js'
+
+export type HubRegistry = {
+  acquire: (params: AcquireHubParams) => ReconnectingDeviceHub
+}
+
+type HubParams = CreateHubLikeParams | CreateAuthenticatedHubLikeParams
+
+export type AcquireHubParams = HubParams & {
+  hubURL: string
+}
+
+export type CreateHubRegistryParams = {
+  addresses?: HubAddresses
+  create?: (params: HubParams) => ReconnectingDeviceHub
+}
+
+type Dialer = HubParams
+
+type Entry = {
+  hub: ReconnectingDeviceHub
+  dialers: Array<Dialer>
+}
+
+export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
+  const create = options.create ?? createHubLike
+  const addresses = options.addresses ?? createHubAddresses()
+  const entries = new Map<string, Entry>()
+  const disposing = new Map<string, Promise<void>>()
+
+  return {
+    acquire(params: AcquireHubParams): ReconnectingDeviceHub {
+      const key = `${normalizeDID(params.localDID)} ${addresses.canonical(params.hubURL)}`
+      const { hubURL: _hubURL, ...adapterParams } = params
+      const dialer: Dialer = adapterParams
+      let entry = entries.get(key)
+      if (
+        entry != null &&
+        (entry.dialers[0]?.authenticatedHub != null) !== (params.authenticatedHub != null)
+      ) {
+        throw new Error('Hub leases on one key must use the same form')
+      }
+      if (entry == null) {
+        const dialers: Array<Dialer> = []
+        const current = (): Dialer => {
+          const latest = dialers[dialers.length - 1]
+          if (latest == null) throw new Error('shared hub adapter has no live lease')
+          return latest
+        }
+        const previous = disposing.get(key)
+        const waitForPrevious = async (signal: AbortSignal) => {
+          if (previous != null) {
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const timeout = new Promise<void>((resolve) => {
+              timer = setTimeout(() => {
+                params.logger?.warn('Previous hub connection did not close within five seconds')
+                resolve()
+              }, 5000)
+            })
+            try {
+              await awaitSourceWork({ work: Promise.race([previous, timeout]), signal })
+            } finally {
+              clearTimeout(timer)
+            }
+          }
+          signal.throwIfAborted()
+        }
+        const onAccessDenied = async (denial: HubAccessDenial) =>
+          (await current().onAccessDenied?.(denial)) ?? false
+        const shared: HubParams =
+          adapterParams.authenticatedHub != null
+            ? {
+                ...adapterParams,
+                authenticatedHub: {
+                  ...adapterParams.authenticatedHub,
+                  getHubDID: () => {
+                    const live = current().authenticatedHub
+                    if (live == null) throw new Error('Expected authenticated lease')
+                    return live.getHubDID()
+                  },
+                  resolveHubDID: async (signal) => {
+                    const live = current().authenticatedHub
+                    if (live == null) throw new Error('Expected authenticated lease')
+                    const did =
+                      live.resolveHubDID == null
+                        ? live.getHubDID()
+                        : await live.resolveHubDID(signal)
+                    if (did == null) throw new Error('Hub DID is unavailable before connection')
+                    return did
+                  },
+                  createTransport: async (signal) => {
+                    await waitForPrevious(signal)
+                    const live = current().authenticatedHub
+                    if (live == null) throw new Error('Expected authenticated lease')
+                    return live.createTransport(signal)
+                  },
+                },
+                onAccessDenied,
+              }
+            : {
+                ...adapterParams,
+                createClient: async (signal) => {
+                  await waitForPrevious(signal)
+                  const live = current().createClient
+                  if (live == null) throw new Error('Expected client lease')
+                  return live(signal)
+                },
+                onAccessDenied,
+              }
+        entry = { dialers, hub: create(shared) }
+        entries.set(key, entry)
+        const created = entry
+        entry.hub.events?.on('status', (event) => {
+          if (
+            event.type === 'disconnected' &&
+            event.error != null &&
+            entries.get(key) === created
+          ) {
+            entries.delete(key)
+          }
+        })
+      }
+      if (params.hubStoreID != null) entry.hub.pinStoreID(params.hubStoreID)
+      entry.dialers.push(dialer)
+      const owned = entry
+      let released = false
+      const hub = owned.hub
+
+      const assertLive = () => {
+        if (released) throw new Error('Hub lease disposed')
+      }
+      const events = new EventEmitter<{ status: HubLikeEvent }>()
+      const stopEvents = hub.events?.on('status', async (event) => {
+        if (released) return
+        try {
+          await events.emit('status', event)
+        } catch (error) {
+          params.logger?.warn('Hub lease status listener failed', { error })
+        }
+      })
+      const gates = new WeakMap<HubConnectionGate, HubConnectionGate>()
+      const chains = new WeakMap<HubChainCapability, HubChainCapability>()
+      const owner = new AbortController()
+      const bindings = new Map<string, { original?: AbortSignal; signal: AbortSignal }>()
+      const subscriptions = new Set<HubReceiveSubscription>()
+      return {
+        get connected() {
+          return !released && hub.connected
+        },
+        get connectionGate() {
+          if (released) return undefined
+          const gate = hub.connectionGate
+          if (gate == null) return undefined
+          const held = gates.get(gate)
+          if (held != null) return held
+          const guarded: HubConnectionGate = {
+            get expectedStoreID() {
+              assertLive()
+              return gate.expectedStoreID
+            },
+            ready: async () => {
+              assertLive()
+              await gate.ready()
+            },
+            drained: async () => {
+              assertLive()
+              await gate.drained()
+            },
+          }
+          gates.set(gate, guarded)
+          return guarded
+        },
+        get chain() {
+          if (released) return undefined
+          const chain = hub.chain
+          if (chain == null) return undefined
+          const held = chains.get(chain)
+          if (held != null) return held
+          const capability: HubChainCapability = {
+            get audience() {
+              assertLive()
+              return chain.audience
+            },
+            register: async (p) => {
+              assertLive()
+              return chain.register(p)
+            },
+            bind: async (p) => {
+              assertLive()
+              return chain.bind(p)
+            },
+            prove: async (p) => {
+              assertLive()
+              return chain.prove(p)
+            },
+            info: async (p) => {
+              assertLive()
+              return chain.info(p)
+            },
+            control: async (p) => {
+              assertLive()
+              return chain.control(p)
+            },
+          }
+          chains.set(chain, capability)
+          return capability
+        },
+        ...(hub.info == null
+          ? {}
+          : {
+              info: async () => {
+                assertLive()
+                const info = hub.info
+                if (info == null) throw new Error('Hub info unavailable')
+                return info.call(hub)
+              },
+            }),
+        publish: async (publishParams) => {
+          assertLive()
+          return hub.publish(publishParams)
+        },
+        fetchTopic: async (fetchParams) => {
+          assertLive()
+          return hub.fetchTopic(fetchParams)
+        },
+        subscribe: async ({ subscriberDID, topicID, ...options }) => {
+          assertLive()
+          const signal =
+            options.ownerSignal == null
+              ? owner.signal
+              : AbortSignal.any([owner.signal, options.ownerSignal])
+          const key = JSON.stringify([subscriberDID, topicID])
+          const binding = { original: options.ownerSignal, signal }
+          bindings.set(key, binding)
+          try {
+            await hub.subscribe({ subscriberDID, topicID, ...options, ownerSignal: signal })
+          } catch (error) {
+            if (bindings.get(key) === binding) bindings.delete(key)
+            throw error
+          }
+        },
+        unsubscribe: async (params) => {
+          assertLive()
+          const binding = bindings.get(JSON.stringify([params.subscriberDID, params.topicID]))
+          if (
+            binding == null ||
+            (params.ownerSignal != null && params.ownerSignal !== binding.original)
+          )
+            return
+          await hub.unsubscribe?.({ ...params, ownerSignal: binding.signal })
+          const key = JSON.stringify([params.subscriberDID, params.topicID])
+          if (bindings.get(key) === binding) bindings.delete(key)
+        },
+        receive: ({ subscriberDID, ...receiveOptions }) => {
+          assertLive()
+          const subscription = hub.receive({ subscriberDID, ...receiveOptions })
+          const iterator = subscription[Symbol.asyncIterator]()
+          const guarded: HubReceiveSubscription = {
+            [Symbol.asyncIterator]: () => ({
+              next: async () => {
+                if (released) return { done: true, value: undefined }
+                const result = await iterator.next()
+                return released ? { done: true, value: undefined } : result
+              },
+              return: async () => {
+                guarded.return?.()
+                return { done: true, value: undefined }
+              },
+            }),
+            return: () => {
+              subscriptions.delete(guarded)
+              if (subscription.return != null) subscription.return()
+              else void iterator.return?.()
+            },
+            ...(subscription.ack == null
+              ? {}
+              : {
+                  ack: async (sequenceID: string) => {
+                    assertLive()
+                    await subscription.ack?.(sequenceID)
+                  },
+                }),
+          }
+          subscriptions.add(guarded)
+          return guarded
+        },
+        get events() {
+          return hub.events == null ? undefined : events
+        },
+        pinStoreID: (storeID) => {
+          assertLive()
+          hub.pinStoreID(storeID)
+        },
+        retryNow: async () => {
+          assertLive()
+          return hub.retryNow()
+        },
+        dispose: async () => {
+          if (released) return
+          released = true
+          owner.abort()
+          bindings.clear()
+          stopEvents?.()
+          for (const subscription of subscriptions) {
+            if (subscription.return != null) subscription.return()
+            else void subscription[Symbol.asyncIterator]().return?.()
+          }
+          subscriptions.clear()
+          const index = owned.dialers.indexOf(dialer)
+          if (index !== -1) owned.dialers.splice(index, 1)
+          if (owned.dialers.length > 0) return
+          if (entries.get(key) === owned) entries.delete(key)
+          const work = Promise.resolve().then(() => hub.dispose())
+          const settled = Promise.allSettled([disposing.get(key), work]).then(() => {})
+          disposing.set(key, settled)
+          void settled.then(() => {
+            if (disposing.get(key) === settled) disposing.delete(key)
+          })
+          await work
+        },
+      }
+    },
+  }
+}

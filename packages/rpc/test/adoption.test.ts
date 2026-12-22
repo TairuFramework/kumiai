@@ -366,7 +366,7 @@ test('replays the accepted journal before catch-up in one lane operation and rel
   const original = await f.journal.get()
   f.onReplay(async () => {
     expect(await f.journal.get()).toEqual(original)
-    await f.journal.clear(record.publishID)
+    await f.journal.clear({ publishID: record.publishID, outcome: 'installed' })
     f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
   })
   expect((await f.create().reconcile({ trigger: 'startup' })).pending).toBe(0)

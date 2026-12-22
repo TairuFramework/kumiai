@@ -32,6 +32,7 @@ import {
   guardedReplace,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
+import type { CommitJournalClearParams } from '@kumiai/rpc'
 import {
   APP_TOPIC_LABEL,
   type AppOutbox,
@@ -617,7 +618,7 @@ test('accepted journals prevent reassignment until original log clearance', asyn
   let clearFails = true
   const guardedJournal = {
     ...journal,
-    clear: async (id: string) => {
+    clear: async (id: CommitJournalClearParams) => {
       if (clearFails) throw new Error('clear failed')
       await journal.clear(id)
     },
@@ -956,7 +957,7 @@ test('source cleanup and reassignment survive every host crash boundary', async 
           })
           await step('clear', async () => {
             expect(adopted).toBe(true)
-            await journal.clear(prepared.entry.publishID)
+            await journal.clear({ publishID: prepared.entry.publishID, outcome: 'installed' })
           })
         },
         disposeAndDrain: async () => {

@@ -135,9 +135,9 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           },
           markAccepted: ({ publishID, sequenceID }) =>
             hostJournal.markAccepted({ publishID, sequenceID }),
-          clear: async (publishID) => {
-            await hostJournal.clear(publishID)
-            if (heldJournalID === publishID) heldJournalID = undefined
+          clear: async (params) => {
+            await hostJournal.clear(params)
+            if (heldJournalID === params.publishID) heldJournalID = undefined
             state.logDelivery?.trigger()
           },
         }
@@ -182,7 +182,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     if (entry.holdsLogSends === true) await settleLogSubmissions()
     if (state.disposed) return false
     const loseAttempt = async (): Promise<false> => {
-      await journal.clear(entry.publishID)
+      await journal.clear({ publishID: entry.publishID, outcome: 'lost' })
       if (state.disposed) return false
       state.lostCommit =
         entry.kind === 'ledger'
@@ -257,7 +257,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
         })
       if (state.disposed) return false
       await state.anchoredCommit?.adopted()
-      await journal.clear(entry.publishID)
+      await journal.clear({ publishID: entry.publishID, outcome: 'installed' })
       await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
       return true
     }
@@ -337,7 +337,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     })
     if (state.disposed) return false
     await state.anchoredCommit?.adopted()
-    await journal.clear(entry.publishID)
+    await journal.clear({ publishID: entry.publishID, outcome: 'installed' })
     await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
     return true
   }
@@ -513,7 +513,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
             if (!isHeadMismatch(error)) {
               throw error
             }
-            await slot.clear(publishID)
+            await slot.clear({ publishID, outcome: 'rebuilding' })
             assertLive()
             if (monotonicNow() >= deadline) {
               throw new CommitDeadlineError(
@@ -548,7 +548,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           })
           assertLive()
           await state.anchoredCommit?.adopted()
-          await slot.clear(publishID)
+          await slot.clear({ publishID, outcome: 'installed' })
           assertLive()
           await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
           await rebuildEpoch()
