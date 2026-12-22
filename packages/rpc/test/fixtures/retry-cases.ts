@@ -48,8 +48,8 @@ const hub: Record<HubErrorReason, Decision> = {
   WAKE_NOT_SUPPORTED: 'blocked',
 }
 export const retryCases: Array<RetryCase> = [
-  [new RequestTimeoutError('hub/v1/chain/info', 1000), true, 'blocked'],
-  [new second.RequestTimeoutError('hub/v1/chain/info', 1000), true, 'blocked'],
+  [new RequestTimeoutError('hub/v1/chain/info', 1000), true, 'same'],
+  [new second.RequestTimeoutError('hub/v1/chain/info', 1000), true, 'same'],
   [new second.RequestError(EnkakuErrors.params('HANDLER_FAILED')), true, 'same'],
   [new second.RequestError(EnkakuErrors.params('ACCESS_DENIED')), false, 'same'],
   [new second.RequestError(EnkakuErrors.params('HANDLER_LIMIT')), true, 'same'],

@@ -36,7 +36,7 @@ When `@kumiai/hub-server` refuses permission to publish, it now returns `KM04 AU
 
 `@kumiai/rpc` exports `PeerErrors`. Peer retries count a closed connection as unanswered. When a session closes, pending directed client requests now reject with a `ConnectionError` (`EK09 CONNECTION_LOST`) instead of the string `'TransportDisposed'`.
 
-Without `verifyReply`, both `@kumiai/rpc` and `@kumiai/hub-client` now treat an HTTP failure from a proxy as no answer. With `verifyReply`, the client receives `REPLY_UNSIGNED` instead.
+Both `@kumiai/rpc` and `@kumiai/hub-client` now treat an HTTP failure from a proxy as no answer. With `verifyReply`, the client receives `EK09 HTTP_OUTCOME_UNKNOWN`. Commit replay retries the same publish ID after an HTTP failure or a request timeout without waiting for a reconnect.
 
 `SendNotAdmissibleError.reason` now identifies the coded error. Read the previous value from `.detail`.
 
