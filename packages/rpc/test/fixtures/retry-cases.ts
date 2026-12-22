@@ -14,8 +14,13 @@ import {
   StaleEpochError,
   StaleViewError,
 } from '@kumiai/hub-protocol'
+import { expect } from 'vitest'
 
 import { HubActivationError } from '../../src/errors.js'
+
+const clientURL = new URL('./error.js?second-copy', import.meta.resolve('@enkaku/client'))
+const second: typeof import('@enkaku/client') = await import(clientURL.href)
+expect(second.RequestError).not.toBe(RequestError)
 
 type Decision = 'same' | 'lost' | 'refresh' | 'blocked'
 type RetryCase = [unknown, boolean, Decision]
@@ -44,6 +49,12 @@ const hub: Record<HubErrorReason, Decision> = {
 }
 export const retryCases: Array<RetryCase> = [
   [new RequestTimeoutError('hub/v1/chain/info', 1000), true, 'blocked'],
+  [new second.RequestTimeoutError('hub/v1/chain/info', 1000), true, 'blocked'],
+  [new second.RequestError(EnkakuErrors.params('HANDLER_FAILED')), true, 'same'],
+  [new second.RequestError(EnkakuErrors.params('ACCESS_DENIED')), false, 'same'],
+  [new second.RequestError(EnkakuErrors.params('HANDLER_LIMIT')), true, 'same'],
+  [new second.RequestError(EnkakuErrors.params('REPLAY_DETECTED')), false, 'same'],
+  [new second.RequestError(HTTPTransportErrors.params('HTTP_DENIED')), true, 'same'],
   [new Error('Connection replaced'), true, 'same'],
   [TokenErrors.create('INVALID_TOKEN'), true, 'same'],
   [new DIDDocumentMissingError('did:peer:4'), false, 'blocked'],
@@ -82,6 +93,7 @@ for (const reason of [
   retryCases.push([new RequestError(EnkakuErrors.params(reason)), false, 'same'])
 }
 for (const reason of ['CONNECTION_FAILED', 'CONNECTION_LOST', 'CLIENT_CLOSED'] as const) {
+  retryCases.push([new second.ConnectionError(EnkakuErrors.params(reason)), true, 'same'])
   retryCases.push([new ConnectionError(EnkakuErrors.params(reason)), true, 'same'])
 }
 for (const reason of [
@@ -91,6 +103,7 @@ for (const reason of [
   'REPLY_UNBOUND',
 ] as const) {
   retryCases.push(
+    [new second.ServerAuthenticationError({ reason }), false, 'blocked'],
     [new ServerAuthenticationError({ reason }), false, 'blocked'],
     [new RequestError(EnkakuErrors.params(reason)), false, 'same'],
   )

@@ -8,7 +8,17 @@ export function isPlainError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'Error' || error.name === 'CodedError')
 }
 
-export function isHTTPFailure(error: unknown): boolean {
+export function isReplyAuthenticationFailure(error: unknown): boolean {
+  return EnkakuErrors.isDirect(
+    error,
+    'REPLY_UNSIGNED',
+    'REPLY_INVALID_SIGNATURE',
+    'REPLY_IDENTITY_MISMATCH',
+    'REPLY_UNBOUND',
+  )
+}
+
+function isHTTPFailure(error: unknown): boolean {
   return HTTPTransportErrors.isDirect(
     error,
     'HTTP_INVALID',
@@ -25,15 +35,8 @@ export function isUnansweredLookup(error: unknown): boolean {
   if (reason !== null) return reason === 'RATE_LIMITED'
   if (
     error instanceof ServerAuthenticationError ||
-    EnkakuErrors.isDirect(
-      error,
-      'REPLAY_DETECTED',
-      'INVALID_ERROR_REPLY',
-      'REPLY_UNSIGNED',
-      'REPLY_INVALID_SIGNATURE',
-      'REPLY_IDENTITY_MISMATCH',
-      'REPLY_UNBOUND',
-    )
+    isReplyAuthenticationFailure(error) ||
+    EnkakuErrors.isDirect(error, 'REPLAY_DETECTED', 'INVALID_ERROR_REPLY')
   )
     return false
   if (isHTTPFailure(error)) return true

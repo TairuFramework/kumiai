@@ -1,4 +1,5 @@
-import { RequestError, RequestTimeoutError, ServerAuthenticationError } from '@enkaku/client'
+import { RequestError, ServerAuthenticationError } from '@enkaku/client'
+import { EnkakuErrors } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
@@ -15,6 +16,7 @@ import {
 } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { fromB64U, toB64U } from '@sozai/codec'
+import { getErrorDetails } from '@sozai/error'
 
 import type {
   AdoptionObligations,
@@ -35,7 +37,7 @@ import type { CommitJournal, JournalEntry, PendingCommit } from './commit.js'
 import type { GroupMLS } from './crypto.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 import type { HubProofManager } from './hub-proof.js'
-import { isHTTPFailure, isPlainError } from './unanswered-lookup.js'
+import { isPlainError, isReplyAuthenticationFailure } from './unanswered-lookup.js'
 
 export type AnchoredCommitLane = {
   prepare(params: {
@@ -243,13 +245,14 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
       if (kind === 'refresh' || kind === 'conditional') return 'refresh'
       if (
         reason !== null ||
-        error instanceof RequestTimeoutError ||
-        error instanceof ServerAuthenticationError
+        error instanceof ServerAuthenticationError ||
+        EnkakuErrors.isDirect(error, 'REQUEST_TIMEOUT')
       )
         return 'blocked'
-      if (error instanceof RequestError || isHTTPFailure(error) || isPlainError(error))
-        return 'same'
-      return 'blocked'
+      if (error instanceof RequestError) return 'same'
+      if (isReplyAuthenticationFailure(error)) return 'blocked'
+      if (getErrorDetails(error)?.namespace === 'EK') return 'same'
+      return isPlainError(error) ? 'same' : 'blocked'
     },
   }
 }
