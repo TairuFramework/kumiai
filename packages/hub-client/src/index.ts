@@ -56,6 +56,7 @@ export {
   type DeviceHub,
   type DeviceHubReceiveOptions,
   type DeviceHubReceiveParams,
+  type HubAccessDenial,
   type HubLikeEvent,
   type HubLikeEvents,
   isAccessDenied,

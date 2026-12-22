@@ -4,6 +4,7 @@ import {
   type CreateAuthenticatedHubLikeParams,
   type CreateHubLikeParams,
   createHubLike,
+  type HubAccessDenial,
   type ReconnectingDeviceHub,
 } from '@kumiai/hub-client'
 import type {
@@ -81,7 +82,8 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           }
           signal.throwIfAborted()
         }
-        const onAccessDenied = async () => (await current().onAccessDenied?.()) ?? false
+        const onAccessDenied = async (denial: HubAccessDenial) =>
+          (await current().onAccessDenied?.(denial)) ?? false
         const shared: HubParams =
           adapterParams.authenticatedHub != null
             ? {
@@ -92,6 +94,16 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                     const live = current().authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     return live.getHubDID()
+                  },
+                  resolveHubDID: async (signal) => {
+                    const live = current().authenticatedHub
+                    if (live == null) throw new Error('Expected authenticated lease')
+                    const did =
+                      live.resolveHubDID == null
+                        ? live.getHubDID()
+                        : await live.resolveHubDID(signal)
+                    if (did == null) throw new Error('Hub DID is unavailable before connection')
+                    return did
                   },
                   createTransport: async (signal) => {
                     await waitForPrevious(signal)
