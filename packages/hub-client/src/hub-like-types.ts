@@ -26,11 +26,13 @@ export type AuthenticatedHubParams = {
   requestTimeoutMs?: number
 }
 
+export type HubAccessDenial = { refusedDID?: string }
+
 type HubLikeBaseParams = {
   hubStoreID?: string
   runtime: Runtime
   localDID: string
-  onAccessDenied?: () => Promise<boolean>
+  onAccessDenied?: (denial: HubAccessDenial) => Promise<boolean>
   logger?: Logger
   ackFlushMs?: number
   ackFlushMax?: number

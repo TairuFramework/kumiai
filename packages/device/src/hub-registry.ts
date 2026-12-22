@@ -4,6 +4,7 @@ import {
   type CreateAuthenticatedHubLikeParams,
   type CreateHubLikeParams,
   createHubLike,
+  type HubAccessDenial,
   type ReconnectingDeviceHub,
 } from '@kumiai/hub-client'
 import type {
@@ -81,7 +82,8 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           }
           signal.throwIfAborted()
         }
-        const onAccessDenied = async () => (await current().onAccessDenied?.()) ?? false
+        const onAccessDenied = async (denial: HubAccessDenial) =>
+          (await current().onAccessDenied?.(denial)) ?? false
         const shared: HubParams =
           adapterParams.authenticatedHub != null
             ? {
