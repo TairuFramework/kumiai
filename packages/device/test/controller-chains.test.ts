@@ -5,6 +5,7 @@ import {
   didFromInception,
   digestOf,
 } from '@kokuin/controller'
+import { blake3B64U } from '@kokuin/crypto'
 import { createMultiKeyIdentity } from '@kokuin/token'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
@@ -25,7 +26,7 @@ import { expect, test } from 'vitest'
 
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
-import { decodeRequest, digest, signInvite } from '../src/envelope.js'
+import { decodeRequest, signInvite } from '../src/envelope.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import { createDeviceJoins } from '../src/joins.js'
 import type { DeviceStorage } from '../src/storage.js'
@@ -298,7 +299,7 @@ for (const operation of [
       const bytes = await signInvite({
         identity: f.alice,
         recipient: device.identity.id,
-        requestDigest: await digest(request.request),
+        requestDigest: await blake3B64U({ input: request.request }),
         body: {
           groupID: f.group.groupID,
           inviter: f.alice.id,
@@ -375,8 +376,8 @@ for (const operation of [
           await (await storage.device(storage.base)).joins.expire(Number.MAX_SAFE_INTEGER)
         if (operation === 'different')
           await (await storage.device(storage.base)).joins.consume({
-            requestDigest: await digest(request.request),
-            inviteDigest: await digest(new Uint8Array([9])),
+            requestDigest: await blake3B64U({ input: request.request }),
+            inviteDigest: await blake3B64U({ input: new Uint8Array([9]) }),
             groupID: f.group.groupID,
             now: runtime.now(),
           })

@@ -1,6 +1,8 @@
 import type { SerializedGroupState } from '@kumiai/mls'
 import type { CommitKind } from '@kumiai/rpc'
-import { fromB64U, toB64U } from '@sozai/codec'
+import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
+import { parse } from '@sozai/json'
+import { asType, createValidator, type Schema } from '@sozai/schema'
 
 import type { DeviceControllerChains } from './device-types.js'
 
@@ -15,7 +17,7 @@ export type DeviceCommitRecord = {
 }
 
 export function encodeCommitRecord(record: DeviceCommitRecord): Uint8Array {
-  return new TextEncoder().encode(
+  return fromUTF(
     JSON.stringify({
       ...record,
       version: 1,
@@ -26,84 +28,96 @@ export function encodeCommitRecord(record: DeviceCommitRecord): Uint8Array {
   )
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return value != null && typeof value === 'object' && !Array.isArray(value)
+const stringsSchema = { type: 'array', items: { type: 'string' } } as const satisfies Schema
+
+const commitRecordSchema = {
+  type: 'object',
+  properties: {
+    version: { const: 1 },
+    kind: { enum: ['ledger', 'invite', 'remove'] },
+    added: stringsSchema,
+    removed: stringsSchema,
+    candidate: {
+      type: 'object',
+      properties: {
+        mlsState: { type: 'string' },
+        epoch: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+        credential: { type: 'string' },
+        ledgerEntries: { type: 'string' },
+        capabilityTokens: { type: 'string' },
+        capabilityTokenHistory: { type: 'string' },
+      },
+      required: [
+        'mlsState',
+        'epoch',
+        'credential',
+        'ledgerEntries',
+        'capabilityTokens',
+        'capabilityTokenHistory',
+      ],
+    },
+    controllerChains: {
+      type: 'array',
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            sigs: stringsSchema,
+            event: {
+              type: 'object',
+              properties: {
+                v: { const: 1 },
+                t: { enum: ['icp', 'rot'] },
+                g: { type: 'number' },
+                s: { type: 'number' },
+                crit: { type: 'boolean' },
+                i: { type: 'string' },
+                p: { type: 'string' },
+              },
+              required: ['v', 't', 'g', 's', 'crit'],
+            },
+            recoveryKey: { type: 'string' },
+          },
+          required: ['sigs', 'event'],
+        },
+      },
+    },
+    appData: { type: 'string' },
+    invite: { type: 'string' },
+  },
+  required: ['version', 'kind', 'added', 'removed', 'candidate'],
+} as const satisfies Schema
+
+type StoredCommitRecord = Omit<DeviceCommitRecord, 'candidate' | 'appData' | 'invite'> & {
+  candidate: Omit<SerializedGroupState, 'mlsState'> & { mlsState: string }
+  appData?: string
+  invite?: string
 }
 
-function strings(value: unknown): value is Array<string> {
-  return Array.isArray(value) && value.every((item: unknown) => typeof item === 'string')
-}
-
-function bytes(value: unknown): Uint8Array {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]*$/.test(value)) throw new Error('Invalid bytes')
-  const decoded = fromB64U(value)
-  if (toB64U(decoded) !== value) throw new Error('Non-canonical bytes')
-  return decoded
-}
-
-function chains(value: unknown): value is DeviceControllerChains {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      (chain: unknown) =>
-        Array.isArray(chain) &&
-        chain.every((signed: unknown) => {
-          if (!object(signed) || !strings(signed.sigs) || !object(signed.event)) return false
-          const event = signed.event
-          return (
-            event.v === 1 &&
-            (event.t === 'icp' || event.t === 'rot') &&
-            typeof event.g === 'number' &&
-            typeof event.s === 'number' &&
-            typeof event.crit === 'boolean' &&
-            (event.i === undefined || typeof event.i === 'string') &&
-            (event.p === undefined || typeof event.p === 'string') &&
-            (signed.recoveryKey === undefined || typeof signed.recoveryKey === 'string')
-          )
-        }),
-    )
-  )
-}
+const validateCommitRecord = createValidator<typeof commitRecordSchema, StoredCommitRecord>(
+  commitRecordSchema,
+)
 
 export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
   try {
-    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(blob))
-    if (
-      !object(value) ||
-      value.version !== 1 ||
-      (value.kind !== 'ledger' && value.kind !== 'invite' && value.kind !== 'remove') ||
-      !strings(value.added) ||
-      !strings(value.removed) ||
-      !object(value.candidate) ||
-      (value.controllerChains !== undefined && !chains(value.controllerChains))
-    )
-      throw new Error('Invalid record schema')
+    const value = asType(validateCommitRecord, parse(toUTF(blob)))
     const candidate = value.candidate
-    if (
-      typeof candidate.epoch !== 'number' ||
-      !Number.isSafeInteger(candidate.epoch) ||
-      candidate.epoch < 0 ||
-      typeof candidate.credential !== 'string' ||
-      typeof candidate.ledgerEntries !== 'string' ||
-      typeof candidate.capabilityTokens !== 'string' ||
-      typeof candidate.capabilityTokenHistory !== 'string'
-    )
-      throw new Error('Invalid candidate schema')
     return {
       kind: value.kind,
       ...(value.controllerChains === undefined ? {} : { controllerChains: value.controllerChains }),
       added: value.added,
       removed: value.removed,
       candidate: {
-        mlsState: bytes(candidate.mlsState),
+        mlsState: fromB64U(candidate.mlsState),
         epoch: candidate.epoch,
         credential: candidate.credential,
         ledgerEntries: candidate.ledgerEntries,
         capabilityTokens: candidate.capabilityTokens,
         capabilityTokenHistory: candidate.capabilityTokenHistory,
       },
-      ...(value.appData === undefined ? {} : { appData: bytes(value.appData) }),
-      ...(value.invite === undefined ? {} : { invite: bytes(value.invite) }),
+      ...(value.appData === undefined ? {} : { appData: fromB64U(value.appData) }),
+      ...(value.invite === undefined ? {} : { invite: fromB64U(value.invite) }),
     }
   } catch (cause) {
     throw new Error('Unreadable device commit record; group is blocked and record retained', {

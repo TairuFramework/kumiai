@@ -1,3 +1,4 @@
+import { blake3B64U } from '@kokuin/crypto'
 import { normalizeDID } from '@kokuin/token'
 import type { GroupHandle } from '@kumiai/mls'
 import {
@@ -28,6 +29,7 @@ import type {
   RecoveryDriverPeer,
 } from '@kumiai/rpc'
 import { CommitDeadlineError, commitThroughPeer, recoverThroughPeer } from '@kumiai/rpc'
+import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 
 import { createDeviceCommitJournal } from './commit-journal.js'
@@ -40,7 +42,7 @@ import type {
   InviteParams,
   RemoveParams,
 } from './device-types.js'
-import { decodeRequest, digest, signInvite } from './envelope.js'
+import { decodeRequest, signInvite } from './envelope.js'
 import {
   AnchorMismatchError,
   CommitLostError,
@@ -133,11 +135,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         throw new Error('Commit candidate group or epoch differs')
       const anchor = encodeGroupAnchor(live.anchor)
       const candidateAnchor = encodeGroupAnchor(next.anchor)
-      if (
-        anchor.length !== candidateAnchor.length ||
-        !anchor.every((byte, index) => byte === candidateAnchor[index])
-      )
-        throw new AnchorMismatchError(groupID)
+      if (!equalBytes(anchor, candidateAnchor)) throw new AnchorMismatchError(groupID)
       const after = snapshotOf(next)
       const delta = compareSnapshots({ before, after })
       if (
@@ -493,7 +491,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         throw new Error('Hub source is not authenticated')
       const keyPackage = decodeRequest(request)
       const recipient = parseMLSCredentialIdentity(readKeyPackageInfo(keyPackage).identity).id
-      const requestDigest = await digest(request, device.crypto)
+      const requestDigest = await blake3B64U({ input: request, crypto: device.crypto })
       let encoded: Uint8Array | undefined
       await commit(peer, {
         appData: input.appData,

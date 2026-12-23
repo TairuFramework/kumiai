@@ -399,18 +399,27 @@ importers:
       '@kumiai/rpc':
         specifier: workspace:^
         version: link:../rpc
+      '@sozai/bytes':
+        specifier: 'catalog:'
+        version: 0.1.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
       '@sozai/event':
         specifier: 'catalog:'
         version: 0.1.7(@logtape/logtape@2.4.2)
+      '@sozai/json':
+        specifier: 'catalog:'
+        version: 0.4.1
       '@sozai/log':
         specifier: 'catalog:'
         version: 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime':
         specifier: 'catalog:'
         version: 0.1.1
+      '@sozai/schema':
+        specifier: 'catalog:'
+        version: 0.1.9
     devDependencies:
       '@kumiai/device-conformance':
         specifier: workspace:^
