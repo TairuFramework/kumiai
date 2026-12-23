@@ -403,7 +403,9 @@ Names must not start with `device/` or `kumiai/`, and have 1 to 256 bytes.
 
 **`accept`** decides who may connect. Without it, every member may. It has 5 seconds and must return `true`: anything else, an error or a timeout refuses the tunnel.
 The device can call it again for the same tunnel, so it must have no lasting effects. A refusal is kept for 30 seconds.
+A call does not prove that the member is asking now: after a restart, the hub can deliver an old opening of the same epoch again. So do not notify a user from `accept`. `serve` runs only when the other device is there.
 Call `await device.refreshTunnels()` when the rules change. It forgets kept refusals, asks `accept` once for each member and protocol with incoming sessions, and ends the sessions that are refused.
+These calls do not count towards the limits below. If the call of an earlier refresh has not settled yet, the newer refresh counts it as refused, so wait for one refresh before you start the next.
 
 **`serve`** returns an object with `dispose()`, such as an `@enkaku` server. The device calls `dispose()` once when the session ends.
 After a clean end from the other side it first gives the server up to 5 seconds to read the remaining messages.
@@ -412,7 +414,7 @@ After a clean end from the other side it first gives the server up to 5 seconds 
 
 | Error | Meaning |
 | --- | --- |
-| `TunnelRefusedError` | The other device refused. `reason` is `refused`, `busy` (one of its limits is reached) or `unsupported` (it does not serve this protocol) |
+| `TunnelRefusedError` | The other device refused. `reason` is `refused`, `busy` (its sessions or `accept` calls are at a limit) or `unsupported` (it does not serve this protocol) |
 | `TunnelTimeoutError` | No answer within 10 seconds, or no session within 30 seconds. `cause` has the last error of the hub |
 | `TunnelMemberError` | `memberDID` is not another current member |
 | `TunnelClosedError` | The other device was removed or replaced while the tunnel opened |
@@ -421,7 +423,11 @@ After a clean end from the other side it first gives the server up to 5 seconds 
 | The reason of `signal` | The call was aborted. An abort after the call resolved ends the session |
 
 A session ends cleanly when either side disposes of its transport. Messages sent before are still delivered, and the readable side of the other device ends after them.
-Every other end reports a `TunnelClosedError` to reads and writes, whose `reason` says why:
+A resolved write means that the hub took the message, and a resolved `dispose()` that this side is done. Neither proves that the other side read the messages: let it answer when you need to know.
+If the hub does not take the end within 5 seconds, `dispose()` still resolves, and the other side reports an error later.
+
+Every other end is reported to reads and writes. They reject with the original error when the hub refused a topic or a message, when your `signal` was aborted, when a message could not be encoded, or when `serve` failed on this side.
+Otherwise they reject with a `TunnelClosedError`, whose `reason` says why:
 
 | `reason` | Meaning |
 | --- | --- |
@@ -437,6 +443,8 @@ Every other end reports a `TunnelClosedError` to reads and writes, whose `reason
 
 An `@enkaku` client wraps this error in its own, so look at `cause`. A request can have run on the other side although its session ended with an error.
 A commit that keeps both devices does not disturb a session.
+A removed device loses its sessions when this device applies the commit. A hub that holds the commit back can delay that, so a session can go on for up to 24 hours, and the removed device can open new ones until then.
+Credentials that lapse without a commit are noticed within about a minute.
 
 `idleTimeoutMs` is 30,000 by default and can be from 1,000 to 86,400,000. Set the same value on both sides, longer than the slowest answer: a request that takes longer ends its session.
 
@@ -444,17 +452,21 @@ A commit that keeps both devices does not disturb a session.
 | --- | --- |
 | Outgoing tunnels of a device that are being opened | 8, more wait |
 | Incoming sessions for each member and protocol | 4 |
-| Running `accept` calls | 4 for each member and protocol, 64 for the device |
-| New openings from one member | 5 each second |
+| Running `accept` calls | 4 for each member and protocol, 8 for each member, 64 for the device |
+| New openings from one member | 5 at once, then 1 each second |
+| New openings of a device | 32 at once, then 3 each second |
+| Answers that a device repeats | 2 at once, then 2 each second |
 | Unread messages of a session | 1,024 and 4 MiB |
 
 One message has to fit into one hub message. The device does not split it.
-A place for an incoming session is free again when `dispose()` of its server has settled.
+The limits for members and devices cover all groups of the device together. An opening above a rate is dropped without an answer. The other device sends it again every 2 seconds, so many openings at once take longer.
+A place for an incoming session is free again when `dispose()` of its server has settled. When the places are full, a new opening takes the place of an older one from before the last commit that never got ready.
 
 Shutting down, forgetting, rejoining and moving a group end its tunnels and then wait for running `accept` and `dispose()` calls without a limit.
 Therefore a callback of a tunnel must not wait for `setHub`, `forget` or `dispose` of its own group. Stop on `signal` in `accept`.
 
-**The hub** sees who talks to whom, when and how much, but not the group, the protocol or the content. Tunnels use unbound mailbox topics, also in anchored groups, so the hub needs an `authorize` hook that allows them:
+**The hub** sees who talks to whom, when and how much, but not the protocol or the content. The epoch number of the group is readable in each opening and answer, and new topics appear right after a commit, so the hub can usually tell which group a tunnel belongs to. It can also tell openings, acceptances and refusals apart by their size.
+Tunnels use unbound mailbox topics, also in anchored groups, so the hub needs an `authorize` hook that allows them:
 
 ```ts
 createHub({
