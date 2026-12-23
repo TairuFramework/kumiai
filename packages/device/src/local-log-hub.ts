@@ -1,5 +1,6 @@
 import { type StoredMessage, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
+import { createKeyedQueue } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import type { LocalLogStore } from './storage.js'
@@ -26,18 +27,11 @@ export function createLocalLogHub({
 }): LogHub {
   const topicSubscribers = new Map<string, Set<string>>()
   const sinks = new Map<string, Set<(message: StoredMessage) => void>>()
-  const operations = new Map<string, Promise<void>>()
+  const operations = createKeyedQueue<string>()
   const owners = new Map<string, { signal?: AbortSignal; generation: string; detach: () => void }>()
 
-  const serialize = (key: string, run: () => Promise<void>): Promise<void> => {
-    const pending = (operations.get(key) ?? Promise.resolve()).catch(() => {}).then(run)
-    operations.set(key, pending)
-    const forget = (): void => {
-      if (operations.get(key) === pending) operations.delete(key)
-    }
-    void pending.then(forget, forget)
-    return pending
-  }
+  const serialize = (key: string, run: () => Promise<void>): Promise<void> =>
+    operations.run(key, run)
 
   const deliver = (message: StoredMessage): void => {
     const subscribers = topicSubscribers.get(message.topicID)

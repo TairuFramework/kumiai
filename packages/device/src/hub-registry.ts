@@ -12,9 +12,9 @@ import type {
   HubConnectionGate,
   HubReceiveSubscription,
 } from '@kumiai/hub-tunnel'
+import { raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
-import { awaitSourceWork } from './hub-source.js'
 import { createHubAddresses, type HubAddresses } from './hub-url.js'
 
 export type HubRegistry = {
@@ -68,7 +68,7 @@ export async function checkHubConnection(
       const timer = setTimeout(() => limit.abort(), 3000)
       try {
         if (hub.info == null) throw new Error('Hub info unavailable')
-        await awaitSourceWork({ work: hub.info(), signal: limit.signal })
+        await raceSignal(hub.info(), limit.signal)
       } catch {
         if ([...active].some((owner) => !owner.aborted)) void hub.reconnect().catch(() => {})
       } finally {
@@ -85,7 +85,7 @@ export async function checkHubConnection(
       })
       .catch(() => {})
   }
-  await awaitSourceWork({ work: task, signal })
+  await raceSignal(task, signal)
 }
 
 export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
@@ -127,7 +127,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                 resolve()
               })
             })
-            await awaitSourceWork({ work: closed, signal })
+            await raceSignal(closed, signal)
           }
           signal.throwIfAborted()
         }

@@ -144,3 +144,32 @@ test('empty address lists fail before dialling', async () => {
     createHubAddresses({ resolveHubURL: () => [] }).dialAll('https://stored.example'),
   ).rejects.toThrow('No address')
 })
+
+test.each(['[::ffff:127.0.0.1]', '[::ffff:7fff:ffff]'])(
+  'mapped IPv4 loopback accepts HTTP for %s',
+  (host) => {
+    expect(canonicalHubURL(`http://${host}`)).toBe(new URL(`http://${host}`).toString())
+  },
+)
+
+test.each(['localhost.', 'hub.local.', 'localhost..'])(
+  'trailing dots preserve HTTP refusal for %s',
+  (host) => {
+    expect(() => canonicalHubURL(`http://${host}`)).toThrow('HTTPS')
+    expect(() =>
+      createHubAddresses({ allowPrivateHTTP: true }).canonical(`http://${host}`),
+    ).toThrow('HTTPS')
+  },
+)
+
+test.each([
+  '100.64.0.1',
+  '[::127.0.0.1]',
+  '[64:ff9b::127.0.0.1]',
+  '[::ffff:1:a00:1]',
+  '[::ffff:1:7f00:1]',
+])('other address ranges preserve HTTP refusal for %s', (host) => {
+  expect(() => createHubAddresses({ allowPrivateHTTP: true }).canonical(`http://${host}`)).toThrow(
+    'HTTPS',
+  )
+})

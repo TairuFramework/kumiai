@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import { createKeyedQueue, createMutex, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
 import type {
@@ -15,7 +16,6 @@ import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime } from './group-runtime.js'
 import { createDeviceHubConnections } from './hub-connections.js'
-import { awaitSourceWork } from './hub-source.js'
 import { createDeviceJoins } from './joins.js'
 import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
@@ -170,16 +170,12 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       .catch(() => {})
   }
   const restarts = new Map<string, () => Promise<void>>()
-  const controls = new Map<string, Promise<unknown>>()
+  const controls = createKeyedQueue<string>()
   const control = <T>(groupID: string, fn: () => Promise<T>): Promise<T> => {
-    const result = (controls.get(groupID) ?? Promise.resolve())
-      .catch(() => {})
-      .then(async () => {
-        work.signal.throwIfAborted()
-        return fn()
-      })
-    controls.set(groupID, result)
-    return result
+    return controls.run(groupID, async () => {
+      work.signal.throwIfAborted()
+      return fn()
+    })
   }
   const forget = (groupID: string) =>
     work.run(() =>
@@ -308,7 +304,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   let changing: Promise<void> | undefined
   let changeAgain = false
   let retrying: Promise<void> | undefined
-  let joinQueue: Promise<unknown> = Promise.resolve()
+  const joinQueue = createMutex()
   const device: Device<Protocols> = {
     did: normalizeDID(params.identity.id),
     setPresence: (profile) => work.run(() => localPresence.set(profile)),
@@ -341,16 +337,12 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     readInvite: (invite) => work.run(() => joins.read(invite)),
     join: (invite) =>
       work.run(() => {
-        const result = joinQueue
-          .catch(() => {})
-          .then(async () => {
-            work.signal.throwIfAborted()
-            const record = await joins.join(invite)
-            work.signal.throwIfAborted()
-            return views.get(record.groupID) ?? (await load(record))
-          })
-        joinQueue = result
-        return result
+        return joinQueue.run(async () => {
+          work.signal.throwIfAborted()
+          const record = await joins.join(invite)
+          work.signal.throwIfAborted()
+          return views.get(record.groupID) ?? (await load(record))
+        })
       }),
     forget,
     networkChanged: () => {
@@ -365,7 +357,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       changing = (async () => {
         for (let round = 0; round < 2; round++) {
           changeAgain = false
-          await awaitSourceWork({ work: hubs.networkChanged(signal), signal })
+          await raceSignal(hubs.networkChanged(signal), signal)
           if (signal.aborted) return
           void work.run(prepareRestarts()).catch((error) => {
             if (!work.signal.aborted) params.logger?.warn('Network restart failed', { error })
@@ -383,14 +375,14 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
     retryHubs: () =>
       work.run(async () => {
-        retrying ??= awaitSourceWork({
-          work: (async () => {
+        retrying ??= raceSignal(
+          (async () => {
             const restart = prepareRestarts()
             await hubs.retry()
             await restart()
           })(),
-          signal: work.signal,
-        }).finally(() => {
+          work.signal,
+        ).finally(() => {
           retrying = undefined
         })
         await retrying

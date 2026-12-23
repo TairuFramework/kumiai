@@ -3,6 +3,7 @@ import { HubError } from '@kumiai/hub-protocol'
 import { isRatchetWindowExceeded } from '@kumiai/mls'
 import type { DecryptFailure } from '@kumiai/mls-rpc'
 import type { AppDeliveryStalled, ProtocolSurface } from '@kumiai/rpc'
+import { raceSignal } from '@sozai/async'
 
 import { decodeCommitRecord } from './commit-record.js'
 import { createDeviceGroupCommits } from './commits.js'
@@ -22,7 +23,6 @@ import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
 import { equalHealth, groupHealth } from './health.js'
 import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
-import { awaitSourceWork } from './hub-source.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import { createDevicePresence } from './presence.js'
 import type { LocalPresence } from './presence-local.js'
@@ -315,10 +315,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     }
     let runtime = buildRuntime()
     restarts.set(record.groupID, async () => {
-      const current = await awaitSourceWork({
-        work: (async () => (await storage.device(storage.base)).groups.get(record.groupID))(),
-        signal: work.signal,
-      })
+      const current = await raceSignal(
+        (async () => (await storage.device(storage.base)).groups.get(record.groupID))(),
+        work.signal,
+      )
       work.signal.throwIfAborted()
       if (current?.status !== 'active') {
         failures.delete(record.groupID)

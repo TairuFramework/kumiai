@@ -34,7 +34,8 @@
     "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
   },
   "dependencies": {
-    "@kumiai/hub-chain": "workspace:^"
+    "@kumiai/hub-chain": "workspace:^",
+    "@sozai/bytes": "catalog:"
   },
   "devDependencies": {
     "vitest": "catalog:"
