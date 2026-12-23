@@ -3,6 +3,7 @@ import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { encodeGroupAnchor, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import type { GroupPeerCommitParams } from '@kumiai/rpc'
 import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
@@ -10,7 +11,13 @@ import { expect, test, vi } from 'vitest'
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDevice } from '../src/device.js'
+import type { DeviceProtocols } from '../src/device-types.js'
+import { createDeviceGroupLoader } from '../src/group-loading.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
+import type { GroupRuntime } from '../src/group-runtime.js'
+import { createDeviceHubConnections } from '../src/hub-connections.js'
+import { createDeviceRecovery } from '../src/recovery.js'
+import { createTaskScope } from '../src/tasks.js'
 
 async function fixture() {
   const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'settle')
@@ -794,3 +801,246 @@ test('a removed group logs a failing settlement hook during startup', async () =
     warnings.mockRestore()
   }
 }, 30_000)
+
+test('a waiting commit keeps its loss outcome while automatic and manual recovery queue', async () => {
+  const f = await fixture()
+  const lost = vi.fn(async () => {})
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: { commitLost: lost },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const token = await signLedgerEntry({
+    identity: f.real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: f.groupID,
+      subject: f.real.committer.identity.id,
+      value: 'queued',
+    },
+  })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const recovering = vi.fn(async () => ({ advanced: false, reenact: [] }))
+  const peer = {
+    recover: recovering,
+    commit: async ({ build }: GroupPeerCommitParams) => {
+      const built = await build()
+      await commits.journal.put({
+        publishID: 'waiting',
+        expectedHead: null,
+        epoch: Number(f.group.epoch),
+        commit: new Uint8Array(),
+        tokens: [],
+        bodies: [],
+        kind: 'ledger',
+        journal: built.journal,
+      })
+      await commits.journal.clear({ publishID: 'waiting', outcome: 'recovered' })
+      entered.resolve()
+      await release.promise
+      return {}
+    },
+  }
+  const recoveryEntered = Promise.withResolvers<void>()
+  const recovery = createDeviceRecovery({
+    groupID: f.groupID,
+    runtime: f.runtime,
+    eligible: () => true,
+    onChange: () => {},
+    run: () => {
+      recoveryEntered.resolve()
+      return commits.recover(peer, () => true)
+    },
+  })
+  try {
+    const committing = expect(
+      commits.commitLedger(peer, { tokens: [token] }),
+    ).rejects.toMatchObject({ name: 'CommitLostError' })
+    await entered.promise
+    recovery.report('stateMismatch')
+    await recoveryEntered.promise
+    const manual = recovery.recover()
+    expect(recovering).not.toHaveBeenCalled()
+    release.resolve()
+    await Promise.all([committing, manual])
+    expect(lost).not.toHaveBeenCalled()
+    expect(recovering).toHaveBeenCalledTimes(1)
+    expect(
+      (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
+    ).toEqual([])
+  } finally {
+    release.resolve()
+    recovery.dispose()
+    await f.registry.registry.dispose()
+  }
+})
+
+test('decrypt reports require a ratchet failure in the current or unknown epoch and an active runtime', async () => {
+  const f = await fixture()
+  const device = {
+    identity: f.real.committer.identity,
+    runtime: f.runtime,
+    storage: f.storage,
+    protocols: {},
+    handlers: () => ({}),
+  }
+  const work = createTaskScope()
+  const hubs = createDeviceHubConnections(device)
+  const runtimes = new Map<string, GroupRuntime<DeviceProtocols>>()
+  const load = createDeviceGroupLoader({
+    params: device,
+    registry: f.registry,
+    work,
+    hubs,
+    runtimes,
+    views: new Map(),
+    restarts: new Map(),
+    failures: new Map(),
+    emit: () => {},
+    start: async () => {},
+    fail: async () => {},
+  })
+  const record = await (await f.storage.device(f.storage.base)).groups.get(f.groupID)
+  if (record == null) throw new Error('Missing record')
+  await load(record, false)
+  const runtime = runtimes.get(f.groupID)
+  if (runtime?.recovery == null) throw new Error('Missing runtime')
+  const report = vi.spyOn(runtime.recovery, 'report').mockImplementation(() => {})
+  const epoch = f.registry.registry.groupEpoch(f.groupID)
+  if (epoch == null) throw new Error('Missing epoch')
+  const error = Object.assign(new Error('Desired generation too far in the future'), {
+    name: 'ValidationError',
+  })
+  try {
+    load.decryptFailure({ groupID: f.groupID, epoch: epoch - 1, error })
+    load.decryptFailure({ groupID: f.groupID, epoch: epoch + 1, error })
+    load.decryptFailure({ groupID: f.groupID, epoch, error: new Error('other') })
+    expect(report).not.toHaveBeenCalled()
+    load.decryptFailure({ groupID: f.groupID, epoch, error })
+    load.decryptFailure({ groupID: f.groupID, error })
+    expect(report).toHaveBeenCalledTimes(2)
+    load.update(f.groupID, { status: 'removed' })
+    load.decryptFailure({ groupID: f.groupID, epoch, error })
+    expect(report).toHaveBeenCalledTimes(2)
+  } finally {
+    work.close()
+    await runtime.stop()
+    await hubs.dispose()
+    await f.registry.registry.dispose()
+  }
+})
+
+test('recovery rejects a failed owed-entry write and retains the entries before settlement on retry', async () => {
+  const f = await fixture()
+  const token = await signLedgerEntry({
+    identity: f.real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: f.groupID,
+      subject: f.real.committer.identity.id,
+      value: 'retained',
+    },
+  })
+  const writeError = new Error('receipt storage unavailable')
+  const settlementError = new Error('connection lost')
+  let refuseWrite = true
+  const storage = {
+    ...f.storage,
+    withTransaction: async <T>(
+      scope: typeof f.storage.base,
+      fn: (tx: typeof f.storage.base) => Promise<T>,
+    ): Promise<T> => {
+      if (refuseWrite) throw writeError
+      return f.storage.withTransaction(scope, fn)
+    },
+  }
+  const reconcile = vi.fn()
+  const commits = createDeviceGroupCommits({
+    onReconcile: reconcile,
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const peer = {
+    recover: vi
+      .fn()
+      .mockResolvedValueOnce({ advanced: false, reenact: [token] })
+      .mockResolvedValue({ advanced: false, reenact: [] }),
+    commit: vi.fn(async () => {
+      throw settlementError
+    }),
+  }
+  try {
+    await expect(commits.recover(peer, () => true)).rejects.toBe(writeError)
+    expect(peer.commit).not.toHaveBeenCalled()
+    expect(reconcile).toHaveBeenCalledTimes(1)
+    refuseWrite = false
+    await expect(commits.recover(peer, () => true)).rejects.toBe(settlementError)
+    expect(
+      (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts.map(
+        (receipt) => receipt.bodies,
+      ),
+    ).toEqual([[token]])
+  } finally {
+    await f.registry.registry.dispose()
+  }
+})
+
+test('a recovery whose group stops keeps the owed entries for later and writes nothing', async () => {
+  const f = await fixture()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let eligible = true
+  const peer = {
+    recover: async () => {
+      entered.resolve()
+      await release.promise
+      return { advanced: true, reenact: ['owed'] }
+    },
+    commit: vi.fn(async () => ({})),
+  }
+  try {
+    const write = vi.spyOn(f.storage, 'withTransaction')
+    const recovering = expect(commits.recover(peer, () => eligible)).rejects.toThrow('unavailable')
+    await entered.promise
+    let drained = false
+    const draining = commits.drained().then(() => {
+      drained = true
+    })
+    eligible = false
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    release.resolve()
+    await Promise.all([recovering, draining])
+    expect(write).not.toHaveBeenCalled()
+    expect(peer.commit).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+    await f.registry.registry.dispose()
+  }
+})

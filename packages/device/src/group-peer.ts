@@ -1,5 +1,10 @@
 import { createGroupMLS, createLedgerEntrySlot, createRegistryGroupCrypto } from '@kumiai/mls-rpc'
-import { createGroupPeer, type GroupPeer, type GroupPeerParams } from '@kumiai/rpc'
+import {
+  createGroupPeer,
+  type GroupPeer,
+  type GroupPeerMLSParams,
+  type GroupPeerParams,
+} from '@kumiai/rpc'
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
@@ -15,6 +20,11 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   source: GroupSource
 } & DevicePeerNotices
 export type DevicePeerNotices = {
+  onStrand?: GroupPeerParams<DeviceProtocols>['onStrand']
+  onRecovery?: GroupPeerParams<DeviceProtocols>['onRecovery']
+  onError?: GroupPeerMLSParams['onError']
+  onActivated?: GroupPeerMLSParams['onActivated']
+  onSecurityNotice?: GroupPeerMLSParams['onSecurityNotice']
   onReconcile?: () => void
   onFailure: (error: unknown) => void
   onAppDeliveryStalled: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryStalled']>
@@ -63,7 +73,12 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     registrationStore: ports.registration,
     adoptionObligations: ports.adoptionObligations,
     adoptJournalled: params.commits.adoptJournalled,
+    onStrand: (event) => params.onStrand?.({ ...event, groupID: group.id }),
+    onError: params.onError,
+    onActivated: params.onActivated,
+    onSecurityNotice: params.onSecurityNotice,
     onRecovery: (event) => {
+      params.onRecovery?.({ ...event, groupID: group.id })
       if (event.phase === 'succeeded' || event.phase === 'bootstrapped')
         queueMicrotask(() => params.onReconcile?.())
     },

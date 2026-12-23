@@ -227,3 +227,27 @@ The app decodes and stores them so the base scope resolver can open the Welcome.
 `createLocalLogHub({ store })` is a `LogHub` over the storage's `localLog`, for a group with no hub. It does not support
 chains, so it cannot hold an anchored group. It may keep messages without a limit: its only reader
 is this device, and trimming could drop a commit it has not read.
+
+## Recovery and health
+
+Recovery runs automatically when RPC detects a stranded group, or the device detects lost decrypt state or a state mismatch.
+Device reports coalesce during recovery and its 60-second cooldown. A failed attempt is repeated after a wait that doubles up to ten minutes. Refusals hold automatic attempts. Renewal holds end when the epoch changes.
+`await group.recover()` retries immediately, clears those holds and joins an existing attempt. Local groups reject with `NoHubError`.
+Recovery preserves owed ledger entries and settles commit receipts through the usual application hooks.
+
+`group.health()` reads memory. Subscribe to `device.events.on('healthChanged', listener)` for changes.
+Its independent fields report:
+
+- `hub`: `connected`, `connecting`, `unavailable` or `none`.
+- `activation`: `active`, `pending` or `refused`.
+- `recovery`: `idle`, `running`, `stranded` or `renewalRequired`.
+- `running`: whether this group currently has a usable peer.
+- `blocked`: `null`, or a reason of `hub`, `settlement`, `hook`, `recoveryRefused` or `failed`, with an optional error. Settling without an error is not a block.
+
+Local and unanchored groups are active after replay. An anchored group is active once the hub has accepted its proof for the current epoch. A commit that still waits for a controller signature does not change this.
+A group without a running peer reports activation as `pending`, unless activation was refused.
+
+Recovery and strand notices identify RPC commit topics. The device associates them with their owning group runtime.
+Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch. `recover()` on a stopped group rejects and keeps the refusal.
+A current commit cursor without a strand clears stranded health after reconciliation, unless a device report still waits for recovery. Refusal and renewal holds take precedence.
+An unconfirmed anchored recovery publication can remain journalled after reopening while group state and application effects remain atomic.

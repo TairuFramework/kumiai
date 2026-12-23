@@ -56,6 +56,7 @@ export type AnchoredHost = Pick<
         | 'controllerSigner'
         | 'onSecurityNotice'
         | 'onError'
+        | 'onActivated'
       >
     | {
         mls?: undefined
@@ -66,6 +67,7 @@ export type AnchoredHost = Pick<
         controllerSigner?: undefined
         onSecurityNotice?: undefined
         onError?: undefined
+        onActivated?: undefined
       }
   )
 
@@ -421,6 +423,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       prepare,
       activate: activateRuntime,
       onActivated: pullOwedApp,
+      onProved: host.onActivated,
       onSecurityNotice: host.onSecurityNotice,
       onError,
       signal: abort.signal,

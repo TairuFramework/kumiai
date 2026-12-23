@@ -120,6 +120,7 @@ export const peerHostFields = {
   controllerSigner: 'port',
   onSecurityNotice: 'callback',
   onError: 'callback',
+  onActivated: 'callback',
   runtime: 'runtime',
   crypto: 'crypto',
   mls: 'mls',
