@@ -142,8 +142,7 @@ export function createTunnelAccess<Protocols extends DeviceProtocols>({
     askAgain,
     renew: async ({ use, decision, signal }) => {
       let latest = decision
-      while (latest.result !== 'busy' && latest.round !== round)
-        latest = await askAgain(use, signal)
+      while (latest.round !== round) latest = await askAgain(use, signal)
       signal.throwIfAborted()
       return latest
     },

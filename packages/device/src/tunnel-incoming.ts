@@ -71,7 +71,7 @@ export function createTunnelIncoming({
         const opened = await openIncoming(signal)
         attempt = 0
         const error = await raceSignal(opened.failed.promise, signal)
-        if (active === opened) releaseActive()
+        releaseActive()
         signal.throwIfAborted()
         warn(error)
       } catch (error) {

@@ -22,7 +22,9 @@ function setup() {
     epochRead: () => {},
     opening: async (): Promise<void> => {},
   }
+  const warn = vi.fn()
   const context = {
+    logger: { warn },
     localDID: 'did:example:alice',
     runtime,
     slots: createDeviceTunnelSlots({ now: () => performance.now() }),
@@ -50,7 +52,7 @@ function setup() {
     for (const { dispose } of epochs) expect(dispose).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   }
-  return { state, epochs, opened, incoming, expectReleased }
+  return { state, epochs, opened, incoming, warn, expectReleased }
 }
 
 test('a close right after the topic is ready releases it', async () => {
@@ -68,13 +70,23 @@ test('a close right after the topic is ready releases it', async () => {
 test('a close right after the epoch is read opens no topic', async () => {
   for (let delay = 0; delay < 8; delay++) {
     const f = setup()
+    let isClosed = false
     f.state.epochRead = () => {
       const close = (left: number) =>
-        queueMicrotask(() => (left === 0 ? f.incoming.close() : close(left - 1)))
+        queueMicrotask(() => {
+          if (left > 0) return close(left - 1)
+          isClosed = true
+          f.incoming.close()
+        })
       close(delay)
+    }
+    let openedLate = 0
+    f.state.opening = async () => {
+      if (isClosed) openedLate++
     }
     f.incoming.listen()
     await turns(10)
+    expect(openedLate).toBe(0)
     f.expectReleased()
   }
 })
@@ -127,6 +139,7 @@ test('a topic that fails when a newer epoch comes does not release the newer one
   expect(f.opened.map(({ topicID }) => topicID)).toEqual(['incoming', 'newer'])
   expect(f.opened[0]?.release).toHaveBeenCalledOnce()
   expect(f.opened[1]?.release).not.toHaveBeenCalled()
+  expect(f.warn).not.toHaveBeenCalled()
   f.incoming.close()
   f.expectReleased()
 })

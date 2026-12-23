@@ -264,7 +264,30 @@ test('only waiting attempts of an older epoch give up their places', async () =>
   await f.world.commit()
   await f.listen()
   for (let index = 0; index < 3; index++) expect(await knock()).toBe('accepted')
+  await until(() => f.acceptor.entries().length === 4)
   expect(await knock()).toBe('busy')
   expect(await echo()).toBe('still here')
+  await f.stop()
+})
+
+test('a waiting attempt keeps its place when another protocol is full', async () => {
+  const { serve } = createServedTunnels()
+  const names = ['first', 'second']
+  const f = await setupTunnelHost(Object.fromEntries(names.map((name) => [name, { serve }])), {
+    size: 2,
+  })
+  const knock = async (name: string) => {
+    await pass(1000)
+    const next = await f.knock(1, name)
+    await until(() => next.answers.length === 1)
+    return { next, kind: kinds(next.answers)[0] }
+  }
+  const waiting = await knock('first')
+  await f.world.commit()
+  await f.listen()
+  for (let index = 0; index < 4; index++) expect((await knock('second')).kind).toBe('accepted')
+  expect((await knock('second')).kind).toBe('busy')
+  await waiting.next.connect()
+  await until(() => serve.mock.calls.length === 1)
   await f.stop()
 })
