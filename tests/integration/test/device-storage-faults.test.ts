@@ -225,14 +225,22 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
 const HUB_URLS = ['https://hub.example/', 'https://next.example/'] as const
 
 for (const role of ['admin', 'member'] as const) {
-  test.each<{ operation: 'read' | 'write'; fault: StorageFault }>([
-    { operation: 'read', fault: 'not sent' },
-    { operation: 'write', fault: 'not sent' },
-    { operation: 'write', fault: 'not applied' },
-    { operation: 'write', fault: 'applied' },
-    { operation: 'write', fault: 'applied without a commit callback' },
+  test.each<{ operation: 'read' | 'write'; ending: string; fault: StorageFault }>([
+    {
+      operation: 'read',
+      ending: 'after a restart when a storage read',
+      fault: 'not sent',
+    },
+    { operation: 'write', ending: 'when a storage write', fault: 'not sent' },
+    { operation: 'write', ending: 'when a storage write', fault: 'not applied' },
+    { operation: 'write', ending: 'when a storage write', fault: 'applied' },
+    {
+      operation: 'write',
+      ending: 'when a storage write',
+      fault: 'applied without a commit callback',
+    },
   ])(
-    `a hub move ends once on every device when a storage $operation of the ${role} is $fault`,
+    `a hub move ends once on every device $ending of the ${role} is $fault`,
     async ({ operation, fault }) => {
       const wires = HUB_URLS.map((url) => ({
         url,
