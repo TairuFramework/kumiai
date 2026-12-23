@@ -542,43 +542,54 @@ test('two groups that move to a new address of their hub end with one connection
   expect(bob.connected).toEqual([aliasURL])
 }, 120_000)
 
-test('a member that cannot recover on the old hub arrives with a new invite', async () => {
-  const { hubs, members, opened, groupID } = await createTeam(2)
-  const [alice, bob] = [part(members, 0), part(members, 1)]
-  const { group: a } = part(opened, 0)
-  await part(opened, 1).device.dispose()
-  await commitValue(alice, a, 'missed')
-  await a.setHub({ hub: newURL })
-  await prune(hubs, oldURL)
-  await commitValue(alice, a, 'ahead')
-  const device = await bob.open()
-  const b = groupOf(device, groupID)
-  await waitFor(() => expect(b.health()).toMatchObject({ recovery: 'stranded', move: null }))
-  await expect(commitValue(bob, b, 'refused')).rejects.toBeInstanceOf(Error)
-  expect(await bob.record(groupID)).toMatchObject({
-    designatedHubURL: oldURL,
-    hubChange: null,
-    source: { hubURL: oldURL },
-  })
-  expect(await valuesOf(b)).toEqual([])
-  expect(await valuesOf(a)).toEqual(['missed', 'ahead'])
-  expect(bob.changed).toEqual([])
-  const demotion = await alice.sign(ROLE_ENTRY_TYPE, {
-    groupID,
-    subject: bob.identity.id,
-    value: 'member',
-  })
-  await a.remove(bob.identity.id, { ledgerEntries: [demotion] })
-  const { request } = await device.prepareJoin()
-  const again = await device.join(await a.invite(request, { permission: 'admin' }))
-  await onHub([a, again], newURL)
-  await together([a, again])
-  expect(bob.changed).toEqual([newURL])
-  await waitFor(() => expect(bob.connected).toEqual([newURL]))
-  await commitValue(bob, again, 'returned')
-  await together([a, again])
-  expect(await valuesOf(a)).toEqual(['missed', 'ahead', 'returned'])
-}, 120_000)
+for (const [state, permission] of [
+  ['stranded on', 'admin'],
+  ['cut off from', 'member'],
+] as const) {
+  test(`a member ${state} the old hub arrives when it is removed and invited again`, async () => {
+    const { hubs, members, opened, groupID } = await createTeam(2, permission)
+    const [alice, bob] = [part(members, 0), part(members, 1)]
+    const { group: a } = part(opened, 0)
+    await part(opened, 1).device.dispose()
+    await commitValue(alice, a, 'missed')
+    await a.setHub({ hub: newURL })
+    if (state === 'stranded on') await prune(hubs, oldURL)
+    else bob.blocked.add(oldURL)
+    await commitValue(alice, a, 'ahead')
+    const device = await bob.open()
+    const b = groupOf(device, groupID)
+    if (state === 'stranded on') {
+      await waitFor(() => expect(b.health()).toMatchObject({ recovery: 'stranded', move: null }))
+      await expect(commitValue(bob, b, 'refused')).rejects.toBeInstanceOf(Error)
+    }
+    expect(await bob.record(groupID)).toMatchObject({
+      designatedHubURL: oldURL,
+      hubChange: null,
+      source: { hubURL: oldURL },
+    })
+    expect(await valuesOf(b)).toEqual([])
+    expect(await valuesOf(a)).toEqual(['missed', 'ahead'])
+    expect(bob.changed).toEqual([])
+    const { request } = await device.prepareJoin()
+    const { epoch } = await a.snapshot()
+    await expect(a.invite(request, { permission })).rejects.toThrow('signature keys not unique')
+    expect((await a.snapshot()).epoch).toBe(epoch)
+    await a.remove(bob.identity.id)
+    const again = await device.join(await a.invite(request, { permission }))
+    await onHub([a, again], newURL)
+    await together([a, again])
+    const { members: listed } = await a.snapshot()
+    expect(listed.filter(({ id }) => id === bob.identity.id)).toHaveLength(1)
+    expect(bob.changed).toEqual([newURL])
+    await waitFor(() => expect(bob.connected).toEqual([newURL]))
+    await send(a, 'welcome back')
+    await send(again, 'thanks')
+    await waitFor(() => {
+      expect(bob.received).toEqual(['welcome back'])
+      expect(alice.received).toEqual(['thanks'])
+    })
+  }, 120_000)
+}
 
 test('setHub ends when another member removes this device while it waits', async () => {
   const { members, opened, groupID } = await createTeam(2)

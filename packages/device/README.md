@@ -96,6 +96,8 @@ Retained group and protocol objects reject calls with `GroupForgottenError` afte
 A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
 The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
 
+To bring back a member that the group still lists, an admin first calls `group.remove(did)`, which also demotes an admin, and then `group.invite(request, …)` with the role the member should have.
+Without the removal, `invite` rejects with `signature keys not unique` and changes nothing.
 A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
 The transaction consumes the request, clears membership stores, retains loss receipts, and runs `joined` with `cause: 'rejoin'`.
 The group takes its hub from the invite, and `hubChanged` fires if that is another one. An anchored group rejects with `HubStoreMismatchError` if the store differs.
@@ -327,8 +329,8 @@ Another error can mean that the result of the commit is unknown. If the commit w
 A member that cannot reach the new hub, or finds another server DID or store there, stays where it is and writes to neither hub.
 `health().move.error` says why. It tries again after a wait that doubles up to one minute, and at once after `networkChanged()` or `retryHubs()`.
 
-Keep the old hub running until every member has followed. A member that has not read the move cannot follow without the old hub: invite it again, and its rejoin takes the new hub from the invite.
-The same is true for a member that needs another member's help to recover, for example because the old hub has deleted commits it missed. Once the others have left the old hub, nobody there can help: it stays on the old hub with `health().recovery` at `stranded` until it gets a new invite.
+Keep the old hub running until every member has followed. A member that has not read the move cannot follow without the old hub: remove it from the group, then invite it again. Its rejoin takes the new hub from the invite.
+The same is true for a member that needs another member's help to recover, for example because the old hub has deleted commits it missed. Once the others have left the old hub, nobody there can help: it stays on the old hub with `health().recovery` at `stranded` until an admin removes it and invites it again.
 
 An entry with the same store ID and another URL changes only the address. The log, its positions and open commits stay.
 A hub allows one receive connection per device. While some groups of a hub use the old address and others the new one, the device has two connections, and each one interrupts the other.
