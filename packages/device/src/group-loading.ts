@@ -111,6 +111,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     const { groupID, status } = record
     const reported = locations.get(groupID)
     if (status !== 'active' || reported == null || records.get(groupID) !== record) return
+    if (runtimes.get(groupID)?.status().stopped === true) {
+      mover.settled(record)
+      return
+    }
     const current = locationOf(record)
     locations.set(groupID, current)
     const moved =

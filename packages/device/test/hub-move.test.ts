@@ -823,6 +823,43 @@ test('setHub resolves for a finished move when its record can no longer be read'
 }, 60_000)
 
 for (const cause of ['a commit', 'setHub', 'setHub on a local group'] as const) {
+  test(`hubChanged waits for the restart that works after ${cause} has moved the group`, async () => {
+    const f = await setup()
+    const { device, changed, failed } = await f.open()
+    const local = cause === 'setHub on a local group'
+    const group = await device.createGroup(local ? {} : { hub: hubURL, anchored: false })
+    await active(group)
+    const token = await f.token(group.id, 'moved')
+    const outcomes: Array<Promise<PromiseSettledResult<unknown>>> = []
+    device.events.on('hubChanged', () => {
+      outcomes.push(
+        Promise.allSettled([group.commitLedger({ tokens: [token] })]).then(([outcome]) => outcome),
+      )
+    })
+    f.faults.detach = async () => {
+      f.faults.records = true
+    }
+    if (cause === 'a commit') await commitMove({ f, group })
+    else await group.setHub({ hub: otherURL })
+    await waitFor(() => expect(failed).toHaveBeenCalledOnce())
+    expect(group.hubURL).toBe(otherURL)
+    await device.retryHubs()
+    expect(changed).not.toHaveBeenCalled()
+    f.faults.records = false
+    if (cause !== 'a commit') await device.retryHubs()
+    await waitFor(() => expect(device.failedGroups()).toEqual([]))
+    await active(group)
+    await waitFor(() => expect(outcomes).toHaveLength(1))
+    expect(await outcomes[0]).toMatchObject({ status: 'fulfilled' })
+    await device.retryHubs()
+    await onOther(f, group)
+    expect(changed.mock.calls).toEqual([
+      [{ groupID: group.id, previousURL: local ? null : hubURL, hubURL: otherURL }],
+    ])
+  }, 60_000)
+}
+
+for (const cause of ['a commit', 'setHub', 'setHub on a local group'] as const) {
   test(`a listener may send and commit when ${cause} has moved the group`, async () => {
     const f = await setup()
     const { device } = await f.open()

@@ -327,7 +327,7 @@ is this device, and trimming could drop a commit it has not read.
 It is for unanchored groups that have no hub and no other member. Calling it again with the same hub does nothing.
 The device first checks the hub for up to 30 seconds. It then settles open commits on the local log, stops the group, saves the new hub in one
 transaction, and starts the group again. Unsent messages, owed ledger entries and messages waiting for a handler are kept.
-`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once per switch, after the choice is saved. If storage only confirms the switch later, the event fires then. A listener can already send and commit. The hub may still be connecting then: see `group.health()`.
+`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once per switch, when the choice is saved and the group has started again. If storage only confirms the switch later, or the group only starts again in `retryHubs()`, the event fires then. A listener can already send and commit. The hub may still be connecting then: see `group.health()`.
 
 | Error | Meaning |
 | --- | --- |
@@ -354,7 +354,7 @@ Every member that reads this commit follows without help from the app. It leaves
 
 Members notice this:
 
-- `hubChanged` fires on each device when it has switched and started again, once per switch, also when storage confirms the switch only later. `group.health().move` is set until then.
+- `hubChanged` fires on each device when it has switched and started again, once per switch, also when storage confirms the switch only later or `retryHubs()` starts the group. `group.health().move` is set until then.
 - Commits, invites and removals reject with `HubChangingError` (`HUB_CHANGING`). Nothing was accepted: call again after `hubChanged`.
 - A running call that the move cuts off rejects with a `KM09` error, because it may have been handled. This is `HUB_CHANGE_INTERRUPTED`, or `HUB_CALL_INTERRUPTED` if the old hub did not answer within 30 seconds.
 - Logged messages wait in the outbox and are sent on the new hub. A handler may see a message twice.
