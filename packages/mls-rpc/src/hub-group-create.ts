@@ -100,5 +100,5 @@ export function createHubAnchoredGroupCreator(
 export async function createHubAnchoredGroup(
   params: CreateHubAnchoredGroupParams,
 ): Promise<CreateGroupResult> {
-  return createHubAnchoredGroupCreator(createRuntime())(params)
+  return createHubAnchoredGroupCreator(params.runtime ?? createRuntime())(params)
 }
