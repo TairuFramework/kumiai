@@ -53,6 +53,7 @@ export type CommitWalkParams = {
   appliedByEpoch: Map<number, AppliedCommit & { confirmationEpoch?: number }>
   abandoned: Map<string, Uint8Array>
   localDID: string
+  isLogClosed: () => boolean
   rebuildEpoch: () => Promise<void>
   armLedgerRetry: () => void
   armAppPull: (delay: number) => void
@@ -78,6 +79,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     appliedByEpoch,
     abandoned,
     localDID,
+    isLogClosed,
     rebuildEpoch,
     armLedgerRetry,
     armAppPull,
@@ -100,6 +102,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     }
     while (true) {
       if (state.disposed) return false
+      if (isLogClosed()) return advancedEpoch
       const pageAfter = state.reconciledHead
       const result = checkedFetchResult(
         await mux.fetchTopic({
@@ -386,6 +389,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
           await commitCursor.saveCommitCursor(position)
           break
         }
+        if (isLogClosed()) return advancedEpoch
       }
       if (result.messages.at(-1)?.sequenceID === result.head) {
         takeHead(result.head)
@@ -396,7 +400,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
   }
 
   const pullCommits = async (): Promise<boolean> => {
-    if (state.disposed) return false
+    if (state.disposed || isLogClosed()) return false
     if (!state.journalReplayed) {
       throw new Error(
         'pullCommits: the journal must be replayed first in every lane operation, or a peer that crashed on its own commit heals from it instead of adopting it',
@@ -422,6 +426,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
       if (advanced || state.walker?.isStranded())
         await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
       if (state.disposed) return false
+      if (isLogClosed()) return advanced
       await appLane.deliver()
       if (state.disposed) return false
       return advanced

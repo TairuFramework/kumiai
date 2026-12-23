@@ -22,6 +22,7 @@ import {
   type RegistrationStore,
   rendezvousTopic,
 } from '@kumiai/rpc'
+import { equalBytes } from '@sozai/bytes'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 export type CreateHubAnchoredGroupParams = Omit<CreateGroupParams, 'hub'> & {
@@ -61,11 +62,7 @@ export function createHubAnchoredGroupCreator(
         const anchor = encodeGroupAnchor(result.group.anchor)
         result = await prepare(result)
         const preparedAnchor = encodeGroupAnchor(result.group.anchor)
-        if (
-          result.group.groupID !== groupID ||
-          anchor.length !== preparedAnchor.length ||
-          !anchor.every((byte, index) => byte === preparedAnchor[index])
-        )
+        if (result.group.groupID !== groupID || !equalBytes(anchor, preparedAnchor))
           throw new Error('Preparation must preserve group ID and anchor')
       }
       epoch = await deriveHubEpochKey({ handle: result.group })

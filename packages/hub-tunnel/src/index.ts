@@ -20,6 +20,7 @@ export {
   ExpiredFrameError,
   FrameDecodeError,
   HubReconnectingError,
+  RetiredFrameError,
   SessionNotEstablishedError,
 } from './errors.js'
 export type {

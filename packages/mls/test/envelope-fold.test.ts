@@ -68,6 +68,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [appEntry],
       groupID: GROUP_ID,
     })
@@ -95,6 +96,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [memberEntry],
       groupID: GROUP_ID,
     })
@@ -126,6 +128,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [promoteBob, bobEntry],
       groupID: GROUP_ID,
     })
@@ -157,6 +160,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [bobEntry, promoteBob],
       groupID: GROUP_ID,
     })
@@ -180,6 +184,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [mystery],
       groupID: GROUP_ID,
     })
@@ -204,6 +209,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [hostEntry],
       groupID: GROUP_ID,
     })
@@ -228,6 +234,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [arbitrary],
       groupID: GROUP_ID,
     })
@@ -253,6 +260,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [crossGroup],
       groupID: GROUP_ID,
     })
@@ -278,6 +286,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [selfDemote],
       groupID: GROUP_ID,
     })
@@ -310,6 +319,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [promoteBob, selfDemote],
       groupID: GROUP_ID,
     })
@@ -335,6 +345,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [bogus],
       groupID: GROUP_ID,
     })
@@ -353,6 +364,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [],
       groupID: GROUP_ID,
     })
@@ -386,6 +398,7 @@ describe('foldEnvelope', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [colluderEntry, relayed],
       groupID: GROUP_ID,
     })
@@ -424,6 +437,7 @@ describe('foldEnvelope', () => {
           tokens: fixtureLookup(),
           baseRoster: base,
           baseRegistry: EMPTY_REGISTRY,
+          baseHub: null,
           entries: entries,
           groupID: GROUP_ID,
         }),
@@ -449,6 +463,7 @@ describe('foldEnvelope — kumiai.device branch', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [register],
       groupID: GROUP_ID,
     })
@@ -472,6 +487,7 @@ describe('foldEnvelope — kumiai.device branch', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [bad],
       groupID: GROUP_ID,
     })
@@ -499,6 +515,7 @@ describe('foldEnvelope — kumiai.device branch', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [register, grant],
       groupID: GROUP_ID,
     })
@@ -513,6 +530,7 @@ describe('foldEnvelope — kumiai.device branch', () => {
       tokens: fixtureLookup(),
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
+      baseHub: null,
       entries: [mystery],
       groupID: GROUP_ID,
     })
@@ -538,6 +556,7 @@ describe('foldEnvelope beacon', () => {
       tokens: fixtureLookup(),
       baseRoster,
       baseRegistry: registrySeed(),
+      baseHub: null,
       entries: [beacon],
       groupID: GROUP_ID,
     })
@@ -562,6 +581,7 @@ describe('foldEnvelope beacon', () => {
       tokens: fixtureLookup(),
       baseRoster,
       baseRegistry: registrySeed(),
+      baseHub: null,
       entries: [seedBeacon],
       groupID: GROUP_ID,
     })
@@ -579,6 +599,7 @@ describe('foldEnvelope beacon', () => {
       tokens: fixtureLookup(),
       baseRoster,
       baseRegistry: seeded.registry,
+      baseHub: null,
       entries: [registerDevice],
       groupID: GROUP_ID,
     })
@@ -606,6 +627,7 @@ test('lifecycle envelope folds an effect-free log into the candidate registry', 
   const result = await foldEnvelope({
     tokens: fixtureLookup(),
     baseRoster: roster([]),
+    baseHub: null,
     baseRegistry: await registryForLog({
       resolveControllerChain: fixtureResolveControllerChain,
       controller: f.did,

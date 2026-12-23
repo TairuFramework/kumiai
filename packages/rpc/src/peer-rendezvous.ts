@@ -40,6 +40,7 @@ const SUPPRESSED_REQUESTS_MAX = 1024
 export type RendezvousOutcome =
   | { kind: 'reply'; sealed: Uint8Array }
   | { kind: 'timeout'; atDeadline: boolean }
+  | { kind: 'log-closed' }
   | { kind: 'disposed' }
   | { kind: 'publish-failed'; error: unknown }
 
@@ -92,6 +93,7 @@ export type PeerRendezvousParams = {
   rebuildEpoch: () => Promise<void>
   reconcileCommits: () => Promise<void>
   isStranded: () => boolean
+  isLogClosed: () => boolean
 }
 
 export type PeerRendezvous = {
@@ -100,6 +102,7 @@ export type PeerRendezvous = {
   recordCommitOutcome: (position: string, outcome: RecoveryCommitOutcome) => void
   onRendezvousMessage: (message: StoredMessage, ack: () => void) => void
   requestGroupInfo: (params: RequestGroupInfoParams) => Promise<RendezvousOutcome>
+  closeLog: () => void
   closeConfirmations: () => void
   closeRequests: () => void
 }
@@ -120,6 +123,7 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     rebuildEpoch,
     reconcileCommits,
     isStranded,
+    isLogClosed,
   } = params
   const { mls } = params.host
   const recoveryWaiters = new Map<string, (outcome: RendezvousOutcome) => void>()
@@ -257,6 +261,7 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
   const handleRecoveryRequest = (request: { requestID: string; request: Uint8Array }): void => {
     const { requestID } = request
     if (mls == null || state.rendezvousTopicID == null || state.pendingRecovery != null) return
+    if (isLogClosed()) return
     if (suppressedRequests.has(requestID) || pendingReplies.has(requestID)) return
     const port = mls
     const topicID = state.rendezvousTopicID
@@ -264,9 +269,9 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
       pendingReplies.delete(requestID)
       void (async () => {
         try {
-          if (state.pendingRecovery != null) return
+          if (state.pendingRecovery != null || isLogClosed()) return
           const groupInfo = await port.sealGroupInfo(request.request)
-          if (state.disposed || state.pendingRecovery != null) return
+          if (state.disposed || state.pendingRecovery != null || isLogClosed()) return
           await mux.publish({
             topicID,
             payload: encodeHandshakeFrame({
@@ -402,6 +407,15 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     recordCommitOutcome,
     onRendezvousMessage,
     requestGroupInfo,
+    closeLog: () => {
+      for (const waiter of [...confirmationWaiters.values()]) waiter.dispose('log-closed')
+      for (const waiter of recoveryWaiters.values()) waiter({ kind: 'log-closed' })
+      recoveryWaiters.clear()
+      for (const timer of recoveryTimers.values()) clearTimeout(timer)
+      recoveryTimers.clear()
+      for (const timer of pendingReplies.values()) clearTimeout(timer)
+      pendingReplies.clear()
+    },
     closeConfirmations: () => {
       for (const waiter of confirmationWaiters.values()) waiter.dispose()
       commitOutcomes.clear()

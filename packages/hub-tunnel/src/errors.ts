@@ -28,6 +28,10 @@ export class ExpiredFrameError extends CodedError {
   }
 }
 
+export class RetiredFrameError extends Error {
+  override name = 'RetiredFrameError'
+}
+
 export class EncryptError extends Error {
   override name = 'EncryptError'
 }

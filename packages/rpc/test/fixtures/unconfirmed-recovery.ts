@@ -26,7 +26,7 @@ export type UnconfirmedRecoveryStart = {
 export async function prepareUnconfirmedRecovery(
   options: Pick<
     MakeMLSPeerOptions,
-    'recoveryJournal' | 'journal' | 'onStrand' | 'runtime' | 'recovery'
+    'recoveryJournal' | 'journal' | 'onStrand' | 'runtime' | 'recovery' | 'isLogClosed'
   > = {},
 ): Promise<UnconfirmedRecoveryStart> {
   controlRecoveryClock(5)
@@ -75,6 +75,7 @@ export async function prepareUnconfirmedRecovery(
       recoveryJournal: options.recoveryJournal,
       onStrand: options.onStrand,
       journal: options.journal,
+      isLogClosed: options.isLogClosed,
       members,
       bodies: ['role:alice=admin'],
       recovery: options.recovery ?? recovery,
@@ -101,7 +102,7 @@ export async function prepareUnconfirmedRecovery(
 export async function startUnconfirmedRecovery(
   options: Pick<
     MakeMLSPeerOptions,
-    'recoveryJournal' | 'journal' | 'onStrand' | 'runtime' | 'recovery'
+    'recoveryJournal' | 'journal' | 'onStrand' | 'runtime' | 'recovery' | 'isLogClosed'
   > = {},
 ): Promise<UnconfirmedRecoveryStart> {
   const s = await prepareUnconfirmedRecovery(options)

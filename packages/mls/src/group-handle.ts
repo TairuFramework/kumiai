@@ -120,6 +120,7 @@ import {
 } from './head.js'
 import { settleAdvisory } from './history.js'
 import { readHubControllerKey } from './hub-controller.js'
+import type { HubValue } from './hub-entry.js'
 import { ledgerEntryDigest, type VerifiedLedgerEntry, verifyLedgerEntry } from './ledger.js'
 import {
   assertSenderNotLapsed,
@@ -144,6 +145,7 @@ import {
   type DeviceRegistry,
   type DeviceValue,
   denySetOf,
+  type FoldControlResult,
   foldControl,
   isDeviceValue,
   mayReadmitResetDevice,
@@ -168,6 +170,7 @@ type FoldedControl = {
   anchor: GroupAnchor
   roster: RosterState
   registry: DeviceRegistry
+  hub: HubValue | null
   admission: SendAdmission | undefined
 }
 type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedControl }
@@ -479,15 +482,13 @@ type FoldLedgerControlParams = {
   options?: CryptoOptions & YieldOptions & ControllerHeadResolutionOptions
 }
 
-type FoldedLedgerControl = { roster: RosterState; registry: DeviceRegistry }
-
 async function foldLedgerControl({
   ledger,
   anchor,
   groupID,
   tokens,
   options,
-}: FoldLedgerControlParams): Promise<{ roster: RosterState; registry: DeviceRegistry }> {
+}: FoldLedgerControlParams): Promise<FoldControlResult> {
   const entries = ledger.map(({ verified, entryID }) => ({ verified, entryID }) as FoldInput)
   return await foldControl({ entries, anchor, groupID, tokens, ...options })
 }
@@ -592,6 +593,7 @@ export class GroupHandle {
   #entryBodies: Map<string, HeldLedgerEntry>
   #roster: RosterState
   #registry: DeviceRegistry
+  #hub: HubValue | null
   #admission: SendAdmission | undefined
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
 
@@ -623,6 +625,7 @@ export class GroupHandle {
         entryBodies: source.#entryBodies,
         roster: source.#roster,
         registry: source.#registry,
+        hub: source.#hub,
         admission: source.#admission,
       })
       this.#anchor = snapshot.anchor
@@ -630,6 +633,7 @@ export class GroupHandle {
       this.#entryBodies = snapshot.entryBodies
       this.#roster = snapshot.roster
       this.#registry = snapshot.registry
+      this.#hub = snapshot.hub
       this.#admission = Object.freeze(snapshot.admission)
       for (const [index, held] of source.#ledger.entries()) {
         const copied = this.#ledger[index]
@@ -647,6 +651,7 @@ export class GroupHandle {
       )
       this.#roster = control.roster
       this.#registry = control.registry
+      this.#hub = control.hub
       this.#admission = control.admission
     }
     const anchor = this.#anchor
@@ -829,6 +834,10 @@ export class GroupHandle {
 
   get registry(): DeviceRegistry {
     return this.#registry
+  }
+
+  get hub(): HubValue | null {
+    return this.#hub == null ? null : { ...this.#hub }
   }
 
   async settleAdvisory(): Promise<'ok' | 'prompt' | 'blocked'> {
@@ -1025,6 +1034,7 @@ export class GroupHandle {
       VERIFIED_LEDGER_TOKENS.set(tokens, { crypto: this.#crypto, held: nextMemo })
       this.#roster = folded.roster
       this.#registry = registry
+      this.#hub = folded.hub
       this.#admission = admission
       if (this.#pendingControlEvents != null) {
         this.emitControlEvents(appended.filter(({ entry }) => entry.type === DEVICE_ENTRY_TYPE))
@@ -1071,8 +1081,8 @@ export class GroupHandle {
 
   async #bootstrapLedger(
     { tokens, ...opts }: GroupHandleBootstrapLedgerParams,
-    sharedFold?: FoldedLedgerControl,
-  ): Promise<FoldedLedgerControl> {
+    sharedFold?: FoldControlResult,
+  ): Promise<FoldControlResult> {
     const controllerHeadCache = opts.controllerHeadCache ?? createControllerHeadCache()
     return mutexFor(this).run(async () => {
       const authenticated = readLedgerHead(this)
@@ -1123,6 +1133,7 @@ export class GroupHandle {
         entryBodies: this.#entryBodies,
         roster: this.#roster,
         registry: this.#registry,
+        hub: this.#hub,
         admission: this.#admission,
       }
       const folded =
@@ -1173,6 +1184,7 @@ export class GroupHandle {
       )
       this.#roster = folded.roster
       this.#registry = registry
+      this.#hub = folded.hub
       this.#admission = admission
       try {
         await opts?.persist?.(this)
@@ -1183,6 +1195,7 @@ export class GroupHandle {
         this.#entryBodies = previous.entryBodies
         this.#roster = previous.roster
         this.#registry = previous.registry
+        this.#hub = previous.hub
         this.#admission = previous.admission
         throw error
       }
@@ -1486,6 +1499,7 @@ export class GroupHandle {
     let precomputedReject = false
     let candidateRoster: RosterState = this.#roster
     let candidateRegistry: DeviceRegistry = this.#registry
+    let candidateHub = this.#hub
     let surfaced: Array<VerifiedLedgerEntry> = []
     let acceptedEntries: Array<LedgerLogEntry> = []
     let envelopeIDs: Array<string> = []
@@ -1545,6 +1559,7 @@ export class GroupHandle {
             yield: opts?.yield,
             baseRoster: this.#roster,
             baseRegistry: this.#registry,
+            baseHub: this.#hub,
             entries: ordered,
             groupID: this.groupID,
             context:
@@ -1561,6 +1576,7 @@ export class GroupHandle {
           } else {
             candidateRoster = foldResult.roster
             candidateRegistry = foldResult.registry
+            candidateHub = foldResult.hub
             surfaced = foldResult.surfaced
             acceptedEntries = ordered
 
@@ -1739,6 +1755,7 @@ export class GroupHandle {
       }
       this.#roster = candidateRoster
       this.#registry = registry
+      this.#hub = candidateHub
       this.#admission = admission
       const emit = () => {
         this.#notifyAccepted(
@@ -1981,6 +1998,7 @@ export class GroupHandle {
       const previousEntryBodies = this.#entryBodies
       const previousRoster = this.#roster
       const previousRegistry = this.#registry
+      const previousHub = this.#hub
       this.#ledger = [...previousLedger]
       this.#entryBodies = new Map(previousEntryBodies)
       let notify: () => void
@@ -2002,6 +2020,7 @@ export class GroupHandle {
         this.#entryBodies = previousEntryBodies
         this.#roster = previousRoster
         this.#registry = previousRegistry
+        this.#hub = previousHub
         this.#admission = previousAdmission
         throw error
       }
@@ -2154,7 +2173,7 @@ async function createGroupHandleWithControl({
   const seeded: FoldedGroupHandleParams = {
     ...params,
     crypto,
-    [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, admission },
+    [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, hub: folded.hub, admission },
   }
   return new GroupHandle(constructionToken(seeded))
 }

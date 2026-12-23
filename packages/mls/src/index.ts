@@ -326,6 +326,7 @@ export {
   type SignHubDelegationParams,
   signHubDelegation,
 } from './hub-delegation.js'
+export { HUB_ENTRY_TYPE, type HubValue, isHubValue } from './hub-entry.js'
 export {
   type DeriveHubEpochKeyParams,
   deriveHubEpochKey,
@@ -434,6 +435,7 @@ export type {
   BeaconOfParams,
   ControllerOfParams,
   FoldControlParams,
+  FoldControlResult,
   RecordedLogOfParams,
   RegistryForLogParams,
   RevocationOfParams,

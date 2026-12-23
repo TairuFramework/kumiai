@@ -91,7 +91,8 @@ Decoding requires the body's canonical re-encoding to match its stored bytes.
 - `createGroup` - creator opens a new group as its sole member and first admin
 - `createInvite` + `commitInvite` - an admin signs the invitee's role entry and produces the MLS Commit + Welcome. In a lifecycle group, admitting a DID that still holds a stale leaf removes that leaf in the same commit when the new key package carries a strictly newer binding; two leaves for the DID throw `DuplicateMemberLeafError`
 - `processWelcome` - invitee joins after folding the ledger the invite carries and checking its head
-- `commitLedgerEntries` - an admin promotes or demotes by committing signed `kumiai.role` entries
+- `commitLedgerEntries` - an admin promotes or demotes by committing signed `kumiai.role` entries, or records the group's hub with a `kumiai.hub` entry
+- `GroupHandle.hub` - the hub the group's ledger records, or `null` (see [Recording the group's hub](#recording-the-groups-hub))
 - `removeMember` - an admin evicts a leaf and rotates keys
 - `restoreGroup` - rehydrate a `GroupHandle` from persisted `ClientState` and the stored ledger tokens
 - `GroupHandle.processMessage(message, { persist? })` and `bootstrapLedger(tokens, { persist? })` - persist accepted commits, proposals, or a ledger bootstrap before notifications; a rejected persist restores the prior in-memory state. Application-message receive ratchets are not persisted by this option. Persist runs under the handle mutex, so it must not call back into that handle. Writes must be atomic: rejection must leave storage unchanged.
@@ -135,7 +136,21 @@ Authority is a **roster**, folded from a signed **control ledger** and rooted at
 - **Enactment is admin-only, structurally.** Entries reach the group inside a commit, and a commit that enacts entries must extend the GroupContext ledger-head extension by exactly those ids, in order. Moving the head needs a `group_context_extensions` proposal, which needs admin. A plain member's only permitted proposal is `update`; attaching an envelope to it fails for want of a head move. The write path runs the receivers' own fold before authoring, so it never builds a commit the group would reject.
 - **`GroupPermission` is `'admin' | 'member'` - there is no read-only tier.** It cannot exist: a group member holds the epoch secrets, which is what membership _is_ in MLS. A `read` member derives the same application keys as any other member and can decrypt everything. Read-only observers do not belong in the group; gate them outside MLS, at the transport or storage layer.
 
-The invite carries the full ordered ledger plus the invitee's new role entry last, so a joiner folds the same roster the group holds and cannot fork from a role change made before it joined.
+The invite carries the full ordered ledger, followed by the invitee's new role entry and any further entries the inviter adds, so a joiner folds the same roster the group holds and cannot fork from a role change made before it joined.
+
+## Recording the group's hub
+
+A group without a controller can record in its ledger which hub it uses. An admin signs an entry of type `HUB_ENTRY_TYPE` (`kumiai.hub`) whose `subject` is the group ID and whose value is a `HubValue`:
+
+```ts
+type HubValue = { hubURL: string; hubStoreID: string; serverDID: string }
+```
+
+- `hubURL` is a lower case `http://` or `https://` URL in printable ASCII, of at most 2048 characters, without user name, password, fragment or backslash. Its host part may only contain ASCII letters, digits and `.`, `-`, `_`, `:`, `[`, `]`. This is a fixed text format, not the platform's URL parser, so that all members agree: it accepts a few strings that no parser accepts (`https://a.example:99999/`) and refuses a few valid URLs (`https://foo+bar.example/`). The host still has to parse the URL before using it. `hubStoreID` has 1 to 256 characters. `serverDID` starts with `did:` and has at most 2048 characters. No other keys are allowed. `isHubValue` checks this.
+- The signer must be an admin at the entry's own position in the ledger. The entry stays valid if the signer loses the role later.
+- The last valid entry wins. `GroupHandle.hub` returns a copy of it.
+- An invalid entry refuses the whole commit. Groups with a controller refuse the type, and so do members on a release without it.
+- `mls` only records the hub: it does not connect to it, and leaves it to the host whether plain HTTP is allowed. `onLedgerEntries` does not report the entry.
 
 ## Management tier
 

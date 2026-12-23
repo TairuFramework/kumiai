@@ -12,6 +12,7 @@ export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
   health(): GroupHealth
   recover(): Promise<{ advanced: boolean }>
   forget?(): Promise<void>
+  setHub?(hub: string): Promise<void>
   commits: DeviceGroupCommits
   record(): GroupRecord
   currentRecord(): Promise<GroupRecord>
@@ -28,6 +29,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
   currentRecord,
   commits,
   forget,
+  setHub,
   health,
   recover,
 }: CreateDeviceGroupViewParams<Protocols>): DeviceGroup<Protocols> {
@@ -56,6 +58,11 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       if (forget == null) throw new Error('Forget unavailable')
       await forget()
     },
+    setHub: async ({ hub }) => {
+      check()
+      if (setHub == null) throw new Error('Hub change unavailable')
+      await setHub(hub)
+    },
     get id() {
       return record().groupID
     },
@@ -73,6 +80,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       check()
       return deferredProtocol({
         current: async (fn) => active().run((peer) => fn(peer.protocol(name))),
+        send: commits.send,
       })
     },
     invite: async (request, input) =>
@@ -104,12 +112,14 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
 
 type DeferredProtocolParams<Protocol extends GroupProtocolDefinition> = {
   current<TValue>(fn: (surface: ProtocolSurface<Protocol>) => Promise<TValue>): Promise<TValue>
+  send: DeviceGroupCommits['send']
 }
 function deferredProtocol<Protocol extends GroupProtocolDefinition>({
   current,
+  send,
 }: DeferredProtocolParams<Protocol>): ProtocolSurface<Protocol> {
   return {
-    dispatch: (prc, ...args) => current((surface) => surface.dispatch(prc, ...args)),
+    dispatch: (prc, ...args) => send(() => current((surface) => surface.dispatch(prc, ...args))),
     request: (prc, ...args) => current((surface) => surface.request(prc, ...args)),
     gather: (prc, ...args) => current((surface) => surface.gather(prc, ...args)),
     to: (did) => current((surface) => surface.to(did)),

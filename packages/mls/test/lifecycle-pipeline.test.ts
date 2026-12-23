@@ -154,6 +154,7 @@ test.each(['author', 'receiver'] as const)(
         tokens: fixtureLookup(),
         baseRoster: author.roster,
         baseRegistry: author.registry,
+        baseHub: null,
         entries: [{ verified, entryID }],
         groupID: author.groupID,
         context: {

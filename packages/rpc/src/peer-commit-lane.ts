@@ -12,6 +12,7 @@ import {
   type JournalEntry,
   JournalEpochError,
   type LaneResult,
+  type LostCommit,
   type PendingCommit,
   RecoveryRequiredError,
 } from './commit.js'
@@ -70,6 +71,15 @@ export type CommitLaneParams = {
   assertLive: () => void
   recoveryBlock: () => PeerState['recordBlock'] | PeerState['consistencyBlock']
   isStranded: () => boolean
+  isLogClosed: () => boolean
+  assertLogOpen: () => void
+  settleClosed: () => Promise<void>
+}
+
+export function lostCommitOf(entry: JournalEntry): LostCommit {
+  return entry.kind === 'ledger'
+    ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
+    : { kind: entry.kind, journal: entry.journal }
 }
 
 export type FrameCommitParams = {
@@ -89,6 +99,8 @@ export type CommitLane = {
   replayCommitJournal: () => Promise<boolean>
   commit: (params: GroupPeerCommitParams) => Promise<LaneResult>
   replay: () => Promise<LaneResult>
+  takeLost: () => Promise<LaneResult>
+  settleLogSubmissions: () => Promise<void>
   discardPendingCommits: () => void
 }
 
@@ -115,6 +127,9 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     assertLive,
     recoveryBlock,
     isStranded,
+    isLogClosed,
+    assertLogOpen,
+    settleClosed,
   } = params
   const { crypto, mls, journal: hostJournal, recoveryJournal, adoptJournalled } = params.host
   let revokeHolds = 0
@@ -184,10 +199,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     const loseAttempt = async (): Promise<false> => {
       await journal.clear({ publishID: entry.publishID, outcome: 'lost' })
       if (state.disposed) return false
-      state.lostCommit =
-        entry.kind === 'ledger'
-          ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
-          : { kind: entry.kind, journal: entry.journal }
+      state.lostCommit = lostCommitOf(entry)
       return false
     }
     const adoptIfLive = async (): Promise<void> => {
@@ -370,8 +382,10 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     options?: { holdLogSends?: true; controllerChains?: Array<Array<SignedEvent>> },
   ): Promise<LaneResult> => {
     const build = wrapCommitBuild(boundary, buildInput)
+    assertLogOpen()
     await ready()
     assertLive()
+    assertLogOpen()
     if (state.anchorRecoveryPending)
       throw new RecoveryRequiredError('commit: app anchor requires confirmed recovery')
     if (state.activeRecovery != null) await state.activeRecovery
@@ -384,6 +398,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
       assertLive()
       if (await replayJournal()) await rebuildEpoch()
       assertLive()
+      assertLogOpen()
       const stored = await recoveryJournal.get()
       const recoveryRecord = stored == null || recoveryBlock() != null ? null : openRecord(stored)
       if (
@@ -393,8 +408,10 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
       ) {
         throw new RecoveryRequiredError('commit: a recovery publication is awaiting confirmation')
       }
-      if (!(await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-        assertLive()
+      const ledgerReady = await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs)
+      assertLive()
+      assertLogOpen()
+      if (!ledgerReady) {
         throw new RecoveryRequiredError(
           'commit: the ledger is incomplete, so this handle rejoined the group and its bootstrap has not completed — its roster has reset, and a commit built now would be judged against a group whose admins it cannot see. It must finish bootstrapping its ledger before it can commit again.',
         )
@@ -408,6 +425,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           throw new RecoveryRequiredError('commit: the anchored commit walk requires recovery')
         await commitWalk.reconcileCommits()
         assertLive()
+        assertLogOpen()
 
         if (isStranded() || state.anchorRecoveryPending) {
           throw new RecoveryRequiredError(
@@ -477,6 +495,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           assertLive()
           if (options?.holdLogSends === true) await settleLogSubmissions()
           assertLive()
+          assertLogOpen()
           await slot.put({
             publishID,
             expectedHead,
@@ -575,6 +594,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
         await ledgerBootstrap.finalizeBootstrap(mls)
       }
       assertLive()
+      if (isLogClosed()) await settleClosed()
       return await takeLost()
     })
   }
@@ -588,6 +608,8 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     replayCommitJournal,
     commit,
     replay,
+    takeLost,
+    settleLogSubmissions,
     discardPendingCommits: () => {
       for (const discard of pendingCommitDiscards) discard()
     },

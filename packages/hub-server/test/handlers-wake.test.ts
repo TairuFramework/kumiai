@@ -740,12 +740,15 @@ describe('createHub wake wiring', () => {
     let allowed = true
     let held = false
     const { publisher, offlineDID, dispose } = await createTestHubPair({
-      wake: { registry, sender, debounceMs: 100 },
+      wake: { registry, sender, debounceMs: 1000 },
       authorize: async ({ action }) => {
         if (action !== 'receive/deliver') return true
         if (held) {
           entered.resolve()
           await resume.promise
+          held = false
+          allowed = false
+          return true
         }
         return allowed
       },
@@ -764,10 +767,7 @@ describe('createHub wake wiring', () => {
       await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
       await entered.promise
       resume.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      held = false
-      allowed = false
-      await expectStaysAt({ read: () => sent.length, value: 1, forMs: 300 })
+      await expectStaysAt({ read: () => sent.length, value: 1, forMs: 1300 })
     } finally {
       resume.resolve()
       await dispose()

@@ -1,3 +1,4 @@
+import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 
 import type { AppliedCommit } from './classify.js'
@@ -43,7 +44,15 @@ export type RecoveryRecordParams = {
   ) => void
 }
 
+export type InstalledRecordParams = {
+  port: GroupMLS
+  record: OpenRecoveryRecord
+  position?: LogPosition
+}
+
 export type RecoveryRecord = {
+  isInstalled: (params: InstalledRecordParams) => Promise<boolean>
+  finishInstalled: (params: InstalledRecordParams) => Promise<void>
   markRecoveryPublished: (
     candidate: RecoveryCandidate,
     recoveryJournal: RecoveryJournal,
@@ -133,6 +142,56 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
             }),
       })
     return publish
+  }
+
+  const positionOf = ({ record, position }: InstalledRecordParams): LogPosition | null =>
+    position ?? (record.position == null ? null : asLogPosition(record.position))
+
+  const isInstalled = async (params: InstalledRecordParams): Promise<boolean> => {
+    const { port, record } = params
+    const position = positionOf(params)
+    if (position == null || record.fingerprint == null) return false
+    const derived = await port.confirmationKey({
+      position,
+      commitDigest: toB64U(record.identity),
+    })
+    if (derived == null) return false
+    try {
+      return (
+        derived.epoch === record.attempt.epoch &&
+        equalBytes(recoveryAdoptionFingerprint(derived.key), record.fingerprint)
+      )
+    } finally {
+      derived.key.fill(0)
+    }
+  }
+
+  const finishInstalled = async (params: InstalledRecordParams): Promise<void> => {
+    const { port, record } = params
+    const position = positionOf(params)
+    if (position == null) throw new Error('An installed recovery requires a position')
+    const sourceEpoch = (await port.readCommitHeader(record.attempt.commit))?.epoch
+    if (sourceEpoch != null) {
+      appliedByEpoch.set(sourceEpoch, { sequenceID: position, digest: toB64U(record.identity) })
+    }
+    state.reconciledHead = position
+    state.commitLogHead = position
+    await anchorRotation.advanceHandle({
+      port,
+      ratchet: async () => {
+        state.stranded = false
+        state.healRequested = false
+      },
+      identity: {
+        epochAfter: record.attempt.epoch,
+        forced: true,
+        advance: toB64U(record.identity),
+        recovery: true,
+      },
+      floorPosition: position,
+    })
+    assertLive()
+    await commitCursor.saveCommitCursor(position)
   }
 
   type ReconcileRecoveryRecordParams = {
@@ -279,24 +338,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
       }
       if (successor.kind !== 'found') return false
       const position = asLogPosition(successor.position)
-      let adopted = false
-      if (record.fingerprint != null) {
-        const derived = await port.confirmationKey({
-          position,
-          commitDigest: toB64U(record.identity),
-        })
-        if (derived != null) {
-          try {
-            adopted =
-              derived.epoch === record.attempt.epoch &&
-              recoveryAdoptionFingerprint(derived.key).every(
-                (byte, index) => byte === record.fingerprint?.[index],
-              )
-          } finally {
-            derived.key.fill(0)
-          }
-        }
-      }
+      const adopted = await isInstalled({ port, record, position })
       assertLive()
       if (!adopted) {
         await owed.retainUnadoptedIntent(record, recoveryJournal)
@@ -308,28 +350,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
       }
       state.openRecoveryRecord = null
       state.unresolvedRecoveryPublication = false
-      const sourceEpoch = (await port.readCommitHeader(record.attempt.commit))?.epoch
-      if (sourceEpoch != null) {
-        appliedByEpoch.set(sourceEpoch, { sequenceID: position, digest: toB64U(record.identity) })
-      }
-      state.reconciledHead = position
-      state.commitLogHead = position
-      await anchorRotation.advanceHandle({
-        port,
-        ratchet: async () => {
-          state.stranded = false
-          state.healRequested = false
-        },
-        identity: {
-          epochAfter: record.attempt.epoch,
-          forced: true,
-          advance: toB64U(record.identity),
-          recovery: true,
-        },
-        floorPosition: position,
-      })
-      assertLive()
-      await commitCursor.saveCommitCursor(position)
+      await finishInstalled({ port, record, position })
       state.pendingRecoveryClear = record.publishID
       try {
         await recoveryJournal.clear(record.publishID)
@@ -379,6 +400,8 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
   }
 
   return {
+    isInstalled,
+    finishInstalled,
     markRecoveryPublished,
     recoveryPublish,
     reconcileRecoveryRecord,

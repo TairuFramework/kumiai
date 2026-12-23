@@ -4,6 +4,7 @@ import {
   type GroupHandle,
   type GroupHandleEvents,
   type GroupStateMismatchError,
+  type HubValue,
   type LeafBinding,
   type LedgerEntryResolver,
   type LedgerEntrySink,
@@ -350,6 +351,7 @@ export type ControlSnapshot = {
   capabilityTokens: TokenSet
   anchor: GroupAnchor | null
   roster: RosterState
+  hub: HubValue | null
   ledger: ReadonlyArray<LedgerLogEntry>
   bindings: ReadonlyMap<string, LeafBinding>
   revokedDIDs: ReadonlySet<string>

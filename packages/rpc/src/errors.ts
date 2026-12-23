@@ -6,6 +6,10 @@ export class PeerDisposedError extends Error {
   override name = 'PeerDisposedError'
 }
 
+export class LogClosedError extends Error {
+  override name = 'LogClosedError'
+}
+
 export class PeerRemovedError extends Error {
   override name = 'PeerRemovedError'
 }

@@ -1,6 +1,7 @@
 import type { Client } from '@enkaku/client'
 import { HubClient } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
+import { raceSignal } from '@sozai/async'
 
 import { createHubAddresses, type HubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
@@ -31,17 +32,7 @@ export async function awaitSourceWork<T>(params: {
   work: Promise<T>
   signal?: AbortSignal
 }): Promise<T> {
-  if (params.signal == null) return await params.work
-  const signal = params.signal
-  const aborted = Promise.withResolvers<never>()
-  const abort = () => aborted.reject(signal.reason)
-  signal.addEventListener('abort', abort, { once: true })
-  if (signal.aborted) abort()
-  try {
-    return await Promise.race([params.work, aborted.promise])
-  } finally {
-    signal.removeEventListener('abort', abort)
-  }
+  return await (params.signal == null ? params.work : raceSignal(params.work, params.signal))
 }
 
 async function connectForSource(params: {

@@ -58,6 +58,7 @@ export type AnchorRotationParams = {
   slots: AnchorSlotQueue | undefined
   localDID: string
   appLogRetentionSeconds: number
+  isLogClosed: () => boolean
   assertLive: () => void
 }
 
@@ -84,6 +85,7 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     slots,
     localDID,
     appLogRetentionSeconds,
+    isLogClosed,
     assertLive,
   } = params
   const { crypto, protocols } = params.host
@@ -198,7 +200,7 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     ) {
       throw new RecoveryRequiredError('an earlier anchor rotation is unresolved')
     }
-    if (!confirmedRecovery) {
+    if (!confirmedRecovery && !isLogClosed()) {
       let readable = true
       if (identity.recovery === true && state.hubIdentity != null && state.proofs != null) {
         try {

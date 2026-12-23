@@ -15,13 +15,13 @@ import {
   type HubProtocol,
   isVerifiableHubProcedure,
 } from '@kumiai/hub-protocol'
+import { createKeyedQueue, defer, raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { HubChainsUnsupportedError } from './errors.js'
 import { createHubIdentityResolver, HubIdentityUnverifiedError } from './hub-identity.js'
 import { checkHubConnection, createHubRegistry } from './hub-registry.js'
-import { awaitSourceWork } from './hub-source.js'
 import { createHubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
 
@@ -43,30 +43,21 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   const terminal = new Map<string, unknown>()
   const pins = new Map<string, string>()
   const verified = new Map<string, string>()
-  const writes = new Map<string, Promise<void>>()
+  const writes = createKeyedQueue<string>()
   const confirm = (hubURL: string): Promise<void> => {
-    const pending = (writes.get(hubURL) ?? Promise.resolve())
-      .catch(() => {})
-      .then(async () => {
-        const did = verified.get(hubURL)
-        if (did == null) throw new Error(`Missing verified identity for ${hubURL}`)
-        const records = (await params.storage.device(params.storage.base)).hubs
-        if ((await records.getServerDID(hubURL)) === did) return
-        await params.storage.withTransaction(params.storage.base, async (tx) => {
-          const records = (await params.storage.device(tx)).hubs
-          const previous = await records.getServerDID(hubURL)
-          if (previous === did) return
-          if (!(await records.setServerDID({ hubURL, expected: previous, serverDID: did })))
-            throw new Error(`Hub identity write conflicted: ${hubURL}`)
-        })
+    return writes.run(hubURL, async () => {
+      const did = verified.get(hubURL)
+      if (did == null) throw new Error(`Missing verified identity for ${hubURL}`)
+      const records = (await params.storage.device(params.storage.base)).hubs
+      if ((await records.getServerDID(hubURL)) === did) return
+      await params.storage.withTransaction(params.storage.base, async (tx) => {
+        const records = (await params.storage.device(tx)).hubs
+        const previous = await records.getServerDID(hubURL)
+        if (previous === did) return
+        if (!(await records.setServerDID({ hubURL, expected: previous, serverDID: did })))
+          throw new Error(`Hub identity write conflicted: ${hubURL}`)
       })
-    writes.set(hubURL, pending)
-    void pending
-      .finally(() => {
-        if (writes.get(hubURL) === pending) writes.delete(hubURL)
-      })
-      .catch(() => {})
-    return pending
+    })
   }
   const transport = async ({
     hubURL,
@@ -90,7 +81,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       }
       return transport
     })
-    return await awaitSourceWork({ work, signal })
+    return await raceSignal(work, signal)
   }
   const resolver = createHubIdentityResolver({
     addresses,
@@ -125,7 +116,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       })
       const hub = new HubClient({ client })
       try {
-        return (await awaitSourceWork({ work: hub.info(), signal: owner })).storeID
+        return (await raceSignal(hub.info(), owner)).storeID
       } finally {
         await hub.dispose()
       }
@@ -185,7 +176,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       signal.throwIfAborted()
       if (terminal.has(hubURL)) throw terminal.get(hubURL)
       try {
-        storeID = (await awaitSourceWork({ work: lease.info(), signal })).storeID
+        storeID = (await raceSignal(lease.info(), signal)).storeID
         let did = pins.get(hubURL) ?? (await resolver.resolve({ hubURL, signal }))
         const audience = lease.chain?.audience
         if (audience == null || normalizeDID(did) !== normalizeDID(audience)) {
@@ -406,12 +397,12 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       try {
         if (terminal.has(hubURL)) throw terminal.get(hubURL)
         if (lease.chain == null) throw new HubChainsUnsupportedError(hubURL)
-        await awaitSourceWork({
-          work: lease.chain.info({
+        await raceSignal(
+          lease.chain.info({
             chainID: toB64U(params.runtime.getRandomValues(new Uint8Array(32))),
           }),
           signal,
-        })
+        )
       } catch (error) {
         signal.throwIfAborted()
         if (HubErrors.isDirect(error, 'NODE_UNKNOWN')) return
@@ -472,14 +463,14 @@ export type DeviceHubConnections = {
 
 type WaitForHubParams = { lease: ReconnectingDeviceHub; signal: AbortSignal; delay: number }
 async function waitForHub({ lease, signal, delay }: WaitForHubParams): Promise<void> {
-  const wake = Promise.withResolvers<void>()
+  const wake = defer<void>()
   const stop = lease.events?.on('status', (status) => {
     if (status.type === 'connected' || (status.type === 'disconnected' && status.error != null))
       wake.resolve()
   })
   const timer = setTimeout(() => wake.resolve(), delay)
   try {
-    await awaitSourceWork({ work: wake.promise, signal })
+    await raceSignal(wake.promise, signal)
   } finally {
     clearTimeout(timer)
     stop?.()

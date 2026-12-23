@@ -27,6 +27,9 @@ for (const stage of ['source', 'build'] as const) {
       commit: async () => ({}),
       replay: async () => ({}),
       recover: async () => ({ advanced: false, reenact: [] }),
+      leaveLog: async () => {
+        throw new Error('The log is open')
+      },
       resync: async () => {},
       anchorEpoch: () => 0,
       reauthorize: () => {},
@@ -83,6 +86,9 @@ test('messages use a built peer while replay is blocked and commits await settle
       return {}
     },
     recover: async () => ({ advanced: false, reenact: [] }),
+    leaveLog: async () => {
+      throw new Error('The log is open')
+    },
     resync: async () => {},
     anchorEpoch: () => 0,
     reauthorize: () => {},
@@ -130,6 +136,9 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
       return {}
     },
     recover: async () => ({ advanced: false, reenact: [] }),
+    leaveLog: async () => {
+      throw new Error('The log is open')
+    },
     resync: async () => {},
     anchorEpoch: () => 0,
     reauthorize: () => {},
@@ -178,6 +187,9 @@ test('commit settlement has a deadline without cancelling replay', async () => {
         return {}
       },
       recover: async () => ({ advanced: false, reenact: [] }),
+      leaveLog: async () => {
+        throw new Error('The log is open')
+      },
       resync: async () => {},
       anchorEpoch: () => 0,
       reauthorize: () => {},
@@ -232,6 +244,9 @@ for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
           return {}
         },
         recover: async () => ({ advanced: false, reenact: [] }),
+        leaveLog: async () => {
+          throw new Error('The log is open')
+        },
         resync: async () => {},
         anchorEpoch: () => 0,
         reauthorize: () => {},

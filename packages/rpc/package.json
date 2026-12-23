@@ -49,6 +49,7 @@
     "@kumiai/hub-tunnel": "workspace:^",
     "@noble/hashes": "catalog:",
     "@sozai/async": "catalog:",
+    "@sozai/bytes": "catalog:",
     "@sozai/codec": "catalog:",
     "@sozai/error": "catalog:",
     "@sozai/event": "catalog:",
@@ -63,7 +64,6 @@
     "@kumiai/rpc-conformance": "workspace:^",
     "@kumiai/rpc-testing": "workspace:^",
     "@noble/curves": "catalog:",
-    "@sozai/bytes": "catalog:",
     "vitest": "catalog:"
   },
   "publishConfig": {

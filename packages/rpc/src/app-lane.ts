@@ -15,6 +15,7 @@ import {
   type PendingAppFrame,
 } from './crypto.js'
 import { asLogPosition, assertForwardPage, type LogPosition } from './cursor.js'
+import { LogClosedError } from './errors.js'
 import type { BusHandlerMaps } from './handlers.js'
 import { notifyHost } from './host-notice.js'
 import type { HubMux } from './hub-mux.js'
@@ -93,6 +94,7 @@ export type AppLaneParams = {
   onAppDeliveryStalled?: ((event: AppDeliveryStalled) => void) | undefined
   onAppDeliveryResumed?: ((event: AppDeliveryResumed) => void) | undefined
   scheduleDelivery?: ((start: () => void) => void) | undefined
+  isLogClosed?: (() => boolean) | undefined
   anchor: () => Anchor
   groupID: () => string | undefined
 }
@@ -155,6 +157,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     onAppDeliveryStalled,
     onAppDeliveryResumed,
     scheduleDelivery = (start) => start(),
+    isLogClosed = () => false,
     anchor,
     groupID,
   } = params
@@ -369,7 +372,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     }
   }
 
-  const loadSegment = async (): Promise<void> => {
+  const loadSegment = async (assertFetch?: () => void): Promise<void> => {
     const loadOne = async (name: string): Promise<void> => {
       if ((await params.prepare?.({ name, anchor: anchor() })) === 'empty') {
         segment.delete(name)
@@ -394,6 +397,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
 
       let after: LogPosition | null = cursor.fetched ?? cursor.position
       while (true) {
+        assertFetch?.()
         const result = await mux.fetchTopic({
           topicID,
           ...(after != null ? { after } : {}),
@@ -612,13 +616,17 @@ export function createAppLane(params: AppLaneParams): AppLane {
     }
   }
 
+  const assertSyncOpen = (): void => {
+    if (isLogClosed()) throw new LogClosedError('The log of this peer is closed')
+  }
+
   let syncScheduled = false
   const scheduleSync = (): void => {
     if (syncScheduled) return
     syncScheduled = true
     void runAppLane(async () => {
       syncScheduled = false
-      await loadSegment()
+      await loadSegment(assertSyncOpen)
       for (const [name, frames] of segment) await advanceCursor(name, frames)
     }).catch(() => {})
   }

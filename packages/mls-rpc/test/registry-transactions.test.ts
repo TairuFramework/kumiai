@@ -205,6 +205,54 @@ test('committed deletion clears an unavailable roster snapshot before a same-epo
   expect(observed).toEqual([undefined])
 })
 
+test('a committed hub change updates the published snapshot and a failed one does not', async () => {
+  const s = await setup()
+  const registry = s.alice.registry
+  const { committer, bodies } = s.group.real
+  const hubA = { hubURL: 'https://a.example', hubStoreID: 'a', serverDID: 'did:key:zHubA' }
+  const hubB = { hubURL: 'https://b.example', hubStoreID: 'b', serverDID: 'did:key:zHubB' }
+  const commitHub = async (value: mls.HubValue) => {
+    const token = await mls.signLedgerEntry({
+      identity: committer.identity,
+      entry: { type: mls.HUB_ENTRY_TYPE, groupID: s.groupID, subject: s.groupID, value },
+    })
+    bodies.set(mls.ledgerEntryDigest(token), token)
+    const { commitMessage, newGroup } = await mls.commitLedgerEntries({
+      identity: committer.identity,
+      group: committer.handle,
+      tokens: [token],
+    })
+    committer.handle = newGroup
+    return commitMessage
+  }
+  const receive = (message: Uint8Array, scope?: MemoryScope) =>
+    registry.withHandle({
+      groupID: s.groupID,
+      scope,
+      fn: async (handle) => {
+        await handle.processMessage({ message })
+      },
+    })
+  const published = async (scope?: MemoryScope) =>
+    (await registry.readControlSnapshot(s.groupID, { scope })).hub
+
+  await receive(await commitHub(hubA))
+  expect(await published()).toEqual(hubA)
+  const change = await commitHub(hubB)
+  const rollback = new Error('rollback')
+  await expect(
+    s.scopes.withTransaction(s.scopes.base, async (scope) => {
+      await receive(change, scope)
+      expect(await published(scope)).toEqual(hubB)
+      expect(await published()).toEqual(hubA)
+      throw rollback
+    }),
+  ).rejects.toBe(rollback)
+  expect(await published()).toEqual(hubA)
+  await receive(change)
+  expect(await published()).toEqual(hubB)
+})
+
 test('a delayed seed commit hook cannot publish an older epoch over a newer base seed', async () => {
   const s = await setup()
   const registry = restart(s.alice)

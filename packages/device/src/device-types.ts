@@ -125,6 +125,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   forget(): Promise<void>
   anchored: boolean
   hubURL: string | null
+  setHub(params: { hub: string }): Promise<void>
   snapshot(): Promise<GroupSnapshot>
   protocol<Name extends keyof Protocols>(name: Name): ProtocolSurface<Protocols[Name]>
   invite(request: Uint8Array, params?: InviteParams): Promise<Uint8Array>
@@ -149,6 +150,7 @@ export type DeviceEventMap = {
   presenceChanged: { groupID: string; memberDID: string; profile: PresenceProfile | null }
   healthChanged: { groupID: string; health: GroupHealth }
   securityNotice: { hubURL: string; previousDID: string; serverDID: string }
+  hubChanged: { groupID: string; previousURL: string | null; hubURL: string }
   hubStatus: { hubURL: string; status: HubLikeEvent }
   groupJoined: {
     cause: 'create' | 'join' | 'rejoin'

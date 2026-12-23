@@ -175,6 +175,7 @@ describe('lifecycle envelope authority', () => {
           tokens: fixtureLookup(),
           baseRoster: group.roster,
           baseRegistry: group.registry,
+          baseHub: null,
           entries: [{ verified, entryID: 'entry' }],
           groupID: group.groupID,
           context: {
@@ -198,6 +199,7 @@ describe('lifecycle envelope authority', () => {
           tokens: fixtureLookup(),
           baseRoster: group.roster,
           baseRegistry: group.registry,
+          baseHub: null,
           entries: [{ verified, entryID: 'entry' }],
           groupID: group.groupID,
           context: {
@@ -224,6 +226,7 @@ describe('lifecycle envelope authority', () => {
         tokens: fixtureLookup(),
         baseRoster: group.roster,
         baseRegistry: group.registry,
+        baseHub: null,
         entries: [{ verified, entryID: 'entry' }],
         groupID: group.groupID,
         context: {
