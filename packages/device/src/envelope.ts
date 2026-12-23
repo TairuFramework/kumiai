@@ -1,4 +1,4 @@
-import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
+import { blake3B64U, type CryptoProvider } from '@kokuin/crypto'
 import { type MultiKeyIdentity, normalizeDID, stringifyToken, verifyToken } from '@kokuin/token'
 import {
   type Invite,
@@ -7,7 +7,10 @@ import {
   keyPackageBytes,
   privateKeyPackageBytes,
 } from '@kumiai/mls'
-import { fromB64U, toB64U } from '@sozai/codec'
+import { concatBytes } from '@sozai/bytes'
+import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
+import { parse } from '@sozai/json'
+import { asType, createValidator, type Schema } from '@sozai/schema'
 
 export type InviteBody = {
   groupID: string
@@ -24,21 +27,53 @@ export type VerifiedInvite = { body: InviteBody; requestDigest: string }
 const REQUEST_LIMIT = 256 * 1024
 const INVITE_LIMIT = 8 * 1024 * 1024
 const APP_LIMIT = 1024 * 1024
-const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf-8', { fatal: true })
+
+const inviteBodySchema = {
+  type: 'object',
+  properties: {
+    groupID: { type: 'string' },
+    anchored: { type: 'boolean' },
+    hubURL: { type: 'string' },
+    hubServerDID: { type: 'string' },
+    hubStoreID: { type: 'string', minLength: 1 },
+    inviter: { type: 'string' },
+    invite: {
+      type: 'object',
+      properties: {
+        groupID: { type: 'string' },
+        inviterID: { type: 'string' },
+        recipientDID: { type: 'string' },
+        ledgerEntries: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['groupID', 'inviterID', 'recipientDID', 'ledgerEntries'],
+    },
+    welcome: { type: 'string' },
+    appData: { type: 'string' },
+  },
+  required: [
+    'groupID',
+    'anchored',
+    'hubURL',
+    'hubServerDID',
+    'hubStoreID',
+    'inviter',
+    'invite',
+    'welcome',
+  ],
+} as const satisfies Schema
+
+const validateInviteBody = createValidator(inviteBodySchema)
 
 function pack(parts: Array<Uint8Array>, limit: number): Uint8Array {
-  const size = 1 + parts.reduce((size, part) => size + 4 + part.length, 0)
-  if (size > limit) throw new Error('Envelope exceeds size limit')
-  const bytes = new Uint8Array(size)
-  bytes[0] = 1
-  const view = new DataView(bytes.buffer)
-  let offset = 1
-  for (const part of parts) {
-    view.setUint32(offset, part.length)
-    bytes.set(part, offset + 4)
-    offset += 4 + part.length
-  }
+  const bytes = concatBytes([
+    new Uint8Array([1]),
+    ...parts.flatMap((part) => {
+      const size = new Uint8Array(4)
+      new DataView(size.buffer).setUint32(0, part.length)
+      return [size, part]
+    }),
+  ])
+  if (bytes.length > limit) throw new Error('Envelope exceeds size limit')
   return bytes
 }
 
@@ -62,7 +97,7 @@ function unpack({ bytes, count, limit }: UnpackEnvelopeParams): Array<Uint8Array
 
 export function encodeRequest(keyPackage: Uint8Array): Uint8Array {
   if (keyPackage.length + 1 > REQUEST_LIMIT) throw new Error('Request exceeds size limit')
-  return new Uint8Array([1, ...keyPackage])
+  return concatBytes([new Uint8Array([1]), keyPackage])
 }
 
 export function decodeRequest(bytes: Uint8Array): KeyPackageBytes {
@@ -72,10 +107,7 @@ export function decodeRequest(bytes: Uint8Array): KeyPackageBytes {
 }
 
 export function encodePendingBundle(bundle: KeyPackageBundle): Uint8Array {
-  return pack(
-    [bundle.publicPackage, bundle.privatePackage, encoder.encode(bundle.ownerDID)],
-    INVITE_LIMIT,
-  )
+  return pack([bundle.publicPackage, bundle.privatePackage, fromUTF(bundle.ownerDID)], INVITE_LIMIT)
 }
 
 export function decodePendingBundle(bytes: Uint8Array): KeyPackageBundle {
@@ -84,53 +116,13 @@ export function decodePendingBundle(bytes: Uint8Array): KeyPackageBundle {
   return {
     publicPackage: keyPackageBytes(publicPart),
     privatePackage: privateKeyPackageBytes(privatePart),
-    ownerDID: decoder.decode(owner),
+    ownerDID: toUTF(owner),
   }
 }
 
-export async function digest(
-  bytes: Uint8Array,
-  crypto: CryptoProvider = nobleCrypto,
-): Promise<string> {
-  return toB64U(await crypto.blake3({ input: bytes, dkLen: 32 }))
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return value != null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function bytes(value: unknown): Uint8Array {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]*$/.test(value))
-    throw new Error('Invalid body bytes')
-  const result = fromB64U(value)
-  if (toB64U(result) !== value) throw new Error('Invalid body bytes')
-  return result
-}
-
 function parseBody(raw: Uint8Array): InviteBody {
-  const value: unknown = JSON.parse(decoder.decode(raw))
-  if (
-    !object(value) ||
-    typeof value.groupID !== 'string' ||
-    typeof value.anchored !== 'boolean' ||
-    typeof value.hubURL !== 'string' ||
-    typeof value.hubServerDID !== 'string' ||
-    typeof value.hubStoreID !== 'string' ||
-    value.hubStoreID.length === 0 ||
-    typeof value.inviter !== 'string' ||
-    !object(value.invite)
-  )
-    throw new Error('Invalid invite body')
-  const invite = value.invite
-  if (
-    typeof invite.groupID !== 'string' ||
-    typeof invite.inviterID !== 'string' ||
-    typeof invite.recipientDID !== 'string' ||
-    !Array.isArray(invite.ledgerEntries) ||
-    !invite.ledgerEntries.every((item: unknown) => typeof item === 'string')
-  )
-    throw new Error('Invalid MLS invite')
-  const appData = value.appData === undefined ? undefined : bytes(value.appData)
+  const value = asType(validateInviteBody, parse(toUTF(raw)))
+  const appData = value.appData === undefined ? undefined : fromB64U(value.appData)
   if (appData != null && appData.length > APP_LIMIT) throw new Error('App data exceeds size limit')
   return {
     groupID: value.groupID,
@@ -140,12 +132,12 @@ function parseBody(raw: Uint8Array): InviteBody {
     hubStoreID: value.hubStoreID,
     inviter: value.inviter,
     invite: {
-      groupID: invite.groupID,
-      inviterID: invite.inviterID,
-      recipientDID: invite.recipientDID,
-      ledgerEntries: invite.ledgerEntries,
+      groupID: value.invite.groupID,
+      inviterID: value.invite.inviterID,
+      recipientDID: value.invite.recipientDID,
+      ledgerEntries: value.invite.ledgerEntries,
     },
-    welcome: bytes(value.welcome),
+    welcome: fromB64U(value.welcome),
     ...(appData === undefined ? {} : { appData }),
   }
 }
@@ -158,7 +150,7 @@ export type SignInviteParams = {
   crypto?: CryptoProvider
 }
 export async function signInvite(params: SignInviteParams): Promise<Uint8Array> {
-  const body = encoder.encode(
+  const body = fromUTF(
     JSON.stringify({
       ...params.body,
       welcome: toB64U(params.body.welcome),
@@ -172,10 +164,10 @@ export async function signInvite(params: SignInviteParams): Promise<Uint8Array> 
       type: 'kumiai.device.invite.v1',
       recipient: params.recipient,
       requestDigest: params.requestDigest,
-      bodyDigest: await digest(body, params.crypto),
+      bodyDigest: await blake3B64U({ input: body, crypto: params.crypto }),
     },
   })
-  return pack([encoder.encode(stringifyToken(token)), body], INVITE_LIMIT)
+  return pack([fromUTF(stringifyToken(token)), body], INVITE_LIMIT)
 }
 
 export type VerifyInviteParams = {
@@ -187,7 +179,7 @@ export async function verifyInvite(params: VerifyInviteParams): Promise<Verified
   const [tokenBytes, raw] = unpack({ bytes: params.bytes, count: 2, limit: INVITE_LIMIT })
   if (tokenBytes == null || raw == null) throw new Error('Invalid invite')
   const token = await verifyToken({
-    token: decoder.decode(tokenBytes),
+    token: toUTF(tokenBytes),
     keyPurpose: 'write',
     crypto: params.crypto,
   })
@@ -197,7 +189,7 @@ export async function verifyInvite(params: VerifyInviteParams): Promise<Verified
     typeof payload.recipient !== 'string' ||
     normalizeDID(payload.recipient) !== normalizeDID(params.recipient) ||
     typeof payload.requestDigest !== 'string' ||
-    payload.bodyDigest !== (await digest(raw, params.crypto))
+    payload.bodyDigest !== (await blake3B64U({ input: raw, crypto: params.crypto }))
   )
     throw new Error('Invalid invite signature or recipient')
   const body = parseBody(raw)

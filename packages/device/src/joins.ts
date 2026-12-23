@@ -1,3 +1,4 @@
+import { blake3B64U } from '@kokuin/crypto'
 import { normalizeDID } from '@kokuin/token'
 import {
   createKeyPackageBundle,
@@ -8,12 +9,12 @@ import {
   readKeyPackageInfo,
   serializeGroupState,
 } from '@kumiai/mls'
-import { toB64U } from '@sozai/codec'
+import { equalBytes } from '@sozai/bytes'
+import { fromUTF, toB64U } from '@sozai/codec'
 
 import type { CreateDeviceParams, DeviceProtocols, InviteDetails } from './device-types.js'
 import {
   decodePendingBundle,
-  digest,
   encodePendingBundle,
   encodeRequest,
   verifyInvite,
@@ -55,7 +56,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
       const requestID = toB64U(device.runtime.getRandomValues(new Uint8Array(24)))
       const join = {
         requestID,
-        requestDigest: await digest(request, device.crypto),
+        requestDigest: await blake3B64U({ input: request, crypto: device.crypto }),
         keyPackage: encodePendingBundle(bundle),
         expiresAt: Number(readKeyPackageInfo(bundle.publicPackage).notAfter) * 1000,
       }
@@ -79,7 +80,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
     join: async (bytes: Uint8Array): Promise<GroupRecord> => {
       const { body, requestDigest } = await verify(bytes)
       const hubURL = (device.addresses ?? createHubAddresses()).canonical(body.hubURL)
-      const inviteDigest = await digest(bytes, device.crypto)
+      const inviteDigest = await blake3B64U({ input: bytes, crypto: device.crypto })
       const inspect = async (scope: TScope) => {
         const store = await storage.device(scope)
         const request = await store.joins.find(requestDigest)
@@ -121,11 +122,9 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
       })
       signal?.throwIfAborted()
       const summary = readGroupStateSummary(serializeGroupState(group))
-      const expectedGroupID = new TextEncoder().encode(body.groupID)
       const anchored = readHubAnchorKeys(group.anchor) != null
       if (
-        summary.groupID.length !== expectedGroupID.length ||
-        !summary.groupID.every((byte, index) => byte === expectedGroupID[index]) ||
+        !equalBytes(summary.groupID, fromUTF(body.groupID)) ||
         group.groupID !== body.groupID ||
         anchored !== body.anchored ||
         group.findMemberLeafIndex(body.inviter) == null ||
@@ -145,9 +144,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
           const store = await storage.device(tx)
           if (
             current != null &&
-            (current.anchored !== anchored ||
-              current.anchor.length !== anchor.length ||
-              !anchor.every((byte, index) => byte === current.anchor[index]))
+            (current.anchored !== anchored || !equalBytes(anchor, current.anchor))
           )
             throw new AnchorMismatchError(body.groupID)
           const consume = async () => {
