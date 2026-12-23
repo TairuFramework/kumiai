@@ -80,6 +80,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       check()
       return deferredProtocol({
         current: async (fn) => active().run((peer) => fn(peer.protocol(name))),
+        send: commits.send,
       })
     },
     invite: async (request, input) =>
@@ -111,12 +112,14 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
 
 type DeferredProtocolParams<Protocol extends GroupProtocolDefinition> = {
   current<TValue>(fn: (surface: ProtocolSurface<Protocol>) => Promise<TValue>): Promise<TValue>
+  send: DeviceGroupCommits['send']
 }
 function deferredProtocol<Protocol extends GroupProtocolDefinition>({
   current,
+  send,
 }: DeferredProtocolParams<Protocol>): ProtocolSurface<Protocol> {
   return {
-    dispatch: (prc, ...args) => current((surface) => surface.dispatch(prc, ...args)),
+    dispatch: (prc, ...args) => send(() => current((surface) => surface.dispatch(prc, ...args))),
     request: (prc, ...args) => current((surface) => surface.request(prc, ...args)),
     gather: (prc, ...args) => current((surface) => surface.gather(prc, ...args)),
     to: (did) => current((surface) => surface.to(did)),

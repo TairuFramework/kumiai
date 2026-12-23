@@ -55,6 +55,7 @@ import type { DeviceGroupRegistry } from './group-registry.js'
 import { settlementHook } from './hook-errors.js'
 import type { CommitReceipt } from './records.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
+import { createTaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
 
 class SettlementPendingError extends Error {
@@ -65,6 +66,8 @@ export type DeviceGroupCommits = {
   journal: CommitJournal
   drained(): Promise<void>
   hold(error: Error): () => void
+  send<TValue>(fn: () => Promise<TValue>): Promise<TValue>
+  refuseSends(error: Error): { settled: Promise<unknown>; release(): void }
   recover(peer: RecoveryDriverPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
   replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
@@ -92,6 +95,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
   let held: Error | undefined
+  let sends = createTaskScope()
   const readTokens = () =>
     registry.registry.readHandle({ groupID, fn: (group) => [...group.ledgerTokens] })
   const adoptJournalled = async (blob: Uint8Array) =>
@@ -439,6 +443,19 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       held = error
       return () => {
         if (held === error) held = undefined
+      }
+    },
+    send: (fn) => sends.run(fn),
+    refuseSends: (error) => {
+      const refused = sends
+      refused.close(error)
+      const settled = refused.settled()
+      return {
+        settled,
+        release: () => {
+          sends = createTaskScope()
+          void sends.run(() => settled)
+        },
       }
     },
     drained: () =>

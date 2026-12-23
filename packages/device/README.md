@@ -288,11 +288,13 @@ transaction, and starts the group again. Unsent messages, owed ledger entries an
 | `AnchoredHubChangeError` | The group is anchored |
 | `HubChangeUnsupportedError` | The group already has another hub, or has other members |
 | `HubUnavailableError` | The hub did not answer in time |
-| `HubChangingError` | Rejects other calls on the group, not `setHub` itself: a commit made during the change, or any call that the stop cut off |
+| `HubChangingError` | Rejects other calls on the group, not `setHub` itself: a commit or `dispatch` made during the change, or another call that the stop cut off |
 
-Sends in the short moment while the group switches reject with `HubChangingError`. Send them again afterwards.
+A `dispatch` in the short moment while the group switches rejects with `HubChangingError`. It was not accepted, so it is safe to send it again afterwards.
+The group stops only when earlier dispatches have settled. If that takes more than 30 seconds, `setHub` rejects and the group keeps running.
+A `request`, `gather` or `to` that the stop cuts off also rejects with `HubChangingError`, but its result is unknown: the other side may have handled it.
 A handler or hook must not await `setHub` for its own group, because the change waits for that handler or hook to finish.
-A rejected call leaves the group on the log it had. After a failure or a crash, the app calls it again.
+A rejected call normally leaves the group on the log it had, and `group.hubURL` tells which one is saved. After a failure or a crash, the app calls it again.
 If only the start on the new hub fails, `setHub` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.
 
 ## Recovery and health

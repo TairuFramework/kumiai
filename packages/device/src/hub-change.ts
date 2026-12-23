@@ -124,8 +124,12 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
       await restarts.get(groupID)?.()
     } catch (error) {
       if (work.signal.aborted) return
-      device.logger?.warn('Group restart failed', { groupID, error })
-      failed(groupID, error)
+      try {
+        failed(groupID, error)
+      } catch {}
+      try {
+        device.logger?.warn('Group restart failed', { groupID, error })
+      } catch {}
     }
   }
   return (groupID: string, hub: string): Promise<void> =>
@@ -142,8 +146,16 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
         if (!isAlone((await registry.snapshot(groupID)).members))
           throw new HubChangeUnsupportedError(groupID)
         const release = groupCommits.hold(new HubChangingError(groupID))
+        let sends: ReturnType<DeviceGroupCommits['refuseSends']> | undefined
         try {
           await runtime.run((peer) => groupCommits.replay(peer))
+          sends = groupCommits.refuseSends(new HubChangingError(groupID))
+          await withTimeout({
+            work: sends.settled,
+            delay: 30_000,
+            signal: work.signal,
+            error: () => new Error('Group messages are still being sent'),
+          })
           try {
             await stop(runtime, new HubChangingError(groupID))
             work.signal.throwIfAborted()
@@ -152,6 +164,7 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
             await restart(groupID)
           }
         } finally {
+          sends?.release()
           release()
         }
       })
