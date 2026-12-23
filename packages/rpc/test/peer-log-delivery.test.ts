@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createAppOutboxAcceptance } from '../src/app-outbox.js'
 import { type AppOutboxCleared, createLogDelivery } from '../src/log-delivery.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
-import { commitTopic, protocolTopic } from '../src/topic.js'
+import { commitTopic, protocolTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
@@ -903,6 +903,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     }
     expect(await bob.appOutbox.list()).toMatchObject([{ lastAttempt: null }])
     const received: Array<unknown> = []
+    const subscribe = vi.spyOn(hub, 'subscribe')
     member({
       hub,
       did: 'alice',
@@ -912,11 +913,20 @@ describe('recovery ordering', { concurrent: false }, () => {
         handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
       },
     })
-    await drainUntil({ done: () => true, description: 'responder start' })
-    expect(received).toEqual([])
-    await vi.advanceTimersByTimeAsync(1000)
     await drainUntil({
-      done: () => received.length === 1,
+      done: () =>
+        subscribe.mock.calls.some(
+          ([{ subscriberDID, topicID }]) =>
+            subscriberDID === 'alice' && topicID === rendezvousTopic(secret),
+        ),
+      description: 'responder start',
+    })
+    expect(received).toEqual([])
+    await drainUntil({
+      done: async () => {
+        await vi.advanceTimersByTimeAsync(events.at(-1)?.phase === 'started' ? 1 : 20)
+        return received.length === 1
+      },
       description: 'delivery after the recovery retry',
     })
     expect(received).toEqual([{ text: 'retry' }])
