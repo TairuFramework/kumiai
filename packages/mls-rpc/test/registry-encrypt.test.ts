@@ -288,7 +288,17 @@ test('a handle callback that encrypts is refused and saves nothing', async () =>
   ])
     await expect(attempt()).rejects.toThrow('use encrypt() to send')
   expect(await s.stored()).toEqual(before)
-  expect(await s.generationsOf([await s.send(registry)])).toEqual([1])
+  await expect(
+    registry.withHandle({
+      groupID: s.groupID,
+      fn: async (handle) => {
+        for (let index = 0; index < 5; index++) await handle.encrypt({ plaintext })
+        throw new Error('callback failed')
+      },
+    }),
+  ).rejects.toThrow('callback failed')
+  expect(await s.stored()).toEqual(before)
+  expect(await s.generationsOf([await s.send(registry)])).toEqual([6])
 })
 
 type HandleAccessCryptoParams = { member: RegistryMember; registry: Registry; groupID: string }
@@ -346,6 +356,7 @@ async function runMixed({ s, seed, steps }: MixedParams) {
     work.push(settled(task))
   }
   let frames = 0
+  let stopLosses: (() => void) | undefined
   const incoming = () => s.bobRegistry.encrypt({ groupID, plaintext })
   const operations: Record<string, (registry: Registry) => unknown> = {
     send: (registry) => run(registry.encrypt({ groupID, plaintext })),
@@ -365,17 +376,25 @@ async function runMixed({ s, seed, steps }: MixedParams) {
       run(registry.encrypt({ groupID, plaintext }))
     },
     refused: (registry) => {
+      probe.fail(pick(['admit', 'advance']), new LeafLapsedError('lapsed'))
+      run(registry.encrypt({ groupID, plaintext }))
+    },
+    restoredWithoutAdvance: (registry) => {
       probe.fail('advance', new LeafLapsedError('lapsed'))
+      registry.invalidate(groupID)
+      run(registry.readHandle({ groupID, fn: () => {} }))
       run(registry.encrypt({ groupID, plaintext }))
     },
     invalidate: (registry) => registry.invalidate(groupID),
     reload: (registry) => run(registry.reload(groupID).dropped),
     lostReply: () => {
+      stopLosses?.()
       const stop = alice.store.intercept('reserveSenderGenerations', (next) => async (params) => {
         stop()
         await next(params)
         throw new Error('connection lost')
       })
+      stopLosses = stop
     },
     restart: (registry) => {
       const next = alice.restart()
@@ -436,8 +455,10 @@ async function runMixed({ s, seed, steps }: MixedParams) {
   }
   for (const gate of gates.splice(0)) gate.release()
   await Promise.all(work)
+  stopLosses?.()
   return {
     open,
+    failed: probe.failed,
     sent: probe.sent.map(({ epoch, leaf, generation }) => `${epoch}:${leaf}:${generation}`),
   }
 }
@@ -447,8 +468,11 @@ test.each([11, 23, 47, 101, 211, 419])(
   async (seed) => {
     const s = await createRegistryCryptoGroup(`registry-encrypt-mixed-${seed}`)
     groups.push(s.group)
-    const { sent, open } = await runMixed({ s, seed, steps: 160 })
-    expect(sent.length).toBeGreaterThan(100)
+    const { sent, open, failed } = await runMixed({ s, seed, steps: 160 })
+    expect(sent.length).toBeGreaterThan(50)
+    expect(failed.admit).toBeGreaterThan(0)
+    expect(failed.advance).toBeGreaterThan(0)
+    expect(failed.encrypt).toBeGreaterThan(0)
     expect(new Set(sent.map((key) => key.split(':')[0])).size).toBe(2)
     expect(sent.filter((key, index) => sent.indexOf(key) !== index)).toEqual([])
     for (const registry of open)

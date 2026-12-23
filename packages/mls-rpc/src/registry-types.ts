@@ -163,6 +163,7 @@ export type PublishEpochParams = {
 
 export type SenderEpochParams = { groupID: string; epoch: number }
 
+export type SkipGenerationsParams = SenderEpochParams & { generation: number }
 export type ObservedSenderMarkParams = SenderEpochParams & { hwm: number }
 
 export type TakeGenerationParams<TScope> = {

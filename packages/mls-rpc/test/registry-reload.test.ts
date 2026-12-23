@@ -315,12 +315,16 @@ test('a reload rejects when the result of a staged open cannot be read', async (
       },
     }),
   ).rejects.toThrow()
-  s.bob.store.intercept('get', () => async () => {
+  const stop = s.bob.store.intercept('get', () => async () => {
     throw invalid
   })
   const outcome = registry.reload(s.groupID).dropped.catch((error: unknown) => error)
   await drive(s.scheduler, outcome)
   expect(await outcome).toBe(invalid)
+  stop()
+  const again = registry.reload(s.groupID).dropped.catch((error: unknown) => error)
+  await drive(s.scheduler, again)
+  expect(await again).toBeUndefined()
 })
 
 test('disposal ends a reload that waits for a receive', async () => {

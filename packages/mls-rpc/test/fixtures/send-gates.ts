@@ -6,9 +6,10 @@ export type SendGate = {
   release(): void
 }
 export type SentFrame = { frame: Uint8Array; generation: number; epoch: number; leaf: number }
-export type SendStage = 'advance' | 'encrypt'
+export type SendStage = 'admit' | 'advance' | 'encrypt'
 export type SendProbe = {
   sent: Array<SentFrame>
+  failed: Record<SendStage, number>
   hold(stage: SendStage): SendGate
   fail(stage: SendStage, error: Error): void
   failAfterEncrypt(error: Error): void
@@ -18,7 +19,8 @@ export type SendProbe = {
 type Step = () => Promise<void>
 
 export function probeSends(steers: (handle: GroupHandle) => boolean = () => true): SendProbe {
-  const steps: Record<SendStage, Array<Step>> = { advance: [], encrypt: [] }
+  const steps: Record<SendStage, Array<Step>> = { admit: [], advance: [], encrypt: [] }
+  const failed: Record<SendStage, number> = { admit: 0, advance: 0, encrypt: 0 }
   const failures: Array<Error> = []
   const sent: Array<SentFrame> = []
   let skipped = 0
@@ -27,6 +29,7 @@ export function probeSends(steers: (handle: GroupHandle) => boolean = () => true
     this: GroupHandle,
     params,
   ) {
+    if (params.target === 0 && steers(this)) await steps.admit.shift()?.()
     if (params.target > 0 && steers(this)) {
       if (skipped > 0) {
         skipped--
@@ -55,6 +58,7 @@ export function probeSends(steers: (handle: GroupHandle) => boolean = () => true
   })
   return {
     sent,
+    failed,
     hold: (stage) => {
       const entered = Promise.withResolvers<void>()
       const released = Promise.withResolvers<void>()
@@ -66,6 +70,7 @@ export function probeSends(steers: (handle: GroupHandle) => boolean = () => true
     },
     fail: (stage, error) => {
       steps[stage].push(async () => {
+        failed[stage]++
         throw error
       })
     },

@@ -262,18 +262,20 @@ export class RegistryMutations<TScope> {
         continue
       }
       let checkpointWritten = false
+      const { working } = prepared
+      const before = {
+        epoch: working.epoch,
+        entries: new Set(working.ledger.map((entry) => entry.entryID)),
+      }
+      const sender = working.senderGeneration()
+      const senderMoved = () =>
+        working.epoch === before.epoch && working.senderGeneration() !== sender
       try {
-        const working = prepared.working
         this.#params.durableOpen.throwIfUncertainOpen(groupID)
-        const before = {
-          epoch: working.epoch,
-          entries: new Set(working.ledger.map((entry) => entry.entryID)),
-        }
         let expected = prepared.expected
         let receiverState = prepared.receiverState
-        const sender = working.senderGeneration()
         const assertSenderUnchanged = (): void => {
-          if (working.epoch === before.epoch && working.senderGeneration() !== sender)
+          if (senderMoved())
             throw new Error(
               `A handle callback moved the sender generation of group ${groupID}; use encrypt() to send`,
             )
@@ -387,6 +389,12 @@ export class RegistryMutations<TScope> {
         }
         throw error
       } finally {
+        if (senderMoved())
+          this.#params.senderLease.skipTo({
+            groupID,
+            epoch: Number(working.epoch),
+            generation: working.senderGeneration(),
+          })
         prepared.release?.()
       }
     }

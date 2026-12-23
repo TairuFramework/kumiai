@@ -18,6 +18,7 @@ import {
   SenderLeaseSupersededError,
   type SenderRecord,
   type SenderStateSnapshotParams,
+  type SkipGenerationsParams,
   storedEpoch,
   type TakeGenerationParams,
 } from './registry-types.js'
@@ -42,6 +43,11 @@ export class RegistrySenderLease<TScope> {
     if (record == null || hwm <= record.mark) return
     record.mark = hwm
     record.next = Math.max(record.next, hwm)
+  }
+
+  skipTo({ groupID, epoch, generation }: SkipGenerationsParams): void {
+    const record = this.#recordOf({ groupID, epoch })
+    if (record != null) record.next = Math.max(record.next, generation)
   }
 
   restoredSenderTarget({ groupID, epoch, hwm }: ObservedSenderMarkParams): number {

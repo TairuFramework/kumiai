@@ -81,6 +81,7 @@ export class RegistryReload<TScope> {
   async #retire(params: RetireParams<TScope>): Promise<void> {
     const { groupID, entry } = params
     const { durableOpen, facade, mutations } = this.#params
+    if (entry.uncertainOpen != null) entry.uncertainOpen.error = undefined
     while (this.#isCurrent(params)) {
       try {
         if (entry.intent != null) await entry.intent.settled
