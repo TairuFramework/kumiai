@@ -12,9 +12,12 @@ import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDevice } from '../src/device.js'
 import type { DeviceProtocols } from '../src/device-types.js'
+import { createDeviceGroupLoader } from '../src/group-loading.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import type { GroupRuntime } from '../src/group-runtime.js'
+import { createDeviceHubConnections } from '../src/hub-connections.js'
 import { createDeviceRecovery } from '../src/recovery.js'
+import { createTaskScope } from '../src/tasks.js'
 
 async function fixture() {
   const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'settle')
@@ -881,9 +884,6 @@ test('a waiting commit keeps its loss outcome while automatic and manual recover
 })
 
 test('decrypt reports require a ratchet failure in the current or unknown epoch and an active runtime', async () => {
-  const { createDeviceGroupLoader } = await import('../src/group-loading.js')
-  const { createDeviceHubConnections } = await import('../src/hub-connections.js')
-  const { createTaskScope } = await import('../src/tasks.js')
   const f = await fixture()
   const device = {
     identity: f.real.committer.identity,
