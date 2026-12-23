@@ -86,7 +86,14 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             emitter.fire('outboxCleared', { groupID: change.after.groupID })
             void runtimes
               .get(change.after.groupID)
-              ?.stop(DeviceErrors.create('GROUP_REMOVED', { message: 'Group is no longer active' }))
+              ?.stop(
+                DeviceErrors.create('GROUP_REMOVED', { message: 'Group is no longer active' }),
+                {
+                  refusal: DeviceErrors.create('GROUP_NOT_ACTIVE', {
+                    message: 'Group is no longer active',
+                  }),
+                },
+              )
               .catch((error) => {
                 params.logger?.warn('Removed group shutdown failed', { error })
               })
@@ -187,7 +194,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         const saved = await (await storage.device(storage.base)).groups.get(groupID)
         if (saved == null || saved.status === 'forgotten') throw new GroupForgottenError()
         try {
-          await runtimes.get(groupID)?.stop(new GroupForgottenError({ interrupted: true }))
+          await runtimes.get(groupID)?.stop(new GroupForgottenError({ interrupted: true }), {
+            refusal: new GroupForgottenError(),
+          })
         } catch (error) {
           params.logger?.warn('Group shutdown failed before forgetting', { groupID, error })
         }
@@ -241,9 +250,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     restarts,
     emit: (name, event) => emitter.fire(name, event),
     update: (groupID, changes) => load.update(groupID, changes),
-    stop: (runtime, error) => {
+    stop: (runtime, error, options) => {
       terminalRuntimes.add(runtime)
-      return runtime.stop(error)
+      return runtime.stop(error, options)
     },
     failed: (groupID, error) => {
       failures.set(groupID, error)
@@ -295,7 +304,12 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         try {
           await runtimes
             .get(groupID)
-            ?.stop(DeviceErrors.create('GROUP_REJOINING', { message: 'Group is rejoining' }))
+            ?.stop(
+              DeviceErrors.create('GROUP_REJOIN_INTERRUPTED', { message: 'Group is rejoining' }),
+              {
+                refusal: DeviceErrors.create('GROUP_REJOINING', { message: 'Group is rejoining' }),
+              },
+            )
         } catch (error) {
           params.logger?.warn('Group shutdown failed before rejoining', { groupID, error })
         }

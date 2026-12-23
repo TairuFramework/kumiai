@@ -1,5 +1,5 @@
 import { PeerErrors } from '@kumiai/rpc'
-import { CodedError } from '@sozai/error'
+import { CodedError, hasCategory } from '@sozai/error'
 
 import { DeviceErrors } from './error-registry.js'
 
@@ -92,6 +92,15 @@ export class HubChangeUnsupportedError extends CodedError {
   get groupID(): string {
     return this.#groupID
   }
+}
+
+export function asRefusal(failure: unknown): unknown {
+  return hasCategory(failure, 'outcomeUnknown')
+    ? DeviceErrors.create('GROUP_PEER_MISSING', {
+        message: 'Group has no active peer',
+        cause: failure,
+      })
+    : failure
 }
 
 export type StoppedCallOptions = { interrupted?: boolean }

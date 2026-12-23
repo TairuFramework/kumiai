@@ -14,6 +14,7 @@ import {
   signLedgerEntry,
 } from '@kumiai/mls'
 import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import { getErrorDetails } from '@sozai/error'
 import { EventEmitter } from '@sozai/event'
 import { getLogger, type Logger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
@@ -22,7 +23,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { encodeCommitRecord } from '../src/commit-record.js'
 import * as commitsModule from '../src/commits.js'
 import { createDevice } from '../src/device.js'
-import type { DeviceGroup, DeviceHandlers, DeviceHooks } from '../src/device-types.js'
+import type { Device, DeviceGroup, DeviceHandlers, DeviceHooks } from '../src/device-types.js'
 import { decodeRequest, signInvite } from '../src/envelope.js'
 import {
   AnchoredHubChangeError,
@@ -221,9 +222,9 @@ function observe() {
     })
     observed.fail = (error) => params.onFailure?.(error)
     const stop = runtime.stop
-    runtime.stop = async (error) => {
+    runtime.stop = async (error, options) => {
       stops.push(error)
-      await stop(error)
+      await stop(error, options)
       if (error instanceof HubChangingError) await observed.afterStop()
     }
     runtimes.push(runtime)
@@ -611,10 +612,12 @@ test('a storage error in the restart is reported and retryHubs starts the group'
   await waitFor(async () => expect(await (await f.ports(group.id)).appOutbox.list()).toEqual([]))
 }, 60_000)
 
-test('an invite used to rejoin while the hub is checked is respected', async () => {
-  const f = await setup()
-  const { device } = await f.open()
-  const group = await device.createGroup()
+type RejoinParams = {
+  f: Setup
+  device: Device<Protocols>
+  group: DeviceGroup<Protocols>
+}
+async function signRejoin({ f, device, group }: RejoinParams): Promise<Uint8Array> {
   const { member, handle } = await addMember({ group, identity: f.identity })
   const leafIndex = handle.findMemberLeafIndex(f.identity.id)
   if (leafIndex == null) throw new Error('Missing leaf')
@@ -648,7 +651,7 @@ test('an invite used to rejoin while the hub is checked is respected', async () 
     keyPackage: decodeRequest(request),
     now: Date.now,
   })
-  const bytes = await signInvite({
+  return signInvite({
     identity: member,
     recipient: f.identity.id,
     requestDigest: await blake3B64U({ input: request }),
@@ -663,6 +666,13 @@ test('an invite used to rejoin while the hub is checked is respected', async () 
       welcome: added.welcomeMessage,
     },
   })
+}
+
+test('an invite used to rejoin while the hub is checked is respected', async () => {
+  const f = await setup()
+  const { device } = await f.open()
+  const group = await device.createGroup()
+  const bytes = await signRejoin({ f, device, group })
   const gate = Promise.withResolvers<void>()
   f.hub.beforeInfo = () => gate.promise
   const changing = group.setHub({ hub: hubURL })
@@ -828,6 +838,74 @@ test('a message during the switch is refused, leaves no entry and can be sent ag
   await app.dispatch('note', { data: { text: 'again' } })
   await waitFor(() => expect(f.delivered).toEqual(['again']))
   await onHub(f, group)
+}, 60_000)
+
+async function expectRefused(group: DeviceGroup<Protocols>, reason: string) {
+  const build = vi.fn(async () => {
+    throw new Error('The commit was built')
+  })
+  const calls = {
+    commit: group.commit({ build }),
+    recover: group.recover(),
+    retryDelivery: group.retryDelivery(),
+  }
+  for (const [name, call] of Object.entries(calls)) {
+    const error = await call.catch((error: unknown) => error)
+    expect({ name, details: getErrorDetails(error) }).toMatchObject({
+      name,
+      details: { reason, category: 'unavailable' },
+    })
+  }
+  expect(build).not.toHaveBeenCalled()
+}
+
+test('calls made while the hub switches are refused and build nothing', async () => {
+  const f = await setup()
+  const { device } = await f.open()
+  const group = await device.createGroup()
+  await active(group)
+  const detached = vi.fn(() => expectRefused(group, 'HUB_CHANGING'))
+  f.faults.detach = detached
+  await group.setHub({ hub: hubURL })
+  expect(detached).toHaveBeenCalledOnce()
+  await onHub(f, group)
+}, 60_000)
+
+test('calls made while a group rejoins are refused, and a running call reports an unknown outcome', async () => {
+  let rejoining: (() => Promise<void>) | undefined
+  const joined = vi.fn(async () => {
+    await rejoining?.()
+  })
+  const f = await setup({ hooks: { joined } })
+  const { device } = await f.open()
+  const group = await device.createGroup()
+  await active(group)
+  const invite = await signRejoin({ f, device, group })
+  const entered = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const running = group
+    .commit({
+      build: async () => {
+        entered.resolve()
+        await released.promise
+        throw new Error('The commit was stopped')
+      },
+    })
+    .catch((error: unknown) => {
+      released.resolve()
+      return error
+    })
+  await entered.promise
+  const refused = vi.fn(() => expectRefused(group, 'GROUP_REJOINING'))
+  rejoining = refused
+  await device.join(invite)
+  expect(refused).toHaveBeenCalledOnce()
+  expect(getErrorDetails(await running)).toMatchObject({
+    reason: 'GROUP_REJOIN_INTERRUPTED',
+    category: 'outcomeUnknown',
+  })
+  await active(group)
+  await onLocalLog(f, group)
 }, 60_000)
 
 test('a message that is never accepted ends the change before the group stops', async () => {

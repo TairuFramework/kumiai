@@ -12,7 +12,7 @@ import {
   HubUnavailableError,
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
-import type { GroupRuntime } from './group-runtime.js'
+import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import type { GroupRecord, LogSource } from './records.js'
 import type { TaskScope } from './tasks.js'
@@ -29,7 +29,7 @@ export type DeviceHubChangeParams<TScope, Protocols extends DeviceProtocols> = {
   restarts: Map<string, () => Promise<void>>
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   update(groupID: string, changes: Partial<GroupRecord>): void
-  stop(runtime: GroupRuntime<Protocols>, error: Error): Promise<void>
+  stop(runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions): Promise<void>
   failed(groupID: string, error: unknown): void
 }
 type HubTarget = { groupID: string; hubURL: string }
@@ -163,7 +163,9 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
               }),
           })
           try {
-            await stop(runtime, new HubChangingError(groupID, { interrupted: true }))
+            await stop(runtime, new HubChangingError(groupID, { interrupted: true }), {
+              refusal: new HubChangingError(groupID),
+            })
             work.signal.throwIfAborted()
             await switchSource({ groupID, hubURL, source, membership: record.membership })
           } finally {

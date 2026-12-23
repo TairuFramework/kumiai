@@ -13,7 +13,7 @@ import type {
   GroupHealth,
 } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
-import { GroupRecordConflictError, NoHubError } from './errors.js'
+import { asRefusal, GroupRecordConflictError, NoHubError } from './errors.js'
 import { createDeviceGroupView } from './group.js'
 import { createGroupPresence } from './group-members.js'
 import { buildDeviceGroupPeer } from './group-peer.js'
@@ -391,7 +391,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       }),
       health,
       recover: () => {
-        if (failures.has(record.groupID)) return Promise.reject(failures.get(record.groupID))
+        if (failures.has(record.groupID))
+          return Promise.reject(asRefusal(failures.get(record.groupID)))
         if (record.designatedHubURL == null) return Promise.reject(new NoHubError())
         if (runtime.recovery == null)
           return Promise.reject(

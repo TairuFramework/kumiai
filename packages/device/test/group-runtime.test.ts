@@ -1,8 +1,10 @@
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { GroupPeer } from '@kumiai/rpc'
+import { getErrorDetails } from '@sozai/error'
 import { getLogger } from '@sozai/log'
 import { expect, test, vi } from 'vitest'
 
+import { DeviceErrors } from '../src/error-registry.js'
 import { createGroupRuntime } from '../src/group-runtime.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 
@@ -293,3 +295,49 @@ for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
     }
   }, 30_000)
 }
+
+test('a call still waiting for the peer is refused, and only a started call is interrupted', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'waiting')).localLog })
+  const release = Promise.withResolvers<void>()
+  const refusal = DeviceErrors.create('HUB_CHANGING', {})
+  const interrupted = DeviceErrors.create('HUB_CHANGE_INTERRUPTED', {})
+  const runtime = createGroupRuntime<Record<string, never>>({
+    hubURL: 'https://hub.invalid',
+    source: async () => {
+      await release.promise
+      return { hub, logSource: 'loopback:waiting' }
+    },
+    build: async () => {
+      throw new Error('not reached')
+    },
+  })
+  const starting = runtime.start().catch(() => {})
+  const call = vi.fn(async () => {})
+  const waiting = [runtime.run(call), runtime.commit(call)].map((work) =>
+    work.catch((error: unknown) => error),
+  )
+  const stopping = runtime.stop(interrupted, { refusal })
+  release.resolve()
+  expect(await Promise.all(waiting)).toEqual([refusal, refusal])
+  expect(call).not.toHaveBeenCalled()
+  await Promise.all([starting, stopping])
+  await expect(runtime.run(call)).rejects.toBe(refusal)
+})
+
+test('a group that failed with an unknown outcome refuses new calls as unavailable', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'ended')).localLog })
+  const runtime = createGroupRuntime<Record<string, never>>({
+    source: async () => ({ hub, logSource: 'loopback:ended' }),
+    build: async () => {
+      throw new Error('not reached')
+    },
+  })
+  const failure = DeviceErrors.create('HUB_RECEIVE_ENDED', {})
+  await runtime.stop(failure)
+  expect(runtime.status().error).toBe(failure)
+  const error = await runtime.run(async () => {}).catch((error: unknown) => error)
+  expect(getErrorDetails(error)).toMatchObject({ category: 'unavailable' })
+  expect(error).toMatchObject({ cause: failure })
+})

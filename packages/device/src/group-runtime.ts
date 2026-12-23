@@ -5,7 +5,7 @@ import type { Logger } from '@sozai/log'
 
 import type { DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
-import { DeviceDisposedError, HubUnavailableError } from './errors.js'
+import { asRefusal, DeviceDisposedError, HubUnavailableError } from './errors.js'
 import { createGroupHub, type GroupHub } from './group-hub.js'
 import type { DevicePresence } from './presence.js'
 import type { DeviceRecovery } from './recovery.js'
@@ -13,6 +13,7 @@ import { createTaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
 
 export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string }
+export type StopRuntimeOptions = { refusal?: unknown }
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
   presence?: DevicePresence
   recovery?: DeviceRecovery
@@ -24,11 +25,12 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
     error?: unknown
     stopped: boolean
   }
+  refusal(): unknown
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
   reconcile(): void
   commit<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
-  stop(error?: unknown): Promise<void>
+  stop(error?: unknown, options?: StopRuntimeOptions): Promise<void>
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
   groupID?: string
@@ -62,7 +64,39 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let attempt = 0
   const warnings = new Set<string>()
   let failure: unknown
+  let refusal: unknown
   let settlementError: unknown
+  const waitForPeer = async (): Promise<GroupPeer<Protocols>> => {
+    if (starting != null || (peer == null && params.hubURL != null)) {
+      await withTimeout({
+        work: ready.promise,
+        delay: 30_000,
+        signal: work.signal,
+        error: () => new HubUnavailableError(params.hubURL ?? 'local'),
+      })
+    }
+    work.signal.throwIfAborted()
+    if (peer == null)
+      throw DeviceErrors.create('GROUP_PEER_MISSING', { message: 'Group has no active peer' })
+    return peer
+  }
+  const call = async <TValue>(
+    fn: (peer: GroupPeer<Protocols>) => Promise<TValue>,
+    prepare?: () => Promise<void>,
+  ): Promise<TValue> => {
+    if (stopping != null) throw refusal
+    return work.run(async () => {
+      let current: GroupPeer<Protocols>
+      try {
+        current = await waitForPeer()
+        await prepare?.()
+        work.signal.throwIfAborted()
+      } catch (error) {
+        throw work.signal.aborted ? refusal : error
+      }
+      return await raceSignal(fn(current), work.signal)
+    })
+  }
   const runtime: GroupRuntime<Protocols> = {
     status: () => ({
       running: peer != null && stopping == null && !work.signal.aborted,
@@ -72,25 +106,8 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       error: failure ?? settlementError,
       stopped: work.signal.aborted,
     }),
-    run: (fn) =>
-      stopping != null
-        ? Promise.reject(failure)
-        : work.run(async () => {
-            if (starting != null || (peer == null && params.hubURL != null)) {
-              await withTimeout({
-                work: ready.promise,
-                delay: 30_000,
-                signal: work.signal,
-                error: () => new HubUnavailableError(params.hubURL ?? 'local'),
-              })
-            }
-            work.signal.throwIfAborted()
-            if (peer == null)
-              throw DeviceErrors.create('GROUP_PEER_MISSING', {
-                message: 'Group has no active peer',
-              })
-            return await raceSignal(fn(peer), work.signal)
-          }),
+    refusal: () => refusal,
+    run: (fn) => call(fn),
     start: () => {
       preparing ??= work.run(async () => {
         const source = await params.source(work.signal)
@@ -166,8 +183,8 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       void runtime.start().catch((error) => params.onFailure?.(error))
     },
     commit: (fn) =>
-      runtime.run(async (peer) => {
-        await withTimeout({
+      call(fn, () =>
+        withTimeout({
           work: (async () => {
             await starting
             await reconciled.promise
@@ -178,14 +195,15 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
             DeviceErrors.isDirect(settlementError, 'SETTLEMENT_HOOK_FAILED')
               ? settlementError
               : new HubUnavailableError(params.hubURL ?? 'local', { cause: settlementError }),
-        })
-        work.signal.throwIfAborted()
-        return await fn(peer)
-      }),
-    stop: (error) => {
+        }),
+      ),
+    stop: (error, options) => {
       runtime.presence?.dispose()
       clearTimeout(retryTimer)
-      if (stopping == null || error != null) failure = error ?? new DeviceDisposedError()
+      if (stopping == null || error != null) {
+        failure = error ?? new DeviceDisposedError()
+        refusal = options?.refusal ?? asRefusal(failure)
+      }
       runtime.recovery?.dispose()
       work.close(failure)
       stopping ??= Promise.resolve().then(async () => {

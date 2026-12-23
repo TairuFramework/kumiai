@@ -46,8 +46,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     health,
     recover: async () => {
       check()
-      const status = runtime().status()
-      if (status.stopped) throw status.error
+      if (runtime().status().stopped) throw runtime().refusal()
       return recover()
     },
     get status() {
