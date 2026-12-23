@@ -1006,6 +1006,7 @@ describe('durable hub unsubscribe across reconnect', () => {
       await vi.waitFor(() => expect(connected).toBe(true))
       held.gate.release()
       expect(await removing).toMatchObject({
+        reason: 'HUB_CONNECTION_REPLACED',
         message: 'hub-like connection replaced during subscribe',
       })
       await new Promise((resolve) => setTimeout(resolve, 50))

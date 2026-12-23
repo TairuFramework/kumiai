@@ -818,9 +818,10 @@ test('a message during the switch is refused, leaves no entry and can be sent ag
   await active(group)
   const app = group.protocol('app')
   f.faults.detach = async () => {
-    await expect(app.dispatch('note', { data: { text: 'again' } })).rejects.toBeInstanceOf(
-      HubChangingError,
-    )
+    await expect(app.dispatch('note', { data: { text: 'again' } })).rejects.toMatchObject({
+      name: HubChangingError.name,
+      reason: 'HUB_CHANGING',
+    })
     expect(await f.unsent(group.id)).toEqual([])
   }
   await group.setHub({ hub: hubURL })
