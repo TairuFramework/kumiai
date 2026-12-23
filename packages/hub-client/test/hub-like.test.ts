@@ -1898,6 +1898,37 @@ describe('createHubLike — first connect', () => {
     await adapter.dispose()
   }, 20000)
 
+  test('retryNow during a failing first open skips the next backoff', async () => {
+    const opening = defer<Client<HubProtocol>>()
+    const healthy = createFakeClient()
+    const createClient = vi.fn(
+      () => healthy.client as Client<HubProtocol> | Promise<Client<HubProtocol>>,
+    )
+    createClient.mockImplementationOnce(() => opening.promise)
+    const adapter = createHubLike({
+      runtime: createClockRuntime(),
+      createClient,
+      localDID: 'device',
+      backoffBaseMs: 60_000,
+      backoffMaxMs: 60_000,
+      backoffJitter: 0,
+    })
+    try {
+      adapter.receive({ subscriberDID: 'device' })
+      await pollUntil({
+        predicate: () => createClient.mock.calls.length === 1,
+        timeoutMs: 2000,
+        what: 'the first open',
+      })
+      const retried = adapter.retryNow()
+      opening.reject(new Error('hub unreachable'))
+      await expect(retried).resolves.toBe(true)
+      expect(createClient).toHaveBeenCalledTimes(2)
+    } finally {
+      await adapter.dispose()
+    }
+  }, 10_000)
+
   test('a hub that answers nothing is never reported connected', async () => {
     let dials = 0
     const createClient = () => {

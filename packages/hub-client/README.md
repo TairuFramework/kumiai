@@ -324,9 +324,22 @@ Hosts choose and persist the expectation as described in
 [host source ownership](../rpc/README.md#host-source-ownership-and-handoff).
 
 Authenticated adapters can supply `authenticatedHub.candidates(signal)` and `onCandidate(address)` to try several addresses in order.
-Each candidate has three seconds for transport, authenticated information and the pinned store check.
-Only the chosen connection receives subscriptions or group traffic. A failed round uses the existing backoff.
+Before trust, each address receives this device's DID and one signed `hub/v1/info` request.
+Only the chosen connection receives subscriptions or group traffic.
+Discovery has five seconds. Each candidate initially has three seconds for transport, authenticated information and the pinned store check.
+A timed-out round doubles the candidate limit, up to twelve seconds. Success or `reconnect()` resets it to three seconds.
+
+If none succeeds, a verified store change is terminal, followed in precedence by authenticated access denial, identity mismatch and generic failure.
+Access denial invokes `onAccessDenied` with that address and becomes terminal unless recovery is approved.
+Identity mismatches invoke the handler once, with the first mismatching address.
+Refusal is terminal only when every candidate proved another identity. Mixed or generic failures retry with backoff.
+Unreachable addresses and other verification failures provide no identity evidence.
+Generic failures retain all candidate errors in an `AggregateError` cause.
 
 `reconnect()` replaces the connection within the adapter and resolves with the first attempt's result.
 Overlapping calls share a replacement. Topics, receive iterators and unsent acknowledgements survive, and subscriptions replay before readiness.
-Interrupted calls reject without automatic publication replay. Calls after disposal or a terminal failure reject.
+Interrupted calls reject without automatic publication replay. A rejected publish may still have reached the hub.
+Calls after disposal or a terminal failure reject.
+A reconnect during dialling cancels that attempt and starts again immediately. During backoff it wakes the loop.
+Openings started or taken over by `reconnect()` have thirty seconds overall. Pending refusal decisions still finish first.
+Old clients close in the background. Adapter disposal waits at most five seconds for their closes and logs a timeout.
