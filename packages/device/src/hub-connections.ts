@@ -145,13 +145,20 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   }): Promise<string> => {
     const list = await addresses.dialAll(hubURL)
     if (audience == null || list.length === 1)
-      return resolver.refresh({ hubURL, refusedDID, expectedStoreID, signal })
+      return resolver.refresh({
+        hubURL,
+        refusedDID,
+        expectedDID: audience,
+        expectedStoreID,
+        signal,
+      })
     let failure: unknown
     for (const address of list) {
       try {
         const did = await resolver.refresh({
           hubURL,
           refusedDID,
+          expectedDID: audience,
           address,
           expectedStoreID,
           signal,
