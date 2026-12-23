@@ -1,9 +1,12 @@
 import { createMultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
+import { encodeCommitRecord } from '../src/commit-record.js'
+import * as commitsModule from '../src/commits.js'
 import { createDevice } from '../src/device.js'
 
 for (const custom of [false, true]) {
@@ -121,5 +124,129 @@ test('a custom candidate with another anchor is rejected before journalling', as
     )
   } finally {
     await device.dispose()
+  }
+}, 30_000)
+
+async function holdFixture() {
+  const storage = await createMemoryDeviceWorld().open()
+  const identity = await randomDeviceIdentity()
+  const joined = vi.fn()
+  const replayed = Promise.withResolvers<{
+    commits: commitsModule.DeviceGroupCommits
+    peer: Parameters<commitsModule.DeviceGroupCommits['replay']>[0]
+  }>()
+  const create = commitsModule.createDeviceGroupCommits
+  const spy = vi.spyOn(commitsModule, 'createDeviceGroupCommits').mockImplementation((params) => {
+    const commits = create(params)
+    return {
+      ...commits,
+      commit: (...args) => {
+        const result = commits.commit(...args)
+        joined()
+        return result
+      },
+      replay: async (peer) => {
+        await commits.replay(peer)
+        replayed.resolve({ commits, peer })
+      },
+    }
+  })
+  const device = await createDevice({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+  })
+  const group = await device.createGroup()
+  const { commits, peer } = await replayed.promise
+  return {
+    storage,
+    group,
+    commits,
+    peer,
+    joined,
+    token: (value: string) =>
+      signLedgerEntry({
+        identity,
+        entry: { type: 'app.value', groupID: group.id, subject: identity.id, value },
+      }),
+    ledger: async (tokens: Array<string>, before = Promise.resolve()) =>
+      group.commit({
+        build: async ({ group }) => {
+          await before
+          return {
+            kind: 'ledger',
+            result: await commitLedgerEntries({ group, identity, tokens }),
+          }
+        },
+      }),
+    close: async () => {
+      await device.dispose()
+      spy.mockRestore()
+    },
+  }
+}
+
+test('a hold lets queued commits finish and rejects later ones until it is released', async () => {
+  const f = await holdFixture()
+  try {
+    const gate = Promise.withResolvers<void>()
+    const running = f.ledger([await f.token('running')], gate.promise)
+    const queued = f.ledger([await f.token('queued')])
+    await vi.waitFor(() => expect(f.joined).toHaveBeenCalledTimes(2))
+    const error = new Error('held')
+    const release = f.commits.hold(error)
+    await expect(f.ledger([await f.token('refused')])).rejects.toBe(error)
+    await expect(f.group.commitLedger({ tokens: [await f.token('refused')] })).rejects.toBe(error)
+    await expect(f.group.remove('did:key:nobody')).rejects.toBe(error)
+    gate.resolve()
+    await Promise.all([running, queued])
+    release()
+    await f.ledger([await f.token('released')])
+    expect((await f.group.snapshot()).ledger.map((entry) => entry.verified.entry.value)).toEqual([
+      'running',
+      'queued',
+      'released',
+    ])
+  } finally {
+    await f.close()
+  }
+}, 30_000)
+
+test('a held group still settles a receipt with an owed ledger entry', async () => {
+  const f = await holdFixture()
+  try {
+    const records = (await f.storage.device(f.storage.base)).groups
+    const record = await records.get(f.group.id)
+    const state = await (await f.storage.store(f.storage.base)).get(f.group.id)
+    if (record == null || state == null || state.deleted) throw new Error('Missing group')
+    const token = await f.token('owed')
+    await records.replace({
+      ...record,
+      receipts: [
+        {
+          publishID: 'owed',
+          outcome: 'recovered',
+          kind: 'ledger',
+          bodies: [token],
+          journal: encodeCommitRecord({
+            kind: 'ledger',
+            candidate: state.serialized,
+            added: [],
+            removed: [],
+          }),
+        },
+      ],
+    })
+    const release = f.commits.hold(new Error('held'))
+    await f.commits.replay(f.peer)
+    release()
+    expect((await records.get(f.group.id))?.receipts).toEqual([])
+    expect((await f.group.snapshot()).ledger.map((entry) => entry.verified.entry.value)).toEqual([
+      'owed',
+    ])
+  } finally {
+    await f.close()
   }
 }, 30_000)

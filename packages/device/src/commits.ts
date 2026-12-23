@@ -64,6 +64,7 @@ class SettlementPendingError extends Error {
 export type DeviceGroupCommits = {
   journal: CommitJournal
   drained(): Promise<void>
+  hold(error: Error): () => void
   recover(peer: RecoveryDriverPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
   replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
@@ -90,6 +91,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks })
   const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
+  let held: Error | undefined
   const readTokens = () =>
     registry.registry.readHandle({ groupID, fn: (group) => [...group.ledgerTokens] })
   const adoptJournalled = async (blob: Uint8Array) =>
@@ -313,6 +315,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       error: () => new HubUnavailableError(groupID),
     })
   const commit = (peer: CommitDriverPeer, input: DeviceCommitParams): Promise<void> => {
+    if (held != null) return Promise.reject(held)
     const run = commands
       .catch(() => {})
       .then(async () => {
@@ -431,6 +434,12 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         })
       commands = run
       return run
+    },
+    hold: (error) => {
+      held = error
+      return () => {
+        if (held === error) held = undefined
+      }
     },
     drained: () =>
       commands.then(

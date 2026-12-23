@@ -12,6 +12,7 @@ export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
   health(): GroupHealth
   recover(): Promise<{ advanced: boolean }>
   forget?(): Promise<void>
+  setHub?(hub: string): Promise<void>
   commits: DeviceGroupCommits
   record(): GroupRecord
   currentRecord(): Promise<GroupRecord>
@@ -28,6 +29,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
   currentRecord,
   commits,
   forget,
+  setHub,
   health,
   recover,
 }: CreateDeviceGroupViewParams<Protocols>): DeviceGroup<Protocols> {
@@ -55,6 +57,11 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       check()
       if (forget == null) throw new Error('Forget unavailable')
       await forget()
+    },
+    setHub: async ({ hub }) => {
+      check()
+      if (setHub == null) throw new Error('Hub change unavailable')
+      await setHub(hub)
     },
     get id() {
       return record().groupID

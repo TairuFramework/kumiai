@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { createKeyedQueue, createMutex, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
+import type { DeviceGroupCommits } from './commits.js'
 import type {
   CreateDeviceParams,
   Device,
@@ -15,6 +16,7 @@ import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime } from './group-runtime.js'
+import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
 import { createDeviceJoins } from './joins.js'
 import { createLocalPresence } from './presence-local.js'
@@ -170,6 +172,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       .catch(() => {})
   }
   const restarts = new Map<string, () => Promise<void>>()
+  const commits = new Map<string, DeviceGroupCommits>()
   const controls = createKeyedQueue<string>()
   const control = <T>(groupID: string, fn: () => Promise<T>): Promise<T> => {
     return controls.run(groupID, async () => {
@@ -211,6 +214,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             failures.delete(groupID)
             runtimes.delete(groupID)
             restarts.delete(groupID)
+            commits.delete(groupID)
           })
         })
         try {
@@ -225,6 +229,27 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
     )
+  const setHub = createDeviceHubChange({
+    device: params,
+    registry,
+    hubs,
+    work,
+    control,
+    commits,
+    runtimes,
+    restarts,
+    emit: (name, event) => emitter.fire(name, event),
+    update: (groupID, changes) => load.update(groupID, changes),
+    stop: (runtime, error) => {
+      terminalRuntimes.add(runtime)
+      return runtime.stop(error)
+    },
+    failed: (groupID, error) => {
+      failures.set(groupID, error)
+      load.update(groupID, {})
+      emitter.fire('groupFailed', { groupID, error })
+    },
+  })
   const load = createDeviceGroupLoader({
     params,
     presenceRecords,
@@ -239,7 +264,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     views,
     restarts,
     failures,
+    commits,
     forget,
+    setHub,
   })
   const stopDecrypt = registry.registry.onDecryptFailure((event) => load.decryptFailure(event))
   const stopMismatch = registry.registry.onStateMismatch(({ groupID }) =>
