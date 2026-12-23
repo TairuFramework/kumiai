@@ -1,10 +1,11 @@
 import { normalizeDID } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
-import type { Now } from '@sozai/runtime'
+import type { Now, Runtime } from '@sozai/runtime'
 
 import {
   buildCurrentGroupAnchorExtension,
   buildGroupAnchorExtension,
+  createAnchorSalt,
   decodeGroupAnchor,
   GROUP_ANCHOR_EXTENSION_TYPE,
   type GroupAnchor,
@@ -36,6 +37,7 @@ export type CreateGroupParams = {
   groupID: string
   now: Now
   hub?: HubAnchorKeys
+  runtime?: Runtime
 } & GroupOptions &
   YieldOptions
 
@@ -44,6 +46,7 @@ export async function createGroup({
   groupID,
   now,
   hub,
+  runtime,
   ...options
 }: CreateGroupParams): Promise<CreateGroupResult> {
   const controllerHeadCache = createControllerHeadCache()
@@ -126,14 +129,14 @@ export async function createGroup({
   if (suppliedAnchorExtension == null) {
     extensions.push(
       options?.controller == null
-        ? buildCurrentGroupAnchorExtension({ creatorDID: identity.id, hub })
+        ? buildCurrentGroupAnchorExtension({ creatorDID: identity.id, hub, runtime })
         : buildGroupAnchorExtension({
             creatorDID: identity.id,
             version: 1,
             controller: options.controller.id,
             leafLifetime: options.leafLifetime ?? 86_400,
             trustedGrantLifetime: options.trustedGrantLifetime ?? 2_592_000,
-            ...hubFields,
+            ...(hub === undefined ? { salt: createAnchorSalt(runtime) } : hubFields),
           }),
     )
   }
