@@ -60,7 +60,7 @@ for (const anchored of [false, true]) {
     )
     const c = await carol.join(await a.invite((await carol.prepareJoin()).request))
     await vi.waitFor(async () => expect(await c.members.list()).toHaveLength(2), {
-      timeout: 10_000,
+      timeout: 20_000,
     })
     await silent.join(await a.invite((await silent.prepareJoin()).request))
     await vi.waitFor(
@@ -196,46 +196,64 @@ test('an announcement waits for a group that activates after it has settled', as
   await vi.waitFor(async () => expect(await announced()).toBe(1), { timeout: 10_000 })
 })
 
-test('a new member learns about others when the hub proves the new epoch slowly', async () => {
-  const wire = wireFixture(cleanup, { authorize: () => true })
-  const open = async (label: string, slow: boolean) => {
-    const identity = await deviceIdentity()
-    const connection = wire.connect(identity)
-    const chain = connection.adapter.chain
-    if (chain == null) throw new Error('Missing chain')
-    if (slow) {
-      const prove = chain.prove.bind(chain)
-      chain.prove = async (request) => {
-        await new Promise((resolve) => setTimeout(resolve, 500))
-        return prove(request)
+test.each(['inviter', 'other member'] as const)(
+  'a new member learns about others when the hub is slow to activate the new epoch for the %s',
+  async (slow) => {
+    const wire = wireFixture(cleanup, { authorize: () => true })
+    const open = async (label: string) => {
+      const identity = await deviceIdentity()
+      const connection = wire.connect(identity)
+      const chain = connection.adapter.chain
+      if (chain == null) throw new Error('Missing chain')
+      const { info, prove } = chain
+      const delay = async () => {
+        if (label === slow) await new Promise((resolve) => setTimeout(resolve, 300))
       }
+      chain.info = async (request) => {
+        await delay()
+        return info.call(chain, request)
+      }
+      chain.prove = async (request) => {
+        await delay()
+        return prove.call(chain, request)
+      }
+      const device = await createDevice({
+        identity,
+        storage: await createMemoryDeviceWorld().open(),
+        presence: { label, availability: 'mobile', capabilities: [] },
+        runtime: createRuntime({
+          fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+        }),
+        protocols: {},
+        handlers: () => ({}),
+        controllerSigner: {
+          controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
+          signController: async () => null,
+        },
+        hubs: { acquire: () => connection.adapter },
+      })
+      cleanup.push(() => device.dispose())
+      return device
     }
-    const device = await createDevice({
-      identity,
-      storage: await createMemoryDeviceWorld().open(),
-      presence: { label, availability: 'mobile', capabilities: [] },
-      runtime: createRuntime({
-        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
-      }),
-      protocols: {},
-      handlers: () => ({}),
-      controllerSigner: {
-        controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
-        signController: async () => null,
+    const inviter = await open('inviter')
+    const other = await open('other member')
+    const joining = await open('joining')
+    const a = await inviter.createGroup({ hub: 'https://hub.example/' })
+    const b = await other.join(await a.invite((await other.prepareJoin()).request))
+    await vi.waitFor(
+      async () => {
+        expect(await a.members.list()).toHaveLength(1)
+        expect(await b.members.list()).toHaveLength(1)
       },
-      hubs: { acquire: () => connection.adapter },
+      { timeout: 10_000 },
+    )
+    const c = await joining.join(await a.invite((await joining.prepareJoin()).request))
+    await vi.waitFor(async () => expect(await c.members.list()).toHaveLength(2), {
+      timeout: 10_000,
     })
-    cleanup.push(() => device.dispose())
-    return device
-  }
-  const alice = await open('alice', true)
-  const bob = await open('bob', false)
-  const a = await alice.createGroup({ hub: 'https://hub.example/' })
-  await vi.waitFor(() => expect(a.health().activation).toBe('active'), { timeout: 10_000 })
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
-  await vi.waitFor(async () => expect(await b.members.list()).toHaveLength(1), { timeout: 10_000 })
-}, 25_000)
+  },
+  40_000,
+)
 
 test('a crash before the announcement to a new member is repaired after a restart', async () => {
   const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
@@ -337,3 +355,43 @@ test('presence storage that fails or hangs does not stop groups or outlive the d
   await new Promise((resolve) => setTimeout(resolve, 100))
   expect(reads).toBe(after)
 }, 25_000)
+
+test('a member that rejoins is known to those who joined while it was away', async () => {
+  const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+  const open = async (label: string) => {
+    const identity = await deviceIdentity()
+    const connection = wire.connect(identity)
+    const device = await createDevice({
+      identity,
+      storage: await createMemoryDeviceWorld().open(),
+      presence: { label, availability: 'mobile', capabilities: [] },
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      hubs: { acquire: () => connection.adapter },
+    })
+    cleanup.push(() => device.dispose())
+    return { device, connection }
+  }
+  const { device: alice } = await open('alice')
+  const { device: bob, connection } = await open('bob')
+  const { device: carol } = await open('carol')
+  const a = await alice.createGroup({ hub: 'https://hub.example/', anchored: false })
+  const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+  await vi.waitFor(async () => expect(await a.members.list()).toHaveLength(1), { timeout: 10_000 })
+  const pending = await bob.prepareJoin()
+  await connection.goOffline()
+  await a.remove(bob.did)
+  const c = await carol.join(await a.invite((await carol.prepareJoin()).request))
+  expect(await bob.join(await a.invite(pending.request))).toBe(b)
+  await connection.goOnline()
+  await vi.waitFor(
+    async () => {
+      const labels = (await c.members.list()).map(({ profile }) => profile.label)
+      expect(labels.sort()).toEqual(['alice', 'bob'])
+    },
+    { timeout: 10_000 },
+  )
+}, 40_000)

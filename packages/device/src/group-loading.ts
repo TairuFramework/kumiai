@@ -247,6 +247,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
               if (signal.aborted) return
               provedEpoch = epoch
               refused = false
+              created.presence?.settled()
               notify()
             },
             onStrand: (event) => created.recovery?.strand(event),

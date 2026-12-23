@@ -27,6 +27,7 @@ export function createDevicePresence(params: {
   let sending = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let retrying = false
+  let failed = false
   const available = () => !stopped && params.eligible()
   const schedule = (delay = 50) => {
     if (stopped || sending || (timer != null && (!retrying || delay > 50))) return
@@ -35,12 +36,15 @@ export function createDevicePresence(params: {
     timer = setTimeout(() => {
       timer = undefined
       void announce().catch((error) => {
+        if (stopped) return
+        failed = true
         params.logger?.warn('Presence announcement failed', { error })
         schedule(RETRY_MS)
       })
     }, delay)
   }
   const announce = async () => {
+    failed = false
     if (!available()) return
     let full = false
     sending = true
@@ -71,7 +75,9 @@ export function createDevicePresence(params: {
       revision++
       schedule()
     },
-    settled: () => schedule(),
+    settled: () => {
+      if (!failed) schedule()
+    },
     connected: () => {
       if (params.now() - params.membership.acceptedAt > 3_600_000) control.trigger()
       else schedule()

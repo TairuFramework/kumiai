@@ -239,3 +239,32 @@ test('a trigger does not wait for a pending retry', async () => {
   await vi.advanceTimersByTimeAsync(120_000)
   expect(f.send).toHaveBeenCalledTimes(1)
 })
+
+test('settling does not hurry a failed announcement, a connection does', async () => {
+  const f = setup()
+  f.send.mockRejectedValue(new Error('Storage'))
+  f.control.settled()
+  await vi.advanceTimersByTimeAsync(50)
+  for (let n = 0; n < 10; n++) {
+    f.control.settled()
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  expect(f.send).toHaveBeenCalledTimes(1)
+  f.control.connected()
+  await vi.advanceTimersByTimeAsync(50)
+  expect(f.send).toHaveBeenCalledTimes(2)
+})
+
+test('a retry that finds the group unavailable leaves settling able to announce', async () => {
+  const f = setup()
+  f.send.mockRejectedValueOnce(new Error('Storage'))
+  f.control.settled()
+  await vi.advanceTimersByTimeAsync(50)
+  f.eligible(false)
+  await vi.advanceTimersByTimeAsync(60_000)
+  f.eligible(true)
+  f.control.settled()
+  await vi.advanceTimersByTimeAsync(50)
+  expect(f.send).toHaveBeenCalledTimes(2)
+  expect(f.mark).toHaveBeenCalledTimes(1)
+})

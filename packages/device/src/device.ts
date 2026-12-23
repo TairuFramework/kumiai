@@ -197,9 +197,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           const record = await records.get(groupID)
           if (record == null) throw new GroupForgottenError()
           await storage.clearMembership(tx, groupID)
-          const presence = (await storage.device(tx)).presence
-          for (const row of await presence.listAnnouncements(groupID))
-            await presence.deleteAnnouncement(row)
           await registry.registry.deleteHandle({ groupID, scope: tx })
           if (
             !(await records.replace({

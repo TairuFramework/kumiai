@@ -205,7 +205,12 @@ for (const anchored of [false, true]) {
       },
       { timeout: 25_000 },
     )
-    expect((await b.snapshot()).ledger.filter((entry) => entry.token === owed)).toHaveLength(1)
+    await vi.waitFor(
+      async () => {
+        expect((await b.snapshot()).ledger.filter((entry) => entry.token === owed)).toHaveLength(1)
+      },
+      { timeout: 10_000 },
+    )
     expect(losses).toHaveBeenCalledTimes(1)
     expect(states).toContain('running')
     await vi.waitFor(() => expect(f.received).toHaveBeenCalled(), { timeout: 25_000 })

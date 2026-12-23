@@ -1,5 +1,4 @@
 import type { CryptoProvider } from '@kokuin/crypto'
-import { normalizeDID } from '@kokuin/token'
 import type { GroupHandle } from '@kumiai/mls'
 import { encodeGroupAnchor, readHubAnchorKeys } from '@kumiai/mls'
 import {
@@ -312,12 +311,6 @@ export function createDeviceGroupRegistry<TScope>(
       await storage.withTransaction(input.scope ?? storage.base, async (tx) => {
         await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
         await registry.seed({ ...input, scope: tx, replace: input.cause === 'rejoin' })
-        const ownDID = snapshotOf(input.handle).ownDID
-        if (ownDID != null)
-          await (await storage.device(tx)).presence.deleteAnnouncement({
-            groupID: input.groupID,
-            memberDID: normalizeDID(ownDID),
-          })
         await params.hooks?.joined?.(tx, {
           cause: input.cause,
           snapshot: snapshotOf(input.handle),
