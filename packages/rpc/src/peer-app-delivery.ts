@@ -156,6 +156,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     retentionSeconds: appLogRetentionSeconds,
     anchor: () => state.anchor,
     groupID: () => state.commitTopicID,
+    isLogClosed,
     ...(appCursorStore != null ? { appCursorStore } : {}),
     ...(onAppWindowPruned != null ? { onAppWindowPruned } : {}),
     ...(host.onAppDeliveryStalled != null

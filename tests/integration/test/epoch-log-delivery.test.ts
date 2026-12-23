@@ -14,6 +14,7 @@ import { commitTopic, LogClosedError, protocolTopic, type RecoveryEvent } from '
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
+  buildInviteCommit,
   buildLedgerCommit,
   buildRemoveCommit,
   createEntryBodies,
@@ -138,7 +139,7 @@ async function setup(
   })
   members.push(alice, bob)
   await Promise.all([alice.peer.resync(), bob.peer.resync()])
-  return { hub, alice, bob, received }
+  return { hub, alice, bob, received, bodies }
 }
 
 test('real MLS delivers accepted plaintext after a commit overtakes publication', async () => {
@@ -363,4 +364,44 @@ test('two real members stop at the closing commit and keep the messages before i
   expect(received).toEqual([{ text: 'from bob' }])
   expect(await alice.appOutbox.list()).toHaveLength(1)
   expect(await bob.appOutbox.list()).toEqual([])
+})
+
+test('an ordinary closing commit that changes the roster delivers the messages before it', async () => {
+  let closingEpoch: bigint | null = null
+  const isLogClosed = (epoch: bigint) => closingEpoch != null && epoch >= closingEpoch
+  const { hub, alice, bob: before, received, bodies } = await setup({ isLogClosed })
+  await before.peer.dispose()
+  await before.peer.drained()
+  await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'before' } })
+  await vi.waitFor(async () => expect(await alice.appOutbox.list()).toEqual([]), { timeout: 3000 })
+
+  const material = await mintInvite({
+    admin: alice.handle(),
+    adminIdentity: alice.identity,
+    invitee: await deviceIdentity(),
+    bodies,
+  })
+  closingEpoch = alice.handle().epoch + 1n
+  await alice.peer.commit({
+    build: buildInviteCommit({ member: alice, material, deliverWelcome: () => {} }),
+  })
+  await expect(alice.peer.leaveLog({ read: false })).resolves.toEqual({})
+
+  const handled: Array<unknown> = []
+  const bob: Member = makeMember({
+    isLogClosed: () => isLogClosed(bob.handle().epoch),
+    hub,
+    identity: before.identity,
+    group: before.handle(),
+    entrySlot: before.entrySlot,
+    restartOf: before,
+    handlers: { 'chat/posted': (ctx: { data: unknown }) => handled.push(ctx.data) },
+  })
+  members.push(bob)
+  await expect(bob.peer.leaveLog({ read: false })).resolves.toEqual({})
+  expect(handled).toEqual([{ text: 'before' }])
+  expect(received).toEqual([])
+  expect(bob.handle().epoch).toBe(closingEpoch)
+  expect(alice.handle().epoch).toBe(closingEpoch)
+  expect(bob.anchorStore.stored()?.epoch).toBe(Number(closingEpoch))
 })

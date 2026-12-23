@@ -25,7 +25,7 @@ import { APP_TOPIC_LABEL, commitTopic, protocolTopic, rendezvousTopic } from '..
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
-import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, type FakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
   createMemoryGroupMLS,
@@ -129,15 +129,19 @@ const closingCommit = (hub: FakeHub, epoch = 1, ledgerBefore: Array<string> = []
     entries: [CLOSING],
   })
 
-const posted = async (hub: FakeHub, text: string, epoch = 1) => {
-  const topicID = chatTopic(epoch)
+const senders = new WeakMap<FakeHub, FakeCrypto>()
+
+const posted = async (hub: FakeHub, text: string) => {
+  const topicID = chatTopic(1)
+  const sender = senders.get(hub) ?? createFakeCrypto({ epoch: 1, localDID: 'bob' })
+  senders.set(hub, sender)
   return hub.publish({
     senderDID: 'bob',
     topicID,
     retain: 'log',
-    payload: await createFakeCrypto({ epoch, localDID: 'bob' }).wrap({
+    payload: await sender.wrap({
       bytes: fromUTF(
-        JSON.stringify({ payload: { typ: 'event', prc: 'chat/posted', data: { text } } }),
+        JSON.stringify({ v: 2, payload: { typ: 'event', prc: 'chat/posted', data: { text } } }),
       ),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     }),
@@ -639,6 +643,91 @@ describe('logged messages on a closed log', { concurrent: false }, () => {
     await vi.advanceTimersByTimeAsync(120_000)
     expect(await store.list()).toEqual([])
     expect(calls.calls()).toEqual([])
+  })
+})
+
+describe('a logged frame that arrives on a closed log', { concurrent: false }, () => {
+  const listen = () => {
+    const received: Array<unknown> = []
+    const handlers = { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) }
+    return { received, handlers }
+  }
+
+  test.each([true, false])('starts no fetch, read=%s', async (read) => {
+    controlRecoveryClock(5)
+    const hub = new FakeHub()
+    const { received, handlers } = listen()
+    const alice = member({ hub, options: { handlers } })
+    await alice.peer.resync()
+    await closeNow(alice)
+    const calls = watch(hub)
+    const save = vi.spyOn(alice.appCursorStore, 'save')
+    await posted(hub, 'late')
+    await drainUntil({ done: () => received.length > 0, description: 'live delivery' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(calls.calls()).toEqual([])
+    await expect(alice.peer.leaveLog({ read })).resolves.toEqual({})
+    expect(calls.count('fetch:app') > 0).toBe(read)
+    expect(save.mock.calls.length > 0).toBe(read)
+    expect(received).toEqual([{ text: 'late' }])
+  })
+
+  test('starts no fetch during a closed start and is delivered once', async () => {
+    controlRecoveryClock(5)
+    const hub = new FakeHub()
+    const calls = watch(hub)
+    const { received, handlers } = listen()
+    await posted(hub, 'before subscription')
+    const subscribe = hub.subscribe.bind(hub)
+    let sent = false
+    vi.spyOn(hub, 'subscribe').mockImplementation(async (params) => {
+      const result = await subscribe(params)
+      if (!sent && params.subscriberDID === 'alice' && params.topicID === chatTopic(1)) {
+        sent = true
+        await posted(hub, 'during start')
+      }
+      return result
+    })
+    const alice = member({ hub, options: { handlers, isLogClosed: () => true } })
+    await drainUntil({ done: () => received.length > 0, description: 'live delivery' })
+    await alice.peer.resync()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(sent).toBe(true)
+    expect(calls.calls()).toEqual([])
+    await expect(alice.peer.leaveLog({ read: true })).resolves.toEqual({})
+    expect(received).toEqual([{ text: 'during start' }, { text: 'before subscription' }])
+  })
+
+  test('a sync that was queued or paging before the close stops', async () => {
+    controlRecoveryClock(5)
+    const hub = new FakeHub()
+    const { received, handlers } = listen()
+    const alice = member({ hub, options: { handlers } })
+    await alice.peer.resync()
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const fetch = hub.fetchTopic.bind(hub)
+    let fetches = 0
+    vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
+      if (params.subscriberDID !== 'alice' || params.topicID !== chatTopic(1)) return fetch(params)
+      fetches += 1
+      if (fetches === 1) {
+        entered.resolve()
+        await release.promise
+      }
+      return fetch({ ...params, limit: 1 })
+    })
+    await posted(hub, 'first')
+    await entered.promise
+    await posted(hub, 'second')
+    await posted(hub, 'third')
+    await drainUntil({ done: () => received.length === 3, description: 'live delivery' })
+    alice.gate.closed = true
+    release.resolve()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(fetches).toBe(1)
+    await expect(alice.peer.leaveLog({ read: true })).resolves.toEqual({})
+    expect(received).toEqual([{ text: 'first' }, { text: 'second' }, { text: 'third' }])
   })
 })
 
@@ -1240,6 +1329,29 @@ describe('a recovery on a closing log', { concurrent: false }, () => {
     expect(closedFailures(s.events)).toHaveLength(1)
     expect(await s.alice.peer.leaveLog({ read: true })).toEqual({ reenact: ['kept=1'] })
     expect(readOwedIntent(s.alice.recoveryJournal.intent())).toEqual({
+      owed: ['kept=1'],
+      awaitingBootstrap: null,
+    })
+  })
+
+  test('succeeds when its final ledger bootstrap closes the log', async () => {
+    controlRecoveryClock(5)
+    const hub = new FakeHub()
+    const bob = member({ hub, did: 'bob', open: true, options: completeMLS([CLOSING]) })
+    await bob.peer.resync()
+    const recoveryJournal = createMemoryRecoveryJournal({
+      intent: encodeOwedIntent({ owed: [], inFlight: ['kept=1'], awaitingBootstrap: null }),
+    })
+    const alice = member({ hub, options: { recoveryJournal } })
+    await alice.peer.resync()
+    const calls = watch(hub)
+    expect(await settled(alice.peer.recover())).toEqual({ advanced: true, reenact: ['kept=1'] })
+    expect(alice.mls.fold().has('hub')).toBe(true)
+    expect(calls.count('publish:ledgerRequest')).toBe(1)
+    await alice.peer.resync()
+    expect(alice.events.map(({ phase }) => phase)).toEqual(['started', 'succeeded'])
+    expect(await alice.peer.leaveLog({ read: false })).toEqual({})
+    expect(readOwedIntent(recoveryJournal.intent())).toEqual({
       owed: ['kept=1'],
       awaitingBootstrap: null,
     })
