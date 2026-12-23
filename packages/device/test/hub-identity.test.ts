@@ -530,3 +530,72 @@ test('a lookup that spans a network change dials the new address', async () => {
   late.resolve(Response.json({ did: 'did:key:old', protocols: { relay: '/old' } }))
   expect(await dialling).toBe('https://new.example/relay')
 })
+
+test('a network change ends a lookup that never answers and asks the new address once', async () => {
+  const resolveHubURL = vi
+    .fn()
+    .mockResolvedValueOnce('https://old.example/')
+    .mockResolvedValue('https://new.example/')
+  const f = await fixture(createHubAddresses({ resolveHubURL }))
+  f.fetch.mockImplementationOnce(() => new Promise(() => {}))
+  const dialling = f.resolver.dialURL({ hubURL })
+  await expect.poll(() => f.fetch.mock.calls.length).toBe(1)
+  f.resolver.invalidate()
+  expect(await dialling).toBe('https://new.example/relay')
+  expect(f.fetch.mock.calls.map(([url]) => String(url))).toEqual([
+    'https://old.example/info',
+    'https://new.example/info',
+  ])
+})
+
+test('an explicit address keeps its relay path when a lookup spans a network change', async () => {
+  const f = await fixture()
+  f.fetch.mockImplementationOnce(() => new Promise(() => {}))
+  const dialling = f.resolver.dialURL({ hubURL, address: 'https://work.example/' })
+  await expect.poll(() => f.fetch.mock.calls.length).toBe(1)
+  f.resolver.invalidate()
+  expect(await dialling).toBe('https://work.example/relay')
+})
+
+test.each(['lookup', 'store', 'failed store'] as const)(
+  'a refresh asks again when the network changes during its %s check',
+  async (step) => {
+    const f = await fixture()
+    await f.records.setServerDID({ hubURL, expected: null, serverDID: 'did:key:old' })
+    const held = Promise.withResolvers<string>()
+    void held.promise.catch(() => {})
+    f.setDID('did:key:previous')
+    if (step === 'lookup') f.fetch.mockImplementationOnce(() => new Promise(() => {}))
+    else f.readStoreID.mockImplementationOnce(() => held.promise)
+    const refreshing = f.resolver.refresh({
+      hubURL,
+      refusedDID: 'did:key:old',
+      expectedStoreID: 'store',
+    })
+    const waiting = step === 'lookup' ? f.fetch : f.readStoreID
+    await expect.poll(() => waiting.mock.calls.length).toBe(1)
+    f.resolver.invalidate()
+    f.setDID('did:key:fresh')
+    if (step === 'failed store') held.reject(new Error('Network gone'))
+    else held.resolve('store')
+    expect(await refreshing).toBe('did:key:fresh')
+    expect(await f.records.getServerDID(hubURL)).toBe('did:key:fresh')
+    expect(f.onChanged).toHaveBeenCalledOnce()
+  },
+)
+
+test('a refresh for a known connection writes no other identity', async () => {
+  const f = await fixture()
+  await f.records.setServerDID({ hubURL, expected: null, serverDID: 'did:key:old' })
+  f.setDID('did:key:other')
+  await expect(
+    f.resolver.refresh({
+      hubURL,
+      refusedDID: 'did:key:old',
+      expectedDID: 'did:key:connected',
+      expectedStoreID: 'store',
+    }),
+  ).rejects.toThrow('differs')
+  expect(await f.records.getServerDID(hubURL)).toBe('did:key:old')
+  expect(f.onChanged).not.toHaveBeenCalled()
+})

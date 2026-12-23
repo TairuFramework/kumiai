@@ -113,22 +113,21 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           if (latest == null) throw new Error('shared hub adapter has no live lease')
           return latest
         }
-        let previous = disposing.get(key)
+        const previous = disposing.get(key)
+        let closed: Promise<void> | undefined
         const waitForPrevious = async (signal: AbortSignal) => {
           if (previous != null) {
-            let timer: ReturnType<typeof setTimeout> | undefined
-            const timeout = new Promise<void>((resolve) => {
-              timer = setTimeout(() => {
+            closed ??= new Promise((resolve) => {
+              const timer = setTimeout(() => {
                 params.logger?.warn('Previous hub connection did not close within five seconds')
                 resolve()
               }, 5000)
+              void previous.then(() => {
+                clearTimeout(timer)
+                resolve()
+              })
             })
-            try {
-              await awaitSourceWork({ work: Promise.race([previous, timeout]), signal })
-              previous = undefined
-            } finally {
-              clearTimeout(timer)
-            }
+            await awaitSourceWork({ work: closed, signal })
           }
           signal.throwIfAborted()
         }
