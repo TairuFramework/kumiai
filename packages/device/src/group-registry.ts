@@ -10,6 +10,7 @@ import {
   type HandleCallOptions,
   retainsKnownEffects,
 } from '@kumiai/mls-rpc'
+import { equalBytes } from '@sozai/bytes'
 import type { Runtime } from '@sozai/runtime'
 
 import type { DeviceControllerChains } from './device-types.js'
@@ -105,9 +106,6 @@ type InstallOrigin = {
   publishID?: string
   controllerChains?: DeviceControllerChains
 }
-
-const equalBytes = (left: Uint8Array, right: Uint8Array) =>
-  left.length === right.length && left.every((value, index) => value === right[index])
 
 export function createDeviceGroupRegistry<TScope>(
   params: DeviceGroupRegistryParams<TScope>,
