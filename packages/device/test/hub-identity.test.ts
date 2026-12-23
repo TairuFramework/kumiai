@@ -121,7 +121,10 @@ test('unreadable info falls back for dial and refresh, while resolve rejects', a
     await f.resolver.refresh({ hubURL, refusedDID: 'did:key:old', expectedStoreID: 'store' }),
   ).toBe('did:key:old')
   expect(await f.resolver.dialURL({ hubURL })).toBe('https://hub.example/relay')
-  await expect(f.resolver.resolve({ hubURL: 'https://other.example' })).rejects.toThrow('offline')
+  await expect(f.resolver.resolve({ hubURL: 'https://other.example' })).rejects.toMatchObject({
+    reason: 'HUB_UNREACHABLE',
+    cause: { message: 'offline' },
+  })
 })
 
 test('a relay address that leaves HTTPS is refused', async () => {

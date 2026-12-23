@@ -33,7 +33,6 @@ export function isRetryableSettlementError(error: unknown): boolean {
     getErrorDetails(error)?.namespace === 'EK' ||
     HubClientErrors.isDirect(error, 'HUB_CONNECTION_REPLACED') ||
     PeerErrors.isDirect(error, 'RECOVERY_REQUIRED', 'HUB_ACTIVATION_INTERRUPTED') ||
-    DeviceErrors.isDirect(error, 'SETTLEMENT_HOOK_FAILED', 'HUB_IDENTITY_MISMATCH') ||
-    (error instanceof Error && error.name === 'TypeError')
+    DeviceErrors.isDirect(error, 'SETTLEMENT_HOOK_FAILED', 'HUB_IDENTITY_MISMATCH')
   )
 }

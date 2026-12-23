@@ -1,6 +1,7 @@
 import { RequestError, RequestTimeoutError, ServerAuthenticationError } from '@enkaku/client'
-import { HubClientErrors } from '@kumiai/hub-client'
+import { createHTTPHubClient, fetchHubInfo, HubClient, HubClientErrors } from '@kumiai/hub-client'
 import { HeadMismatchError } from '@kumiai/hub-protocol'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { HubActivationError, PeerErrors } from '@kumiai/rpc'
 import { defineErrors } from '@sozai/error'
 import { expect, test } from 'vitest'
@@ -9,6 +10,7 @@ import { DeviceErrors } from '../src/error-registry.js'
 import { HubChangingError, HubUnavailableError } from '../src/errors.js'
 import { SettlementHookError } from '../src/hook-errors.js'
 import { isRetryableSettlementError } from '../src/settlement-retry.js'
+import { active, hubURL, setup, waitFor } from './fixtures/hub.js'
 
 const clientURL = new URL('./error.js?second-copy', import.meta.resolve('@enkaku/client'))
 const second: typeof import('@enkaku/client') = await import(clientURL.href)
@@ -66,7 +68,7 @@ test.each([
       cause: HubClientErrors.create('HUB_REQUEST_INTERRUPTED'),
     }),
   ],
-  ['a failed fetch', new TypeError('fetch failed')],
+  ['a hub that cannot be reached', HubClientErrors.create('HUB_UNREACHABLE')],
 ])('settlement is retried after %s', (_name, error) => {
   expect(isRetryableSettlementError(error)).toBe(true)
 })
@@ -74,6 +76,7 @@ test.each([
 test.each([
   ['host text that names a connection', new Error('database connection lost')],
   ['host text that names a transport', new Error('transport closed')],
+  ['an adapter that fails on its own data', new TypeError('Invalid cursor')],
   ['storage that refused a write', StorageErrors.create('WRITE_REFUSED')],
   [
     'an activation with an unauthenticated reply',
@@ -93,4 +96,48 @@ test.each([
   ['a copied reason without a code', { data: { reason: 'RECOVERY_REQUIRED' } }],
 ])('settlement is not retried after %s', (_name, error) => {
   expect(isRetryableSettlementError(error)).toBe(false)
+})
+
+const failedFetch = async (): Promise<Response> => {
+  throw new TypeError('fetch failed')
+}
+
+test.each([
+  ['the hub identity lookup', async () => fetchHubInfo({ hubURL, fetch: failedFetch })],
+  [
+    'a hub request',
+    async () => {
+      const createClient = createHTTPHubClient({
+        identity: await randomDeviceIdentity(),
+        fetch: failedFetch,
+      })
+      const client = new HubClient({ client: await createClient(hubURL) })
+      return client.info()
+    },
+  ],
+] as const)('settlement is retried after a failed fetch of %s', async (_name, request) => {
+  const error = await request().then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+  expect(error).toBeInstanceOf(Error)
+  expect(isRetryableSettlementError(error)).toBe(true)
+})
+
+test('a storage adapter that throws a TypeError during settlement fails the group', async () => {
+  const f = await setup()
+  const first = await f.open()
+  const { id } = await first.device.createGroup()
+  const group = first.device.group(id)
+  if (group == null) throw new Error('Missing group')
+  await active(group)
+  await first.device.dispose()
+  const failure = new TypeError('Invalid cursor')
+  f.faults.cursor = failure
+  const { device, failed } = await f.open()
+  await waitFor(() => expect(failed).toHaveBeenCalledWith({ groupID: id, error: failure }))
+  expect(device.failedGroups()).toHaveLength(1)
+  f.faults.cursor = null
+  await device.retryHubs()
+  await waitFor(() => expect(device.failedGroups()).toEqual([]))
 })

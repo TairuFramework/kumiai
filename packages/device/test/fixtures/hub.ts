@@ -340,6 +340,7 @@ export async function setup(params: SetupParams = {}) {
     commitReply: false,
     records: false as boolean | Error,
     markAccepted: null as Error | null,
+    cursor: null as Error | null,
     switchReply: null as Error | null,
     put: async () => {},
     detach: async () => {},
@@ -408,6 +409,10 @@ export async function setup(params: SetupParams = {}) {
         },
         appOutbox: {
           ...ports.appOutbox,
+          getCommitCursor: async () => {
+            if (faults.cursor != null) throw faults.cursor
+            return ports.appOutbox.getCommitCursor()
+          },
           put: async (entry) => {
             await faults.put()
             await ports.appOutbox.put(entry)

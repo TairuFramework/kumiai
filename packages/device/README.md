@@ -83,7 +83,8 @@ Commit methods wait up to 30 seconds for replay and settlement, then reject with
 Unreadable journals and receipts retain their bytes and block the group.
 Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
-A ledger receipt that this device cannot commit is also reported lost.
+A ledger receipt that this device is refused to commit, for example because it is no longer an admin, is also reported lost.
+If storage or the hub fails while the device tries, it keeps the receipt and tries again. Entries that are still in a stored receipt after a restart are not reported a second time.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
 An open journal means that the commit may still take effect: the command rejects, for example after a lost reply, a refusal by the hub or a throwing `stateChanged` hook.
 The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
@@ -139,7 +140,8 @@ Before that, an unavailable hub gives a `KM08` error.
 A throwing settlement hook rejects with `SETTLEMENT_HOOK_FAILED`. Read the hook's own error from `cause`: its code is not matched through the wrapper.
 Shutdown failures reject with a `ShutdownError` (`SHUTDOWN_FAILED`). Its `errors` lists every failure at one level, including those of groups and hubs.
 
-Settlement retries hub refusals, request errors, failed fetches, and any error of category `08` (unavailable) or `09` (outcome unknown).
+Settlement retries hub refusals, request errors, failed network calls, and any error of category `08` (unavailable) or `09` (outcome unknown).
+A failed network call is recognized where the request is made. Any other `TypeError`, for example from a storage adapter, fails the group.
 The text of an error is not read, so a custom hub registry must keep the errors of `@kumiai/hub-client` intact.
 It does not retry errors that mean the group is being stopped or replaced, or a reply that failed authentication.
 It is safe to repeat a settlement write that may have been applied: the group state is read from storage again, and lost ledger entries are stored once.
