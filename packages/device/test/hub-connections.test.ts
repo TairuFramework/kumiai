@@ -1,7 +1,7 @@
-import { RequestError, RequestTimeoutError } from '@enkaku/client'
+import { ConnectionError, RequestError, RequestTimeoutError } from '@enkaku/client'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { ReconnectingDeviceHub } from '@kumiai/hub-client'
-import { NodeUnknownError } from '@kumiai/hub-protocol'
+import { HubErrors, NodeUnknownError } from '@kumiai/hub-protocol'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test } from 'vitest'
@@ -41,19 +41,24 @@ async function fixture(error: unknown) {
   return { hub, connections }
 }
 
-test.each([new Error('connection lost'), new RequestTimeoutError('chain/info', 10)])(
-  'chain preflight preserves transport errors: %s',
-  async (error) => {
-    const { hub, connections } = await fixture(error)
-    await expect(
-      connections.checkChains('https://hub.example/', hub, new AbortController().signal),
-    ).rejects.toBe(error)
-    await connections.dispose()
-  },
-)
+test.each([
+  new Error('connection lost'),
+  new ConnectionError({ code: 'EK08', data: { reason: 'CONNECTION_FAILED' } }),
+  new RequestTimeoutError('chain/info', 10),
+])('chain preflight preserves transport errors: %s', async (error) => {
+  const { hub, connections } = await fixture(error)
+  await expect(
+    connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+  ).rejects.toBe(error)
+  await connections.dispose()
+})
 
 test('chain preflight preserves abort and recognises an answered failure', async () => {
-  const answered = new RequestError({ code: 'INTERNAL_ERROR', message: 'unsupported' })
+  const answered = new RequestError({
+    code: 'EK01',
+    data: { reason: 'HANDLER_FAILED' },
+    message: 'unsupported',
+  })
   const { hub, connections } = await fixture(answered)
   await expect(
     connections.checkChains('https://hub.example/', hub, new AbortController().signal),
@@ -67,10 +72,13 @@ test('chain preflight preserves abort and recognises an answered failure', async
   await connections.dispose()
 })
 
-test('an answered unknown chain proves support', async () => {
-  const { hub, connections } = await fixture(new NodeUnknownError())
-  await expect(
-    connections.checkChains('https://hub.example/', hub, new AbortController().signal),
-  ).resolves.toBeUndefined()
-  await connections.dispose()
-})
+test.each([new NodeUnknownError(), new RequestError(HubErrors.params('NODE_UNKNOWN'))])(
+  'an answered unknown chain proves support: %s',
+  async (error) => {
+    const { hub, connections } = await fixture(error)
+    await expect(
+      connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+    ).resolves.toBeUndefined()
+    await connections.dispose()
+  },
+)

@@ -531,7 +531,7 @@ test('a ledger delta that names a member by short DID needs the recorded chain',
   expect(result.after.head.members.get(member.add)?.did).toBe(member.did)
   await expect(
     ingestControllerLog({ controller: f.did, recorded: undefined, proof }),
-  ).rejects.toMatchObject({ reason: 'detached' })
+  ).rejects.toMatchObject({ detail: 'detached' })
 })
 
 test('publishControllerLog settles without a revoke', async () => {

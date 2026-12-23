@@ -1,4 +1,4 @@
-import { Client, RequestError, RequestTimeoutError } from '@enkaku/client'
+import { Client, ConnectionError, RequestError, RequestTimeoutError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import { normalizeDID } from '@kokuin/token'
 import {
@@ -9,9 +9,9 @@ import {
 } from '@kumiai/hub-client'
 import {
   HubError,
+  HubErrors,
   type HubProtocol,
   isVerifiableHubProcedure,
-  NodeUnknownError,
 } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 
@@ -269,11 +269,9 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         })
       } catch (error) {
         signal.throwIfAborted()
-        if (error instanceof NodeUnknownError) return
-        if (
-          error instanceof HubError ||
-          (error instanceof RequestError && !(error instanceof RequestTimeoutError))
-        )
+        if (HubErrors.isDirect(error, 'NODE_UNKNOWN')) return
+        if (error instanceof ConnectionError || error instanceof RequestTimeoutError) throw error
+        if (error instanceof HubError || error instanceof RequestError)
           throw new HubChainsUnsupportedError(hubURL, { cause: error })
         throw error
       }

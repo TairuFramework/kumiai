@@ -704,7 +704,11 @@ for (const anchored of [false, true]) {
             timeout: 20_000,
           })
         }
-        if (stage === 'refused') expect(refusal).toMatchObject({ code: 'HUB_HEAD_MISMATCH' })
+        if (stage === 'refused')
+          expect(refusal).toMatchObject({
+            code: 'KM06',
+            data: { reason: 'HEAD_MISMATCH' },
+          })
       }
       await connection.goOffline()
       await bob.dispose()
