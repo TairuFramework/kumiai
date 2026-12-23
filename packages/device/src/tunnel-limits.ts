@@ -1,4 +1,5 @@
 import { onAbort } from '@sozai/async'
+import type { Now } from '@sozai/runtime'
 
 export const OPENING_REPEAT_MS = 2000
 export const ANSWER_TIMEOUT_MS = 10_000
@@ -11,14 +12,15 @@ export const OUTGOING_ATTEMPTS = 8
 
 export const INCOMING_CHECKS = 16
 export const SENDER_CHECKS = 4
-export const OPENINGS_PER_SECOND = 5
-export const REPEATS_PER_SECOND = 5
-export const RATE_WINDOW_MS = 1000
+export const MEMBER_OPENINGS = { burst: 5, perSecond: 1 }
+export const DEVICE_OPENINGS = { burst: 32, perSecond: 3 }
+export const DEVICE_REPEATS = { burst: 2, perSecond: 2 }
 export const ANSWER_REPEAT_MS = 1000
 export const REMEMBERED_OPENINGS = 256
 export const REFUSAL_LIFETIME_MS = 30_000
 export const ACCEPT_TIMEOUT_MS = 5000
-export const MEMBER_ACCEPT_CALLS = 4
+export const PROTOCOL_ACCEPT_CALLS = 4
+export const MEMBER_ACCEPT_CALLS = 8
 export const DEVICE_ACCEPT_CALLS = 64
 export const MEMBER_SESSIONS = 4
 
@@ -106,42 +108,77 @@ export function createKeyedTunnelSlots(limit: number): KeyedTunnelSlots {
   }
 }
 
+export type TunnelBucketRate = { burst: number; perSecond: number }
+export type TunnelBucketParams = TunnelBucketRate & { now: Now }
+export type TunnelBucket = { has(): boolean; take(): void; tryTake(): boolean; isFull(): boolean }
+
+export function createTunnelBucket({ burst, perSecond, now }: TunnelBucketParams): TunnelBucket {
+  let tokens = burst
+  let filledAt = now()
+  const refill = () => {
+    const at = now()
+    tokens = Math.min(burst, tokens + (Math.max(0, at - filledAt) * perSecond) / 1000)
+    filledAt = at
+  }
+  const has = () => {
+    refill()
+    return tokens >= 1
+  }
+  const take = () => {
+    tokens--
+  }
+  return {
+    has,
+    take,
+    tryTake: () => {
+      const isAllowed = has()
+      if (isAllowed) take()
+      return isAllowed
+    },
+    isFull: () => {
+      refill()
+      return tokens === burst
+    },
+  }
+}
+
+export type TunnelOpeningRate = { tryTake(memberDID: string): boolean; size(): number }
+
+export function createTunnelOpeningRate({ now }: { now: Now }): TunnelOpeningRate {
+  const device = createTunnelBucket({ ...DEVICE_OPENINGS, now })
+  const members = new Map<string, TunnelBucket>()
+  return {
+    size: () => members.size,
+    tryTake: (memberDID) => {
+      for (const [known, bucket] of [...members]) if (bucket.isFull()) members.delete(known)
+      if (!device.has()) return false
+      const member = members.get(memberDID) ?? createTunnelBucket({ ...MEMBER_OPENINGS, now })
+      if (!member.tryTake()) return false
+      device.take()
+      members.set(memberDID, member)
+      return true
+    },
+  }
+}
+
 export type DeviceTunnelSlots = {
   incoming: TunnelSlots
   outgoing: TunnelSlots
   senders: KeyedTunnelSlots
   accepts: TunnelSlots
+  memberAccepts: KeyedTunnelSlots
+  openings: TunnelOpeningRate
+  repeats: TunnelBucket
 }
 
-export function createDeviceTunnelSlots(): DeviceTunnelSlots {
+export function createDeviceTunnelSlots({ now }: { now: Now }): DeviceTunnelSlots {
   return {
     incoming: createTunnelSlots(INCOMING_CHECKS),
     outgoing: createTunnelSlots(OUTGOING_ATTEMPTS),
     senders: createKeyedTunnelSlots(SENDER_CHECKS),
     accepts: createTunnelSlots(DEVICE_ACCEPT_CALLS),
-  }
-}
-
-export type TunnelRate = { allows(key: string): boolean; prune(): void; size(): number }
-export type TunnelRateParams = { limit: number; windowMs: number; now(): number }
-
-export function createTunnelRate({ limit, windowMs, now }: TunnelRateParams): TunnelRate {
-  const times = new Map<string, Array<number>>()
-  const recent = (key: string, at: number) =>
-    (times.get(key) ?? []).filter((time) => at - time < windowMs)
-  return {
-    size: () => times.size,
-    allows: (key) => {
-      const at = now()
-      const used = recent(key, at)
-      const allowed = used.length < limit
-      if (allowed) used.push(at)
-      times.set(key, used)
-      return allowed
-    },
-    prune: () => {
-      const at = now()
-      for (const key of [...times.keys()]) if (recent(key, at).length === 0) times.delete(key)
-    },
+    memberAccepts: createKeyedTunnelSlots(MEMBER_ACCEPT_CALLS),
+    openings: createTunnelOpeningRate({ now }),
+    repeats: createTunnelBucket({ ...DEVICE_REPEATS, now }),
   }
 }

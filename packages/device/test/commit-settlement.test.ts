@@ -899,7 +899,7 @@ async function loadGroup() {
   const runtimes = new Map<string, GroupRuntime<DeviceProtocols>>()
   const load = createDeviceGroupLoader({
     params: device,
-    tunnelSlots: createDeviceTunnelSlots(),
+    tunnelSlots: createDeviceTunnelSlots({ now: () => performance.now() }),
     registry: f.registry,
     work,
     hubs,

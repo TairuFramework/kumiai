@@ -247,11 +247,13 @@ test('sessions stay open when other leaves change', async () => {
   await f.stop()
 })
 
-test('a displaced handle ends attempts and sessions and renews the incoming topic', async () => {
+test('a displaced handle ends attempts and sessions and keeps the incoming topic', async () => {
   const f = await setupTunnelManagers()
   const transport = await f.open()
   await until(() => f.served.length === 1)
-  const [topicID] = f.world.hub.topics(f.world.at(0).did)
+  const { did } = f.world.at(0)
+  const [topicID] = f.world.hub.topics(did)
+  const subscriptions = f.world.hub.count('subscribe', did)
   const read = outcome(transport.read())
   const readServed = outcome(f.served[0]?.transport.read() ?? Promise.resolve())
   f.node(0).displaced()
@@ -259,7 +261,11 @@ test('a displaced handle ends attempts and sessions and renews the incoming topi
   expect(await read).toEqual(closed('removed'))
   expect(await readServed).toEqual(closed('removed'))
   await turns(10)
-  expect(f.world.hub.topics(f.world.at(0).did)).toEqual([topicID])
+  expect(f.world.hub.topics(did)).toEqual([topicID])
+  expect(f.world.hub.count('subscribe', did)).toBe(subscriptions)
+  await (await f.open()).write('again' as never)
+  await until(() => f.served.length === 2)
+  expect((await f.served[1]?.transport.read())?.value).toBe('again')
   await f.stop()
 })
 
@@ -302,6 +308,35 @@ test('sessions are checked once a minute', async () => {
   expect(await read).toEqual(closed('peer'))
   await until(() => f.served[0]?.dispose.mock.calls.length === 1)
   f.world.at(0).state.beforeRead = async () => {}
+  await f.stop()
+})
+
+test('a session that is accepted during a check is checked too', async () => {
+  const other = 'test/other'
+  const f = await setupTunnelManagers({ member: { [TUNNEL_PROTOCOL]: {}, [other]: {} } })
+  const { did: memberDID, state } = f.world.at(0)
+  await outcome(f.node(1).open({ protocol: other, memberDID }))
+  await pass(59_990)
+  const gate = Promise.withResolvers<void>()
+  const held = vi.fn(() => gate.promise)
+  state.beforeRead = held
+  const opening = f.open()
+  await until(() => held.mock.calls.length === 1)
+  await pass(20)
+  state.beforeRead = async () => {}
+  gate.resolve()
+  const transport = await opening
+  await until(() => f.served.length === 1)
+  const reads = vi.fn(async () => {})
+  state.beforeRead = reads
+  for (let minute = 1; minute <= 2; minute++) {
+    for (let step = 0; step < 3; step++) {
+      await pass(20_000)
+      await transport.write(step as never)
+      await f.served[0]?.transport.read()
+    }
+    await until(() => reads.mock.calls.length === minute)
+  }
   await f.stop()
 })
 

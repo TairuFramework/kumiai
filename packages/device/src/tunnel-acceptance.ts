@@ -23,6 +23,8 @@ import type { TunnelServer } from './tunnel-types.js'
 export type AcceptedTunnel = TunnelEntry & {
   use: TunnelUse
   isServed(): boolean
+  isWaiting(): boolean
+  giveUpPlace(): void
   repeatAnswer(): void
 }
 export type AcceptTunnelParams = {
@@ -63,8 +65,7 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
 
   const serve = async (opened: DeviceTunnelSession, decision: TunnelDecision) => {
     await raceSignal(assertTunnelPeer(context, opened.peer), signal)
-    let latest = decision
-    while (latest.round !== access.round()) latest = await access.ask(use, signal)
+    const latest = await access.renew({ use, decision, signal })
     signal.throwIfAborted()
     if (latest.result !== 'accepted') throw new TunnelClosedError('refused')
     state = 'served'
@@ -116,7 +117,7 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
       onMessage: ({ payload }) => opened.receive(payload),
       onFailed: (error) => end({ error, notify: true }),
     })
-    while (latest.round !== access.round()) latest = await access.ask(use, signal)
+    latest = await access.renew({ use, decision: latest, signal })
     signal.throwIfAborted()
     if (latest.result !== 'accepted') {
       await params.refuse(latest.result, true)
@@ -138,8 +139,7 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
   }
 
   const run = async () => {
-    let decision = await access.ask(use, signal)
-    while (decision.round !== access.round()) decision = await access.ask(use, signal)
+    const decision = await access.renew({ use, signal, decision: await access.ask(use, signal) })
     signal.throwIfAborted()
     if (decision.result !== 'accepted') {
       await params.refuse(decision.result, false)
@@ -160,6 +160,10 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
     await serving?.catch(() => {})
     await session?.closed
   }
+  const releasePlace = () => {
+    release?.()
+    release = null
+  }
   const finished = run()
     .catch((error) => {
       if (!signal.aborted) context.logger?.debug('A tunnel was not accepted', { error })
@@ -170,7 +174,7 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
       end({ error: new TunnelClosedError('ended'), notify: false })
       request.dispose()
       await session?.closed
-      release?.()
+      releasePlace()
     })
 
   return {
@@ -178,6 +182,11 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
     finished,
     session: () => session,
     isServed: () => state === 'served',
+    isWaiting: () => release != null && serving == null,
+    giveUpPlace: () => {
+      end({ error: new TunnelClosedError('peer'), notify: true })
+      releasePlace()
+    },
     repeatAnswer: () => answer?.repeat(),
     end,
     epochChanged: (changes) => {

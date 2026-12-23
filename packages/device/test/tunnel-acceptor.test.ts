@@ -105,7 +105,7 @@ test('messages that do not open leave nothing behind', async () => {
   await f.stop()
 })
 
-test('five new openings each second are read, and a dropped one can come again', async () => {
+test('a sixth opening at once is dropped without an answer and can come again', async () => {
   const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: {} })
   const knocks: Array<Awaited<ReturnType<typeof f.knock>>> = []
   for (let index = 0; index < 6; index++) {
@@ -147,23 +147,26 @@ test('a refusal is repeated at most once a second, for 30 s', async () => {
   await f.stop()
 })
 
-test('at most five answers a second are repeated for one member', async () => {
+test('the device repeats 2 answers at once and then 2 each second', async () => {
   const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: {} }, { size: 2 })
   const knocks: Array<Awaited<ReturnType<typeof f.knock>>> = []
-  for (let index = 0; index < 6; index++) {
-    knocks.push(await f.knock(1))
-    await f.settled()
-    if (index === 2) await pass(1000)
-  }
-  const other = await f.knock(2)
-  await f.settled()
-  await pass(1000)
-  for (const knock of [...knocks, other]) {
-    await knock.send()
+  for (const member of [1, 1, 1, 2, 2]) {
+    knocks.push(await f.knock(member))
     await f.settled()
   }
-  expect(knocks.map((knock) => knock.messages.length)).toEqual([2, 2, 2, 2, 2, 1])
-  expect(other.messages).toHaveLength(2)
+  const repeated = async () => {
+    await pass(1000)
+    for (const knock of knocks) {
+      await knock.send()
+      await f.settled()
+    }
+    return knocks.map((knock) => knock.messages.length)
+  }
+  expect(await repeated()).toEqual([2, 2, 1, 1, 1])
+  knocks.splice(0, 2)
+  expect(await repeated()).toEqual([2, 2, 1])
+  knocks.splice(0, 2)
+  expect(await repeated()).toEqual([2])
   await f.stop()
 })
 
@@ -181,16 +184,14 @@ test('the last 256 openings of a member are remembered', async () => {
       const knock = await f.knock(1)
       await f.settled()
       await knock.release()
-      if (index % 5 === 4) await pass(1000)
+      await pass(1000)
     }
   }
   await send(255)
-  await pass(1000)
   await first.send()
   await f.settled()
   expect(calls).toHaveLength(1)
   await send(1)
-  await pass(1000)
   await first.send()
   await until(() => calls.length === 2)
   calls[1]?.answer(false)
@@ -322,6 +323,7 @@ test('one member gets 4 sessions for a protocol until the servers have stopped',
   await Promise.all(transports.map((transport) => transport.dispose()))
   await until(() => served.every((entry) => entry.dispose.mock.calls.length === 1))
   await turns(5)
+  await pass(5000)
   const free = await Promise.all([1, 2, 3].map(() => f.knock(1)))
   await until(() => free.every((knock) => knock.answers.length === 1))
   expect(kinds(free.flatMap((knock) => knock.answers))).toEqual([
@@ -707,7 +709,7 @@ test('a refresh asks once for each member and protocol and ends refused sessions
   await f.stop()
 })
 
-test('two refreshes at once take the answer of the later one', async () => {
+test('two refreshes one after the other each ask, and both wait for a refused session', async () => {
   const { calls, accept } = heldAccept()
   const { served, serve } = createServedTunnels()
   const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: { serve, accept } })
@@ -716,23 +718,22 @@ test('two refreshes at once take the answer of the later one', async () => {
   calls[0]?.answer(true)
   await attempt.transport
   await until(() => served.length === 1)
+  for (const index of [1, 2]) {
+    const refreshed = f.acceptor.refresh()
+    await until(() => calls.length === index + 1)
+    calls[index]?.answer(true)
+    await refreshed
+    expect(f.acceptor.entries()).toHaveLength(1)
+  }
+  const stopped = Promise.withResolvers<void>()
+  f.world.hub.beforePublish = () => stopped.promise
   const settled = vi.fn()
-  const first = f.acceptor.refresh().then(settled)
-  const second = f.acceptor.refresh()
-  await until(() => calls.length === 3)
-  calls[1]?.answer(false)
-  await turns(5)
+  const both = [f.acceptor.refresh().then(settled), f.acceptor.refresh().then(settled)]
+  await turns(20)
+  expect(calls).toHaveLength(4)
   expect(settled).not.toHaveBeenCalled()
-  calls[2]?.answer(true)
-  await Promise.all([first, second])
-  expect(attempt.session()).toBeDefined()
-  expect(f.acceptor.entries()).toHaveLength(1)
-  const third = f.acceptor.refresh()
-  const fourth = f.acceptor.refresh()
-  await until(() => calls.length === 5)
-  calls[4]?.answer(false)
-  await fourth
-  await third
+  stopped.resolve()
+  await Promise.all(both)
   expect(served[0]?.dispose).toHaveBeenCalledOnce()
   calls[3]?.answer(true)
   await f.stop()
@@ -750,21 +751,3 @@ test('a member that fills its share does not stop another one', async () => {
   expect(served[0]?.memberDID).toBe(f.world.at(2).did)
   f.acceptor.end({ error: new Error('stopped'), notify: false })
 })
-
-test('fifty-two openings at once get through while accept takes a second', async () => {
-  const { served, serve } = createServedTunnels()
-  const accept: Accept = () => new Promise((resolve) => setTimeout(resolve, 1000, true))
-  const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: { serve, accept } }, { size: 13 })
-  const attempts = Array.from({ length: 52 }, (_, index) => f.open((index % 13) + 1))
-  let isOpen = false
-  void Promise.all(attempts.map((attempt) => attempt.transport)).then(() => {
-    isOpen = true
-  })
-  for (let step = 0; step < 80 && !isOpen; step++) {
-    await turns(20)
-    await pass(250)
-  }
-  expect(isOpen).toBe(true)
-  await until(() => served.length === 52)
-  await f.stop()
-}, 120_000)

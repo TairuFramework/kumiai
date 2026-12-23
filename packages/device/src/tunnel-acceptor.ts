@@ -30,18 +30,20 @@ export type CreateTunnelAcceptorParams<Protocols extends DeviceProtocols> = {
   context: TunnelContext
   definitions: TunnelDefinitions<Protocols>
   group(): DeviceGroup<Protocols>
+  added?(): void
 }
 
 export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
   context,
   definitions,
   group,
+  added,
 }: CreateTunnelAcceptorParams<Protocols>): TunnelAcceptor {
   const access = createTunnelAccess({ context, definitions, group })
   const openings = createTunnelOpenings(context)
   const sessions = createKeyedTunnelSlots(MEMBER_SESSIONS)
   const living = new Map<string, AcceptedTunnel>()
-  const entries = new Set<AcceptedTunnel>()
+  const entries = new Map<AcceptedTunnel, bigint>()
   const stopping = new AbortController()
   let pass = new AbortController()
   let refreshing: Promise<void> = Promise.resolve()
@@ -52,12 +54,16 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
       readTunnelOpen({ group: handle, epoch, message: payload, senderDID }),
     )
   const answerFor = (request: TunnelOpenRequest, payload: Uint8Array) =>
-    createTunnelAnswer({
-      context,
-      payload,
-      topicID: request.answerTopicID,
-      mayRepeat: () => openings.mayRepeat(request.peer.did),
-    })
+    createTunnelAnswer({ context, payload, topicID: request.answerTopicID })
+  const takeSession = (key: string, epoch: bigint) => {
+    const place = sessions.tryTake(key)
+    if (place != null) return place
+    const waiting = [...entries].find(
+      ([entry, opened]) => opened < epoch && entry.isWaiting() && tunnelUseKey(entry.use) === key,
+    )
+    waiting?.[0].giveUpPlace()
+    return sessions.tryTake(key)
+  }
   type RefuseParams = {
     request: TunnelOpenRequest
     known: KnownOpening
@@ -77,6 +83,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
     const definition = Object.hasOwn(definitions, protocol) ? definitions[protocol] : undefined
     const { serve } = definition ?? {}
     const { signal } = pass
+    const { epoch } = opening.epoch
     if (serve == null || access.isRefused({ memberDID: peer.did, protocol })) {
       const reason = serve == null ? 'unsupported' : 'refused'
       void refuse({ request, known, reason, signal })
@@ -89,7 +96,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
       access,
       request,
       idleTimeoutMs: definition?.idleTimeoutMs,
-      takeSession: () => sessions.tryTake(tunnelUseKey({ memberDID: peer.did, protocol })),
+      takeSession: () => takeSession(tunnelUseKey({ memberDID: peer.did, protocol }), epoch),
       createAnswer: (payload) => answerFor(request, payload),
       serve: (transport) =>
         serve.call(definition, {
@@ -110,8 +117,9 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
       ended: () => living.delete(known.digest),
     })
     living.set(known.digest, entry)
-    entries.add(entry)
+    entries.set(entry, epoch)
     void entry.finished.then(() => entries.delete(entry))
+    added?.()
   }
 
   const check = async (opening: IncomingOpening, signal: AbortSignal) => {
@@ -129,7 +137,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
         openings.repeat(known)
         return
       }
-      if (!openings.mayOpen(known.memberDID)) return
+      if (!context.slots.openings.tryTake(known.memberDID)) return
       openings.remember(known)
       try {
         await request.verify()
@@ -148,7 +156,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
   const refreshRound = async (signal: AbortSignal) => {
     const round = access.startRound()
     const served = new Map<string, Array<AcceptedTunnel>>()
-    for (const entry of entries) {
+    for (const entry of entries.keys()) {
       if (!entry.isServed()) continue
       const key = tunnelUseKey(entry.use)
       served.set(key, [...(served.get(key) ?? []), entry])
@@ -157,7 +165,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
       [...served.values()].map(async (tunnels) => {
         const [first] = tunnels
         if (first == null) return
-        const decision = await access.ask(first.use, signal)
+        const decision = await access.askAgain(first.use, signal)
         if (access.round() !== round) return
         await Promise.all(
           tunnels.map(async (entry) => {
@@ -171,7 +179,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
   }
 
   return {
-    entries: () => [...entries],
+    entries: () => [...entries.keys()],
     receive: (opening) => {
       if (stopping.signal.aborted) return
       const releaseSender = context.slots.senders.tryTake(opening.senderDID)
@@ -191,13 +199,14 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
       pass.abort()
       pass = new AbortController()
       openings.clear()
-      for (const entry of [...entries]) entry.epochChanged(changes)
+      for (const entry of [...entries.keys()]) entry.epochChanged(changes)
     },
     end: (end) => {
       stopping.abort(end.error)
       pass.abort()
+      access.end()
       openings.clear()
-      for (const entry of [...entries]) entry.end(end)
+      for (const entry of [...entries.keys()]) entry.end(end)
     },
     refresh: async () => {
       if (stopping.signal.aborted) return
@@ -215,7 +224,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
     },
     drained: async () => {
       await access.drained()
-      while (entries.size > 0) await Promise.all([...entries].map((entry) => entry.finished))
+      while (entries.size > 0) await Promise.all([...entries.keys()].map((entry) => entry.finished))
       await access.drained()
     },
   }

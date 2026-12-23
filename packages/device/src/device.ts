@@ -300,7 +300,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     registry,
     hubs,
     mover,
-    tunnelSlots: createDeviceTunnelSlots(),
+    tunnelSlots: createDeviceTunnelSlots({ now: () => params.runtime.monotonicNow() }),
     work,
     emit,
     start,

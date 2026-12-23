@@ -21,7 +21,7 @@ export async function createTunnelWorld({ size = 1, logger }: { size?: number; l
   const members = [group.committer, ...group.members].map((member) => {
     const { id: did } = member.identity
     const listeners = new Set<TunnelListener>()
-    const slots = createDeviceTunnelSlots()
+    const slots = createDeviceTunnelSlots({ now: () => performance.now() })
     const link = hub.connect(did)
     const topics = createTunnelTopicOpener({ hub: () => link, localDID: did, logger })
     const state = {

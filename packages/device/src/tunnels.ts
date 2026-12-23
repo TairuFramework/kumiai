@@ -108,13 +108,15 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
     openTopic: topics.open,
     isConnected: () => isConnected,
   }
-  const acceptor = createTunnelAcceptor({ context, definitions, group: params.group })
+  const acceptor = createTunnelAcceptor({
+    context,
+    definitions,
+    group: params.group,
+    added: () => watchPeers(),
+  })
   const incoming = createTunnelIncoming({
     context,
-    receive: (opening) => {
-      acceptor.receive(opening)
-      watchPeers()
-    },
+    receive: acceptor.receive,
   })
 
   const entries = () => [...outgoing.keys(), ...acceptor.entries()]

@@ -25,7 +25,7 @@ function setup() {
   const context = {
     localDID: 'did:example:alice',
     runtime,
-    slots: createDeviceTunnelSlots(),
+    slots: createDeviceTunnelSlots({ now: () => performance.now() }),
     isConnected: () => true,
     groupEpoch: () => 1,
     hub: () => {

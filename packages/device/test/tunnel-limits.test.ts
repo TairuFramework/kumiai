@@ -2,7 +2,8 @@ import { expect, test } from 'vitest'
 
 import {
   createKeyedTunnelSlots,
-  createTunnelRate,
+  createTunnelBucket,
+  createTunnelOpeningRate,
   createTunnelSlots,
 } from '../src/tunnel-limits.js'
 
@@ -67,16 +68,62 @@ test('keyed slots count each key and forget keys without places', () => {
   expect(slots.size()).toBe(0)
 })
 
-test('a rate allows its limit in each window for each key', () => {
+test('a bucket allows its burst and fills up with time', () => {
   let now = 0
-  const rate = createTunnelRate({ limit: 2, windowMs: 1000, now: () => now })
-  expect([rate.allows('a'), rate.allows('a'), rate.allows('a')]).toEqual([true, true, false])
-  expect(rate.allows('b')).toBe(true)
+  const bucket = createTunnelBucket({ burst: 2, perSecond: 2, now: () => now })
+  const take = () => bucket.tryTake()
+  expect([take(), take(), take()]).toEqual([true, true, false])
+  now = 499
+  expect(take()).toBe(false)
+  now = 500
+  expect([take(), take()]).toEqual([true, false])
+  now = 60_000
+  expect(bucket.isFull()).toBe(true)
+  expect([take(), take(), take()]).toEqual([true, true, false])
+})
+
+test('one member gets 5 openings and then 1 each second', () => {
+  let now = 0
+  const rate = createTunnelOpeningRate({ now: () => now })
+  const take = (count: number) =>
+    Array.from({ length: count }, () => rate.tryTake('a')).filter(Boolean).length
+  expect(take(10)).toBe(5)
   now = 999
-  expect(rate.allows('a')).toBe(false)
+  expect(take(1)).toBe(0)
   now = 1000
-  expect(rate.allows('a')).toBe(true)
-  now = 5000
-  rate.prune()
-  expect(rate.size()).toBe(0)
+  expect(take(10)).toBe(1)
+  now = 4000
+  expect(take(10)).toBe(3)
+})
+
+test('the device gets 32 openings and then 3 each second', () => {
+  let now = 0
+  const rate = createTunnelOpeningRate({ now: () => now })
+  const take = (from: number) =>
+    Array.from({ length: 50 }, (_, index) => rate.tryTake(`${from + index}`)).filter(Boolean).length
+  expect(take(0)).toBe(32)
+  now = 1000
+  expect(take(100)).toBe(3)
+  now = 60_000
+  expect(take(200)).toBe(32)
+})
+
+test('a refused opening takes nothing from the other bucket and full members are forgotten', () => {
+  let now = 0
+  const rate = createTunnelOpeningRate({ now: () => now })
+  for (let index = 0; index < 100; index++) rate.tryTake('a')
+  for (let index = 0; index < 27; index++) expect(rate.tryTake(`other ${index}`)).toBe(true)
+  for (let index = 0; index < 100; index++) expect(rate.tryTake('b')).toBe(false)
+  now = 2000
+  expect([1, 2, 3, 4, 5, 6].map(() => rate.tryTake('b'))).toEqual([
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+  ])
+  now = 60_000
+  rate.tryTake('c')
+  expect(rate.size()).toBe(1)
 })

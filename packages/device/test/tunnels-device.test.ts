@@ -39,7 +39,7 @@ function joinTunnels(f: Setup, did: string, handle: Handle) {
   const context: TunnelContext = {
     localDID: did,
     runtime: createRuntime(),
-    slots: createDeviceTunnelSlots(),
+    slots: createDeviceTunnelSlots({ now: () => performance.now() }),
     hub: () => lease,
     isConnected: () => true,
     groupEpoch: () => Number(handle.epoch),
