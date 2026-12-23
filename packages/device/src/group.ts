@@ -1,13 +1,15 @@
 import type { AppDeliveryStalled, GroupProtocolDefinition, ProtocolSurface } from '@kumiai/rpc'
 
 import type { DeviceGroupCommits } from './commits.js'
-import type { DeviceGroup, DeviceProtocols } from './device-types.js'
+import type { DeviceGroup, DeviceProtocols, GroupHealth } from './device-types.js'
 import { GroupForgottenError } from './errors.js'
 import type { GroupRuntime } from './group-runtime.js'
 import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 
 export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
+  health(): GroupHealth
+  recover(): Promise<{ advanced: boolean }>
   forget?(): Promise<void>
   commits: DeviceGroupCommits
   record(): GroupRecord
@@ -24,6 +26,8 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
   currentRecord,
   commits,
   forget,
+  health,
+  recover,
 }: CreateDeviceGroupViewParams<Protocols>): DeviceGroup<Protocols> {
   const check = () => {
     if (record().status === 'forgotten') throw new GroupForgottenError()
@@ -33,6 +37,13 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     return runtime()
   }
   return {
+    health,
+    recover: async () => {
+      check()
+      const status = runtime().status()
+      if (status.stopped) throw status.error
+      return recover()
+    },
     get status() {
       check()
       return record().status === 'removed' ? 'removed' : 'active'

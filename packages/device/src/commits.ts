@@ -26,8 +26,9 @@ import type {
   LaneResult,
   LaneResultHandlers,
   PendingCommit,
+  RecoveryDriverPeer,
 } from '@kumiai/rpc'
-import { CommitDeadlineError, commitThroughPeer } from '@kumiai/rpc'
+import { CommitDeadlineError, commitThroughPeer, recoverThroughPeer } from '@kumiai/rpc'
 import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 
@@ -60,6 +61,8 @@ class SettlementPendingError extends Error {
 
 export type DeviceGroupCommits = {
   journal: CommitJournal
+  drained(): Promise<void>
+  recover(peer: RecoveryDriverPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
   replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
   settle(peer?: CommitDriverPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
@@ -186,16 +189,18 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         return { kind: 'ledger', result }
       },
     })
+  const unretained = new Set<string>()
   const retainReenact = async (result: LaneResult) => {
-    const bodies = result.reenact
-    if (bodies == null || bodies.length === 0) return
+    for (const body of result.reenact ?? []) unretained.add(body)
+    if (unretained.size === 0) return
+    const bodies = [...unretained]
     const candidate = await registry
       .access(groupID)
       .read(async (handle) => serializeGroupState(handle))
     await storage.withTransaction(storage.base, async (tx) => {
       const records = (await storage.device(tx)).groups
       const group = await records.get(groupID)
-      if (group == null) throw new Error('Group record missing')
+      if (group == null || group.status === 'forgotten') throw new Error('Group record missing')
       const receipt = {
         publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
         outcome: 'recovered' as const,
@@ -206,6 +211,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       if (!(await records.replace({ ...group, receipts: [...group.receipts, receipt] })))
         throw new GroupRecordConflictError(groupID)
     })
+    for (const body of bodies) unretained.delete(body)
   }
   const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
     const record = decodeCommitRecord(receipt.journal)
@@ -431,6 +437,44 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         .then(async () => {
           await retainReenact(await peer.replay())
           await settle(peer)
+        })
+      commands = run
+      return run
+    },
+    drained: () =>
+      commands.then(
+        () => {},
+        () => {},
+      ),
+    recover: (peer, eligible) => {
+      const run = commands
+        .catch(() => {})
+        .then(async () => {
+          let retentionError: unknown
+          let retentionFailed = false
+          const result = await recoverThroughPeer({
+            peer,
+            handlers: {
+              onLostMembership: async () => {},
+              onLostLedger: async () => {},
+              onReenact: async (tokens) => {
+                if (eligible()) await retainReenact({ reenact: tokens })
+              },
+              onHousekeepingError: (error) => {
+                retentionFailed = true
+                retentionError = error
+              },
+            },
+          })
+          if (retentionFailed) throw retentionError
+          if (!eligible()) throw new Error('Group recovery is unavailable')
+          await retainReenact({})
+          await settle(peer)
+          return { advanced: result.advanced }
+        })
+        .catch((error) => {
+          onReconcile?.()
+          throw error
         })
       commands = run
       return run
