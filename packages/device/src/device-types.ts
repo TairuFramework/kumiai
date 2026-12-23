@@ -104,7 +104,19 @@ export type DeviceFrameRef = {
   topicID: string
   position: string
 }
+export type GroupHealth = {
+  hub: 'connected' | 'connecting' | 'unavailable' | 'none'
+  activation: 'active' | 'pending' | 'refused'
+  recovery: 'idle' | 'running' | 'stranded' | 'renewalRequired'
+  running: boolean
+  blocked: null | {
+    reason: 'hub' | 'settlement' | 'hook' | 'recoveryRefused' | 'failed'
+    error?: unknown
+  }
+}
 export type DeviceGroup<Protocols extends DeviceProtocols> = {
+  recover(): Promise<{ advanced: boolean }>
+  health(): GroupHealth
   id: string
   status: 'active' | 'removed'
   forget(): Promise<void>
@@ -121,6 +133,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   dropFrame(frame: DeviceFrameRef): Promise<void>
 }
 export type DeviceEventMap = {
+  healthChanged: { groupID: string; health: GroupHealth }
   hubStatus: { hubURL: string; status: HubLikeEvent }
   groupJoined: {
     cause: 'create' | 'join' | 'rejoin'

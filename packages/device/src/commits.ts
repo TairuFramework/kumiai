@@ -25,8 +25,9 @@ import type {
   LaneResult,
   LaneResultHandlers,
   PendingCommit,
+  RecoveryDriverPeer,
 } from '@kumiai/rpc'
-import { CommitDeadlineError, commitThroughPeer } from '@kumiai/rpc'
+import { CommitDeadlineError, commitThroughPeer, recoverThroughPeer } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 
 import { createDeviceCommitJournal } from './commit-journal.js'
@@ -58,6 +59,7 @@ class SettlementPendingError extends Error {
 
 export type DeviceGroupCommits = {
   journal: CommitJournal
+  recover(peer: RecoveryDriverPeer): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
   replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
   settle(peer?: CommitDriverPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
@@ -432,6 +434,35 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         .then(async () => {
           await retainReenact(await peer.replay())
           await settle(peer)
+        })
+      commands = run
+      return run
+    },
+    recover: (peer) => {
+      const run = commands
+        .catch(() => {})
+        .then(async () => {
+          let retentionError: unknown
+          let retentionFailed = false
+          const result = await recoverThroughPeer({
+            peer,
+            handlers: {
+              onLostMembership: async () => {},
+              onLostLedger: async () => {},
+              onReenact: async (tokens) => retainReenact({ reenact: tokens }),
+              onHousekeepingError: (error) => {
+                retentionFailed = true
+                retentionError = error
+              },
+            },
+          })
+          if (retentionFailed) throw retentionError
+          await settle(peer)
+          return { advanced: result.advanced }
+        })
+        .catch((error) => {
+          onReconcile?.()
+          throw error
         })
       commands = run
       return run

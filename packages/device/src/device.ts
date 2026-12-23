@@ -209,7 +209,15 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     restarts,
     failures,
     forget,
+    control,
   })
+  const stopDecrypt = registry.registry.onDecryptFailure((event) => load.decryptFailure(event))
+  const stopMismatch = registry.registry.onStateMismatch(({ groupID }) =>
+    load.report(groupID, 'stateMismatch'),
+  )
+  const stopEpoch = registry.registry.onEpochChanged((groupID) =>
+    runtimes.get(groupID)?.recovery?.epochChanged(),
+  )
   const create = createDeviceGroupCreator({
     params,
     registry,
@@ -308,6 +316,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         await retrying
       }),
     dispose: () => {
+      stopDecrypt()
+      stopMismatch()
+      stopEpoch()
       work.close()
       disposing ??= (async () => {
         const errors: Array<unknown> = []
