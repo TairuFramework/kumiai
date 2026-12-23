@@ -48,8 +48,8 @@ export class GroupRecordConflictError extends Error {
 }
 
 export class HubUnavailableError extends Error {
-  constructor(hubURL: string) {
-    super(`Hub unavailable: ${hubURL}`)
+  constructor(hubURL: string, options?: ErrorOptions) {
+    super(`Hub unavailable: ${hubURL}`, options)
     this.name = 'HubUnavailableError'
   }
 }

@@ -30,6 +30,7 @@ export type StateChange = SnapshotChange & {
   before: GroupSnapshot
   after: GroupSnapshot
   appData?: Uint8Array
+  publishID?: string
 }
 export type RegistryDeviceHooks<TScope> = {
   stateChanged?(tx: TScope, change: StateChange): Promise<void>
@@ -101,6 +102,7 @@ type CompareInstallParams<TScope> = { tx: TScope; handle: GroupHandle; seed: boo
 type InstallOrigin = {
   cause: StateChangeCause
   appData?: Uint8Array
+  publishID?: string
   controllerChains?: DeviceControllerChains
 }
 
@@ -227,7 +229,11 @@ export function createDeviceGroupRegistry<TScope>(
     if (input.groupID !== input.handle.groupID) throw new Error('Group ID differs')
     await storage.withTransaction(input.scope ?? storage.base, async (tx) => {
       await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
-      origin({ tx, groupID: input.groupID, value: source })
+      origin({
+        tx,
+        groupID: input.groupID,
+        value: publishID == null ? source : { ...source, publishID },
+      })
       if (publishID != null) {
         const records = (await storage.device(tx)).groups
         const record = await records.get(input.groupID)

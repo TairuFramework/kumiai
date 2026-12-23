@@ -599,8 +599,19 @@ test('a removal demotes an admin once and a custom build cannot leave the role',
   await vi.waitFor(async () => expect((await b.snapshot()).members).toHaveLength(2), {
     timeout: 20_000,
   })
-  await a.remove(bob.did)
+  const { device: dave } = await open()
+  const d = await dave.join(await a.invite((await dave.prepareJoin()).request))
+  const promotion = await signLedgerEntry({
+    identity,
+    entry: { type: 'kumiai.role', groupID: a.id, subject: bob.did, value: 'admin' },
+  })
+  await a.remove(bob.did, { ledgerEntries: [promotion] })
   await vi.waitFor(() => expect(b.status).toBe('removed'), { timeout: 20_000 })
+  await vi.waitFor(
+    async () => expect((await d.snapshot()).epoch).toBe((await a.snapshot()).epoch),
+    { timeout: 20_000 },
+  )
+  expect((await d.snapshot()).members).toHaveLength(2)
 }, 60_000)
 
 for (const anchored of [false, true]) {

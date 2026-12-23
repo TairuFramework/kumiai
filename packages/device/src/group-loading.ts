@@ -1,3 +1,5 @@
+import { RequestError } from '@enkaku/client'
+import { HubError } from '@kumiai/hub-protocol'
 import { isRatchetWindowExceeded } from '@kumiai/mls'
 import type { DecryptFailure } from '@kumiai/mls-rpc'
 import type { AppDeliveryStalled } from '@kumiai/rpc'
@@ -153,6 +155,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         },
         retry: (error) =>
           error instanceof SettlementHookError ||
+          error instanceof HubError ||
+          error instanceof RequestError ||
           (error instanceof Error &&
             (error.name === 'SettlementPendingError' ||
               error.name === 'RecoveryRequiredError' ||
