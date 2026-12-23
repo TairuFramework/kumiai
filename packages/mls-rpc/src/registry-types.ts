@@ -2,6 +2,7 @@ import type { CryptoProvider } from '@kokuin/crypto'
 import {
   type GroupAnchor,
   type GroupHandle,
+  type GroupHandleEncryptParams,
   type GroupHandleEvents,
   type GroupStateMismatchError,
   type HubValue,
@@ -46,6 +47,14 @@ export type WithHandleParams<T, TScope> = {
   fn: (handle: GroupHandle, persist: (handle: GroupHandle) => Promise<void>) => Promise<T>
   scope?: TScope
 }
+
+export type ReceiveHandle = Omit<GroupHandle, 'encrypt' | 'advanceSenderGeneration' | 'clone'>
+
+export type ReceiveOutcome<T> = { result: T; accepted: number }
+
+export type ReceiveFn<T> = (
+  handle: ReceiveHandle,
+) => Promise<ReceiveOutcome<T> | { finish: () => ReceiveOutcome<T> }>
 
 export type ReadHandleParams<T, TScope> = {
   groupID: string
@@ -152,7 +161,17 @@ export type PublishEpochParams = {
   members?: ReadonlySet<string>
 }
 
-export type RestoredSenderTargetParams = { groupID: string; epoch: number; hwm: number }
+export type SenderEpochParams = { groupID: string; epoch: number }
+
+export type ObservedSenderMarkParams = SenderEpochParams & { hwm: number }
+
+export type TakeGenerationParams<TScope> = {
+  groupID: string
+  entry: Entry<TScope>
+  handle: GroupHandle
+}
+
+export type EncryptMessageParams = GroupHandleEncryptParams & { groupID: string }
 
 export type RestoreSharedParams<TScope> = { scope: TScope; groupID: string; generation: number }
 
@@ -271,7 +290,6 @@ export function scheduleTimer(callback: () => void, delayMs: number): { cancel()
 export type Entry<TScope> = {
   handle: GroupHandle | null
   mutex: Mutex
-  senderLease: { epoch: number; hwm: number } | null
   senderRenewal: Promise<boolean> | null
   writeGate: Promise<void> | null
   intent: TransactionIntent<TScope> | null
@@ -371,7 +389,7 @@ export type PublishedControlSnapshot = {
 
 export type RestoredHandle = { handle: GroupHandle; stateVersion: number; senderHWM: number }
 
-export type SenderFloor = { epoch: number; hwm: number; generation: number }
+export type SenderRecord = { epoch: number; next: number; limit: number; mark: number }
 
 export type RegistryHandleEvents = {
   [Event in keyof GroupHandleEvents]: { groupID: string; data: GroupHandleEvents[Event] }

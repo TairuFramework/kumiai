@@ -117,9 +117,10 @@ async function rotatedDialerWithEpochEvents() {
       invite,
     })
   ).newGroup
-  vi.spyOn(registry, 'withReceiveHandle').mockImplementation(
-    async (_groupID, fn) => (await fn(group.committer.handle)).result,
-  )
+  vi.spyOn(registry, 'withReceiveHandle').mockImplementation(async (_groupID, fn) => {
+    const outcome = await fn(group.committer.handle)
+    return ('finish' in outcome ? outcome.finish() : outcome).result
+  })
   for (const member of fixture.group.members) await member.registry.dispose()
   return {
     dialer,

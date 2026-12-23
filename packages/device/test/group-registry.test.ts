@@ -12,6 +12,7 @@ import {
   restoreGroupState,
   serializeGroupState,
   signLedgerEntry,
+  GroupHandle,
 } from '@kumiai/mls'
 import {
   buildLedgerCommit,
@@ -271,9 +272,10 @@ test('sender reservations and unchanged saves produce no app effect', async () =
   await f.device
     .access(f.group.groupID)
     .mutate((handle, persist) => handle.reserveHandshakeGeneration(persist))
-  await f.device.registry.withSenderHandle(f.group.groupID, (handle) =>
-    handle.encrypt({ plaintext: new Uint8Array([1]) }),
-  )
+  await f.device.registry.encrypt({
+    groupID: f.group.groupID,
+    plaintext: new Uint8Array([1]),
+  })
   expect(f.effects).toEqual([])
   await f.device.registry.dispose()
 })
@@ -925,18 +927,25 @@ async function sendDuringCommit<TScope>({
   groupID,
   until,
 }: SendDuringCommitParams<TScope>) {
-  await registry.withSenderHandle(groupID, async () => {})
+  const plaintext = new Uint8Array([1])
+  await registry.encrypt({ groupID, plaintext })
   const transaction = storage.withTransaction.bind(storage)
   const sent = Promise.withResolvers<void>()
   vi.spyOn(storage, 'withTransaction').mockImplementationOnce((scope, fn) =>
     transaction(scope, async (tx) => {
       const result = await fn(tx)
       const entered = Promise.withResolvers<void>()
-      const send = registry.withSenderHandle(groupID, async () => {
+      const encrypt = GroupHandle.prototype.encrypt
+      vi.spyOn(GroupHandle.prototype, 'encrypt').mockImplementationOnce(async function (
+        this: GroupHandle,
+        message,
+      ) {
         entered.resolve()
         await until
+        return encrypt.call(this, message)
       })
-      send.then(sent.resolve, sent.reject)
+      const send = registry.encrypt({ groupID, plaintext })
+      send.then(() => sent.resolve(), sent.reject)
       await entered.promise
       return result
     }),

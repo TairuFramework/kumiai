@@ -270,7 +270,15 @@ export class RegistryMutations<TScope> {
         }
         let expected = prepared.expected
         let receiverState = prepared.receiverState
+        const sender = working.senderGeneration()
+        const assertSenderUnchanged = (): void => {
+          if (working.epoch === before.epoch && working.senderGeneration() !== sender)
+            throw new Error(
+              `A handle callback moved the sender generation of group ${groupID}; use encrypt() to send`,
+            )
+        }
         const persistCheckpoint = async (handle: GroupHandle): Promise<void> => {
+          assertSenderUnchanged()
           if (receiverState != null) {
             const version = await this.#params.lifecycle.persist({
               scope,
@@ -310,6 +318,7 @@ export class RegistryMutations<TScope> {
           expected: { ...expected },
           persist: persistCheckpoint,
         })
+        assertSenderUnchanged()
         this.#params.durableOpen.throwIfUncertainOpen(groupID)
         if (!persist) return result
         if (receiverState != null) {
@@ -552,8 +561,11 @@ export class RegistryMutations<TScope> {
                 const baseResolver = this.#params.core.resolverFor(this.#params.core.scopes.base)
                 if (baseResolver != null) handle.setControllerChainResolver(baseResolver)
                 entry.handle = handle
-                entry.senderLease = senderHWM == null ? null : { epoch: live.epoch, hwm: senderHWM }
-                this.#params.snapshots.publishCommitted(groupID, { handle, version: written })
+                this.#params.snapshots.publishCommitted(groupID, {
+                  handle,
+                  version: written,
+                  senderHWM,
+                })
               },
             })
           }

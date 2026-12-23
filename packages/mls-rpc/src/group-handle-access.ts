@@ -43,6 +43,7 @@ export function createRegistryHandleAccess<TScope>(
         scope,
         options: { entrySlot: params.entrySlot },
       }),
+    encrypt: (message) => registry.encrypt({ groupID, ...message }),
     replace: async ({ next, guard }) => {
       const precondition = params.precondition?.(next)
       if (params.adoptHandle != null)

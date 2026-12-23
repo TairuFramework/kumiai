@@ -455,7 +455,7 @@ export class RegistryLifecycle<TScope> {
               ? (entry.handle ?? committed)
               : committed,
           version: { epoch: storedEpoch(row), stateVersion: restored.stateVersion },
-          senderHWM,
+          senderHWM: scope === this.#params.core.scopes.base ? senderHWM : undefined,
         })
       },
     })

@@ -93,7 +93,6 @@ export class RegistryCore<TScope> {
       entry = {
         handle: null,
         mutex: createMutex(),
-        senderLease: null,
         senderRenewal: null,
         writeGate: null,
         intent: null,

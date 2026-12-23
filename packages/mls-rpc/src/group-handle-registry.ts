@@ -14,12 +14,14 @@ import {
   type ControlSnapshot,
   type DeleteHandleParams,
   DISPOSE_STATUS_TIMEOUT_MS,
+  type EncryptMessageParams,
   type GroupHandleRegistryParams,
   type IsPersistedEpochParams,
   MissingGroupMLSStateError,
   MUTEX_ACQUIRE_TIMEOUT_MS,
   type OpenStagedFn,
   type ReadHandleParams,
+  type ReceiveFn,
   type RegistryHandleEvents,
   type ReplaceHandleParams,
   type SeedParams,
@@ -35,6 +37,7 @@ export type { GroupReload } from './registry-reload.js'
 export {
   type ControlSnapshot,
   type DeleteHandleParams,
+  type EncryptMessageParams,
   GroupHandleConflictError,
   GroupHandleRegistryDisposedError,
   type GroupHandleRegistryParams,
@@ -48,6 +51,9 @@ export {
   type OpenStagedFn,
   type ReadHandleParams,
   type ReceiveFlushScheduler,
+  type ReceiveFn,
+  type ReceiveHandle,
+  type ReceiveOutcome,
   type RegistryHandleEvents,
   type ReplaceHandleParams,
   type ScheduledTask,
@@ -173,10 +179,7 @@ export class GroupHandleRegistry<TScope> {
     return this.#mutations.withHandle(params)
   }
 
-  withReceiveHandle<T>(
-    groupID: string,
-    fn: (handle: GroupHandle) => Promise<{ result: T; accepted: number }>,
-  ): Promise<T> {
+  withReceiveHandle<T>(groupID: string, fn: ReceiveFn<T>): Promise<T> {
     return this.#receive.withReceiveHandle(groupID, fn)
   }
 
@@ -254,8 +257,8 @@ export class GroupHandleRegistry<TScope> {
     }
   }
 
-  withSenderHandle<T>(groupID: string, fn: (handle: GroupHandle) => Promise<T>): Promise<T> {
-    return this.#senderLease.withSenderHandle(groupID, fn)
+  encrypt(params: EncryptMessageParams): Promise<Uint8Array> {
+    return this.#senderLease.encrypt(params)
   }
 
   awaitRowOwner(groupID: string): Promise<void> {

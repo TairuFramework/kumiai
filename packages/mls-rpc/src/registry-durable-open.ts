@@ -161,7 +161,6 @@ export class RegistryDurableOpen<TScope> {
                     epoch: captured.serialized.epoch,
                     stateVersion: captured.expected.stateVersion + 1,
                   },
-                  senderHWM: captured.entry.senderLease?.hwm,
                 })
               }
               return false

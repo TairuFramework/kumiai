@@ -751,7 +751,7 @@ test('sender leases and explicit receive flush boundaries retain their persist c
     beforeBobSaves
   const beforeReserves = s.aliceMember.store.count('reserveSenderGenerations')
   const reserves = () => s.aliceMember.store.count('reserveSenderGenerations') - beforeReserves
-  const sender = vi.spyOn(aliceRegistry, 'withSenderHandle')
+  const sender = vi.spyOn(aliceRegistry, 'encrypt')
   const receive = vi.spyOn(bobRegistry, 'withReceiveHandle')
   const frames: Array<Uint8Array> = []
   for (let index = 0; index < 384; index++)
@@ -808,9 +808,10 @@ test('a receive callback that finishes after dispose is rejected and its frame s
   const groupID = g.groupID
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const frame = await sender.registry.withSenderHandle(groupID, (h) =>
-    h.encrypt({ plaintext: new TextEncoder().encode('message') }),
-  )
+  const frame = await sender.registry.encrypt({
+    groupID,
+    plaintext: new TextEncoder().encode('message'),
+  })
   const receive = receiver.registry.withReceiveHandle(groupID, async (h) => {
     entered.resolve()
     await release.promise

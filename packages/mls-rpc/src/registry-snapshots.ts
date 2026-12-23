@@ -243,7 +243,6 @@ export class RegistrySnapshots<TScope> {
       this.#controlSnapshots.delete(groupID)
       this.#admissions.delete(groupID)
       this.#unavailableEpochs.delete(groupID)
-      this.#params.senderLease.senderFloors.delete(groupID)
       this.#committedAbsent.add(groupID)
       this.#params.core.generations.set(groupID, this.#params.core.generation(groupID) + 1)
       return true
@@ -255,12 +254,12 @@ export class RegistrySnapshots<TScope> {
     const replacing = entry.handle !== state.handle
     entry.handle = state.handle
     if (replacing) {
-      entry.senderLease =
-        state.senderHWM == null ? null : { epoch: version.epoch, hwm: state.senderHWM }
       entry.receiverDirty = 0
       entry.receiverGenerationRanges.clear()
       entry.receiverSpentGenerations.clear()
     }
+    if (state.senderHWM != null)
+      this.#params.senderLease.observe({ groupID, epoch: version.epoch, hwm: state.senderHWM })
     entry.durableEpoch = version.epoch
     entry.durableVersion = version.stateVersion
     this.#committedAbsent.delete(groupID)

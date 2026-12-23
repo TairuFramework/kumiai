@@ -812,7 +812,6 @@ test.each(['receive flush', 'staged open', 'durable mutation'] as const)(
         groupID: s.groupID,
         fn: async (handle) => {
           expect(serializeGroupState(handle)).toEqual(after.serialized)
-          await handle.encrypt({ plaintext: bytes })
         },
       }),
     ).resolves.toBeUndefined()
@@ -897,8 +896,6 @@ test('a transaction refresh takes advanced control state and skips reserved send
                 .sort(),
             )
             expect(generation(handle)).toBe(state.senderGenerationHWM)
-            await handle.encrypt({ plaintext: bytes })
-            expect(generation(handle)).toBeGreaterThan(state.senderGenerationHWM)
           },
         }),
       ),
@@ -925,14 +922,7 @@ test('a transaction refresh takes advanced control state and skips reserved send
     nextSave(params)
     return next(params)
   })
-  await expect(
-    registry.withHandle({
-      groupID: s.groupID,
-      fn: async (handle) => {
-        await handle.encrypt({ plaintext: bytes })
-      },
-    }),
-  ).resolves.toBeUndefined()
+  await registry.withHandle({ groupID: s.groupID, fn: async () => {} })
   expect(nextSave).toHaveBeenCalledTimes(1)
   expect(nextSave.mock.calls[0]?.[0].expected).toEqual({
     epoch: newest.serialized.epoch,
