@@ -2,6 +2,7 @@ import { createMemoryRecoveryJournal, drainUntil } from '@kumiai/rpc-testing'
 import { defineErrors, getErrorDetails, hasCategory } from '@sozai/error'
 import { expect, test, vi } from 'vitest'
 
+import { buildLedgerCommit } from './fixtures/peer.js'
 import { prepareUnconfirmedRecovery } from './fixtures/unconfirmed-recovery.js'
 
 const Failures = defineErrors('TT', { CONNECTION_DOWN: 'unavailable' })
@@ -19,6 +20,30 @@ test('a connection lost before a recovery publication exists stays unavailable',
   vi.spyOn(s.alice.mls, 'prepareRecovery').mockRejectedValue(failure)
   await expect(s.alice.peer.recover()).rejects.toBe(failure)
   expect(await s.recoveryJournal.get()).toBeNull()
+})
+
+test('a connection lost after another commit replaced the recovery stays unavailable', async () => {
+  const s = await setup()
+  const failure = connectionDown()
+  const put = s.recoveryJournal.put.bind(s.recoveryJournal)
+  const stored = vi.spyOn(s.recoveryJournal, 'put').mockImplementationOnce(async (record) => {
+    await put(record)
+    await s.bob.peer.commit({
+      build: buildLedgerCommit({ member: s.bob, tokens: ['circle:x=Bob'] }),
+    })
+    vi.spyOn(s.alice.mls, 'createRecoveryRequest').mockRejectedValue(failure)
+  })
+  const cleared = vi.spyOn(s.recoveryJournal, 'clear')
+  let error: unknown
+  void s.alice.peer.recover().catch((reason: unknown) => {
+    error = reason
+  })
+  await drainUntil({ done: () => error != null, description: 'recovery settled' })
+  expect(error).toBe(failure)
+  expect(stored).toHaveBeenCalledOnce()
+  expect(cleared).toHaveBeenCalledOnce()
+  expect(await s.recoveryJournal.get()).toBeNull()
+  expect(s.confirmations()).toBe(0)
 })
 
 test('a connection lost after the recovery publication exists interrupts the recovery', async () => {
