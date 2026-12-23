@@ -109,7 +109,10 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
         retention: appLogRetentionSeconds,
       })
     state.anchor = { secret, epoch }
-    if (advance != null) state.capturedAdvance = advance
+    if (advance != null) {
+      state.capturedAdvance = advance
+      state.anchorReadOwed = true
+    }
     state.anchorPending = undefined
     state.sealError = undefined
     finishSealBarrier()
