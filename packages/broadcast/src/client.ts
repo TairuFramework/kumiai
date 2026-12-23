@@ -20,6 +20,7 @@ export type GatheredReply<T = unknown> = { senderDID: string; value: T }
 export type BroadcastClientParams = {
   transport: TransportType<BroadcastMessage, BroadcastMessage>
   runtime?: Runtime
+  waitForReplies?: () => Promise<void> | undefined
 }
 
 const DEFAULT_TIMEOUT_MS = 5000
@@ -48,6 +49,7 @@ export class BroadcastClient extends Disposer {
   #transport: TransportType<BroadcastMessage, BroadcastMessage>
   #getRandomID: () => string
   #pending: Map<string, PendingEntry> = new Map()
+  #waitForReplies: () => Promise<void> | undefined
 
   constructor(params: BroadcastClientParams) {
     super({
@@ -62,6 +64,7 @@ export class BroadcastClient extends Disposer {
     })
     this.#transport = params.transport
     this.#getRandomID = (params.runtime ?? createRuntime()).getRandomID
+    this.#waitForReplies = params.waitForReplies ?? (() => undefined)
     void this.#read().catch(() => {})
   }
 
@@ -81,6 +84,15 @@ export class BroadcastClient extends Disposer {
       }
       this.#pending.get(data.rid)?.collect(data as ReplyData, senderDID)
     }
+  }
+
+  async #send({ prc, data }: { prc: string; data: RequestData }): Promise<void> {
+    const waiting = this.#waitForReplies()
+    if (waiting != null) {
+      await waiting
+      if (!this.#pending.has(data.rid)) return
+    }
+    await this.#transport.write({ payload: { typ: 'ctrl', prc, data } })
   }
 
   async dispatch({ prc, data = {} }: BroadcastClientDispatchParams): Promise<void> {
@@ -120,12 +132,10 @@ export class BroadcastClient extends Disposer {
           reject(new Error('BroadcastClient disposed'))
         },
       })
-      this.#transport
-        .write({ payload: { typ: 'ctrl', prc, data: { kind: 'req', rid, prm } } })
-        .catch((error) => {
-          cleanup()
-          reject(error)
-        })
+      this.#send({ prc, data: { kind: 'req', rid, prm } }).catch((error) => {
+        cleanup()
+        reject(error)
+      })
     })
   }
 
@@ -177,16 +187,9 @@ export class BroadcastClient extends Disposer {
         settle({ ok: true })
         return
       }
-      let write: Promise<void>
-      try {
-        write = this.#transport.write({
-          payload: { typ: 'ctrl', prc, data: { kind: 'req', rid, prm, gather: true } },
-        })
-      } catch (error) {
-        settle({ ok: false, error })
-        return
-      }
-      void write.catch((error) => settle({ ok: false, error }))
+      this.#send({ prc, data: { kind: 'req', rid, prm, gather: true } }).catch((error) =>
+        settle({ ok: false, error }),
+      )
     })
   }
 }
