@@ -114,6 +114,7 @@ An ephemeral frame reaches a receiver when the hub accepted it after that receiv
 Its listeners must register within the acknowledgement TTL, while the receiver still holds the frame's epoch.
 Early subscription on anchor capture and pending-frame handover cover the single-epoch walk window.
 Before subscription acknowledgement, beyond the TTL, or across further epoch advances, ephemeral delivery remains best-effort.
+A protocol `request` or `gather` waits for the caller's own subscription before it is sent, within its timeout, so replies can reach the caller. Members that are not yet subscribed can still miss it.
 
 ## Anchored commit coverage
 
