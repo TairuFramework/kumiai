@@ -1,3 +1,5 @@
+import type { TunnelRefusalReason } from '@kumiai/mls'
+
 export class DeviceDisposedError extends Error {
   constructor() {
     super('Device is disposed')
@@ -190,5 +192,40 @@ export class TunnelClosedError extends Error {
 
   get reason(): TunnelCloseReason {
     return this.#reason
+  }
+}
+
+export class TunnelRefusedError extends Error {
+  #reason: TunnelRefusalReason
+
+  constructor(reason: TunnelRefusalReason) {
+    super(`Tunnel refused: ${reason}`)
+    this.name = 'TunnelRefusedError'
+    this.#reason = reason
+  }
+
+  get reason(): TunnelRefusalReason {
+    return this.#reason
+  }
+}
+
+export class TunnelTimeoutError extends Error {
+  constructor(memberDID: string, options?: ErrorOptions) {
+    super(`No tunnel to ${memberDID} in time`, options)
+    this.name = 'TunnelTimeoutError'
+  }
+}
+
+export class TunnelMemberError extends Error {
+  #memberDID: string
+
+  constructor(memberDID: string, options?: ErrorOptions) {
+    super(`Not another member of the group: ${memberDID}`, options)
+    this.name = 'TunnelMemberError'
+    this.#memberDID = memberDID
+  }
+
+  get memberDID(): string {
+    return this.#memberDID
   }
 }
