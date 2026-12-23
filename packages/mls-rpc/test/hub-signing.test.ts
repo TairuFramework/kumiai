@@ -410,24 +410,26 @@ test('withRotationSigner closes the signer before adopting', async () => {
   expect(refused).toBe(true)
 })
 
-test('every path refuses the hub epoch-key label', async () => {
-  const real = await createRealGroup(0, 'reserved-export')
-  const handle = real.committer.handle
-  const access = simpleHandleAccess({ handle: () => handle, adopt: () => {} })
-  const groupCrypto = createGroupCrypto({ access })
-  for (const length of [undefined, 16, 64]) {
-    await expect(
-      Promise.resolve().then(() =>
-        groupCrypto.exportSecret({ label: HUB_EPOCH_KEY_LABEL, length }),
-      ),
-    ).rejects.toThrow(`exportSecret: label '${HUB_EPOCH_KEY_LABEL}' is reserved`)
-  }
-  expect(() => createGroupCrypto({ access, entryLabel: HUB_EPOCH_KEY_LABEL })).toThrow()
-  await expect(deriveEntryKey({ handle, label: HUB_EPOCH_KEY_LABEL })).rejects.toThrow()
-  expect(() => assertExportLabel(ENTRY_SEAL_LABEL)).toThrow()
-  expect(() => assertExportLabel(HUB_EPOCH_KEY_LABEL)).toThrow()
-  expect(() => assertExportLabel('application/key')).not.toThrow()
-})
+test.each([HUB_EPOCH_KEY_LABEL, 'kumiai/tunnel/v1/seal-key', 'kumiai/tunnel/'])(
+  'every path refuses the label %s',
+  async (label) => {
+    const real = await createRealGroup(0, 'reserved-export')
+    const handle = real.committer.handle
+    const access = simpleHandleAccess({ handle: () => handle, adopt: () => {} })
+    const groupCrypto = createGroupCrypto({ access })
+    for (const length of [undefined, 16, 64]) {
+      await expect(
+        Promise.resolve().then(() => groupCrypto.exportSecret({ label, length })),
+      ).rejects.toThrow(`exportSecret: label '${label}' is reserved`)
+    }
+    expect(() => createGroupCrypto({ access, entryLabel: label })).toThrow()
+    await expect(deriveEntryKey({ handle, label })).rejects.toThrow()
+    expect(() => assertExportLabel(ENTRY_SEAL_LABEL)).toThrow()
+    expect(() => assertExportLabel(label)).toThrow()
+    expect(() => assertExportLabel('application/key')).not.toThrow()
+    expect(() => assertExportLabel('kumiai/tunnels/v1')).not.toThrow()
+  },
+)
 
 for (const anchored of [false, true]) {
   for (const kind of ['proof', 'delegation', 'rotation'] as const) {

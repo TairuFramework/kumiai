@@ -49,10 +49,13 @@ not its to hold.
 | `kumiai/recovery/v1`       | `RECOVERY_LABEL` (`packages/mls-rpc/src/mls.ts:27`)      | The lifelong recovery secret         |
 | `kumiai/ledger-entries/v1` | `ENTRY_SEAL_LABEL` (`packages/mls-rpc/src/export-labels.ts`) | Sealing a commit's ledger-entry blob |
 | `kumiai/hub-epoch-key/v1` | `HUB_EPOCH_KEY_LABEL` (`packages/mls/src/hub-epoch-key.ts`) | A 32-byte MLS exporter seed for the epoch's Ed25519 hub key, with empty context |
+| `kumiai/tunnel/v1/seal-key` | `packages/mls/src/tunnel-keys.ts` | Sealing tunnel openings and answers, with the group ID as context |
+| `kumiai/tunnel/v1/session-salt` | `packages/mls/src/tunnel-keys.ts` | HKDF salt of tunnel session keys, with the group ID as context |
+| `kumiai/tunnel/v1/topic-secret` | `packages/mls/src/tunnel-keys.ts` | Topics of tunnel openings and answers, with the group ID as context |
 
 Both `createGroupCrypto` and `createRegistryGroupCrypto` in `@kumiai/mls-rpc` refuse
-`kumiai/ledger-entries/v1` and `kumiai/hub-epoch-key/v1` through `exportSecret`.
-These labels expose ledger-entry and hub signing keys.
+`kumiai/ledger-entries/v1`, `kumiai/hub-epoch-key/v1` and every label that starts with `kumiai/tunnel/` through `exportSecret`.
+These labels expose ledger-entry, hub signing and tunnel keys.
 The shared guard lives in `packages/mls-rpc/src/export-labels.ts`.
 
 Recovery confirmation also uses the reserved exporter label `kumiai.rejoin-confirm`, despite its historical dotted spelling.
@@ -79,6 +82,10 @@ reserved prefix and a host must not collide with them.
 | `kumiai/hub-rendezvous/v1` | `packages/hub-chain/src/chain.ts` | Rendezvous key HKDF info |
 | `kumiai/hub-controller/v1` | `packages/hub-chain/src/chain.ts` | Controller key HKDF info |
 | `kumiai/hub-statement/v1` | `packages/hub-chain/src/hub-statement.ts` | Signed statement domain |
+| `kumiai/tunnel/v1/open`, `/accept`, `/refuse` | `packages/mls/src/tunnel-encoding.ts` | Signed tunnel statement domains |
+| `kumiai/tunnel/v1/seal` | `packages/mls/src/tunnel-encoding.ts` | Tunnel message AAD domain |
+| `kumiai/tunnel/v1/session` | `packages/mls/src/tunnel-encoding.ts` | Tunnel session HKDF `info` |
+| `kumiai/tunnel/v1/topic/incoming`, `/topic/answer` | `packages/mls/src/tunnel-keys.ts` | Tunnel topic HMAC domains |
 
 > `kumiai/topic/v1` was previously documented as a topic label. It is not one - it is the HKDF `info`
 > prefix that _every_ topic derivation is built on, one level below the labels in the first table.

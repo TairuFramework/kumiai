@@ -1,10 +1,4 @@
-import {
-  type GroupHandle,
-  HUB_EPOCH_KEY_LABEL,
-  readHubAnchorKeys,
-  readMessageAAD,
-  readMessageEpoch,
-} from '@kumiai/mls'
+import { type GroupHandle, readHubAnchorKeys, readMessageAAD, readMessageEpoch } from '@kumiai/mls'
 import type { SealEntriesResult } from '@kumiai/rpc'
 import {
   AppFrameStorageError,
@@ -20,7 +14,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import type { HandleAccess } from './access.js'
-import { assertExportLabel, ENTRY_SEAL_LABEL } from './export-labels.js'
+import { assertExportLabel, ENTRY_SEAL_LABEL, isSigningOrTunnelLabel } from './export-labels.js'
 import {
   readHubEpochKey,
   signHubDelegationForHandle,
@@ -50,7 +44,7 @@ export type DeriveEntryKeyParams = {
 }
 
 export async function deriveEntryKey({ handle, label }: DeriveEntryKeyParams): Promise<Uint8Array> {
-  if (label === HUB_EPOCH_KEY_LABEL) assertExportLabel(label)
+  if (label != null && isSigningOrTunnelLabel(label)) assertExportLabel(label)
 
   return handle.exportSecret({
     label: label ?? ENTRY_SEAL_LABEL,
@@ -140,7 +134,7 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto
 export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
   const { access, entryLabel = ENTRY_SEAL_LABEL, runtime = createRuntime(), pending } = params
 
-  if (entryLabel === HUB_EPOCH_KEY_LABEL) assertExportLabel(entryLabel)
+  if (isSigningOrTunnelLabel(entryLabel)) assertExportLabel(entryLabel)
 
   return {
     hubAnchor: () => access.read((handle) => readHubAnchorKeys(handle.anchor)),

@@ -427,7 +427,11 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
       }
     },
     exportSecret: ({ label, length = secret.length }) => {
-      if (label === HUB_EPOCH_KEY_LABEL || label === 'kumiai/ledger-entries/v1')
+      if (
+        label === HUB_EPOCH_KEY_LABEL ||
+        label === 'kumiai/ledger-entries/v1' ||
+        label.startsWith('kumiai/tunnel/')
+      )
         throw new Error('exportSecret: reserved label')
       return { secret: fakeEpochSecret({ epoch, label, length, base: secret }), epoch }
     },

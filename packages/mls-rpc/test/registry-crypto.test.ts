@@ -244,10 +244,12 @@ test('registry export refuses the hub epoch-key label for every length', async (
     initialEpoch: await currentEpoch(s.aliceRegistry, s.groupID),
     runtime: createRuntime(),
   })
-  for (const length of [undefined, 16, 64]) {
-    await expect(
-      Promise.resolve().then(() => crypto.exportSecret({ label: HUB_EPOCH_KEY_LABEL, length })),
-    ).rejects.toThrow(`exportSecret: label '${HUB_EPOCH_KEY_LABEL}' is reserved`)
+  for (const label of [HUB_EPOCH_KEY_LABEL, 'kumiai/tunnel/v1/seal-key']) {
+    for (const length of [undefined, 16, 64]) {
+      await expect(
+        Promise.resolve().then(() => crypto.exportSecret({ label, length })),
+      ).rejects.toThrow(`exportSecret: label '${label}' is reserved`)
+    }
   }
 })
 
