@@ -1,4 +1,9 @@
-import type { GroupHandle, LeafChanges } from '@kumiai/mls'
+import {
+  commitLedgerEntries,
+  type GroupHandle,
+  type LeafChanges,
+  signLedgerEntry,
+} from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { buildRealCommit, createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type { Logger } from '@sozai/log'
@@ -61,6 +66,26 @@ export async function createTunnelWorld({ size = 1, logger }: { size?: number; l
     hub,
     at,
     announce,
+    rotate: async () => {
+      const { committer } = group
+      const { newGroup } = await commitLedgerEntries({
+        group: committer.handle,
+        identity: committer.identity,
+        tokens: [
+          await signLedgerEntry({
+            identity: committer.identity,
+            entry: {
+              type: 'test.value',
+              groupID: committer.handle.groupID,
+              subject: committer.identity.id,
+              value: crypto.randomUUID(),
+            },
+          }),
+        ],
+      })
+      committer.handle = newGroup
+      announce(0)
+    },
     commit: async (options: { removes?: number; without?: Array<number> } = {}) => {
       const message = await buildRealCommit(group, options)
       announce(0)

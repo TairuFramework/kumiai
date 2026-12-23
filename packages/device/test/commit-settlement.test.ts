@@ -19,6 +19,7 @@ import { createDeviceHubConnections } from '../src/hub-connections.js'
 import { createPresenceRecords } from '../src/presence-records.js'
 import { createDeviceRecovery } from '../src/recovery.js'
 import { createTaskScope } from '../src/tasks.js'
+import { createDeviceTunnelSlots } from '../src/tunnel-limits.js'
 
 async function fixture() {
   const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'settle')
@@ -898,6 +899,7 @@ async function loadGroup() {
   const runtimes = new Map<string, GroupRuntime<DeviceProtocols>>()
   const load = createDeviceGroupLoader({
     params: device,
+    tunnelSlots: createDeviceTunnelSlots(),
     registry: f.registry,
     work,
     hubs,

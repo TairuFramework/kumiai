@@ -34,6 +34,7 @@ import * as runtimeModule from '../../src/group-runtime.js'
 import * as localLogModule from '../../src/local-log-hub.js'
 import type { GroupRecord } from '../../src/records.js'
 import type { DeviceStorage } from '../../src/storage.js'
+import type { TunnelDefinitions } from '../../src/tunnel-types.js'
 
 export const protocols = {
   app: {
@@ -319,6 +320,7 @@ type SetupParams = {
   hooks?: DeviceHooks<MemoryScope>
   logger?: Logger
   controllerSigner?: ControllerSigner
+  tunnels?: TunnelDefinitions<Protocols>
 }
 export async function setup(params: SetupParams = {}) {
   const base = params.storage ?? (await createMemoryDeviceWorld().open())
@@ -415,6 +417,7 @@ export async function setup(params: SetupParams = {}) {
         params.handlers ??
         (() => ({ app: { ping: async () => {}, live: async () => {}, note: async () => {} } })),
       hooks: params.hooks,
+      tunnels: params.tunnels,
       logger: params.logger,
       controllerSigner: params.controllerSigner,
       hubs: {

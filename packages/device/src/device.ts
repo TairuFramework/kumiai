@@ -25,6 +25,8 @@ import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
 import { createTaskScope } from './tasks.js'
+import { createDeviceTunnelSlots } from './tunnel-limits.js'
+import { checkTunnelDefinitions } from './tunnels.js'
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   params: CreateDeviceParams<TScope, Protocols>,
@@ -33,6 +35,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
       throw new Error(`Reserved protocol: ${name}`)
   }
+  checkTunnelDefinitions(params.tunnels ?? {})
   const { storage } = params
   const work = createTaskScope()
   const joining = new Set<string>()
@@ -297,6 +300,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     registry,
     hubs,
     mover,
+    tunnelSlots: createDeviceTunnelSlots(),
     work,
     emit,
     start,
@@ -314,8 +318,12 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const stopMismatch = registry.registry.onStateMismatch(({ groupID }) =>
     load.report(groupID, 'stateMismatch'),
   )
-  const stopEpoch = registry.registry.onEpochChanged((groupID) => {
+  const stopDisplaced = registry.registry.onHandleDisplaced((groupID) =>
+    runtimes.get(groupID)?.tunnels?.displaced(),
+  )
+  const stopEpoch = registry.registry.onEpochChanged((groupID, _epoch, _members, changes) => {
     const runtime = runtimes.get(groupID)
+    runtime?.tunnels?.epochChanged(changes)
     runtime?.recovery?.epochChanged()
     load.epochChanged(groupID)
     if (runtime?.recovery?.state().recovery === 'stranded') runtime.reconcile()
@@ -392,6 +400,10 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const device: Device<Protocols> = {
     did: normalizeDID(params.identity.id),
     setPresence: (profile) => work.run(() => localPresence.set(profile)),
+    refreshTunnels: () =>
+      work.run(async () => {
+        await Promise.all([...runtimes.values()].map((runtime) => runtime.tunnels?.refresh()))
+      }),
     events,
     groups: () => [...views.values()],
     group: (groupID) => views.get(groupID),
@@ -481,6 +493,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       stopDecrypt()
       stopMismatch()
       stopEpoch()
+      stopDisplaced()
       work.close()
       disposing ??= Promise.resolve().then(async () => {
         const errors: Array<unknown> = []

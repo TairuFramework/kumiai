@@ -143,8 +143,8 @@ export class CommitLostError extends Error {
 
 export class NoHubError extends Error {
   override name = 'NoHubError'
-  constructor() {
-    super('Inviting requires a hub')
+  constructor(message = 'Inviting requires a hub') {
+    super(message)
   }
 }
 export class UnknownJoinError extends Error {

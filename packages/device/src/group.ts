@@ -101,6 +101,12 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     commit: (input) => command((peer) => commits.commit(peer, input)),
     commitLedger: (input) => command((peer) => commits.commitLedger(peer, input)),
     remove: (memberDID, input) => command((peer) => commits.remove(peer, memberDID, input)),
+    tunnel: async (request) => {
+      check()
+      const { tunnels } = runtime()
+      if (tunnels == null) throw new Error('Tunnels are unavailable')
+      return tunnels.open(request)
+    },
     stalledFrames: () => {
       check()
       return structuredClone([...stalled.values()])

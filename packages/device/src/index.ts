@@ -29,3 +29,12 @@ export {
 } from './snapshot.js'
 export * from './storage.js'
 export { createTaskScope, type TaskScope } from './tasks.js'
+export type {
+  AnyTunnelDefinition,
+  OpenTunnelRequest,
+  TunnelAcceptParams,
+  TunnelDefinition,
+  TunnelDefinitions,
+  TunnelServeParams,
+  TunnelServer,
+} from './tunnel-types.js'
