@@ -1627,6 +1627,7 @@ test('delayed application frame gets the same verdict before and after a later r
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: finalFold.head,
     snapshot: snapshotOf({ state: finalFold.head }),
   })
   const settlement = await publishControllerLog({

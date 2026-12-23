@@ -146,12 +146,14 @@ test.each(['attestation', 'timeFloor', 'genFloor'] as const)(
 async function settle(f: Epoch, log = f.log): Promise<ControllerLog> {
   const prior = log.chain.at(-1)
   if (prior == null) throw new Error('Missing chain head')
+  const state = await head(f.did, log)
   const rotation = await createRotate({
     seed: f.seed,
     profile: 0,
     did: f.did,
     prior: prior.event,
-    snapshot: snapshotOf({ state: await head(f.did, log) }),
+    state,
+    snapshot: snapshotOf({ state }),
   })
   return { chain: [...log.chain, rotation], events: [] }
 }
@@ -381,6 +383,7 @@ test('forked reply is refused', async () => {
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
     seal: digestOf('fork'),
   })
@@ -553,7 +556,8 @@ test('recovery cannot roll back a published settlement to revive a lapsed signer
   const r = await recoveryGroup(f, log)
   const prior = log.chain.at(-1)
   if (prior == null) throw new Error('Missing chain head')
-  const snapshot = snapshotOf({ state: await head(f.did, log) })
+  const state = await head(f.did, log)
+  const snapshot = snapshotOf({ state })
   snapshot.members = snapshot.members.map((member) =>
     member.add === r.signer.add ? { ...member, lease: 200 } : member,
   )
@@ -565,6 +569,7 @@ test('recovery cannot roll back a published settlement to revive a lapsed signer
         profile: 0,
         did: f.did,
         prior: prior.event,
+        state,
         snapshot,
       }),
     ],

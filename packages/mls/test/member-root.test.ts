@@ -245,12 +245,14 @@ test.each([
     case 'tombstone':
     case 'another-did-tombstone': {
       if (row === 'another-did-tombstone') root = { ...root, did: f.b.did }
+      const state = await head(f.did, f.removedLog)
       const settle = await createRotate({
         seed: f.seed,
         profile: 0,
         did: f.did,
         prior: f.inception.event,
-        snapshot: snapshotOf({ state: await head(f.did, f.removedLog) }),
+        state,
+        snapshot: snapshotOf({ state }),
       })
       registry = await registryForLog({
         resolveControllerChain: fixtureResolveControllerChain,
@@ -343,6 +345,7 @@ test('member introduced through a settlement snapshot is effective with no epoch
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const registry = await registryForLog({
@@ -534,6 +537,7 @@ test('effectiveAuthorityOf reports a prefix absent from the recorded chain as un
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
     seal: 'unrecorded',
   })
