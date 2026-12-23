@@ -23,6 +23,7 @@ import { hubPublicationProof } from './hub-proof.js'
 import { createAnchorRotation } from './peer-anchor-rotation.js'
 import { createAnchored } from './peer-anchored.js'
 import { createAppDelivery } from './peer-app-delivery.js'
+import { createCatchUpCommits } from './peer-catch-up.js'
 import { createCommitCursor } from './peer-commit-cursor.js'
 import { createCommitLane } from './peer-commit-lane.js'
 import { createCommitWalk } from './peer-commit-walk.js'
@@ -50,6 +51,7 @@ import { commitTopic, rendezvousTopic } from './topic.js'
 import { createTopicResolver } from './topic-resolver.js'
 
 export {
+  type CommitCatchUp,
   DEFAULT_APP_LOG_RETENTION_SECONDS,
   DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
   type GroupPeer,
@@ -579,6 +581,26 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
   })
 
+  const catchUpCommits = createCatchUpCommits({
+    state,
+    host: params,
+    lane,
+    commitCursor,
+    commitWalk,
+    ledgerBootstrap,
+    localDID,
+    monotonicNow,
+    recoveryTimeoutMs,
+    configured: () => configured,
+    ready: () => ready,
+    replayJournal,
+    rebuildEpoch,
+    recoveryBlock: recovery.recoveryBlock,
+    healIfRequested: recovery.healIfRequested,
+    isLogClosed,
+    assertLive,
+  })
+
   const { composeAnchored } = createAnchored({
     state,
     host: params,
@@ -787,6 +809,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
     commit: commitLane.commit,
     replay: commitLane.replay,
+    catchUpCommits,
     leaveLog: closedLog.leaveLog,
     recover: recovery.recover,
     resync: async () => {

@@ -34,6 +34,7 @@ export function createCommitCursor(params: CommitCursorParams): CommitCursorStor
     if (cursorQualification === 'unqualified') {
       const cursor = await host.appOutbox.getCommitCursor()
       const epoch = await mls.readEpoch()
+      if (cursor?.unproven === true) state.commitsUnproven = true
       if (
         cursor != null &&
         (cursor.source !== logSource ||
@@ -116,6 +117,7 @@ export function createCommitCursor(params: CommitCursorParams): CommitCursorStor
         source: logSource,
         position,
         epoch: await mls.readEpoch(),
+        ...(state.commitsUnproven ? { unproven: true } : {}),
       }
       await host.appOutbox.putCommitCursor(cursor)
       durableCursor = cursor

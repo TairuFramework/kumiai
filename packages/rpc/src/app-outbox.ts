@@ -22,6 +22,7 @@ export type CommitCursor = {
   position: string | null
   epoch: number
   stranded?: true
+  unproven?: true
   authority?: { audience: string; chainID: string; nodeID: string }
 }
 

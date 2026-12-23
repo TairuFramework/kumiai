@@ -780,6 +780,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                       })
                     }
                     state.stranded = false
+                    state.commitsUnproven = false
                     state.rejoinRuntimeNeedsBuild = true
                   }
                 }

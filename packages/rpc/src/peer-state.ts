@@ -81,6 +81,7 @@ export type PeerState = {
   recoveryGeneration: number
   bootstrapHealRequested: boolean
   stranded: boolean
+  commitsUnproven: boolean
   lostCommit: LostCommit | undefined
   inFlightEntries: Array<string> | null
   awaitingBootstrap: {
@@ -149,6 +150,7 @@ export function createPeerState(params: { epoch: number }): PeerState {
     recoveryGeneration: 0,
     bootstrapHealRequested: false,
     stranded: false,
+    commitsUnproven: false,
     lostCommit: undefined,
     inFlightEntries: null,
     awaitingBootstrap: null,

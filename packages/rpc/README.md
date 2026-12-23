@@ -288,6 +288,19 @@ Once it resolves, both journals are empty and the intent holds only owed entries
 
 Hub-anchored groups do not support this option: the peer fails to start with `HubActivationError`, phase `configuration`.
 
+## Checking that a group is up to date
+
+`peer.catchUpCommits()` finishes this peer's own journalled commit, reads the commit log to its head and applies what it finds. It resolves with one of:
+
+- `current`: every commit the hub held when the call started is applied, or refused by the rules of the group.
+- `stranded`: this is not proven. Reasons include a gap in the log, an own unmerged commit, an incomplete ledger, an open recovery, a commit this peer skipped because its ledger entries are missing, and a peer that is no longer a member.
+- `closed`: the log of this peer is closed.
+
+It rejects when the hub cannot be read, when the peer is disposed or has no MLS port, and for hub-anchored groups (`HubActivationError`, phase `configuration`).
+
+A skipped commit, or a first read of a log that is already trimmed, does not start a recovery, but it keeps the result at `stranded`, also after a restart. Only a recovery ends this, so the host must call `recover()`. A later commit that applies proves nothing: its author can be the very member that the skipped commit removes. `onStrand` does not report this state.
+The state is kept in the optional `unproven` field of the commit cursor, so an `AppOutbox` store must return the cursor with every field it was given.
+
 ## Recovery journal abandoned publications
 
 `RecoveryJournal.abandoned()` returns an isolated snapshot of abandoned publication identities: opaque `position` and `identity` fields.

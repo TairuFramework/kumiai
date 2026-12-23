@@ -61,8 +61,13 @@ export type CommitWalkParams = {
   setWalkRetry: (wanted: boolean) => void
 }
 
+export type CommitWalkResult = { advanced: boolean; atHead: boolean }
+
+const STOPPED: CommitWalkResult = { advanced: false, atHead: false }
+
 export type CommitWalk = {
   pullCommits: () => Promise<boolean>
+  reconcileToHead: () => Promise<boolean>
   reconcileCommits: () => Promise<void>
 }
 
@@ -88,21 +93,22 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
   } = params
   const { crypto, mls } = params.host
 
-  const walkCommits = async (port: GroupMLS, topicID: string): Promise<boolean> => {
-    if (state.anchorRecoveryPending) return false
+  const walkCommits = async (port: GroupMLS, topicID: string): Promise<CommitWalkResult> => {
+    if (state.anchorRecoveryPending) return STOPPED
     let advancedEpoch = false
     const started = state.logDelivery?.beginWalk() ?? 0
     let covered = true
-    const takeHead = (head: string | null): void => {
+    const takeHead = (head: string | null): CommitWalkResult => {
       state.commitLogHead = head == null ? null : asLogPosition(head)
       if (covered && !state.stranded && state.floor.covered) {
         if (!advancedEpoch) state.floor = { ...state.floor, position: state.reconciledHead }
         state.logDelivery?.certify(state.floor.epoch, started)
       }
+      return { advanced: advancedEpoch, atHead: state.commitLogHead === state.reconciledHead }
     }
     while (true) {
-      if (state.disposed) return false
-      if (isLogClosed()) return advancedEpoch
+      if (state.disposed) return STOPPED
+      if (isLogClosed()) return { advanced: advancedEpoch, atHead: false }
       const pageAfter = state.reconciledHead
       const result = checkedFetchResult(
         await mux.fetchTopic({
@@ -111,7 +117,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
           limit: COMMIT_FETCH_LIMIT,
         }),
       )
-      if (state.disposed) return false
+      if (state.disposed) return STOPPED
       const gap =
         result.gap ||
         (result.messages.length === 0 &&
@@ -120,6 +126,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
           result.head > pageAfter)
       if (pageAfter == null && result.gap) {
         covered = false
+        state.commitsUnproven = true
         state.floor = { ...state.floor, covered: false }
       } else if (pageAfter != null && gap) {
         state.floor = { ...state.floor, covered: false }
@@ -134,14 +141,13 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
           kind: 'retention-gap',
           confidence: 'claimed',
         })
-        return advancedEpoch
+        return { advanced: advancedEpoch, atHead: false }
       }
       if (result.messages.length === COMMIT_FETCH_LIMIT) {
         assertForwardPage(pageAfter, result.messages)
       }
       if (result.messages.length === 0) {
-        takeHead(result.head)
-        return advancedEpoch
+        return takeHead(result.head)
       }
       for (const message of result.messages) {
         const position = asLogPosition(message.sequenceID)
@@ -154,7 +160,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
         }
         if (frame.version !== HANDSHAKE_VERSION) {
           const localEpoch = await port.readEpoch()
-          if (state.disposed) return false
+          if (state.disposed) return STOPPED
           const unreadable = classifyCommit({
             header: UNKNOWN_FRAME_VERSION,
             sequenceID: position,
@@ -186,7 +192,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
         } catch (error) {
           if (isUnsupportedCommitFrameVersion(error)) {
             const localEpoch = await port.readEpoch()
-            if (state.disposed) return false
+            if (state.disposed) return STOPPED
             const unreadable = classifyCommit({
               header: UNKNOWN_FRAME_VERSION,
               sequenceID: position,
@@ -224,12 +230,12 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
           toB64U(openRecord.identity) === commitDigest &&
           (openRecord.attempt.expectedHead == null || position > openRecord.attempt.expectedHead)
         )
-          return advancedEpoch
+          return { advanced: advancedEpoch, atHead: false }
         let localEpoch = await port.readEpoch()
-        if (state.disposed) return false
+        if (state.disposed) return STOPPED
         while (true) {
           const readHeader = await port.readCommitHeader(commitFrame.commit)
-          if (state.disposed) return false
+          if (state.disposed) return STOPPED
           const header =
             readHeader?.committerDID != null
               ? { ...readHeader, committerDID: normalizeDID(readHeader.committerDID) }
@@ -269,7 +275,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
               kind: 'own-unmerged',
               confidence: 'authenticated',
             })
-            return advancedEpoch
+            return { advanced: advancedEpoch, atHead: false }
           }
           if (disposition.row === 'ahead') {
             state.stranded = true
@@ -312,7 +318,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
             break
           }
 
-          if (state.disposed) return false
+          if (state.disposed) return STOPPED
           const framedEpoch = localEpoch
           const anchorEpochBefore = state.anchor.epoch
           let confirmationEpoch: number | undefined
@@ -353,7 +359,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
               floorPosition: position,
             })
           } catch (error) {
-            if (state.disposed) return false
+            if (state.disposed) return STOPPED
             if (!isMissingLedgerEntries(error)) {
               throw error
             }
@@ -362,10 +368,11 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
               throw error
             }
             await anchorRotation.resolveAnchorRotation({ port, knownUnlanded: true })
+            state.commitsUnproven = true
             await commitCursor.saveCommitCursor(position)
             break
           }
-          if (state.disposed) return false
+          if (state.disposed) return STOPPED
           if (!applied.advanced && applied.epochBefore !== framedEpoch) {
             advancedEpoch = true
             localEpoch = applied.epochBefore
@@ -389,59 +396,58 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
           await commitCursor.saveCommitCursor(position)
           break
         }
-        if (isLogClosed()) return advancedEpoch
+        if (isLogClosed()) return { advanced: advancedEpoch, atHead: false }
       }
       if (result.messages.at(-1)?.sequenceID === result.head) {
-        takeHead(result.head)
-        return advancedEpoch
+        return takeHead(result.head)
       }
       assertForwardPage(pageAfter, result.messages)
     }
   }
 
-  const pullCommits = async (): Promise<boolean> => {
-    if (state.disposed || isLogClosed()) return false
+  const pull = async (): Promise<CommitWalkResult> => {
+    if (state.disposed || isLogClosed()) return STOPPED
     if (!state.journalReplayed) {
       throw new Error(
         'pullCommits: the journal must be replayed first in every lane operation, or a peer that crashed on its own commit heals from it instead of adopting it',
       )
     }
-    if (mls == null || state.commitTopicID == null) return false
+    if (mls == null || state.commitTopicID == null) return STOPPED
     if (!(await mls.isLedgerComplete())) {
       armLedgerRetry()
-      return false
+      return STOPPED
     }
     state.ledgerRetryBackoff = 1000
     const epochBefore = await mls.readEpoch()
-    if (state.disposed) return false
+    if (state.disposed) return STOPPED
     const anchorBefore = state.anchor
     let walking = true
     try {
-      const advanced =
+      const { advanced, atHead } =
         state.walker == null
           ? await walkCommits(mls, state.commitTopicID)
-          : await state.walker.walk()
+          : { advanced: await state.walker.walk(), atHead: false }
       walking = false
       if (state.walker == null) setWalkRetry(false)
       if (advanced || state.walker?.isStranded())
         await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
-      if (state.disposed) return false
-      if (isLogClosed()) return advanced
+      if (state.disposed) return STOPPED
+      if (isLogClosed()) return { advanced, atHead }
       await appLane.deliver()
-      if (state.disposed) return false
-      return advanced
+      if (state.disposed) return STOPPED
+      return { advanced, atHead }
     } catch (error) {
-      if (state.disposed) return false
+      if (state.disposed) return STOPPED
       if (epochRuntime.hasInboxLane()) {
         const epochAfter = await mls.readEpoch()
-        if (state.disposed) return false
+        if (state.disposed) return STOPPED
         if (epochAfter !== epochBefore || state.anchor !== anchorBefore) {
           try {
             await rebuildEpoch()
           } catch {}
         }
       }
-      if (state.disposed) return false
+      if (state.disposed) return STOPPED
       if (crypto.pending != null && !isAppPullActive()) {
         state.appPullNeeded = true
         armAppPull(state.appPullBackoff)
@@ -452,13 +458,21 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     }
   }
 
-  const reconcileCommits = async (): Promise<void> => {
-    const advanced = await pullCommits()
+  const pullCommits = async (): Promise<boolean> => (await pull()).advanced
+
+  const reconcileToHead = async (): Promise<boolean> => {
+    const { advanced, atHead } = await pull()
     if (!state.disposed && advanced) await rebuildEpoch()
+    return atHead
+  }
+
+  const reconcileCommits = async (): Promise<void> => {
+    await reconcileToHead()
   }
 
   return {
     pullCommits,
+    reconcileToHead,
     reconcileCommits,
   }
 }
