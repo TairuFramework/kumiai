@@ -62,20 +62,25 @@ for (const anchored of [false, true]) {
     await vi.waitFor(async () => expect(await c.members.list()).toHaveLength(2), {
       timeout: 20_000,
     })
-    await silent.join(await a.invite((await silent.prepareJoin()).request))
+    const earlierTopics = new Set(wire.subscribers.keys())
+    if (!anchored) wire.delaySubscriptions(300)
+    const s = await silent.join(await a.invite((await silent.prepareJoin()).request))
     await vi.waitFor(
       async () => {
         for (const group of [a, b, c]) {
           expect((await group.snapshot()).members).toHaveLength(4)
           expect(group.health().activation).toBe('active')
         }
+        const sharedByAll = [...wire.subscribers].filter(
+          ([topicID, members]) => !earlierTopics.has(topicID) && members.size === worlds.length,
+        )
+        expect(sharedByAll).toHaveLength(1)
+        expect(await s.members.list()).toHaveLength(3)
       },
       { timeout: 20_000 },
     )
-    await vi.waitFor(
-      async () => expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(2),
-      { timeout: 20_000 },
-    )
+    wire.delaySubscriptions(0)
+    expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(2)
     expect(await a.members.query({ protocols: ['unknown'], timeoutMs: 100 })).toEqual([])
     await bob.setPresence(null)
     expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(1)
