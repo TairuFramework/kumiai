@@ -1,6 +1,7 @@
 import { isControllerDID } from '@kokuin/token'
 import { assertHubPublicKey } from '@kumiai/hub-chain'
 import { fromB64U, toB64U } from '@sozai/codec'
+import { createRuntime } from '@sozai/runtime'
 
 import { MAX_LEAF_LIFETIME, MAX_TRUSTED_GRANT_LIFETIME } from './capability.js'
 import { defaultLeafCapabilities } from './engine/extensions.js'
@@ -18,6 +19,8 @@ export const CAPABILITY_TOKENS_EXTENSION_TYPE = 0xf103
 export const HUB_CONTROLLER_EXTENSION_TYPE = 0xf104
 
 const CURRENT_VERSION = 1
+const SALT_BYTES = 32
+const CANONICAL_SALT = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -30,6 +33,7 @@ export type GroupAnchor = {
   trustedGrantLifetime?: number
   hubGenesis?: string
   hubInitialController?: string
+  salt?: string
   app?: unknown
 }
 
@@ -65,6 +69,10 @@ export function readHubAnchorKeys(anchor: GroupAnchor): HubAnchorKeys | null {
     initialControllerKey:
       anchor.hubInitialController === undefined ? null : fromB64U(anchor.hubInitialController),
   }
+}
+
+export function createAnchorSalt(): string {
+  return toB64U(createRuntime().getRandomValues(new Uint8Array(SALT_BYTES)))
 }
 
 export function encodeGroupAnchor(anchor: GroupAnchor): Uint8Array {
@@ -106,6 +114,9 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
     if (field in record && !isHubPublicKey(record[field])) return null
   }
   if ('hubInitialController' in record && !('hubGenesis' in record)) return null
+  if ('salt' in record && (typeof record.salt !== 'string' || !CANONICAL_SALT.test(record.salt))) {
+    return null
+  }
 
   const anchor: GroupAnchor = { creatorDID: record.creatorDID, version: record.version }
   if (typeof record.controller === 'string') anchor.controller = record.controller
@@ -115,6 +126,7 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
   if (typeof record.hubGenesis === 'string') anchor.hubGenesis = record.hubGenesis
   if (typeof record.hubInitialController === 'string')
     anchor.hubInitialController = record.hubInitialController
+  if (typeof record.salt === 'string') anchor.salt = record.salt
   if (record.version <= CURRENT_VERSION && 'app' in record && record.app !== undefined) {
     anchor.app = record.app
   }
@@ -143,7 +155,7 @@ export function buildCurrentGroupAnchorExtension({
     creatorDID,
     version: CURRENT_VERSION,
     ...(hub == null
-      ? {}
+      ? { salt: createAnchorSalt() }
       : {
           hubGenesis: toB64U(hub.genesisKey),
           ...(hub.initialControllerKey === null

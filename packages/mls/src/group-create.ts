@@ -5,6 +5,7 @@ import type { Now } from '@sozai/runtime'
 import {
   buildCurrentGroupAnchorExtension,
   buildGroupAnchorExtension,
+  createAnchorSalt,
   decodeGroupAnchor,
   GROUP_ANCHOR_EXTENSION_TYPE,
   type GroupAnchor,
@@ -133,7 +134,7 @@ export async function createGroup({
             controller: options.controller.id,
             leafLifetime: options.leafLifetime ?? 86_400,
             trustedGrantLifetime: options.trustedGrantLifetime ?? 2_592_000,
-            ...hubFields,
+            ...(hub === undefined ? { salt: createAnchorSalt() } : hubFields),
           }),
     )
   }

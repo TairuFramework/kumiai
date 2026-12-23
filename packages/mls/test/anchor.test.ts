@@ -3,7 +3,6 @@ import { fromB64U, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 import {
-  buildCurrentGroupAnchorExtension,
   buildGroupAnchorExtension,
   controlCapabilities,
   decodeGroupAnchor,
@@ -23,6 +22,7 @@ import {
   createKeyPackageBundle,
   processWelcome,
 } from '../src/group.js'
+import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { type HubAnchorKeys, readHubAnchorKeys } from '../src/index.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
@@ -341,7 +341,7 @@ async function suppliedAnchorFixture() {
 test('a binding enriches an app-bearing supplied anchor with explicit lifecycle defaults', async () => {
   const { identity, controller } = await suppliedAnchorFixture()
   const app = { recoverySecret: 'c2VjcmV0', nested: { label: 'agents' } }
-  const supplied = buildCurrentGroupAnchorExtension({ creatorDID: identity.id, app })
+  const supplied = buildGroupAnchorExtension({ creatorDID: identity.id, version: 1, app })
   const { group } = await createGroup(
     fixtureOptions({
       now: Date.now,
@@ -536,14 +536,16 @@ test.each([CONTROLLER, null])(
   },
 )
 
-test('creation without hub keys preserves the default anchor bytes', async () => {
+test('creation without hub keys adds only a salt to the default anchor', async () => {
   const identity = await randomIdentity()
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'no-hub' }),
   )
   expect(readHubAnchorKeys(group.anchor)).toBeNull()
   expect(readGroupAnchorExtension(group)?.data).toEqual(
-    new TextEncoder().encode(JSON.stringify({ creatorDID: identity.id, version: 1 })),
+    new TextEncoder().encode(
+      JSON.stringify({ creatorDID: identity.id, version: 1, salt: group.anchor.salt }),
+    ),
   )
 })
 
@@ -728,10 +730,11 @@ test.each([CONTROLLER, null, undefined])(
             controller: controller.id,
             leafLifetime: 86_400,
             trustedGrantLifetime: 2_592_000,
+            salt: group.anchor.salt,
           }),
         ),
       )
-    }
+    } else expect(group.anchor).not.toHaveProperty('salt')
   },
 )
 
@@ -750,4 +753,143 @@ test.each(['hubGenesis', 'hubInitialController'])('anchor refuses mixed-order %s
       }),
     ),
   ).toBeNull()
+})
+
+const SALT = toB64U(new Uint8Array(32).fill(7))
+
+function anchorBytes(fields: Record<string, unknown>): Uint8Array {
+  return new TextEncoder().encode(
+    JSON.stringify({ creatorDID: 'did:key:z', version: 1, ...fields }),
+  )
+}
+
+test('two groups with the same creator and ID derive different recovery secrets', async () => {
+  const identity = await randomIdentity()
+  const params = fixtureOptions({ now: Date.now, identity, groupID: 'salted' })
+  const { group: first } = await createGroup(params)
+  const { group: second } = await createGroup(params)
+  for (const group of [first, second]) {
+    expect(fromB64U(group.anchor.salt ?? '')).toHaveLength(32)
+  }
+  expect(first.anchor.salt).not.toBe(second.anchor.salt)
+  expect(await first.deriveRecoverySecret()).not.toEqual(await second.deriveRecoverySecret())
+})
+
+test('two controlled groups with the same creator and ID derive different recovery secrets', async () => {
+  const { identity, controller } = await suppliedAnchorFixture()
+  const params = fixtureOptions({
+    now: Date.now,
+    identity,
+    groupID: 'salted-controlled',
+    controller,
+    controllerLog: { chain: fixtureChain(controller.head), events: [] },
+  })
+  const { group: first } = await createGroup(params)
+  const { group: second } = await createGroup(params)
+  for (const group of [first, second]) {
+    expect(fromB64U(group.anchor.salt ?? '')).toHaveLength(32)
+  }
+  expect(first.anchor.salt).not.toBe(second.anchor.salt)
+  expect(await first.deriveRecoverySecret()).not.toEqual(await second.deriveRecoverySecret())
+})
+
+test('a Welcome joiner and a restored handle derive the recovery secret of the creator', async () => {
+  const alice = await randomIdentity()
+  const bob = await randomIdentity()
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity: alice, groupID: 'salted-members' }),
+  )
+  const secret = await group.deriveRecoverySecret()
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
+  const { invite } = await createInvite({
+    group,
+    identity: alice,
+    recipientDID: bob.id,
+    permission: 'member',
+  })
+  const { welcomeMessage } = await commitInvite({
+    identity: identityForGroup(group),
+    now: Date.now,
+    group,
+    keyPackage: bundle.publicPackage,
+    invite,
+  })
+  const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
+    identity: bob,
+    invite,
+    welcome: welcomeMessage,
+    keyPackageBundle: bundle,
+  })
+  const restored = await restoreGroupState({
+    serialized: serializeGroupState(group),
+    resolveControllerChain: fixtureResolveControllerChain,
+  })
+  expect(group.anchor.salt).toBeDefined()
+  expect(joined.anchor.salt).toBe(group.anchor.salt)
+  expect(restored.anchor.salt).toBe(group.anchor.salt)
+  expect(await joined.deriveRecoverySecret()).toEqual(secret)
+  expect(await restored.deriveRecoverySecret()).toEqual(secret)
+})
+
+test('a group created with hub keys has no salt', async () => {
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: await randomIdentity(),
+      groupID: 'hub-unsalted',
+      hub: { genesisKey: GENESIS, initialControllerKey: CONTROLLER },
+    }),
+  )
+  expect(group.anchor).not.toHaveProperty('salt')
+})
+
+test.each([
+  7,
+  null,
+  '',
+  toB64U(new Uint8Array(31)),
+  toB64U(new Uint8Array(33)),
+  `${SALT}=`,
+  `${SALT.slice(0, -1)}d`,
+])('decodeGroupAnchor refuses a malformed salt: %j', (salt) => {
+  expect(decodeGroupAnchor(anchorBytes({ salt }))).toBeNull()
+})
+
+test('decodeGroupAnchor keeps a valid salt and its position', () => {
+  for (let value = 0; value < 256; value++) {
+    const salt = toB64U(new Uint8Array(32).fill(value))
+    const bytes = anchorBytes({ salt, app: { label: 'salted' } })
+    const decoded = decodeGroupAnchor(bytes)
+    if (decoded == null) throw new Error('expected decoded anchor')
+    expect(decoded.salt).toBe(salt)
+    expect(encodeGroupAnchor(decoded)).toEqual(bytes)
+  }
+})
+
+test.each([SALT, undefined])('a supplied anchor keeps exactly its own salt: %j', async (salt) => {
+  const { identity, controller } = await suppliedAnchorFixture()
+  const extension = buildGroupAnchorExtension({ creatorDID: identity.id, version: 1, salt })
+  const { group: plain } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'supplied-salt',
+      extensions: [extension],
+    }),
+  )
+  const { group: controlled } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'supplied-salt-controlled',
+      controller,
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
+      extensions: [extension],
+    }),
+  )
+  expect(plain.anchor.salt).toBe(salt)
+  expect(readGroupAnchorExtension(plain)?.data).toEqual(extension.data)
+  expect(controlled.anchor.salt).toBe(salt)
+  expect(controlled.anchor.controller).toBe(controller.id)
 })

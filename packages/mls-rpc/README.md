@@ -366,6 +366,11 @@ already rendezvous on another secret passes `recoverySecret: (handle) => ...` fo
 those groups: both the commit and the rendezvous topic follow it. A result under 32 bytes or a throw
 is refused; the default is never tried as a fallback.
 
+The default covers the group ID and the whole genesis anchor. `createGroup` puts random bytes in every
+anchor it builds: the hub genesis key, or a `salt` without hub keys. Knowing the group ID and the
+creator is therefore not enough to compute the topics. A caller that supplies its own anchor extension
+without hub keys must put unpredictable bytes in it, such as a `salt`.
+
 ## Two seals, one exporter
 
 `wrap`/`unwrap` carry app traffic and are ratchet-backed: each open consumes a message key and
@@ -392,11 +397,12 @@ one. The ones a host is most likely to trip on:
   while the real port derives from the handle's exporter secret.
 - **`wrap` mutates.** It consumes a per-message ratchet key, so sealing the same plaintext twice
   gives different bytes.
-- **`exportRecoverySecret` is derived from the group's genesis anchor, which is public.** MLS has no
+- **`exportRecoverySecret` is derived from the group's genesis anchor, which is not secret.** MLS has no
   lifelong group secret, so there is nothing confidential and epoch-independent to derive it from.
-  Anyone who has seen a `GroupInfo` for the group can compute the rendezvous topic. That is tolerable
-  for what the topic is for - a stranded peer, and a removed one, must both be able to name it - but
-  a host must put nothing on it that confidentiality depends on.
+  Anyone holding a `GroupInfo` for the group can compute the commit and rendezvous topics; the group ID
+  and creator alone are not enough. That is tolerable for what the topics are for - a stranded peer,
+  and a removed one, must both be able to name them - but a host must put nothing on them that
+  confidentiality depends on.
 
 `applyCommit({ ..., yield: false })` forwards the per-call yield policy to header authentication
 and `GroupHandle.processMessage`.
