@@ -107,7 +107,8 @@ export type NoteParams = {
 }
 
 export type AppLane = {
-  deliver: () => Promise<void>
+  deliver: (options?: { onlyOpen?: boolean }) => Promise<void>
+  isAnchorRead: () => boolean
   dropFrame: (topicID: string, position: string) => Promise<void>
   retryDelivery: (topicID?: string) => void
   note: (params: NoteParams) => void
@@ -372,11 +373,13 @@ export function createAppLane(params: AppLaneParams): AppLane {
     }
   }
 
-  const loadSegment = async (assertFetch?: () => void): Promise<void> => {
+  const loadSegment = async (assertFetch?: () => void): Promise<boolean> => {
+    let complete = true
     const loadOne = async (name: string): Promise<void> => {
       if ((await params.prepare?.({ name, anchor: anchor() })) === 'empty') {
         segment.delete(name)
         cursors.delete(name)
+        complete = false
         return
       }
       const { frames, cursor } = await laneFor(name)
@@ -397,9 +400,9 @@ export function createAppLane(params: AppLaneParams): AppLane {
 
       let after: LogPosition | null = cursor.fetched ?? cursor.position
       while (true) {
-        assertFetch?.()
         const result = await mux.fetchTopic({
           topicID,
+          ...(assertFetch == null ? {} : { assertFetch }),
           ...(after != null ? { after } : {}),
           limit: APP_FETCH_LIMIT,
           ...(cursor.key.authority == null
@@ -449,6 +452,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     const failure = results.find((result) => result.status === 'rejected')
     if (failure?.status === 'rejected') throw failure.reason
     pruneCoverage()
+    return complete
   }
 
   const advanceCursor = async (name: string, frames: Array<AppFrame>): Promise<void> => {
@@ -616,7 +620,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     }
   }
 
-  const assertSyncOpen = (): void => {
+  const assertLogOpen = (): void => {
     if (isLogClosed()) throw new LogClosedError('The log of this peer is closed')
   }
 
@@ -626,7 +630,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     syncScheduled = true
     void runAppLane(async () => {
       syncScheduled = false
-      await loadSegment(assertSyncOpen)
+      await loadSegment(assertLogOpen)
       for (const [name, frames] of segment) await advanceCursor(name, frames)
     }).catch(() => {})
   }
@@ -654,9 +658,11 @@ export function createAppLane(params: AppLaneParams): AppLane {
     scheduleSync()
   }
 
-  const drain = async (): Promise<void> => {
+  let readAnchor: Anchor | undefined
+  const drain = async (assertFetch?: () => void): Promise<void> => {
+    const reading = anchor()
     await params.guardRestored?.(pendingRecords)
-    await loadSegment()
+    const complete = await loadSegment(assertFetch)
     for (const [name, frames] of segment) {
       const events = appEventHandlers.get(name)
       const cursor = cursors.get(name)
@@ -754,6 +760,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
       }
       await advanceCursor(name, frames)
     }
+    if (complete) readAnchor = reading
   }
 
   return {
@@ -789,9 +796,12 @@ export function createAppLane(params: AppLaneParams): AppLane {
         await advanceCursor(name, frames)
       }),
     retryDelivery,
-    deliver: async (): Promise<void> => {
+    isAnchorRead: () => readAnchor === anchor(),
+    deliver: async ({ onlyOpen = false } = {}): Promise<void> => {
       try {
-        await runAppLane(drain)
+        await runAppLane(() => drain(onlyOpen ? assertLogOpen : undefined))
+      } catch (error) {
+        if (!onlyOpen || !(error instanceof LogClosedError)) throw error
       } finally {
         if (crypto.pending != null && !disposed) {
           for (const record of pendingRecords) reportUnknown(record)

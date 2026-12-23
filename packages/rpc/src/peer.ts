@@ -211,7 +211,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     host: params,
     recoveryBlock: () => recovery.recoveryBlock(),
     healIfRequested: () => recovery.healIfRequested(),
-    onOperationEnd: () => closedLog.notice(),
+    onOperationEnd: () => {
+      closedLog.notice()
+      appDelivery.requestOwedRead()
+    },
   })
 
   const appDelivery = createAppDelivery({

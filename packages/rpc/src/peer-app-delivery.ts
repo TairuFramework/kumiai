@@ -72,6 +72,7 @@ export type AppDelivery = {
   pendingRestoreAborted: Promise<void>
   armAppPull: (delay: number) => void
   requestAppPull: () => void
+  requestOwedRead: () => void
   retryAppPull: () => void
   awaitAppPull: () => Promise<void>
   isAppPullActive: () => boolean
@@ -267,6 +268,16 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     cancelWalkRetry()
     armAppPull(0)
   }
+  const requestOwedRead = (): void => {
+    if (
+      !state.anchorReadOwed ||
+      state.awaitingBootstrap != null ||
+      state.lifecycle?.isPublishing() === false
+    )
+      return
+    state.anchorReadOwed = false
+    if (!appLane.isAnchorRead()) requestAppPull()
+  }
   const retryAppPull = (): void => {
     if (state.disposed) return
     state.appPullBackoff = 1000
@@ -448,6 +459,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     pendingRestoreAborted,
     armAppPull,
     requestAppPull,
+    requestOwedRead,
     retryAppPull,
     awaitAppPull,
     isAppPullActive: () => appPullActive,
