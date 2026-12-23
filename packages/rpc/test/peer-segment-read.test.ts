@@ -5,6 +5,8 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
 import { createAppLane } from '../src/app-lane.js'
+import { PeerDisposedError } from '../src/errors.js'
+import { createHubMux, type FetchGuard } from '../src/hub-mux.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createAnchoredApplyFixture, disposeAnchoredApply } from './fixtures/anchored-apply.js'
 import { publishCommit } from './fixtures/commits.js'
@@ -315,10 +317,76 @@ describe('the read of a new topic', () => {
     const { member, gate, fetches } = await holdRead({ isLogClosed: () => log.closed })
     log.closed = true
     gate.open()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetches.count).toBe(0)
     await member.peer.leaveLog({ read: false })
     await vi.advanceTimersByTimeAsync(300_000)
     expect(fetches.count).toBe(0)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  const shutPaths = ['commit', 'apply'] as const
+
+  async function holdShut(path: (typeof shutPaths)[number], options: MakeMLSPeerOptions = {}) {
+    if (path === 'commit') return await holdRead(options)
+    const hub = new FakeHub()
+    const { member } = openAlice(hub, options)
+    await member.peer.replay()
+    const topicID = chatTopic(2)
+    gateSubscribe({ hub, topicID })
+    const fetches = watchFetches({ hub, topicID })
+    const load = vi.spyOn(member.appCursorStore, 'load')
+    await publishCommit({
+      hub,
+      senderDID: 'bob',
+      recoverySecret: secret,
+      epoch: 1,
+      removes: ['carol'],
+    })
+    await vi.waitFor(() =>
+      expect(load.mock.calls.some(([key]) => key.topicID === topicID)).toBe(true),
+    )
+    await setImmediate()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    return { member, fetches }
+  }
+
+  test.each(shutPaths)(
+    'does not hold leaveLog when the subscribe never settles (%s)',
+    async (path) => {
+      const log = { closed: false }
+      const { member, fetches } = await holdShut(path, { isLogClosed: () => log.closed })
+      log.closed = true
+      expect(await member.peer.leaveLog({ read: false })).toEqual({})
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(fetches.count).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  test.each(shutPaths)(
+    'does not hold drained when the subscribe never settles (%s)',
+    async (path) => {
+      const { member, fetches } = await holdShut(path)
+      await member.peer.dispose()
+      await member.peer.drained()
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(fetches.count).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  test('still waits for the subscribe when leaveLog reads', async () => {
+    const log = { closed: false }
+    const { hub, member, delivered, gate } = await holdRead({ isLogClosed: () => log.closed })
+    await post({ hub, epoch: 2, text: 'early' })
+    log.closed = true
+    const leaving = member.peer.leaveLog({ read: true })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(delivered).toEqual([])
+    gate.open()
+    await leaving
+    expect(delivered).toEqual([{ text: 'early' }])
   })
 
   test('is not started after the log closed', async () => {
@@ -361,25 +429,48 @@ describe('the read of a new topic', () => {
   })
 })
 
+test('a disposed mux sends no fetch for a topic it holds', async () => {
+  const hub = new FakeHub()
+  const mux = createHubMux({ hub, localDID: 'alice' })
+  mux.start()
+  mux.retainTopic(chatTopic(1))
+  await mux.fetchTopic({ topicID: chatTopic(1) })
+  const fetches = watchFetches({ hub, topicID: chatTopic(1) })
+  await mux.dispose()
+  await expect(mux.fetchTopic({ topicID: chatTopic(1) })).rejects.toBeInstanceOf(PeerDisposedError)
+  expect(fetches.count).toBe(0)
+})
+
 describe('no read is requested', () => {
   test('while a rejoined member waits for its ledger', async () => {
     const hub = new FakeHub()
     const { member } = await rejoinWithoutLedger(hub)
+    const fetched = vi.spyOn(hub, 'fetchTopic')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const recovering = member.peer.recover()
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect((await recovering).advanced).toBe(false)
-    expect(member.mls.epoch()).toBe(3)
-    const published = hub.published.length
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    const reads = () =>
+      fetched.mock.calls.filter(
+        ([params]) => params.subscriberDID === 'alice' && params.topicID === chatTopic(3),
+      )
+    const recovering = member.peer.recover().then((result) => {
+      timers.mockClear()
+      return { result, fetches: fetched.mock.calls.length, published: hub.published.length }
+    })
     await vi.advanceTimersByTimeAsync(300_000)
+    const { result, fetches, published } = await recovering
+    expect(result.advanced).toBe(false)
+    expect(member.mls.epoch()).toBe(3)
+    expect(reads()).toEqual([])
+    expect(timers).not.toHaveBeenCalled()
+    expect(fetched).toHaveBeenCalledTimes(fetches)
     expect(hub.published).toHaveLength(published)
   })
 
   test('by a lane that ends its read because the log closed', async () => {
     const log = { closed: false }
-    const fetchTopic = vi.fn(async ({ assertFetch }: { assertFetch?: () => void }) => {
+    const fetchTopic = vi.fn(async ({ guard }: { guard?: FetchGuard }) => {
       log.closed = true
-      assertFetch?.()
+      guard?.assert()
       return { messages: [], head: null, oldest: null, gap: false }
     })
     const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }

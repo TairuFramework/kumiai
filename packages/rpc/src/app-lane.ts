@@ -18,7 +18,7 @@ import { asLogPosition, assertForwardPage, type LogPosition } from './cursor.js'
 import { LogClosedError } from './errors.js'
 import type { BusHandlerMaps } from './handlers.js'
 import { notifyHost } from './host-notice.js'
-import type { HubMux } from './hub-mux.js'
+import type { FetchGuard, HubMux } from './hub-mux.js'
 import { retentionOf } from './protocol.js'
 import { protocolTopic } from './topic.js'
 
@@ -95,6 +95,7 @@ export type AppLaneParams = {
   onAppDeliveryResumed?: ((event: AppDeliveryResumed) => void) | undefined
   scheduleDelivery?: ((start: () => void) => void) | undefined
   isLogClosed?: (() => boolean) | undefined
+  logClosed?: AbortSignal | undefined
   anchor: () => Anchor
   groupID: () => string | undefined
 }
@@ -373,7 +374,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     }
   }
 
-  const loadSegment = async (assertFetch?: () => void): Promise<boolean> => {
+  const loadSegment = async (guard?: FetchGuard): Promise<boolean> => {
     let complete = true
     const loadOne = async (name: string): Promise<void> => {
       if ((await params.prepare?.({ name, anchor: anchor() })) === 'empty') {
@@ -402,7 +403,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
       while (true) {
         const result = await mux.fetchTopic({
           topicID,
-          ...(assertFetch == null ? {} : { assertFetch }),
+          ...(guard == null ? {} : { guard }),
           ...(after != null ? { after } : {}),
           limit: APP_FETCH_LIMIT,
           ...(cursor.key.authority == null
@@ -620,8 +621,11 @@ export function createAppLane(params: AppLaneParams): AppLane {
     }
   }
 
-  const assertLogOpen = (): void => {
-    if (isLogClosed()) throw new LogClosedError('The log of this peer is closed')
+  const openLog: FetchGuard = {
+    assert: () => {
+      if (isLogClosed()) throw new LogClosedError('The log of this peer is closed')
+    },
+    signal: params.logClosed ?? new AbortController().signal,
   }
 
   let syncScheduled = false
@@ -630,7 +634,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     syncScheduled = true
     void runAppLane(async () => {
       syncScheduled = false
-      await loadSegment(assertLogOpen)
+      await loadSegment(openLog)
       for (const [name, frames] of segment) await advanceCursor(name, frames)
     }).catch(() => {})
   }
@@ -659,10 +663,10 @@ export function createAppLane(params: AppLaneParams): AppLane {
   }
 
   let readAnchor: Anchor | undefined
-  const drain = async (assertFetch?: () => void): Promise<void> => {
+  const drain = async (guard?: FetchGuard): Promise<void> => {
     const reading = anchor()
     await params.guardRestored?.(pendingRecords)
-    const complete = await loadSegment(assertFetch)
+    const complete = await loadSegment(guard)
     for (const [name, frames] of segment) {
       const events = appEventHandlers.get(name)
       const cursor = cursors.get(name)
@@ -799,7 +803,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     isAnchorRead: () => readAnchor === anchor(),
     deliver: async ({ onlyOpen = false } = {}): Promise<void> => {
       try {
-        await runAppLane(() => drain(onlyOpen ? assertLogOpen : undefined))
+        await runAppLane(() => drain(onlyOpen ? openLog : undefined))
       } catch (error) {
         if (!onlyOpen || !(error instanceof LogClosedError)) throw error
       } finally {

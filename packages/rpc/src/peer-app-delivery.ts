@@ -65,6 +65,7 @@ export type AppDeliveryParams = {
   logSubmissions: () => Set<Promise<unknown>>
   isStranded: () => boolean
   isLogClosed: () => boolean
+  logClosed: AbortSignal
 }
 
 export type AppDelivery = {
@@ -109,6 +110,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     logSubmissions,
     isStranded,
     isLogClosed,
+    logClosed,
   } = params
   const { crypto, mls, protocols, handlers, suppress, appCursorStore } = host
   const onAppWindowPruned = host.onAppWindowPruned
@@ -158,6 +160,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     anchor: () => state.anchor,
     groupID: () => state.commitTopicID,
     isLogClosed,
+    logClosed,
     ...(appCursorStore != null ? { appCursorStore } : {}),
     ...(onAppWindowPruned != null ? { onAppWindowPruned } : {}),
     ...(host.onAppDeliveryStalled != null

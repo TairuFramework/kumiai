@@ -83,6 +83,11 @@ export type MuxPublishParams = {
   proof?: HubProofFactory
 }
 
+export type FetchGuard = {
+  assert: () => void
+  signal: AbortSignal
+}
+
 export type MuxFetchTopicParams = {
   requireBound?: string
   node?: string
@@ -92,7 +97,7 @@ export type MuxFetchTopicParams = {
   proof?: HubProofFactory
   liveHead?: true
   bound?: true
-  assertFetch?: () => void
+  guard?: FetchGuard
 }
 
 export type OnInboundParams = {
@@ -617,9 +622,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
 
   const fetchTopic = async (params: MuxFetchTopicParams): Promise<HubFetchTopicResult> => {
     const state = subscriptions.get(params.topicID)
-    if (state?.kind === 'asking') await state.ready
+    if (state?.kind === 'asking') {
+      const ready = raceSignal(state.ready, suspended.signal)
+      await (params.guard == null ? ready : raceSignal(ready, params.guard.signal))
+    }
     if (suspended.signal.aborted) throw new PeerDisposedError('mux: fetch after dispose')
-    params.assertFetch?.()
+    params.guard?.assert()
     assertSubscribable(params.topicID)
     return await raceSignal(
       Promise.resolve(
