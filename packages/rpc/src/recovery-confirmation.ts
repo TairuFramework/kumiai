@@ -80,10 +80,14 @@ export type ConfirmationOutcome =
   | { kind: 'superseded' }
   | { kind: 'refused'; refusal: RecoveryRefusalReason; responder: string }
   | { kind: 'unconfirmed'; advisory: Array<OpenedRecoveryVerdict> }
+  | { kind: 'log-closed' }
   | { kind: 'disposed' }
   | { kind: 'error'; error: unknown }
 
-export type ConfirmationWaiter = { receive: (sealed: Uint8Array) => void; dispose: () => void }
+export type ConfirmationWaiter = {
+  receive: (sealed: Uint8Array) => void
+  dispose: (kind?: 'disposed' | 'log-closed') => void
+}
 
 export type WaitForRecoveryConfirmationParams = {
   monotonicNow?: Now
@@ -146,7 +150,7 @@ export function waitForRecoveryConfirmation(
     const end = setTimeout(finishAfterReceived, Math.max(0, deadline - monotonicNow()))
     const repeat = setInterval(ask, timeoutMs)
     waiters.set(requestID, {
-      dispose: () => finish({ kind: 'disposed' }),
+      dispose: (kind = 'disposed') => finish({ kind }),
       receive: (sealed) => {
         opening = opening
           .then(async () => {

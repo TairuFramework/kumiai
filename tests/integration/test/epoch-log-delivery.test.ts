@@ -10,7 +10,7 @@ import {
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createLedgerEntrySlot, deriveRecoverySecret } from '@kumiai/mls-rpc'
-import { commitTopic, protocolTopic, type RecoveryEvent } from '@kumiai/rpc'
+import { commitTopic, LogClosedError, protocolTopic, type RecoveryEvent } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -23,6 +23,7 @@ import {
   type Member,
   makeMember,
   mintInvite,
+  restoreMemberHandle,
 } from './app-lane-e2e.js'
 import { fixtureOptions, fixtureRecoveryBinding } from './fixtures/capability-tokens.js'
 import { deviceIdentity } from './fixtures/device.js'
@@ -52,6 +53,7 @@ async function setup(
   options: {
     lifecycle?: boolean
     recoveryBinding?: () => Promise<ControllerBinding | null>
+    isLogClosed?: (epoch: bigint) => boolean
     events?: Array<RecoveryEvent>
   } = {},
 ) {
@@ -114,14 +116,17 @@ async function setup(
     entrySlot: bobSlot,
   })
   const received: Array<unknown> = []
-  const alice = makeMember({
+  const isLogClosed = options.isLogClosed
+  const alice: Member = makeMember({
+    isLogClosed: isLogClosed && (() => isLogClosed(alice.handle().epoch)),
     hub,
     identity: aliceID,
     group: added.newGroup,
     entrySlot: aliceSlot,
     handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
   })
-  const bob = makeMember({
+  const bob: Member = makeMember({
+    isLogClosed: isLogClosed && (() => isLogClosed(bob.handle().epoch)),
     hub,
     identity: bobID,
     group: joined,
@@ -293,4 +298,69 @@ test('real MLS holds removed senders and clears their accepted plaintext', async
   expect(
     hub.log.published.filter((m) => m.senderDID === bob.identity.id && m.topicID !== topic),
   ).toEqual([])
+})
+
+test('two real members stop at the closing commit and keep the messages before it', async () => {
+  let closingEpoch: bigint | null = null
+  const isLogClosed = (epoch: bigint) => closingEpoch != null && epoch >= closingEpoch
+  const initial = await setup({ isLogClosed })
+  const { hub, alice, received } = initial
+  const ledgerCommit = (member: Member, value: string) =>
+    member.peer.commit({
+      build: buildLedgerCommit({
+        member,
+        identity: alice.identity,
+        subject: initial.bob.identity.id,
+        value,
+      }),
+    })
+  await initial.bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'from bob' } })
+  await vi.waitFor(() => expect(received).toEqual([{ text: 'from bob' }]), { timeout: 3000 })
+  await vi.waitFor(async () => expect(await initial.bob.appOutbox.list()).toEqual([]), {
+    timeout: 3000,
+  })
+  await initial.bob.peer.dispose()
+  await initial.bob.peer.drained()
+
+  await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'from alice' } })
+  await vi.waitFor(async () => expect(await alice.appOutbox.list()).toEqual([]), { timeout: 3000 })
+  closingEpoch = alice.handle().epoch + 1n
+  await expect(ledgerCommit(alice, 'admin')).resolves.toEqual({})
+  expect(alice.handle().epoch).toBe(closingEpoch)
+  await expect(ledgerCommit(alice, 'member')).rejects.toBeInstanceOf(LogClosedError)
+  await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'held' } })
+
+  const ahead = makeMember({
+    hub,
+    identity: alice.identity,
+    group: await restoreMemberHandle(alice, alice.entrySlot),
+    entrySlot: alice.entrySlot,
+  })
+  members.push(ahead)
+  await ledgerCommit(ahead, 'member')
+  expect(ahead.handle().epoch).toBe(closingEpoch + 1n)
+
+  const handled: Array<{ data: unknown; senderDID: unknown }> = []
+  const bob: Member = makeMember({
+    isLogClosed: () => isLogClosed(bob.handle().epoch),
+    hub,
+    identity: initial.bob.identity,
+    group: initial.bob.handle(),
+    entrySlot: initial.bob.entrySlot,
+    restartOf: initial.bob,
+    handlers: {
+      'chat/posted': (ctx: { data: unknown; message: { payload: { iss?: string } } }) =>
+        handled.push({ data: ctx.data, senderDID: ctx.message.payload.iss }),
+    },
+  })
+  members.push(bob)
+  await bob.peer.resync()
+  await expect(bob.peer.leaveLog({ read: true })).resolves.toEqual({})
+  await expect(alice.peer.leaveLog({ read: true })).resolves.toEqual({})
+  expect(bob.handle().epoch).toBe(closingEpoch)
+  expect(alice.handle().epoch).toBe(closingEpoch)
+  expect(handled).toEqual([{ data: { text: 'from alice' }, senderDID: alice.identity.id }])
+  expect(received).toEqual([{ text: 'from bob' }])
+  expect(await alice.appOutbox.list()).toHaveLength(1)
+  expect(await bob.appOutbox.list()).toEqual([])
 })

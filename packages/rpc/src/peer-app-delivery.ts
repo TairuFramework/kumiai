@@ -64,6 +64,7 @@ export type AppDeliveryParams = {
   logSendsHeld: () => boolean
   logSubmissions: () => Set<Promise<unknown>>
   isStranded: () => boolean
+  isLogClosed: () => boolean
 }
 
 export type AppDelivery = {
@@ -106,6 +107,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     logSendsHeld,
     logSubmissions,
     isStranded,
+    isLogClosed,
   } = params
   const { crypto, mls, protocols, handlers, suppress, appCursorStore } = host
   const onAppWindowPruned = host.onAppWindowPruned
@@ -215,7 +217,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
   }
   const armAppPull = (delay: number): void => {
     if (appPullTimer != null) walkRetryArmed = false
-    if (state.disposed || appPullActive || appPullTimer != null) return
+    if (state.disposed || isLogClosed() || appPullActive || appPullTimer != null) return
     appPullTimer = setTimeout(() => {
       const walkRetry = walkRetryArmed
       walkRetryArmed = false
@@ -278,7 +280,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
   }
   const awaitAppPull = () =>
     new Promise<void>((resolve) => {
-      if (state.disposed) {
+      if (state.disposed || isLogClosed()) {
         resolve()
         return
       }
@@ -312,7 +314,9 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
               }
             },
             floor: () => state.floor,
+            stopped: isLogClosed,
             held: () =>
+              isLogClosed() ||
               logSendsHeld() ||
               state.locallyRemoved ||
               isStranded() ||
@@ -382,7 +386,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             },
             put: (entry) => host.appOutbox.put(entry),
             publish: (frame) => {
-              if (logSendsHeld()) return null
+              if (logSendsHeld() || isLogClosed()) return null
               const { promise: completion, resolve: settle } = defer<void>()
               logSubmissions().add(completion)
               const finish = (): void => {

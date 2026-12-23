@@ -162,6 +162,7 @@ export {
   CommitBuildHooksError,
   HubActivationError,
   type HubActivationErrorParams,
+  LogClosedError,
   PeerDisposedError,
   PeerRemovedError,
   SendNotAdmissibleError,
@@ -207,7 +208,11 @@ export {
   type StrandKind,
   type StrandObservation,
 } from './peer.js'
-export type { GroupPeerCommitParams, GroupPeerDropAppFrameParams } from './peer-types.js'
+export type {
+  GroupPeerCommitParams,
+  GroupPeerDropAppFrameParams,
+  GroupPeerLeaveLogParams,
+} from './peer-types.js'
 export type { RetentionOfParams } from './protocol.js'
 export {
   defineGroupProtocol,
