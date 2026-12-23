@@ -191,9 +191,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         return { kind: 'ledger', result }
       },
     })
+  const unretained = new Set<string>()
   const retainReenact = async (result: LaneResult) => {
-    const bodies = result.reenact
-    if (bodies == null || bodies.length === 0) return
+    for (const body of result.reenact ?? []) unretained.add(body)
+    if (unretained.size === 0) return
+    const bodies = [...unretained]
     const candidate = await registry
       .access(groupID)
       .read(async (handle) => serializeGroupState(handle))
@@ -211,6 +213,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       if (!(await records.replace({ ...group, receipts: [...group.receipts, receipt] })))
         throw new GroupRecordConflictError(groupID)
     })
+    for (const body of bodies) unretained.delete(body)
   }
   const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
     const record = decodeCommitRecord(receipt.journal)
@@ -467,6 +470,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           })
           if (retentionFailed) throw retentionError
           if (!eligible()) throw new Error('Group recovery is unavailable')
+          await retainReenact({})
           await settle(peer)
           return { advanced: result.advanced }
         })

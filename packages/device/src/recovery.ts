@@ -98,13 +98,20 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
         return params.run()
       })
       .then((result) => {
-        if (result.advanced || !manual) settled(atStart)
+        const unresolved =
+          !result.advanced &&
+          (state.recovery === 'stranded' || state.recovery === 'renewalRequired')
+        if (unresolved) {
+          if (!manual) failures++
+        } else if (result.advanced || !manual) settled(atStart)
         if (!disposed && !held() && state.recovery === 'running')
           update({ recovery: 'idle', refused: false })
         return result
       })
       .catch((error) => {
         if (!manual) failures++
+        if (!disposed && state.recovery === 'idle')
+          update({ recovery: 'stranded', refused: false, error })
         throw error
       })
       .finally(() => {
@@ -125,9 +132,11 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       schedule()
     },
     recover: () => {
+      if (disposed || !params.eligible())
+        return Promise.reject(new Error('Group recovery is unavailable'))
       renewalEpoch = undefined
       failures = 0
-      if (!disposed) update({ recovery: state.recovery, refused: false })
+      update({ recovery: state.recovery, refused: false })
       return start(true)
     },
     observe: (event) => {
