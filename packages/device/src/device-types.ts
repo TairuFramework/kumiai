@@ -22,6 +22,7 @@ import type { CommitHooks } from './commit-journal.js'
 import type { RegistryDeviceHooks, StateChange } from './group-registry.js'
 import type { HubRegistry } from './hub-registry.js'
 import type { HubAddresses } from './hub-url.js'
+import type { PresenceProfile } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 import type { DeviceStorage } from './storage.js'
 
@@ -37,6 +38,7 @@ export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> &
     forgotten?(tx: TScope, groupID: string): Promise<void>
   }
 export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
+  presence?: PresenceProfile
   hubs?: HubRegistry
   addresses?: HubAddresses
   createHubTransport?: (params: {
@@ -115,6 +117,7 @@ export type GroupHealth = {
   }
 }
 export type DeviceGroup<Protocols extends DeviceProtocols> = {
+  members: GroupPresence
   recover(): Promise<{ advanced: boolean }>
   health(): GroupHealth
   id: string
@@ -132,7 +135,18 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   retryDelivery(topicID?: string): Promise<void>
   dropFrame(frame: DeviceFrameRef): Promise<void>
 }
+export type MemberPresence = { memberDID: string; profile: PresenceProfile }
+export type GroupPresenceQuery = {
+  protocols?: Array<string>
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+export type GroupPresence = {
+  list(): Promise<Array<MemberPresence>>
+  query(params?: GroupPresenceQuery): Promise<Array<MemberPresence>>
+}
 export type DeviceEventMap = {
+  presenceChanged: { groupID: string; memberDID: string; profile: PresenceProfile | null }
   healthChanged: { groupID: string; health: GroupHealth }
   securityNotice: { hubURL: string; previousDID: string; serverDID: string }
   hubStatus: { hubURL: string; status: HubLikeEvent }
@@ -166,6 +180,7 @@ export type Device<Protocols extends DeviceProtocols> = {
   readInvite(invite: Uint8Array): Promise<InviteDetails>
   join(invite: Uint8Array): Promise<DeviceGroup<Protocols>>
   forget(groupID: string): Promise<void>
+  setPresence(profile: PresenceProfile | null): Promise<void>
   networkChanged(): Promise<void>
   retryHubs(): Promise<void>
   dispose(): Promise<void>
