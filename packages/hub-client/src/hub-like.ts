@@ -23,6 +23,7 @@ import { computeBackoff } from './ack-backoff.js'
 import { AckLedger } from './ack-ledger.js'
 import { createChain } from './chain.js'
 import { HubClient } from './client.js'
+import { HubClientErrors } from './error-registry.js'
 import { HubIdentityChangedError, HubStoreChangedError } from './errors.js'
 import {
   hubAnswered,
@@ -301,7 +302,12 @@ class HubLikeAdapter {
     const lookupController = new AbortController()
     const lookupSignal = AbortSignal.any([signal, lookupController.signal])
     const lookupTimer = setTimeout(
-      () => lookupController.abort(new Error('Hub candidate discovery timed out')),
+      () =>
+        lookupController.abort(
+          HubClientErrors.create('HUB_OPEN_TIMEOUT', {
+            message: 'Hub candidate discovery timed out',
+          }),
+        ),
       5000,
     )
     let candidates: Array<HubCandidate>
@@ -325,7 +331,9 @@ class HubLikeAdapter {
       signal.throwIfAborted()
       const controller = new AbortController()
       const candidateSignal = AbortSignal.any([signal, controller.signal])
-      const timeout = new Error('Hub candidate timed out')
+      const timeout = HubClientErrors.create('HUB_OPEN_TIMEOUT', {
+        message: 'Hub candidate timed out',
+      })
       const timer = setTimeout(() => controller.abort(timeout), this.#candidateTimeoutMs)
       let client: Client<HubProtocol> | undefined
       const opening = Promise.resolve().then(async () => {
@@ -404,7 +412,10 @@ class HubLikeAdapter {
       this.#mixedIdentityRound = mixed
       throw mismatch.error
     }
-    throw new Error('No hub candidate accepted', { cause: new AggregateError(errors) })
+    throw HubClientErrors.create('HUB_UNREACHABLE', {
+      message: 'No hub candidate accepted',
+      cause: new AggregateError(errors),
+    })
   }
 
   #closeTransport(transport: ClientTransportOf<HubProtocol>): void {
@@ -688,7 +699,13 @@ class HubLikeAdapter {
     this.#openingController = controller
     this.#reconnectPending = false
     const timer = this.#boundNextOpening
-      ? setTimeout(() => controller.abort(new Error('Hub opening timed out')), 30000)
+      ? setTimeout(
+          () =>
+            controller.abort(
+              HubClientErrors.create('HUB_OPEN_TIMEOUT', { message: 'Hub opening timed out' }),
+            ),
+          30000,
+        )
       : undefined
     this.#boundNextOpening = false
     const signal = AbortSignal.any([this.#controller.signal, controller.signal])
@@ -1163,7 +1180,9 @@ class HubLikeAdapter {
     if (this.#reconnectGate != null) {
       if (this.#wakeReconnect == null && !this.#denial?.pending) {
         this.#restartOpening = true
-        this.#openingController?.abort(new Error('Hub connection replaced'))
+        this.#openingController?.abort(
+          HubClientErrors.create('HUB_CONNECTION_REPLACED', { message: 'Hub connection replaced' }),
+        )
       }
       const result = await this.retryNow()
       if (this.#denial?.pending) await this.#denial.task
@@ -1181,7 +1200,9 @@ class HubLikeAdapter {
     this.#recordVerifiedClient(client)
     this.#client = null
     this.#channel = null
-    this.#openingController?.abort(new Error('Hub connection replaced'))
+    this.#openingController?.abort(
+      HubClientErrors.create('HUB_CONNECTION_REPLACED', { message: 'Hub connection replaced' }),
+    )
     let connected = false
     const { signal } = this.#controller
     try {

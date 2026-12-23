@@ -1,4 +1,5 @@
 import { ConnectionError, RequestError, RequestTimeoutError } from '@enkaku/client'
+import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { CreateAuthenticatedHubLikeParams, ReconnectingDeviceHub } from '@kumiai/hub-client'
 import { HubErrors, NodeUnknownError } from '@kumiai/hub-protocol'
@@ -47,6 +48,8 @@ test.each([
   new Error('connection lost'),
   new ConnectionError({ code: 'EK08', data: { reason: 'CONNECTION_FAILED' } }),
   new RequestTimeoutError('chain/info', 10),
+  new RequestError(HTTPTransportErrors.params('HTTP_OUTCOME_UNKNOWN', { data: { status: 502 } })),
+  new RequestError({ code: 'EK10', data: { reason: 'CLIENT_CLOSED' } }),
 ])('chain preflight preserves transport errors: %s', async (error) => {
   const { hub, connections } = await fixture(error)
   await expect(
