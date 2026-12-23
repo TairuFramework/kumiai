@@ -3,6 +3,7 @@ import type { CommitJournal, CommitKind } from '@kumiai/rpc'
 import { decodeCommitRecord } from './commit-record.js'
 import { DeviceErrors } from './error-registry.js'
 import { GroupRecordConflictError } from './errors.js'
+import type { CommitReceipt } from './records.js'
 import type { DeviceStorage } from './storage.js'
 
 export type DeviceCommitNotice = {
@@ -23,6 +24,21 @@ export type DeviceCommitJournalParams<TScope> = {
   groupID: string
   hooks?: CommitHooks<TScope>
 }
+type OwedEntryParams = {
+  entry: Pick<CommitReceipt, 'kind' | 'bodies'>
+  receipts: Array<CommitReceipt>
+}
+
+function isOwed({ entry, receipts }: OwedEntryParams): boolean {
+  if (entry.kind !== 'ledger' || entry.bodies.length === 0) return false
+  return receipts.some(
+    (receipt) =>
+      receipt.kind === 'ledger' &&
+      receipt.outcome !== 'rebuilding' &&
+      entry.bodies.every((body) => receipt.bodies.includes(body)),
+  )
+}
+
 export function createDeviceCommitJournal<TScope>({
   storage,
   groupID,
@@ -83,13 +99,14 @@ export function createDeviceCommitJournal<TScope>({
           throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
         if (params.outcome !== 'installed' && group.installedPublishID !== entry.publishID) {
           const receipts = group.receipts.filter((receipt) => receipt.publishID !== entry.publishID)
-          receipts.push({
-            publishID: entry.publishID,
-            outcome: params.outcome,
-            kind: entry.kind,
-            bodies: entry.bodies,
-            journal: entry.journal,
-          })
+          if (!isOwed({ entry, receipts }))
+            receipts.push({
+              publishID: entry.publishID,
+              outcome: params.outcome,
+              kind: entry.kind,
+              bodies: entry.bodies,
+              journal: entry.journal,
+            })
           if (!(await records.replace({ ...group, receipts })))
             throw new GroupRecordConflictError(groupID)
         }

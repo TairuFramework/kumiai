@@ -23,6 +23,7 @@ import { equalHealth, groupHealth } from './health.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import type { HubMover } from './hub-move.js'
 import { closesLog } from './hub-move-record.js'
+import type { RestartGroup } from './hub-switch.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import { createOfflineLogHub } from './offline-hub.js'
 import { createDevicePresence } from './presence.js'
@@ -48,7 +49,7 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   interrupt: (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => Promise<void>
   runtimes: Map<string, GroupRuntime<Protocols>>
   views: Map<string, DeviceGroup<Protocols>>
-  restarts: Map<string, () => Promise<void>>
+  restarts: Map<string, RestartGroup>
   failures: Map<string, unknown>
   commits: Map<string, DeviceGroupCommits>
   mover: HubMover
@@ -454,10 +455,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       notify()
       void start(record.groupID, runtime)
     }
-    restarts.set(record.groupID, async () => {
+    restarts.set(record.groupID, async (release) => {
       try {
         await restart()
       } finally {
+        release?.()
         if (!work.signal.aborted) reportHub(record)
       }
     })

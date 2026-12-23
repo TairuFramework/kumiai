@@ -1,12 +1,15 @@
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
-import type { GroupPeer } from '@kumiai/rpc'
+import { HubClientErrors } from '@kumiai/hub-client'
+import { type GroupPeer, PeerErrors } from '@kumiai/rpc'
 import { getErrorDetails } from '@sozai/error'
 import { getLogger } from '@sozai/log'
 import { expect, test, vi } from 'vitest'
 
 import { DeviceErrors } from '../src/error-registry.js'
 import { createGroupRuntime } from '../src/group-runtime.js'
+import { groupHealth } from '../src/health.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
+import { isRetryableSettlementError } from '../src/settlement-retry.js'
 
 for (const stage of ['source', 'build'] as const) {
   test(`shutdown during ${stage} drains a late peer even if disposal fails`, async () => {
@@ -227,6 +230,109 @@ test('commit settlement has a deadline without cancelling replay', async () => {
     await runtime.stop()
   }
 }, 30_000)
+
+test('settlement that keeps reaching the commit deadline is reported until it succeeds', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'stalled')).localLog })
+  const logger = getLogger('runtime-stalled')
+  const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+  const errors = vi.spyOn(logger, 'error').mockImplementation(() => {})
+  const failures: Array<Error> = []
+  const passes: Array<Error | undefined> = []
+  const runtime = createGroupRuntime<Record<string, never>>({
+    groupID: 'stalled',
+    logger,
+    retry: isRetryableSettlementError,
+    source: async () => ({ hub, logSource: 'loopback:stalled' }),
+    settle: async () => {
+      const failure = failures.shift()
+      passes.push(failure)
+      if (failure != null) throw failure
+    },
+    build: async () => ({
+      protocol: () => {
+        throw new Error('No protocols')
+      },
+      dropAppFrame: async () => {},
+      retryAppDelivery: async () => {},
+      commit: async () => ({}),
+      replay: async () => ({}),
+      recover: async () => ({ advanced: false, reenact: [] }),
+      leaveLog: async () => {
+        throw new Error('The log is open')
+      },
+      resync: async () => {},
+      anchorEpoch: () => 0,
+      reauthorize: () => {},
+      dispose: async () => {},
+      drained: async () => {},
+      isActivated: () => true,
+      reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
+    }),
+  })
+  const blocked = () => {
+    const { running, settled, error } = runtime.status()
+    return groupHealth({
+      local: true,
+      hub: 'none',
+      activation: 'active',
+      running,
+      settled,
+      settlementError: error,
+      recovery: { recovery: 'idle', refused: false },
+    }).blocked
+  }
+  const deadline = () => PeerErrors.create('COMMIT_DEADLINE')
+  const nextPass = async () => {
+    const count = passes.length
+    const before = Date.now()
+    await vi.advanceTimersToNextTimerAsync()
+    expect(Date.now() - before).toBeLessThanOrEqual(20_000)
+    expect(passes).toHaveLength(count + 1)
+    return passes[count]
+  }
+  const stalled = (cause: unknown) => ({
+    reason: 'settlement',
+    error: expect.objectContaining({
+      reason: 'SETTLEMENT_STALLED',
+      category: 'unavailable',
+      cause,
+    }),
+  })
+  vi.useFakeTimers()
+  try {
+    failures.push(deadline(), deadline(), HubClientErrors.create('HUB_UNREACHABLE'))
+    failures.push(deadline(), deadline(), deadline(), deadline())
+    await runtime.start()
+    expect(blocked()).toEqual({ reason: 'settlement', error: passes[0] })
+    for (let pass = 0; pass < 4; pass++) {
+      const failure = await nextPass()
+      expect(blocked()).toEqual({ reason: 'settlement', error: failure })
+    }
+    expect(errors).not.toHaveBeenCalled()
+    const third = await nextPass()
+    expect(blocked()).toEqual(stalled(third))
+    expect(errors).toHaveBeenCalledExactlyOnceWith('Group settlement is stalled', {
+      groupID: 'stalled',
+      error: third,
+    })
+    const fourth = await nextPass()
+    expect(blocked()).toEqual(stalled(fourth))
+    expect(errors).toHaveBeenCalledOnce()
+    await nextPass()
+    expect(blocked()).toBeNull()
+    expect(await runtime.commit(async () => 'done')).toBe('done')
+    failures.push(deadline())
+    runtime.reconcile()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(blocked()).toEqual({ reason: 'settlement', error: passes.at(-1) })
+  } finally {
+    vi.useRealTimers()
+    warnings.mockRestore()
+    errors.mockRestore()
+    await runtime.stop()
+  }
+})
 
 for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
   test(`shutdown releases ${operation} while the hub cannot answer within five seconds`, async () => {

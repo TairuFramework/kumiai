@@ -209,8 +209,12 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
     enter({ groupID, state, move, step: 'checking' })
     const hubURL = canonical(move.hubURL)
     const { source } = await hubs.checkHub({ groupID, hubURL, expected: move, signal })
-    const release = closing ? undefined : groupCommits.hold(new HubChangingError(groupID))
+    const resume = closing ? undefined : groupCommits.hold(new HubChangingError(groupID))
     let sends: RefusedSends | undefined
+    const release = () => {
+      sends?.release()
+      resume?.()
+    }
     try {
       const commandsEnded =
         closing ||
@@ -246,11 +250,11 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
           expected: latest,
           hubURL,
           source,
+          release,
         })
       })
     } finally {
-      sends?.release()
-      release?.()
+      release()
     }
   }
   const run = async (groupID: string, state: MoveState) => {

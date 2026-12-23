@@ -1,5 +1,5 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
-import type { GroupPeer } from '@kumiai/rpc'
+import { type GroupPeer, PeerErrors } from '@kumiai/rpc'
 import { defer, getBackoffDelay, raceSignal } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
@@ -12,6 +12,8 @@ import type { DeviceRecovery } from './recovery.js'
 import { asRefusal } from './refusal.js'
 import { createTaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
+
+const STALLED_AFTER_DEADLINES = 3
 
 export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string }
 export type StopRuntimeOptions = { refusal?: unknown }
@@ -65,10 +67,21 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let stopping: Promise<void> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
+  let deadlines = 0
   const warnings = new Set<string>()
   let failure: unknown
   let refusal: unknown
   let settlementError: unknown
+  const settlementFailed = (error: unknown): unknown => {
+    deadlines = PeerErrors.is(error, 'COMMIT_DEADLINE') ? deadlines + 1 : 0
+    if (deadlines < STALLED_AFTER_DEADLINES) return error
+    if (deadlines === STALLED_AFTER_DEADLINES)
+      params.logger?.error('Group settlement is stalled', { groupID: params.groupID, error })
+    return DeviceErrors.create('SETTLEMENT_STALLED', {
+      message: 'Group settlement keeps reaching the commit deadline',
+      cause: error,
+    })
+  }
   const waitForPeer = async (): Promise<GroupPeer<Protocols>> => {
     if (starting != null || (peer == null && params.hubURL != null)) {
       await withTimeout({
@@ -132,6 +145,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           if (params.settle == null) await raceSignal(peer.replay(), work.signal)
           else await raceSignal(params.settle(peer, work.signal), work.signal)
           attempt = 0
+          deadlines = 0
           warnings.clear()
           settlementError = undefined
           settled = true
@@ -139,7 +153,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           reconciled.resolve()
           params.onChange?.()
         } catch (error) {
-          settlementError = error
+          settlementError = settlementFailed(error)
           params.onChange?.()
           if (work.signal.aborted || params.retry?.(error) !== true) throw error
           const message = error instanceof Error ? error.message : String(error)

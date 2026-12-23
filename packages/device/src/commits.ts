@@ -575,9 +575,12 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       const refused = sends
       refused.close(error)
       const settled = refused.settled()
+      let released = false
       return {
         settled,
         release: () => {
+          if (released) return
+          released = true
           sends = createTaskScope()
           void sends.run(() => settled)
         },

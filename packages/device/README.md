@@ -84,7 +84,7 @@ Unreadable journals and receipts retain their bytes and block the group.
 Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
 A ledger receipt that this device is refused to commit, for example because it is no longer an admin, is also reported lost.
-If storage or the hub fails while the device tries, it keeps the receipt and tries again. Entries that are still in a stored receipt after a restart are not reported a second time.
+If storage or the hub fails while the device tries, it keeps the receipt and tries again. Entries that are still in a stored receipt after a restart are not reported a second time. An attempt to commit such an entry again adds no receipt of its own, so `commitLost` reports the entry once, under the publish ID of its receipt.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
 An open journal means that the commit may still take effect: the command rejects, for example after a lost reply, a refusal by the hub or a throwing `stateChanged` hook.
 The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
@@ -327,7 +327,7 @@ is this device, and trimming could drop a commit it has not read.
 It is for unanchored groups that have no hub and no other member. Calling it again with the same hub does nothing.
 The device first checks the hub for up to 30 seconds. It then settles open commits on the local log, stops the group, saves the new hub in one
 transaction, and starts the group again. Unsent messages, owed ledger entries and messages waiting for a handler are kept.
-`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once per switch, after the choice is saved. If storage only confirms the switch later, the event fires then. The hub may still be connecting then: see `group.health()`.
+`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once per switch, after the choice is saved. If storage only confirms the switch later, the event fires then. A listener can already send and commit. The hub may still be connecting then: see `group.health()`.
 
 | Error | Meaning |
 | --- | --- |
@@ -396,7 +396,7 @@ Its independent fields report:
 - `activation`: `active`, `pending` or `refused`.
 - `recovery`: `idle`, `running`, `stranded` or `renewalRequired`.
 - `running`: whether this group currently has a usable peer.
-- `blocked`: `null`, or a reason of `hub`, `settlement`, `hook`, `recoveryRefused` or `failed`, with an optional error. Settling without an error is not a block.
+- `blocked`: `null`, or a reason of `hub`, `settlement`, `hook`, `recoveryRefused` or `failed`, with an optional error. Settling without an error is not a block. After three passes in a row that end at the commit deadline, a `settlement` block carries `SETTLEMENT_STALLED`, with the last error in `cause`, and the device logs an error. The device keeps the owed entries and keeps trying.
 - `move`: `null`, or a move to another hub with its `hubURL`, `step` (`leaving`, `checking` or `switching`) and the `error` of the last attempt.
 
 Local and unanchored groups are active after replay. An anchored group is active once the hub has accepted its proof for the current epoch. A commit that still waits for a controller signature does not change this.

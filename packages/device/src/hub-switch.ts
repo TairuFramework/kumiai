@@ -16,11 +16,12 @@ import type { GroupRecord, HubChange, LogSource } from './records.js'
 import type { TaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
 
+export type RestartGroup = (release?: () => void) => Promise<void>
 export type HubSwitchParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   hubs: DeviceHubConnections
   work: TaskScope
-  restarts: Map<string, () => Promise<void>>
+  restarts: Map<string, RestartGroup>
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   update(groupID: string, changes: Partial<GroupRecord>): void
   stop(runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions): Promise<void>
@@ -39,6 +40,7 @@ export type SwitchGroupParams<TScope, Protocols extends DeviceProtocols> = {
   expected: GroupRecord
   hubURL: string
   source: LogSource
+  release(): void
   verify?(tx: TScope): Promise<void>
 }
 export type RefuseSendsParams = {
@@ -124,10 +126,10 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
       ? record
       : null
   }
-  const restart = async (groupID: string) => {
+  const restart = async (groupID: string, release?: () => void) => {
     if (work.signal.aborted) return
     try {
-      await restarts.get(groupID)?.()
+      await restarts.get(groupID)?.(release)
     } catch (error) {
       if (work.signal.aborted) return
       try {
@@ -217,7 +219,7 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
           update(params.expected.groupID, switched)
         }
       } finally {
-        await restart(params.expected.groupID)
+        await restart(params.expected.groupID, params.release)
       }
     },
   }

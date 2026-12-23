@@ -25,7 +25,7 @@ import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
 import { createHubMover } from './hub-move.js'
-import { createHubSwitch } from './hub-switch.js'
+import { createHubSwitch, type RestartGroup } from './hub-switch.js'
 import { createDeviceJoins } from './joins.js'
 import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
@@ -207,7 +207,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       })
       .catch(() => {})
   }
-  const restarts = new Map<string, () => Promise<void>>()
+  const restarts = new Map<string, RestartGroup>()
   const commits = new Map<string, DeviceGroupCommits>()
   const controls = createKeyedQueue<string>()
   const control = <T>(groupID: string, fn: () => Promise<T>): Promise<T> => {

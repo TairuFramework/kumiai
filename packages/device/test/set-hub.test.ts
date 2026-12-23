@@ -174,7 +174,7 @@ test('a storage error in the restart is reported and retryHubs starts the group'
   })
   await group.setHub({ hub: hubURL })
   expect(changed).toHaveBeenCalledOnce()
-  expect(failed).toHaveBeenCalledOnce()
+  await waitFor(() => expect(failed).toHaveBeenCalledOnce())
   expect(device.failedGroups()).toEqual([{ groupID: group.id, error: expect.any(Error) }])
   expect(group.hubURL).toBe(hubURL)
   expect(group.health()).toMatchObject({ running: false, blocked: { reason: 'failed' } })

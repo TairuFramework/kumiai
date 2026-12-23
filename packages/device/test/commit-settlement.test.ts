@@ -17,7 +17,7 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { encodeCommitRecord } from '../src/commit-record.js'
-import { createDeviceGroupCommits } from '../src/commits.js'
+import { createDeviceGroupCommits, type DeviceGroupCommits } from '../src/commits.js'
 import { createDevice } from '../src/device.js'
 import type { DeviceProtocols } from '../src/device-types.js'
 import { createDeviceGroupLoader } from '../src/group-loading.js'
@@ -770,6 +770,82 @@ async function unreadableOnce() {
   }
 }
 
+type RebaseParams = {
+  commits: DeviceGroupCommits
+  epoch: number
+  build: GroupPeerCommitParams['build']
+  outcome?: 'rebuilding' | 'lost'
+}
+
+async function rebase({ commits, epoch, build, outcome = 'rebuilding' }: RebaseParams) {
+  const { commit, tokens, bodies, kind, journal } = await build()
+  const publishID = `rebased-${outcome}`
+  await commits.journal.put({
+    publishID,
+    expectedHead: null,
+    epoch,
+    commit,
+    tokens,
+    bodies,
+    kind,
+    journal,
+  })
+  await commits.journal.clear({ publishID, outcome })
+}
+
+test.each(['rebuilding', 'lost'] as const)(
+  'an owed entry whose attempt ended as %s is reported lost once after a restart',
+  async (outcome) => {
+    const f = await fixture()
+    const token = await ledgerToken(f, 'owed')
+    const lost: Array<string> = []
+    const open = (identity: typeof f.member.identity) =>
+      createDeviceGroupCommits({
+        device: {
+          identity,
+          runtime: f.runtime,
+          storage: f.storage,
+          protocols: {},
+          handlers: () => ({}),
+          hooks: {
+            commitLost: async (_tx, event) => {
+              lost.push(event.publishID)
+            },
+          },
+        },
+        registry: f.registry,
+        groupID: f.groupID,
+      })
+    const receipts = async () =>
+      (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts ?? []
+    const replay = async () => ({ reenact: [token] })
+    const admin = open(f.real.committer.identity)
+    const deadline = PeerErrors.create('COMMIT_DEADLINE')
+    await expect(
+      admin.replay({
+        replay,
+        commit: async ({ build }) => {
+          await rebase({ commits: admin, epoch: Number(f.group.epoch), build, outcome })
+          throw deadline
+        },
+      }),
+    ).rejects.toBe(deadline)
+    const [owed, ...others] = await receipts()
+    expect(owed?.bodies).toEqual([token])
+    expect(others).toEqual([])
+    await open(f.member.identity).replay({
+      replay,
+      commit: async ({ build }) => {
+        await build()
+        return {}
+      },
+    })
+    expect(lost).toEqual([owed?.publishID])
+    expect(await receipts()).toEqual([])
+    await f.registry.registry.dispose()
+  },
+)
+
 test.each(['a failed storage read', 'a commit deadline'] as const)(
   'an owed entry survives %s and is committed later',
   async (cause) => {
@@ -780,7 +856,10 @@ test.each(['a failed storage read', 'a commit deadline'] as const)(
       .replay({
         replay: async () => ({ reenact: [token] }),
         commit: async ({ build }) => {
-          if (cause === 'a commit deadline') throw deadline
+          if (cause === 'a commit deadline') {
+            await rebase({ commits: f.commits, epoch: Number(f.group.epoch), build })
+            throw deadline
+          }
           await f.failNextRead()
           await build()
           return {}

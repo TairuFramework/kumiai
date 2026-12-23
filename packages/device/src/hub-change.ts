@@ -73,8 +73,12 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
       const { runtime, groupCommits } = activeGroup(groupID)
       if (!isAlone((await registry.snapshot(groupID)).members))
         throw new HubChangeUnsupportedError(groupID)
-      const release = groupCommits.hold(new HubChangingError(groupID))
+      const resume = groupCommits.hold(new HubChangingError(groupID))
       let sends: RefusedSends | undefined
+      const release = () => {
+        sends?.release()
+        resume()
+      }
       try {
         await runtime.run((peer) => groupCommits.replay(peer))
         sends = await hubs.refuseSends({ groupID, commits: groupCommits })
@@ -84,6 +88,7 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
           expected: record,
           hubURL,
           source,
+          release,
           verify: async (tx) => {
             const alone = await registry.registry.readHandle({
               groupID,
@@ -94,7 +99,6 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
           },
         })
       } finally {
-        sends?.release()
         release()
       }
     })

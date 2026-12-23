@@ -106,6 +106,8 @@ async function createHub(serverDID: string) {
     serverDID,
     calls: 0,
     repliesLost: false,
+    lostReply: () =>
+      HubClientErrors.create('HUB_REQUEST_INTERRUPTED', { message: 'hub connection lost' }),
     open,
     down: false,
     unreachable: false,
@@ -186,20 +188,14 @@ async function createHub(serverDID: string) {
           if (!('retain' in params) || params.retain !== 'log') await hub.beforeLive()
           const result = await log.publish(params)
           replyLost = isCommit(params) && hub.repliesLost
-          if (replyLost)
-            throw HubClientErrors.create('HUB_REQUEST_INTERRUPTED', {
-              message: 'hub connection lost',
-            })
+          if (replyLost) throw hub.lostReply()
           if (isCommit(params)) hub.commits++
           else if ('retain' in params && params.retain === 'log') hub.messages++
           return result
         }),
       fetchTopic: (params) =>
         online(async () => {
-          if (hub.repliesLost && replyLost)
-            throw HubClientErrors.create('HUB_REQUEST_INTERRUPTED', {
-              message: 'hub connection lost',
-            })
+          if (hub.repliesLost && replyLost) throw hub.lostReply()
           return log.fetchTopic(params)
         }),
       subscribe: (params) =>

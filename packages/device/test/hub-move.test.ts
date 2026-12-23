@@ -1,5 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import { createCrashingStorage } from '@kumiai/device-testing'
+import { HubClientErrors } from '@kumiai/hub-client'
 import { HUB_ENTRY_TYPE, type HubValue, ROLE_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { defineErrors } from '@sozai/error'
@@ -821,6 +822,34 @@ test('setHub resolves for a finished move when its record can no longer be read'
   expect(changed).toHaveBeenCalledOnce()
 }, 60_000)
 
+for (const cause of ['a commit', 'setHub', 'setHub on a local group'] as const) {
+  test(`a listener may send and commit when ${cause} has moved the group`, async () => {
+    const f = await setup()
+    const { device } = await f.open()
+    const local = cause === 'setHub on a local group'
+    const group = await device.createGroup(local ? {} : { hub: hubURL, anchored: false })
+    await active(group)
+    const token = await f.token(group.id, 'moved')
+    const outcomes = Promise.withResolvers<Array<PromiseSettledResult<unknown>>>()
+    device.events.on('hubChanged', () => {
+      outcomes.resolve(
+        Promise.allSettled([
+          group.protocol('app').dispatch('note', { data: { text: 'moved' } }),
+          group.commitLedger({ tokens: [token] }),
+        ]),
+      )
+    })
+    if (cause === 'a commit') await commitMove({ f, group })
+    else await group.setHub({ hub: otherURL })
+    expect(await outcomes.promise).toEqual([
+      expect.objectContaining({ status: 'fulfilled' }),
+      expect.objectContaining({ status: 'fulfilled' }),
+    ])
+    await waitFor(() => expect(f.delivered).toContain('moved'))
+    await onOther(f, group)
+  }, 60_000)
+}
+
 test('a move to another store at the same address is reported once', async () => {
   const f = await setup()
   const { group, changed } = await openGroup(f)
@@ -965,14 +994,19 @@ for (const lost of ['the reply of the hub', 'the acceptance in storage'] as cons
   test(`setHub reports an unknown result when ${lost} is lost and the group moves`, async () => {
     const f = await setup()
     const { device, group } = await openGroup(f)
-    const failure = StorageErrors.create('CONNECTION_DOWN')
-    if (lost === 'the reply of the hub') f.hub.repliesLost = true
-    else f.faults.markAccepted = failure
-    await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject(
+    const failure =
       lost === 'the reply of the hub'
-        ? { reason: 'HUB_REQUEST_INTERRUPTED', category: 'outcomeUnknown' }
-        : { reason: 'COMMIT_OUTCOME_UNKNOWN', category: 'outcomeUnknown', cause: failure },
-    )
+        ? HubClientErrors.create('HUB_UNREACHABLE')
+        : StorageErrors.create('CONNECTION_DOWN')
+    if (lost === 'the reply of the hub') {
+      f.hub.repliesLost = true
+      f.hub.lostReply = () => failure
+    } else f.faults.markAccepted = failure
+    await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
+      reason: 'COMMIT_OUTCOME_UNKNOWN',
+      category: 'outcomeUnknown',
+      cause: failure,
+    })
     f.hub.repliesLost = false
     f.faults.markAccepted = null
     await device.networkChanged()
