@@ -1,4 +1,4 @@
-import { createDevice, createHubAddresses, createHubRegistry } from '@kumiai/device'
+import { createDevice, createHubAddresses, createHubRegistry, hubAliasURL } from '@kumiai/device'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { createHubLike } from '@kumiai/hub-client'
 import { createRuntime } from '@sozai/runtime'
@@ -269,3 +269,118 @@ test('another address is used when the refused one disappears after its new iden
     .toBe('connected')
   expect(dialled.at(-1)).toBe(work)
 }, 20_000)
+
+test('aliases survive create, invite, join and restart across different device addresses', async () => {
+  const wire = wireFixture(cleanup, { authorize: () => true })
+  const alias = hubAliasURL(wire.identity.id)
+  const storages = await Promise.all([
+    createMemoryDeviceWorld().open(),
+    createMemoryDeviceWorld().open(),
+  ])
+  const identities = await Promise.all([deviceIdentity(), deviceIdentity()])
+  const dialled: Array<string> = []
+  const open = async (index: number) => {
+    const storage = storages[index]
+    const identity = identities[index]
+    if (storage == null || identity == null) throw new Error('Missing device')
+    const address = index === 0 ? 'https://home.example/relay' : 'https://work.example/relay'
+    const device = await createDevice({
+      identity,
+      storage,
+      protocols: {},
+      handlers: () => ({}),
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      addresses: createHubAddresses({ resolveHubURL: (url) => (url === alias ? address : url) }),
+      createHubTransport: async ({ dialURL }) => {
+        dialled.push(dialURL)
+        expect(dialURL).toBe(address)
+        return wire.openTransport()
+      },
+    })
+    cleanup.push(() => device.dispose())
+    return device
+  }
+  const first = await open(0)
+  const second = await open(1)
+  const group = await first.createGroup({ hub: alias, anchored: false })
+  const prepared = await second.prepareJoin()
+  const invite = await group.invite(prepared.request)
+  const joined = await second.join(invite)
+  expect(joined.hubURL).toBe(alias)
+  expect((await joined.snapshot()).members).toHaveLength(2)
+  await first.dispose()
+  const reopened = await open(0)
+  await expect.poll(() => reopened.group(group.id)?.health().running).toBe(true)
+  expect(reopened.group(group.id)?.hubURL).toBe(alias)
+  expect(dialled).toContain('https://home.example/relay')
+  expect(dialled).toContain('https://work.example/relay')
+})
+
+test('an unmapped alias fails without fetching or opening a transport', async () => {
+  const fetch = vi.fn(async () => {
+    throw new Error('Unexpected request')
+  })
+  const createHubTransport = vi.fn(async () => {
+    throw new Error('Unexpected transport')
+  })
+  const device = await createDevice({
+    identity: await deviceIdentity(),
+    storage: await createMemoryDeviceWorld().open(),
+    runtime: createRuntime({ fetch }),
+    protocols: {},
+    handlers: () => ({}),
+    createHubTransport,
+  })
+  cleanup.push(() => device.dispose())
+  const alias = hubAliasURL('did:example:hub')
+  const group = await device.createGroup({ hub: alias, anchored: false })
+  await expect(createHubAddresses().dial(alias)).rejects.toThrow('No address')
+  await device.networkChanged()
+  expect(group.health().running).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  expect(createHubTransport).not.toHaveBeenCalled()
+})
+
+test('network changes retain healthy connections and replace silent open connections', async () => {
+  const wire = wireFixture(cleanup, { authorize: () => true })
+  let silent = false
+  let connections = 0
+  const registry = createHubRegistry({
+    create: (params) => {
+      const hub = createHubLike(params)
+      const info = hub.info
+      hub.info = async () => {
+        if (silent) return new Promise(() => {})
+        if (info == null) throw new Error('Missing info')
+        return info.call(hub)
+      }
+      return hub
+    },
+  })
+  const device = await createDevice({
+    identity: await deviceIdentity(),
+    storage: await createMemoryDeviceWorld().open(),
+    hubs: registry,
+    runtime: createRuntime({
+      fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+    }),
+    protocols: {},
+    handlers: () => ({}),
+    createHubTransport: async () => {
+      connections++
+      return wire.openTransport()
+    },
+  })
+  cleanup.push(() => device.dispose())
+  const group = await device.createGroup({ hub: 'https://hub.example/relay', anchored: false })
+  await expect.poll(() => group.health().running).toBe(true)
+  const count = connections
+  await device.networkChanged()
+  expect(connections).toBe(count)
+  silent = true
+  await Promise.all([device.networkChanged(), device.retryHubs()])
+  await expect.poll(() => connections).toBe(count + 1)
+  await expect.poll(() => group.health().hub).toBe('connected')
+}, 15_000)

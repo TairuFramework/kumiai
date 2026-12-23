@@ -40,6 +40,54 @@ type Entry = {
   dialers: Array<Dialer>
 }
 
+const checkTargets = new WeakMap<ReconnectingDeviceHub, ReconnectingDeviceHub>()
+const checks = new WeakMap<ReconnectingDeviceHub, Promise<void>>()
+const checkOwners = new WeakMap<ReconnectingDeviceHub, Set<AbortSignal>>()
+
+export async function checkHubConnection(
+  lease: ReconnectingDeviceHub,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted()
+  const hub = checkTargets.get(lease) ?? lease
+  let owners = checkOwners.get(hub)
+  if (owners == null) {
+    owners = new Set()
+    checkOwners.set(hub, owners)
+  }
+  owners.add(signal)
+  const active = owners
+  let task = checks.get(hub)
+  if (task == null) {
+    task = (async () => {
+      if (!hub.connected) {
+        void hub.retryNow().catch(() => {})
+        return
+      }
+      const limit = new AbortController()
+      const timer = setTimeout(() => limit.abort(), 3000)
+      try {
+        if (hub.info == null) throw new Error('Hub info unavailable')
+        await awaitSourceWork({ work: hub.info(), signal: limit.signal })
+      } catch {
+        if ([...active].some((owner) => !owner.aborted)) void hub.reconnect().catch(() => {})
+      } finally {
+        clearTimeout(timer)
+      }
+    })()
+    checks.set(hub, task)
+    void task
+      .finally(() => {
+        if (checks.get(hub) === task) {
+          checks.delete(hub)
+          checkOwners.delete(hub)
+        }
+      })
+      .catch(() => {})
+  }
+  await awaitSourceWork({ work: task, signal })
+}
+
 export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
   const create = options.create ?? createHubLike
   const addresses = options.addresses ?? createHubAddresses()
@@ -178,7 +226,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
       const owner = new AbortController()
       const bindings = new Map<string, { original?: AbortSignal; signal: AbortSignal }>()
       const subscriptions = new Set<HubReceiveSubscription>()
-      return {
+      const lease: ReconnectingDeviceHub = {
         get connected() {
           return !released && hub.connected
         },
@@ -366,6 +414,8 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           await work
         },
       }
+      checkTargets.set(lease, hub)
+      return lease
     },
   }
 }

@@ -15,6 +15,7 @@ import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime } from './group-runtime.js'
 import { createDeviceHubConnections } from './hub-connections.js'
+import { awaitSourceWork } from './hub-source.js'
 import { createDeviceJoins } from './joins.js'
 import { createTaskScope } from './tasks.js'
 
@@ -249,7 +250,32 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
   })
+  const prepareRestarts = () => {
+    const pending = [...failures.keys()].map((groupID) => ({
+      groupID,
+      runtime: runtimes.get(groupID),
+      restart: restarts.get(groupID),
+    }))
+    return async () => {
+      await Promise.all(
+        pending.map(async ({ groupID, runtime, restart }) => {
+          work.signal.throwIfAborted()
+          if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null) return
+          try {
+            await control(groupID, async () => {
+              if (failures.has(groupID) && runtimes.get(groupID) === runtime) await restart()
+            })
+          } catch (error) {
+            if (work.signal.aborted) throw error
+            params.logger?.warn('Group restart failed', { groupID, error })
+          }
+        }),
+      )
+    }
+  }
   const creating = new Set<string>()
+  let changing: Promise<void> | undefined
+  let changeAgain = false
   let retrying: Promise<void> | undefined
   let joinQueue: Promise<unknown> = Promise.resolve()
   const device: Device<Protocols> = {
@@ -295,27 +321,44 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         return result
       }),
     forget,
+    networkChanged: () => {
+      if (work.signal.aborted) return Promise.resolve()
+      if (changing != null) {
+        changeAgain = true
+        return changing
+      }
+      const limit = new AbortController()
+      const timer = setTimeout(() => limit.abort(), 5000)
+      const signal = AbortSignal.any([work.signal, limit.signal])
+      changing = (async () => {
+        for (let round = 0; round < 2; round++) {
+          changeAgain = false
+          await awaitSourceWork({ work: hubs.networkChanged(signal), signal })
+          if (signal.aborted) return
+          void work.run(prepareRestarts()).catch((error) => {
+            if (!work.signal.aborted) params.logger?.warn('Network restart failed', { error })
+          })
+          if (!changeAgain) return
+        }
+      })()
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(timer)
+          changing = undefined
+          if (changeAgain) void device.networkChanged()
+        })
+      return changing
+    },
     retryHubs: () =>
       work.run(async () => {
-        retrying ??= (async () => {
-          const pending = [...failures.keys()].map((groupID) => ({
-            groupID,
-            runtime: runtimes.get(groupID),
-            restart: restarts.get(groupID),
-          }))
-          await hubs.retry()
-          for (const { groupID, runtime, restart } of pending) {
-            work.signal.throwIfAborted()
-            if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null)
-              continue
-            try {
-              await control(groupID, restart)
-            } catch (error) {
-              if (work.signal.aborted) throw error
-              params.logger?.warn('Group restart failed', { groupID, error })
-            }
-          }
-        })().finally(() => {
+        retrying ??= awaitSourceWork({
+          work: (async () => {
+            const restart = prepareRestarts()
+            await hubs.retry()
+            await restart()
+          })(),
+          signal: work.signal,
+        }).finally(() => {
           retrying = undefined
         })
         await retrying

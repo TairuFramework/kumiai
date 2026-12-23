@@ -217,3 +217,49 @@ test('an unmapped single address keeps the legacy adapter path', async () => {
   expect(adapter.authenticatedHub.candidates).toBeUndefined()
   await connections.dispose()
 })
+
+test('an invalid stored address cannot regain preference through a candidate list', async () => {
+  const identity = await randomDeviceIdentity()
+  const storage = await createMemoryDeviceWorld().open()
+  const hubURL = 'https://hub.invalid/'
+  const records = (await storage.device(storage.base)).hubs
+  await records.setServerDID({ hubURL, expected: null, serverDID: identity.id })
+  await records.setAddress({ hubURL, address: hubURL })
+  let adapter: CreateAuthenticatedHubLikeParams | undefined
+  const local = createLocalLogHub({
+    store: (await storage.group(storage.base, 'invalid')).localLog,
+  })
+  const connections = createDeviceHubConnections({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+    addresses: createHubAddresses({ resolveHubURL: () => [hubURL, 'https://work.example/relay'] }),
+    hubs: {
+      acquire: (params) => {
+        if (params.authenticatedHub == null) throw new Error('Expected authenticated hub')
+        adapter = params
+        return {
+          ...local,
+          connected: false,
+          pinStoreID: () => {},
+          reconnect: async () => true,
+          retryNow: async () => true,
+          dispose: async () => {},
+        }
+      },
+    },
+  })
+  try {
+    await connections.acquire({ hubURL, signal: new AbortController().signal, onStatus: () => {} })
+    if (adapter == null) throw new Error('Missing adapter')
+    const signal = new AbortController().signal
+    await adapter.authenticatedHub.resolveHubDID?.(signal)
+    expect(
+      (await adapter.authenticatedHub.candidates?.(signal))?.map((candidate) => candidate.address),
+    ).toEqual(['https://work.example/relay'])
+  } finally {
+    await connections.dispose()
+  }
+})

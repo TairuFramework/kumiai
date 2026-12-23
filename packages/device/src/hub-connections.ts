@@ -19,7 +19,7 @@ import { toB64U } from '@sozai/codec'
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { HubChainsUnsupportedError } from './errors.js'
 import { createHubIdentityResolver, HubIdentityUnverifiedError } from './hub-identity.js'
-import { createHubRegistry } from './hub-registry.js'
+import { checkHubConnection, createHubRegistry } from './hub-registry.js'
 import { awaitSourceWork } from './hub-source.js'
 import { createHubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
@@ -380,6 +380,15 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       }
     },
     confirm,
+    networkChanged: async (signal: AbortSignal) => {
+      if (lifetime.signal.aborted || signal.aborted) return
+      resolver.invalidate()
+      await Promise.allSettled(
+        [...leases.values()].map((lease) =>
+          checkHubConnection(lease, AbortSignal.any([signal, lifetime.signal])),
+        ),
+      )
+    },
     retry: async () => {
       await Promise.all([...releasing.values()])
       const results = await Promise.allSettled(
@@ -414,6 +423,7 @@ export type DeviceHubConnections = {
   source: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<LogSource>
   checkChains: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<void>
   confirm: (hubURL: string) => Promise<void>
+  networkChanged: (signal: AbortSignal) => Promise<void>
   retry: () => Promise<void>
   dispose: () => Promise<void>
 }

@@ -166,6 +166,7 @@ export type Device<Protocols extends DeviceProtocols> = {
   readInvite(invite: Uint8Array): Promise<InviteDetails>
   join(invite: Uint8Array): Promise<DeviceGroup<Protocols>>
   forget(groupID: string): Promise<void>
+  networkChanged(): Promise<void>
   retryHubs(): Promise<void>
   dispose(): Promise<void>
 }

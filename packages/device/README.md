@@ -179,6 +179,33 @@ Also pass them to any separately used `createHubIdentityResolver` and `discoverH
 
 ## Hubs on several networks
 
+Call `await device.networkChanged()` from platform network events.
+It clears cached lookups, checks hubs concurrently, keeps healthy connections, and replaces connections that fail a three-second information check.
+Closed connections retry immediately. Failed groups are scheduled to restart, provided their records remain active.
+The call finishes within five seconds without waiting for reconnection or storage. Overlapping calls share a run with one follow-up check. A call during the follow-up starts a new run afterwards.
+Events received after disposal do nothing. Interrupted publishes can have reached the hub and are never replayed by this layer.
+
+`hubAliasURL(serverDID)` produces a stable `https://<label>.kumiai-hub.invalid/` name from the normalised DID.
+Store this alias once and share it with every device using that hub.
+Keep it after a server DID change. Recomputing it would give the same hub two stored names and competing receive connections.
+The alias names the hub. Authenticated identity and the pinned store ID still decide which addresses are accepted.
+Canonicalisation accepts aliases. Dialling filters `.invalid` addresses, including list entries and stored hints, before any request.
+Without a usable mapping, dialling throws `HubAddressMissingError`.
+
+For example, both devices store the same alias while using home and work addresses:
+
+```ts
+const hubURL = hubAliasURL(serverDID)
+const addresses = createHubAddresses({
+  resolveHubURL: (storedURL) => storedURL === hubURL
+    ? ['https://home.example/relay', 'https://work.example/relay']
+    : storedURL,
+})
+const device = await createDevice({ ...params, addresses })
+await device.createGroup({ hub: hubURL })
+await device.networkChanged()
+```
+
 `resolveHubURL` returns a string or an ordered list of strings, synchronously or asynchronously.
 For example, home and work can use different addresses for the same stored hub URL:
 

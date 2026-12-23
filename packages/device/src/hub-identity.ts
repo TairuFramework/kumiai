@@ -4,7 +4,12 @@ import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import { awaitSourceWork } from './hub-source.js'
-import { createHubAddresses, type HubAddresses, isLoopbackHubURL } from './hub-url.js'
+import {
+  assertHubDialAddress,
+  createHubAddresses,
+  type HubAddresses,
+  isLoopbackHubURL,
+} from './hub-url.js'
 import type { HubRecordStore } from './records.js'
 
 export type ResolveHubIdentityParams = { hubURL: string; hint?: string; signal?: AbortSignal }
@@ -16,6 +21,7 @@ export type RefreshHubIdentityParams = {
   signal?: AbortSignal
 }
 export type HubIdentityResolver = {
+  invalidate(): void
   resolve(params: ResolveHubIdentityParams): Promise<string>
   refresh(params: RefreshHubIdentityParams): Promise<string>
   dialURL(params: { hubURL: string; address?: string; signal?: AbortSignal }): Promise<string>
@@ -74,6 +80,7 @@ export function createHubIdentityResolver(
   params: CreateHubIdentityResolverParams,
 ): HubIdentityResolver {
   const addresses = params.addresses ?? createHubAddresses()
+  let generation = 0
   const pending = new Map<string, Promise<HubLookup>>()
   const failures = new Map<string, { error: unknown; at: number }>()
   const cached = new Map<string, { result: HubLookup; at: number }>()
@@ -82,9 +89,13 @@ export function createHubIdentityResolver(
     refusedDID?: string
     dialURL?: string
   }): Promise<HubLookup> => {
+    const started = generation
     const { hubURL, refusedDID } = input
     const dialURL =
-      input.dialURL == null ? await addresses.dial(hubURL) : addresses.canonical(input.dialURL)
+      input.dialURL == null
+        ? await addresses.dial(hubURL)
+        : assertHubDialAddress(addresses.canonical(input.dialURL))
+    if (started !== generation) return lookup(input)
     const key = JSON.stringify([hubURL, dialURL])
     const running = pending.get(key)
     if (running != null) return running
@@ -108,12 +119,12 @@ export function createHubIdentityResolver(
         signal: params.signal,
       })
       const result = { info, dialURL }
-      cached.set(key, { result, at: params.runtime.monotonicNow() })
+      if (started === generation) cached.set(key, { result, at: params.runtime.monotonicNow() })
       return result
     })()
     pending.set(key, work)
     void work.catch((error: unknown) => {
-      failures.set(key, { error, at: params.runtime.monotonicNow() })
+      if (started === generation) failures.set(key, { error, at: params.runtime.monotonicNow() })
     })
     const finish = () => {
       if (pending.get(key) === work) pending.delete(key)
@@ -123,6 +134,7 @@ export function createHubIdentityResolver(
   }
   const refresh = async (input: RefreshHubIdentityParams): Promise<string> => {
     input.signal?.throwIfAborted()
+    if (input.address != null) assertHubDialAddress(addresses.canonical(input.address))
     const hubURL = addresses.canonical(input.hubURL)
     const records = await params.records()
     const previousDID = await records.getServerDID(hubURL)
@@ -170,6 +182,12 @@ export function createHubIdentityResolver(
     return winner
   }
   return {
+    invalidate: () => {
+      generation++
+      pending.clear()
+      cached.clear()
+      failures.clear()
+    },
     refresh,
     resolve: async (input) => {
       input.signal?.throwIfAborted()
@@ -189,7 +207,16 @@ export function createHubIdentityResolver(
     dialURL: async ({ hubURL: input, address, signal }) => {
       signal?.throwIfAborted()
       const hubURL = addresses.canonical(input)
-      const dialURL = address == null ? await addresses.dial(hubURL) : addresses.canonical(address)
+      let started = generation
+      let dialURL =
+        address == null
+          ? await addresses.dial(hubURL)
+          : assertHubDialAddress(addresses.canonical(address))
+      while (address == null && started !== generation) {
+        signal?.throwIfAborted()
+        started = generation
+        dialURL = await addresses.dial(hubURL)
+      }
       signal?.throwIfAborted()
       const url = new URL(dialURL)
       if (url.pathname !== '/' || url.search !== '') return dialURL
