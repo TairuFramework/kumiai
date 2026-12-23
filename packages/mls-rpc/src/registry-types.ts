@@ -6,6 +6,7 @@ import {
   type GroupStateMismatchError,
   type HubValue,
   type LeafBinding,
+  type LeafChanges,
   LeafLapsedError,
   type LedgerEntryResolver,
   type LedgerEntrySink,
@@ -143,6 +144,13 @@ export type MergeReceiveStateParams = {
   durable: SerializedGroupState
   volatile: Uint8Array
 }
+
+export type EpochChangeListener = (
+  groupID: string,
+  epoch: number,
+  members: ReadonlySet<string> | undefined,
+  changes: LeafChanges | null,
+) => void
 
 export type PublishEpochParams = {
   groupID: string
