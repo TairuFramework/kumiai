@@ -28,7 +28,12 @@ import type {
   PendingCommit,
   RecoveryDriverPeer,
 } from '@kumiai/rpc'
-import { CommitDeadlineError, commitThroughPeer, recoverThroughPeer } from '@kumiai/rpc'
+import {
+  CommitDeadlineError,
+  commitThroughPeer,
+  LogClosedError,
+  recoverThroughPeer,
+} from '@kumiai/rpc'
 import { createMutex } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
@@ -48,6 +53,7 @@ import {
   AnchorMismatchError,
   CommitLostError,
   GroupRecordConflictError,
+  HubChangingError,
   HubUnavailableError,
   NoHubError,
 } from './errors.js'
@@ -66,6 +72,8 @@ export type DeviceGroupCommits = {
   journal: CommitJournal
   drained(): Promise<void>
   hold(error: Error): () => void
+  refusal(): Error | undefined
+  leave(params: LeaveLogParams): Promise<void>
   send<TValue>(fn: () => Promise<TValue>): Promise<TValue>
   refuseSends(error: Error): { settled: Promise<unknown>; release(): void }
   recover(peer: RecoveryDriverPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
@@ -77,11 +85,16 @@ export type DeviceGroupCommits = {
   invite(peer: CommitDriverPeer, request: Uint8Array, params?: InviteParams): Promise<Uint8Array>
   remove(peer: CommitDriverPeer, memberDID: string, params?: RemoveParams): Promise<void>
 }
+export type LeaveLogParams = {
+  peer: Pick<GroupPeer<DeviceProtocols>, 'leaveLog'>
+  read: boolean
+}
 export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   groupID: string
   onReconcile?(): void
+  isLogClosed?(): boolean
 }
 
 export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtocols>({
@@ -89,12 +102,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   registry,
   groupID,
   onReconcile,
+  isLogClosed = () => false,
 }: DeviceGroupCommitsParams<TScope, Protocols>): DeviceGroupCommits {
   const { storage } = device
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks })
   const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
-  let held: Error | undefined
+  const holds = new Set<{ error: Error }>()
+  const refusal = (): Error | undefined => {
+    for (const { error } of holds) return error
+    return isLogClosed() ? new HubChangingError(groupID) : undefined
+  }
   let sends = createTaskScope()
   const readTokens = () =>
     registry.registry.readHandle({ groupID, fn: (group) => [...group.ledgerTokens] })
@@ -198,7 +216,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       },
     })
   const unretained = new Set<string>()
-  const retainReenact = async (result: LaneResult) => {
+  const retainReenact = async (result: LaneResult, membership?: number) => {
     for (const body of result.reenact ?? []) unretained.add(body)
     if (unretained.size === 0) return
     const bodies = [...unretained]
@@ -209,6 +227,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       const records = (await storage.device(tx)).groups
       const group = await records.get(groupID)
       if (group == null || group.status === 'forgotten') throw new Error('Group record missing')
+      if (membership != null && group.membership !== membership) {
+        unretained.clear()
+        throw new GroupRecordConflictError(groupID)
+      }
       const receipt = {
         publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
         outcome: 'recovered' as const,
@@ -239,6 +261,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     return settling.run(async () => {
       let lost = false
       for (;;) {
+        if (isLogClosed()) return lost
         const group = await (await storage.device(storage.base)).groups.get(groupID)
         const receipt = group?.receipts[0]
         if (receipt == null) return lost
@@ -271,6 +294,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               )
                 throw new SettlementPendingError('Ledger settlement made no progress')
             } catch (error) {
+              if (error instanceof LogClosedError || isLogClosed()) return lost
               if (!buildFailed && !(error instanceof CommitDeadlineError)) throw error
               break
             }
@@ -319,7 +343,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       error: () => new HubUnavailableError(groupID),
     })
   const commit = (peer: CommitDriverPeer, input: DeviceCommitParams): Promise<void> => {
-    if (held != null) return Promise.reject(held)
+    const refused = refusal()
+    if (refused != null) return Promise.reject(refused)
     const run = commands
       .catch(() => {})
       .then(async () => {
@@ -409,7 +434,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           } catch (cleanupError) {
             device.logger?.warn('Commit cleanup failed', { groupID, error: cleanupError })
           }
-          throw error
+          throw error instanceof LogClosedError ? new HubChangingError(groupID) : error
         }
         try {
           await settleCaller()
@@ -440,10 +465,22 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       return run
     },
     hold: (error) => {
-      held = error
+      const held = { error }
+      holds.add(held)
       return () => {
-        if (held === error) held = undefined
+        holds.delete(held)
       }
+    },
+    refusal,
+    leave: ({ peer, read }) => {
+      const run = commands
+        .catch(() => {})
+        .then(async () => {
+          const group = await (await storage.device(storage.base)).groups.get(groupID)
+          await retainReenact(await peer.leaveLog({ read }), group?.membership)
+        })
+      commands = run
+      return run
     },
     send: (fn) => sends.run(fn),
     refuseSends: (error) => {
@@ -491,7 +528,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         })
         .catch((error) => {
           onReconcile?.()
-          throw error
+          throw error instanceof LogClosedError ? new HubChangingError(groupID) : error
         })
       commands = run
       return run

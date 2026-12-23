@@ -32,6 +32,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   signal: AbortSignal
   commits: DeviceGroupCommits
   source: GroupSource
+  isLogClosed?: () => boolean
 } & DevicePeerNotices
 export type DevicePeerNotices = {
   onAppWindowPruned?: GroupPeerParams<DeviceProtocols>['onAppWindowPruned']
@@ -41,7 +42,7 @@ export type DevicePeerNotices = {
   onActivated?: GroupPeerMLSParams['onActivated']
   onSecurityNotice?: GroupPeerMLSParams['onSecurityNotice']
   onReconcile?: () => void
-  onFailure: (error: unknown) => void
+  onHubFailure: (error: unknown) => void
   onAppDeliveryStalled: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryStalled']>
   onAppDeliveryResumed: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryResumed']>
 }
@@ -127,6 +128,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     registrationStore: ports.registration,
     adoptionObligations: ports.adoptionObligations,
     adoptJournalled: params.commits.adoptJournalled,
+    ...(params.isLogClosed == null ? {} : { isLogClosed: params.isLogClosed }),
     onAppWindowPruned: params.onAppWindowPruned,
     onStrand: (event) => params.onStrand?.({ ...event, groupID: group.id }),
     onError: params.onError,
@@ -137,8 +139,9 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       if (event.phase === 'succeeded' || event.phase === 'bootstrapped')
         queueMicrotask(() => params.onReconcile?.())
     },
-    onSubscribeFailed: ({ error }) => params.onFailure(error),
-    onReceiveEnded: ({ error }) => params.onFailure(error ?? new Error('Hub receive lane ended')),
+    onSubscribeFailed: ({ error }) => params.onHubFailure(error),
+    onReceiveEnded: ({ error }) =>
+      params.onHubFailure(error ?? new Error('Hub receive lane ended')),
     onAppDeliveryStalled: params.onAppDeliveryStalled,
     onAppDeliveryResumed: params.onAppDeliveryResumed,
   })
