@@ -1,4 +1,4 @@
-import { CodedError, hasCategory } from '@sozai/error'
+import { CodedError } from '@sozai/error'
 
 import { DeviceErrors } from './error-registry.js'
 
@@ -6,18 +6,6 @@ export class SettlementHookError extends CodedError {
   constructor(message: string, options?: ErrorOptions) {
     super(DeviceErrors.params('SETTLEMENT_HOOK_FAILED', { ...options, message }))
     this.name = 'SettlementHookError'
-  }
-}
-
-export async function groupWrite<TValue>(write: () => Promise<TValue>): Promise<TValue> {
-  try {
-    return await write()
-  } catch (error) {
-    if (!hasCategory(error, 'outcomeUnknown')) throw error
-    throw DeviceErrors.create('GROUP_WRITE_INTERRUPTED', {
-      message: 'A group state write may have been applied',
-      cause: error,
-    })
   }
 }
 

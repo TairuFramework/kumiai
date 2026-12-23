@@ -54,7 +54,7 @@ import {
   NoHubError,
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
-import { groupWrite, settlementHook } from './hook-errors.js'
+import { settlementHook } from './hook-errors.js'
 import type { CommitReceipt } from './records.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
@@ -93,6 +93,8 @@ function asUnknownOutcome(
       })
     : error
 }
+
+type LedgerLoss = Pick<CommitReceipt, 'publishID' | 'bodies'>
 
 export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtocols>({
   device,
@@ -211,32 +213,45 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         return { kind: 'ledger', result }
       },
     })
-  const unretained = new Set<string>()
-  const retainReenact = async (result: LaneResult) => {
-    for (const body of result.reenact ?? []) unretained.add(body)
-    if (unretained.size === 0) return
-    const bodies = [...unretained]
+  const losses: Array<LedgerLoss> = []
+  const recordLoss = ({ reenact = [] }: LaneResult) => {
+    const recorded = new Set(losses.flatMap((loss) => loss.bodies))
+    const bodies = [...new Set(reenact)].filter((body) => !recorded.has(body))
+    if (bodies.length > 0)
+      losses.push({
+        publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
+        bodies,
+      })
+  }
+  const storeLosses = async () => {
+    const pending = [...losses]
+    if (pending.length === 0) return
     const candidate = await registry
       .access(groupID)
       .read(async (handle) => serializeGroupState(handle))
-    await groupWrite(() =>
-      storage.withTransaction(storage.base, async (tx) => {
-        const records = (await storage.device(tx)).groups
-        const group = await records.get(groupID)
-        if (group == null || group.status === 'forgotten')
-          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
-        const receipt = {
-          publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
+    await storage.withTransaction(storage.base, async (tx) => {
+      const records = (await storage.device(tx)).groups
+      const group = await records.get(groupID)
+      if (group == null || group.status === 'forgotten')
+        throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
+      const stored = new Set(group.receipts.map((receipt) => receipt.publishID))
+      const receipts = pending
+        .filter((loss) => !stored.has(loss.publishID))
+        .map((loss) => ({
+          ...loss,
           outcome: 'recovered' as const,
           kind: 'ledger' as const,
-          bodies,
           journal: encodeCommitRecord({ kind: 'ledger', candidate, added: [], removed: [] }),
-        }
-        if (!(await records.replace({ ...group, receipts: [...group.receipts, receipt] })))
-          throw new GroupRecordConflictError(groupID)
-      }),
-    )
-    for (const body of bodies) unretained.delete(body)
+        }))
+      if (receipts.length === 0) return
+      if (!(await records.replace({ ...group, receipts: [...group.receipts, ...receipts] })))
+        throw new GroupRecordConflictError(groupID)
+    })
+    losses.splice(0, pending.length)
+  }
+  const retainReenact = async (result: LaneResult) => {
+    recordLoss(result)
+    await settling.run(storeLosses)
   }
   const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
     const record = decodeCommitRecord(receipt.journal)
@@ -254,6 +269,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     caller?: (blob: Uint8Array) => boolean,
   ): Promise<boolean> => {
     return settling.run(async () => {
+      await storeLosses()
       let lost = false
       for (;;) {
         const group = await (await storage.device(storage.base)).groups.get(groupID)
@@ -280,7 +296,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                   }
                 },
               })
-              await retainReenact(result)
+              recordLoss(result)
+              await storeLosses()
               const held = new Set((await readTokens()).map(ledgerEntryDigest))
               if (
                 attempt === 2 &&
@@ -374,7 +391,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             await settleCaller()
           },
           onReenact: async (tokens) => {
-            await retainReenact({ reenact: tokens })
+            recordLoss({ reenact: tokens })
             await settleCaller()
           },
           onHousekeepingError: (error) => {

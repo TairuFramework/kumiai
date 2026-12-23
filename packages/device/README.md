@@ -136,10 +136,7 @@ Shutdown failures reject with a `ShutdownError` (`SHUTDOWN_FAILED`). Its `errors
 Settlement retries hub refusals, request errors, failed fetches, and any error of category `08` (unavailable) or `09` (outcome unknown).
 The text of an error is not read, so a custom hub registry must keep the errors of `@kumiai/hub-client` intact.
 It does not retry errors that mean the group is being stopped or replaced, or a reply that failed authentication.
-A `09` from storage while settlement installs a commit or stores lost ledger entries is not retried either: the group fails with
-`GROUP_WRITE_INTERRUPTED` and is listed in `failedGroups()`. Open the device again to settle it from the stored state.
-Outside settlement, the same `09` during a commit or an incoming commit does not fail the group. If the write was applied, the group
-can read as one epoch behind until its next commit. Opening the device again also corrects this.
+It is safe to repeat a settlement write that may have been applied: the group state is read from storage again, and lost ledger entries are stored once.
 
 ## Storage
 
@@ -171,6 +168,7 @@ writer wait for a row lock, and then refusing it, is equally correct.
 **Lost connections.** An adapter throws an error of category `08` when the operation did not run, and of category `09` when it may
 have run, for example when the connection is lost during a write or a transaction commit. Define them with `defineErrors` from
 `@sozai/error`, and never report `08` for a write that may have run. Settlement does not retry a plain error: the group fails.
+After any error at a transaction commit, the device reads the group state from storage again, so its memory follows what was stored.
 
 `pendingFrames` must share its data with `GroupStateStore.saveOpened`, which writes the group state and a frame together.
 

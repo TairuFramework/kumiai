@@ -80,12 +80,6 @@ test.each([
     activation(new ServerAuthenticationError({ reason: 'REPLY_UNSIGNED' })),
   ],
   ['an unauthenticated reply', new second.ServerAuthenticationError({ reason: 'REPLY_UNSIGNED' })],
-  [
-    'a settlement write that may have been applied',
-    DeviceErrors.create('GROUP_WRITE_INTERRUPTED', {
-      cause: StorageErrors.create('WRITE_INTERRUPTED'),
-    }),
-  ],
   ['a group that is rejoining', DeviceErrors.create('GROUP_REJOINING')],
   ['a group stopped by a rejoin', DeviceErrors.create('GROUP_REJOIN_INTERRUPTED')],
   ['a group that is changing its hub', new HubChangingError('hub')],

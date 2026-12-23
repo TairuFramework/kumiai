@@ -15,7 +15,6 @@ import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDevice } from '../src/device.js'
 import type { DeviceProtocols } from '../src/device-types.js'
-import { DeviceErrors } from '../src/error-registry.js'
 import { createDeviceGroupLoader } from '../src/group-loading.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import type { GroupRuntime } from '../src/group-runtime.js'
@@ -577,9 +576,68 @@ test('replay retains and installs reenact entries that the peer has drained', as
   await f.registry.registry.dispose()
 })
 
-test('replay reports lost entries whose receipt may have been stored', async () => {
+test.each(['applied', 'not applied'] as const)(
+  'a loss whose receipt write was interrupted and %s is stored once',
+  async (outcome) => {
+    const f = await fixture()
+    const StorageErrors = defineErrors('ST', { WRITE_INTERRUPTED: 'outcomeUnknown' })
+    let interrupted = false
+    const lost: Array<string> = []
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        runtime: f.runtime,
+        storage: {
+          ...f.storage,
+          withTransaction: async (scope, fn) => {
+            if (interrupted) return f.storage.withTransaction(scope, fn)
+            interrupted = true
+            if (outcome === 'applied') await f.storage.withTransaction(scope, fn)
+            throw StorageErrors.create('WRITE_INTERRUPTED')
+          },
+        },
+        protocols: {},
+        handlers: () => ({}),
+        hooks: {
+          commitLost: async (_tx, event) => {
+            lost.push(event.publishID)
+          },
+        },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    const commit = vi.fn(async ({ build }: GroupPeerCommitParams) => {
+      await build()
+      return {}
+    })
+    const replay = vi
+      .fn<() => Promise<{ reenact: Array<string> }>>()
+      .mockResolvedValueOnce({ reenact: ['owed'] })
+      .mockResolvedValue({ reenact: [] })
+    const error = await commits.replay({ replay, commit }).catch((error: unknown) => error)
+    expect(isRetryableSettlementError(error)).toBe(true)
+    expect(commit).not.toHaveBeenCalled()
+    await commits.replay({ replay, commit })
+    expect(lost).toHaveLength(1)
+    await commits.replay({
+      replay: async () => ({ reenact: ['owed'] }),
+      commit,
+    })
+    expect(lost).toHaveLength(2)
+    expect(new Set(lost).size).toBe(2)
+    expect(
+      (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
+    ).toEqual([])
+    await f.registry.registry.dispose()
+  },
+)
+
+test('a loss is stored before settlement consumes the receipts of other commits', async () => {
   const f = await fixture()
   const StorageErrors = defineErrors('ST', { WRITE_INTERRUPTED: 'outcomeUnknown' })
+  let interrupted = false
+  const lost: Array<string> = []
   const commits = createDeviceGroupCommits({
     device: {
       identity: f.real.committer.identity,
@@ -587,26 +645,33 @@ test('replay reports lost entries whose receipt may have been stored', async () 
       storage: {
         ...f.storage,
         withTransaction: async (scope, fn) => {
-          await f.storage.withTransaction(scope, fn)
+          const result = await f.storage.withTransaction(scope, fn)
+          if (interrupted) return result
+          interrupted = true
           throw StorageErrors.create('WRITE_INTERRUPTED')
         },
       },
       protocols: {},
       handlers: () => ({}),
+      hooks: {
+        commitLost: async (_tx, event) => {
+          lost.push(event.publishID)
+        },
+      },
     },
     registry: f.registry,
     groupID: f.groupID,
   })
-  const commit = vi.fn(async () => ({}))
-  const error = await commits
-    .replay({ replay: async () => ({ reenact: ['owed'] }), commit })
-    .catch((error: unknown) => error)
-  expect(DeviceErrors.isDirect(error, 'GROUP_WRITE_INTERRUPTED')).toBe(true)
-  expect(isRetryableSettlementError(error)).toBe(false)
-  expect(commit).not.toHaveBeenCalled()
-  expect(
-    (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
-  ).toMatchObject([{ bodies: ['owed'] }])
+  const commit = async ({ build }: GroupPeerCommitParams) => {
+    await build()
+    return {}
+  }
+  await expect(
+    commits.replay({ replay: async () => ({ reenact: ['owed'] }), commit }),
+  ).rejects.toThrow()
+  await commits.settle()
+  await commits.replay({ replay: async () => ({}), commit })
+  expect(lost).toHaveLength(1)
   await f.registry.registry.dispose()
 })
 
