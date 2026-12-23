@@ -331,6 +331,7 @@ The stored profile survives restarts. Call `device.setPresence(null)` to turn it
 `group.members.list()` returns stored announcements of current members, excluding this device.
 `group.members.query({ protocols, timeoutMs, signal })` asks members who answers now.
 The default deadline is five seconds, with a maximum of thirty seconds, including startup. Storing the answers can add up to one second.
+Members that have not caught up with the group's latest commit do not answer. Right after a join, an invite or a removal, repeat the query if members are missing.
 Omitting `protocols` matches all profiles. An empty list matches nobody.
 Local groups return no query answers and do not announce.
 

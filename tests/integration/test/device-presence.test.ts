@@ -72,7 +72,10 @@ for (const anchored of [false, true]) {
       },
       { timeout: 20_000 },
     )
-    expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(2)
+    await vi.waitFor(
+      async () => expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(2),
+      { timeout: 20_000 },
+    )
     expect(await a.members.query({ protocols: ['unknown'], timeoutMs: 100 })).toEqual([])
     await bob.setPresence(null)
     expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(1)
