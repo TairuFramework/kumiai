@@ -1,3 +1,5 @@
+import { RequestError } from '@enkaku/client'
+import { HubError } from '@kumiai/hub-protocol'
 import type { AppDeliveryStalled } from '@kumiai/rpc'
 
 import { decodeCommitRecord } from './commit-record.js'
@@ -126,6 +128,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         },
         retry: (error) =>
           error instanceof SettlementHookError ||
+          error instanceof HubError ||
+          error instanceof RequestError ||
           (error instanceof Error &&
             (error.name === 'SettlementPendingError' ||
               error.name === 'RecoveryRequiredError' ||

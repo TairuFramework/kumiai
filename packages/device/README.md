@@ -57,8 +57,10 @@ Builders can run again after an epoch change.
 `admitCommit` runs with journal insertion before publication. A throw rolls back the journal and rejects the command.
 `admitCommit` receives the only copy of the encoded invite that survives a crash.
 The app must store it durably and send it only after the commit is installed.
+A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice.
+`stateChanged` with cause `ownCommit` carries the `publishID` that was installed.
 Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
-Lost ledger entries are reissued. A lost membership command rejects with `CommitLostError`.
+Lost ledger entries are reissued. A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
 After restart, unresolved losses run `commitLost` with receipt deletion in one transaction.
 The hook also receives custom commits whose outcome cannot be known because they have no comparable bodies, additions or removals.
 A throwing loss hook preserves its receipt and retries with backoff. An unreadable journal blocks the group and keeps the stored bytes.
@@ -77,13 +79,14 @@ The device checks the envelope issuer, invite metadata and admin roster.
 Comparing that issuer with the authenticated Welcome signer requires an MLS contract addition: `processWelcome` currently exposes no signer.
 
 Messages, requests and delivery use the peer as soon as it exists, even with an unresolved commit.
-Commit methods wait up to 30 seconds for replay and settlement, then reject with `HubUnavailableError` while settlement continues. Unreachable hubs retry with backoff without failing the group.
+Commit methods wait up to 30 seconds for replay and settlement, then reject with `HubUnavailableError`, or with the app's error if its hook is what fails, while settlement continues. Unreachable hubs retry with backoff without failing the group.
 Unreadable journals and receipts retain their bytes and block the group.
 Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
 A ledger receipt that this device cannot commit is also reported lost.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
-An open journal means the outcome remains unknown: the command rejects, the entry stays, and restart or recovery settles it later.
+An open journal means that the commit may still take effect: the command rejects, for example after a lost reply, a refusal by the hub or a throwing `stateChanged` hook.
+The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
 
 Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
 `group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.

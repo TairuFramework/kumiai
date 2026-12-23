@@ -1,6 +1,8 @@
+import { RequestError } from '@enkaku/client'
 import { normalizeDID } from '@kokuin/token'
 import { createDevice } from '@kumiai/device'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
+import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { commitLedgerEntries, removeMember, signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
 import { toB64U } from '@sozai/codec'
@@ -117,6 +119,84 @@ for (const operation of ['commit', 'remove', 'invite'] as const) {
         expect((await (await storage.device(storage.base)).groups.get(a.id))?.receipts).toEqual([]),
       { timeout: 20_000 },
     )
+    expect(alice.failedGroups()).toEqual([])
+  }, 60_000)
+}
+
+for (const interruption of ['throwing hook', 'lost reply', 'refusal'] as const) {
+  test(`a commit rejected by a ${interruption} settles without another command`, async () => {
+    const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+    const identity = await deviceIdentity()
+    const { adapter } = wire.connect(identity)
+    const common = {
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      createHubTransport: () => wire.openTransport(),
+    }
+    let armed = false
+    const publish = adapter.publish.bind(adapter)
+    vi.spyOn(adapter, 'publish').mockImplementation(async (params: HubPublishParams) => {
+      if (!armed || params.publishID == null || interruption === 'throwing hook')
+        return publish(params)
+      armed = false
+      if (interruption === 'lost reply') await publish(params)
+      throw new RequestError({
+        code: interruption === 'refusal' ? 'EK02' : 'EK01',
+        message: interruption,
+      })
+    })
+    const admitted: Array<string> = []
+    const installed: Array<string | undefined> = []
+    const storage = await createMemoryDeviceWorld().open()
+    const alice = await createDevice({
+      ...common,
+      identity,
+      storage,
+      hubs: { acquire: () => adapter },
+      hooks: {
+        admitCommit: async (_tx, notice) => {
+          admitted.push(notice.publishID)
+        },
+        stateChanged: async (_tx, change) => {
+          if (change.cause !== 'ownCommit') return
+          if (armed && interruption === 'throwing hook') {
+            armed = false
+            throw new RangeError(interruption)
+          }
+          installed.push(change.publishID)
+        },
+      },
+    })
+    cleanup.push(() => alice.dispose())
+    const bob = await createDevice({
+      ...common,
+      identity: await deviceIdentity(),
+      storage: await createMemoryDeviceWorld().open(),
+    })
+    cleanup.push(() => bob.dispose())
+    const a = await alice.createGroup({ hub: 'https://hub.example/', anchored: false })
+    const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+    const { epoch } = await a.snapshot()
+    const token = await signLedgerEntry({
+      identity,
+      entry: { type: 'app.value', groupID: a.id, subject: identity.id, value: true },
+    })
+    armed = true
+    await expect(a.commitLedger({ tokens: [token] })).rejects.toThrow(interruption)
+    await vi.waitFor(async () => expect((await a.snapshot()).epoch).toBe(epoch + 1), {
+      timeout: 20_000,
+    })
+    await vi.waitFor(async () => expect((await b.snapshot()).epoch).toBe(epoch + 1), {
+      timeout: 20_000,
+    })
+    await vi.waitFor(async () =>
+      expect(await (await storage.group(storage.base, a.id)).commitJournal.get()).toBeNull(),
+    )
+    expect(admitted).toHaveLength(2)
+    expect(installed).toEqual(admitted)
     expect(alice.failedGroups()).toEqual([])
   }, 60_000)
 }

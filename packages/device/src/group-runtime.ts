@@ -5,6 +5,7 @@ import type { Logger } from '@sozai/log'
 import type { DeviceProtocols } from './device-types.js'
 import { DeviceDisposedError, HubUnavailableError } from './errors.js'
 import { createGroupHub, type GroupHub } from './group-hub.js'
+import { SettlementHookError } from './hook-errors.js'
 import { awaitSourceWork } from './hub-source.js'
 import { createTaskScope } from './tasks.js'
 
@@ -46,6 +47,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let attempt = 0
   const warnings = new Set<string>()
   let failure: unknown
+  let settlementError: unknown
   const runtime: GroupRuntime<Protocols> = {
     run: (fn) =>
       stopping != null
@@ -95,9 +97,11 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
             await awaitSourceWork({ work: params.settle(peer, work.signal), signal: work.signal })
           attempt = 0
           warnings.clear()
+          settlementError = undefined
           settled = true
           reconciled.resolve()
         } catch (error) {
+          settlementError = error
           if (work.signal.aborted || params.retry?.(error) !== true) throw error
           const message = error instanceof Error ? error.message : String(error)
           if (!warnings.has(message)) {
@@ -151,7 +155,14 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
               })(),
               new Promise<never>((_, reject) => {
                 timer = setTimeout(
-                  () => reject(new HubUnavailableError(params.hubURL ?? 'local')),
+                  () =>
+                    reject(
+                      settlementError instanceof SettlementHookError
+                        ? settlementError
+                        : new HubUnavailableError(params.hubURL ?? 'local', {
+                            cause: settlementError,
+                          }),
+                    ),
                   30_000,
                 )
               }),

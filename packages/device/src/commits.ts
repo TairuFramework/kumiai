@@ -403,6 +403,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               )
                 throw new GroupRecordConflictError(groupID)
             })
+            if ((await journal.get()) != null) onReconcile?.()
           } catch (cleanupError) {
             device.logger?.warn('Commit cleanup failed', { groupID, error: cleanupError })
           }
@@ -520,13 +521,13 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             const supplied = await Promise.all(
               ledgerEntries.map((token) => verifyLedgerEntry({ token, crypto: device.crypto })),
             )
-            const demoted = supplied.some(
+            const role = supplied.findLast(
               (verified) =>
                 verified?.entry.type === ROLE_ENTRY_TYPE &&
-                normalizeDID(verified.entry.subject) === subject &&
-                verified.entry.value === 'member',
+                verified.entry.groupID === groupID &&
+                normalizeDID(verified.entry.subject) === subject,
             )
-            if (!demoted)
+            if (role?.entry.value !== 'member')
               ledgerEntries.push(
                 await signLedgerEntry({
                   identity: device.identity,
