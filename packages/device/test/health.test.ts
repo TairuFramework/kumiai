@@ -37,6 +37,11 @@ const rows: Array<{
     expected: { hub: 'unavailable', blocked: { reason: 'hub' } },
   },
   {
+    name: 'settling without an error',
+    facts: { hub: 'connected', running: true, settled: false },
+    expected: { blocked: null },
+  },
+  {
     name: 'terminal failure',
     facts: { running: false, failed: new Error('terminal') },
     expected: { running: false, activation: 'pending', blocked: { reason: 'failed' } },

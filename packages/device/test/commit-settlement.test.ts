@@ -854,7 +854,7 @@ test('a waiting commit keeps its loss outcome while automatic and manual recover
     onChange: () => {},
     run: () => {
       recoveryEntered.resolve()
-      return commits.recover(peer)
+      return commits.recover(peer, () => true)
     },
   })
   try {
@@ -982,17 +982,62 @@ test('recovery rejects a failed owed-entry write and retains the entries before 
     }),
   }
   try {
-    await expect(commits.recover(peer)).rejects.toBe(writeError)
+    await expect(commits.recover(peer, () => true)).rejects.toBe(writeError)
     expect(peer.commit).not.toHaveBeenCalled()
     expect(reconcile).toHaveBeenCalledTimes(1)
     refuseWrite = false
-    await expect(commits.recover(peer)).rejects.toBe(settlementError)
+    await expect(commits.recover(peer, () => true)).rejects.toBe(settlementError)
     expect(
       (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts.map(
         (receipt) => receipt.bodies,
       ),
     ).toEqual([[token]])
   } finally {
+    await f.registry.registry.dispose()
+  }
+})
+
+test('a recovery whose group stops keeps the owed entries for later and writes nothing', async () => {
+  const f = await fixture()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let eligible = true
+  const peer = {
+    recover: async () => {
+      entered.resolve()
+      await release.promise
+      return { advanced: true, reenact: ['owed'] }
+    },
+    commit: vi.fn(async () => ({})),
+  }
+  try {
+    const write = vi.spyOn(f.storage, 'withTransaction')
+    const recovering = expect(commits.recover(peer, () => eligible)).rejects.toThrow('unavailable')
+    await entered.promise
+    let drained = false
+    const draining = commits.drained().then(() => {
+      drained = true
+    })
+    eligible = false
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    release.resolve()
+    await Promise.all([recovering, draining])
+    expect(write).not.toHaveBeenCalled()
+    expect(peer.commit).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
     await f.registry.registry.dispose()
   }
 })

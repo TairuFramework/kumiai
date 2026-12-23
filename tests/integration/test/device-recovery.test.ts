@@ -520,3 +520,23 @@ test('a real policy refusal holds automatic recovery until a manual retry', asyn
   expect(attempts()).toBeGreaterThan(before)
   await vi.waitFor(() => expect(f.b.health().recovery).toBe('idle'))
 })
+
+test('an anchored group is active only while its hub connection is', async () => {
+  const f = await fixture(true)
+  await f.bob.dispose()
+  const connection = f.wire.connect(f.bobIdentity)
+  const bob = await createDevice({
+    ...f.common,
+    identity: f.bobIdentity,
+    storage: f.storage,
+    hubs: { acquire: () => connection.adapter },
+  })
+  cleanup.push(() => bob.dispose())
+  const b = bob.group(f.a.id)
+  if (b == null) throw new Error('Missing group')
+  await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 20_000 })
+  await connection.goOffline()
+  await vi.waitFor(() => expect(b.health().activation).toBe('pending'))
+  await connection.goOnline()
+  await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 20_000 })
+}, 60_000)

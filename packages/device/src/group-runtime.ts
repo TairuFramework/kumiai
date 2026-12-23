@@ -13,7 +13,14 @@ import { createTaskScope } from './tasks.js'
 export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string }
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
   recovery?: DeviceRecovery
-  status(): { running: boolean; settled: boolean; error?: unknown; stopped: boolean }
+  status(): {
+    running: boolean
+    settled: boolean
+    replayed: boolean
+    activated: boolean
+    error?: unknown
+    stopped: boolean
+  }
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
   reconcile(): void
@@ -43,6 +50,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let peer: GroupPeer<Protocols> | undefined
   let preparing: Promise<void> | undefined
   let settled = false
+  let replayed = false
   let reconciling = false
   let again = false
   let starting: Promise<void> | undefined
@@ -56,6 +64,8 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
     status: () => ({
       running: peer != null && stopping == null && !work.signal.aborted,
       settled,
+      replayed,
+      activated: peer?.isActivated() ?? false,
       error: failure ?? settlementError,
       stopped: work.signal.aborted,
     }),
@@ -110,6 +120,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           warnings.clear()
           settlementError = undefined
           settled = true
+          replayed = true
           reconciled.resolve()
           params.onChange?.()
         } catch (error) {

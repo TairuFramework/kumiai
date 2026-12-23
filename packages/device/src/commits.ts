@@ -59,7 +59,8 @@ class SettlementPendingError extends Error {
 
 export type DeviceGroupCommits = {
   journal: CommitJournal
-  recover(peer: RecoveryDriverPeer): Promise<{ advanced: boolean }>
+  drained(): Promise<void>
+  recover(peer: RecoveryDriverPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
   replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
   settle(peer?: CommitDriverPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
@@ -199,7 +200,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     await storage.withTransaction(storage.base, async (tx) => {
       const records = (await storage.device(tx)).groups
       const group = await records.get(groupID)
-      if (group == null) throw new Error('Group record missing')
+      if (group == null || group.status === 'forgotten') throw new Error('Group record missing')
       const receipt = {
         publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
         outcome: 'recovered' as const,
@@ -439,7 +440,12 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       commands = run
       return run
     },
-    recover: (peer) => {
+    drained: () =>
+      commands.then(
+        () => {},
+        () => {},
+      ),
+    recover: (peer, eligible) => {
       const run = commands
         .catch(() => {})
         .then(async () => {
@@ -450,7 +456,9 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             handlers: {
               onLostMembership: async () => {},
               onLostLedger: async () => {},
-              onReenact: async (tokens) => retainReenact({ reenact: tokens }),
+              onReenact: async (tokens) => {
+                if (eligible()) await retainReenact({ reenact: tokens })
+              },
               onHousekeepingError: (error) => {
                 retentionFailed = true
                 retentionError = error
@@ -458,6 +466,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             },
           })
           if (retentionFailed) throw retentionError
+          if (!eligible()) throw new Error('Group recovery is unavailable')
           await settle(peer)
           return { advanced: result.advanced }
         })

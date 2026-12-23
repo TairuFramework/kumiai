@@ -68,13 +68,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     })
     let hubStatus: GroupHealth['hub'] = record.designatedHubURL == null ? 'none' : 'connecting'
     let provedEpoch: number | undefined
-    let activation: GroupHealth['activation'] = 'pending'
+    let refused = false
     let lastHealth: GroupHealth | undefined
     let notify = () => {}
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () => {
-      activation = 'pending'
       provedEpoch = undefined
+      refused = false
       hubStatus = record.designatedHubURL == null ? 'none' : 'connecting'
       const created: GroupRuntime<Protocols> = createGroupRuntime<Protocols>({
         groupID: record.groupID,
@@ -150,6 +150,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           }
         },
         stopped: async () => {
+          await commits.drained()
           const current = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (current?.status === 'removed') await commits.settle()
         },
@@ -192,7 +193,6 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             cursor.epoch === registry.registry.groupEpoch(record.groupID)
           )
             created.recovery?.caughtUp()
-          if (!record.anchored) activation = 'active'
           notify()
         },
         build: (source, signal) =>
@@ -205,22 +205,18 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             signal,
             onError: ({ error }) => {
               if (signal.aborted) return
-              activation =
-                error instanceof Error && error.name === 'HubActivationError'
-                  ? 'refused'
-                  : 'pending'
+              if (error instanceof Error && error.name === 'HubActivationError') refused = true
               notify()
             },
             onSecurityNotice: (notice) => {
               if (signal.aborted) return
-              if (notice.kind !== 'controllerAdoptionPending') activation = 'refused'
-              else if (notice.reason === 'failed') activation = 'pending'
+              if (notice.kind !== 'controllerAdoptionPending') refused = true
               notify()
             },
             onActivated: ({ epoch }) => {
               if (signal.aborted) return
               provedEpoch = epoch
-              activation = 'active'
+              refused = false
               notify()
             },
             onStrand: (event) => created.recovery?.strand(event),
@@ -257,7 +253,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           work.run(() =>
             created.run(async (peer) => {
               if (!eligible()) throw new Error('Group recovery is unavailable')
-              return commits.recover(peer)
+              return commits.recover(peer, eligible)
             }),
           ),
         onChange: () => notify(),
@@ -286,17 +282,16 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       notify()
       void start(record.groupID, runtime)
     })
+    const active = (status: ReturnType<typeof runtime.status>): boolean =>
+      record.anchored
+        ? status.activated && provedEpoch === registry.registry.groupEpoch(record.groupID)
+        : status.replayed
     const health = (): GroupHealth => {
       const status = runtime.status()
       return groupHealth({
         local: record.designatedHubURL == null,
         hub: hubStatus,
-        activation:
-          activation === 'active' &&
-          record.anchored &&
-          provedEpoch !== registry.registry.groupEpoch(record.groupID)
-            ? 'pending'
-            : activation,
+        activation: active(status) ? 'active' : refused ? 'refused' : 'pending',
         running: record.status === 'active' && !failures.has(record.groupID) && status.running,
         settled: status.settled,
         settlementError: status.stopped ? undefined : status.error,

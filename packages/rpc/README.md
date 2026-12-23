@@ -369,6 +369,7 @@ suspicion and pending adoption. Notices are observational, carry no genesis key 
 after restart. Their `groupID`, like the signer's, is the final commit topic ID: route through a
 local `chainID` map. Background lifecycle failures reach `onError({ error, trigger })`.
 `onActivated({ epoch })` reports each time the hub has accepted the group's proof for `epoch` and the peer may publish.
+`peer.isActivated()` tells whether it may publish now. It is always true for an unanchored peer that is not disposed.
 
 ### Lifecycle checks and replay
 
