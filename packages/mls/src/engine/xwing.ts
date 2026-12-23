@@ -57,10 +57,12 @@ export const XWING_KEM: KEMDescriptor = {
   privateKeyLength: XWING_SEED_LENGTH,
   async publicKeyFromPrivate(privateKey, crypto) {
     checkKeyLength({ key: privateKey, kind: 'privateKey', expectedLength: XWING_SEED_LENGTH })
-    if (crypto?.xwingDeriveKeyPair != null) {
-      return crypto.xwingDeriveKeyPair({ seed: privateKey }).then(({ publicKey }) => publicKey)
-    }
-    return xwing.keygen(privateKey).publicKey
+    const { secretKey, publicKey } =
+      crypto?.xwingDeriveKeyPair == null
+        ? xwing.keygen(privateKey)
+        : await crypto.xwingDeriveKeyPair({ seed: privateKey })
+    if (secretKey.buffer !== privateKey.buffer) secretKey.fill(0)
+    return publicKey
   },
   async encap({ recipientPublicKey, randomBytes, crypto }) {
     checkKeyLength({

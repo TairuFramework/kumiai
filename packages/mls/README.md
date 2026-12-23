@@ -150,6 +150,29 @@ type HubValue = { hubURL: string; hubStoreID: string; serverDID: string }
 - An invalid entry refuses the whole commit. Groups with a controller refuse the type, and so do members on a release without it.
 - `mls` only records the hub: it does not connect to it, and leaves it to the host whether plain HTTP is allowed. `onLedgerEntries` does not report the entry.
 
+## Tunnel keys
+
+Two members of a group can agree on keys for a private connection that only they can read, not the rest of the group.
+The functions make and read messages. They do not send them, wait for them or repeat them.
+
+- `readTunnelEpoch({ group })` reads the group's current secrets for tunnels, and gives the topic on which this member receives openings. Call `dispose()` when the epoch is no longer needed.
+- `openTunnel({ group, epoch, peerDID, protocol })` gives an opening `message`, the topic to publish it on, and the topic to wait on for the answer. `readAnswer(message)` returns `{ kind: 'accept', session }` or `{ kind: 'refuse', reason }`, and can be called again after an invalid message.
+- `readTunnelOpen({ group, epoch, message, senderDID })` runs the cheap checks of a received opening. `verify()` checks the signature and that the sender has not lapsed. After it, call either `accept()` or `refuse(reason)` once, and publish the same returned bytes again for each repeat.
+- `checkTunnelPeer({ group, peer })` tells whether the peer's leaf is still `current`, `gone` or `lapsed`.
+
+A session has one topic and one key for each direction. `seal(plaintext)` numbers each frame. `open(frame)` returns the number and the plaintext, or `null`.
+It does not check for repeated or missing numbers: the caller does.
+
+A message that fails a check throws `TunnelMessageError` with a `code`. `TunnelEpochChangedError` means that the group has moved on since `readTunnelEpoch`: read a new epoch and start again.
+`dispose()` overwrites the keys of an epoch, opening, request or session, and later calls throw `TunnelDisposedError`.
+
+These functions need a hub, topics, timers and limits around them. `@kumiai/device` will provide those.
+
+### Leaf changes
+
+`handle.lastTransition` describes the commit that produced the handle's state: `fromEpoch`, `toEpoch`, the tree hash it started from, and the leaf indices that were `removed`, `added`, `rejoined` or `rekeyed`.
+It is `null` after a join, an external join or a restore. A member that rejoined with its old key at its old index is visible only here, not in the tree.
+
 ## Management tier
 
 Lifecycle groups bind every leaf to one controller. Creation requires `controller` and an authoritative `controllerLog`.
