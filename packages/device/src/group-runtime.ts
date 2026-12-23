@@ -7,10 +7,20 @@ import { DeviceDisposedError, HubUnavailableError } from './errors.js'
 import { createGroupHub, type GroupHub } from './group-hub.js'
 import { SettlementHookError } from './hook-errors.js'
 import { awaitSourceWork } from './hub-source.js'
+import type { DeviceRecovery } from './recovery.js'
 import { createTaskScope } from './tasks.js'
 
 export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string }
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
+  recovery?: DeviceRecovery
+  status(): {
+    running: boolean
+    settled: boolean
+    replayed: boolean
+    activated: boolean
+    error?: unknown
+    stopped: boolean
+  }
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
   reconcile(): void
@@ -21,6 +31,7 @@ export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
   groupID?: string
   hubURL?: string
   logger?: Logger
+  onChange?(): void
   stopped?(): Promise<void>
   retry?(error: unknown): boolean
   onFailure?(error: unknown): void
@@ -39,6 +50,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let peer: GroupPeer<Protocols> | undefined
   let preparing: Promise<void> | undefined
   let settled = false
+  let replayed = false
   let reconciling = false
   let again = false
   let starting: Promise<void> | undefined
@@ -49,6 +61,14 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let failure: unknown
   let settlementError: unknown
   const runtime: GroupRuntime<Protocols> = {
+    status: () => ({
+      running: peer != null && stopping == null && !work.signal.aborted,
+      settled,
+      replayed,
+      activated: peer?.isActivated() ?? false,
+      error: failure ?? settlementError,
+      stopped: work.signal.aborted,
+    }),
     run: (fn) =>
       stopping != null
         ? Promise.reject(failure)
@@ -84,6 +104,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         peer = await params.build({ ...source, hub: hubView.hub }, work.signal)
         work.signal.throwIfAborted()
         ready.resolve()
+        params.onChange?.()
       })
       starting ??= work.run(async () => {
         reconciling = true
@@ -99,9 +120,12 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           warnings.clear()
           settlementError = undefined
           settled = true
+          replayed = true
           reconciled.resolve()
+          params.onChange?.()
         } catch (error) {
           settlementError = error
+          params.onChange?.()
           if (work.signal.aborted || params.retry?.(error) !== true) throw error
           const message = error instanceof Error ? error.message : String(error)
           if (!warnings.has(message)) {
@@ -140,6 +164,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       if (settled) {
         settled = false
         reconciled = Promise.withResolvers<void>()
+        params.onChange?.()
       }
       void runtime.start().catch((error) => params.onFailure?.(error))
     },
@@ -178,8 +203,9 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
     stop: (error) => {
       clearTimeout(retryTimer)
       if (stopping == null || error != null) failure = error ?? new DeviceDisposedError()
+      runtime.recovery?.dispose()
       work.close(failure)
-      stopping ??= (async () => {
+      stopping ??= Promise.resolve().then(async () => {
         const timer = setTimeout(
           () => params.logger?.warn('Group shutdown is still waiting', { groupID: params.groupID }),
           5000,
@@ -215,7 +241,8 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         } finally {
           clearTimeout(timer)
         }
-      })()
+      })
+      params.onChange?.()
       return stopping
     },
   }

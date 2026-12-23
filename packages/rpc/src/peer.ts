@@ -707,6 +707,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   }
 
   return {
+    isActivated: () =>
+      !state.disposed &&
+      state.recoverySession != null &&
+      (state.lifecycle?.isPublishing() ?? state.hubIdentity == null),
     reconcileAdoptions: () =>
       withReady(() => state.lifecycle?.reconcileAdoptions() ?? { state: 'ready', pending: 0 }),
     protocol: protocolMethod,
