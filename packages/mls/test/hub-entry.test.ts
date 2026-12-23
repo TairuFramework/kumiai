@@ -20,7 +20,7 @@ import { commitWithEntries } from '../src/group-commit.js'
 import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { HUB_ENTRY_TYPE, type HubValue, isHubValue } from '../src/hub-entry.js'
 import { signLedgerEntry } from '../src/ledger.js'
-import { foldControl, registrySeed } from '../src/registry.js'
+import { DEVICE_ENTRY_TYPE, foldControl, registrySeed } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import {
   fixtureCarriedTokens,
@@ -337,6 +337,107 @@ describe('foldControl and kumiai.hub', () => {
       tokens: fixtureLookup(),
       entries: [hubInput()],
       anchor: { version: 1, creatorDID: CREATOR, controller: CREATOR },
+      groupID: GROUP_ID,
+      onDrop: (drop) => drops.push(drop),
+    })
+    expect(hub).toBeNull()
+    expect(drops.map(({ entryID }) => entryID)).toEqual(['hub'])
+  })
+})
+
+type ControlInputParams = {
+  type: string
+  subject: string
+  value: unknown
+  entryID: string
+}
+
+function controlInput({ type, subject, value, entryID }: ControlInputParams): FoldInput {
+  return {
+    verified: {
+      issuer: normalizeDID(CREATOR),
+      entry: { type, groupID: GROUP_ID, subject, value },
+    },
+    entryID,
+  }
+}
+
+describe('authority that changes before a hub entry', () => {
+  const anchor: GroupAnchor = { version: 1, creatorDID: CREATOR }
+  const Device = 'did:key:zDevice'
+  const register = controlInput({
+    type: DEVICE_ENTRY_TYPE,
+    subject: Device,
+    value: { op: 'register', controller: CREATOR },
+    entryID: 'register',
+  })
+  const recorded = hubInput({ issuer: Device, entryID: 'recorded' })
+  const revoke = controlInput({
+    type: DEVICE_ENTRY_TYPE,
+    subject: Device,
+    value: { op: 'revoke' },
+    entryID: 'revoke',
+  })
+  const late = hubInput({ issuer: Device, value: HUB_B, entryID: 'late' })
+
+  test('a commit takes the hub of a device of an admin until the device is revoked', async () => {
+    const base = { tokens: fixtureLookup(), groupID: GROUP_ID }
+    const accepted = await foldEnvelope({
+      ...base,
+      baseRoster: { roles: new Map([[normalizeDID(CREATOR), 'admin']]) },
+      baseRegistry: registrySeed(),
+      baseHub: null,
+      entries: [register, recorded],
+    })
+    expect(accepted).toMatchObject({ ok: true, hub: HUB_A })
+    if (!accepted.ok) throw new Error(accepted.reason)
+    const refused = await foldEnvelope({
+      ...base,
+      baseRoster: accepted.roster,
+      baseRegistry: accepted.registry,
+      baseHub: accepted.hub,
+      entries: [revoke, late],
+    })
+    expect(refused).toMatchObject({
+      ok: false,
+      entryID: 'late',
+      reason: expect.stringMatching(/admin/),
+    })
+  })
+
+  test('a full fold keeps the hub of a device of an admin and drops one after its revocation', async () => {
+    const drops: Array<FoldDrop> = []
+    const { hub } = await foldControl({
+      tokens: fixtureLookup(),
+      entries: [register, recorded, revoke, late],
+      anchor,
+      groupID: GROUP_ID,
+      onDrop: (drop) => drops.push(drop),
+    })
+    expect(hub).toEqual(HUB_A)
+    expect(drops.map(({ entryID }) => entryID)).toEqual(['late'])
+  })
+
+  test('a full fold drops the hub of a member who was an admin before', async () => {
+    const drops: Array<FoldDrop> = []
+    const { hub } = await foldControl({
+      tokens: fixtureLookup(),
+      entries: [
+        controlInput({
+          type: ROLE_ENTRY_TYPE,
+          subject: MEMBER,
+          value: 'admin',
+          entryID: 'promote',
+        }),
+        controlInput({
+          type: ROLE_ENTRY_TYPE,
+          subject: MEMBER,
+          value: 'member',
+          entryID: 'demote',
+        }),
+        hubInput({ issuer: MEMBER }),
+      ],
+      anchor,
       groupID: GROUP_ID,
       onDrop: (drop) => drops.push(drop),
     })
