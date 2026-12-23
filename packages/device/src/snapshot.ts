@@ -32,6 +32,7 @@ export function snapshotOf(handle: GroupHandle): GroupSnapshot {
     anchor: readGroupAnchor(handle),
     capabilityTokens: new Map(handle.capabilityTokens),
     roster: { roles: new Map(handle.roster.roles) },
+    hub: handle.hub,
     ledger: [...handle.ledger],
     bindings: new Map(
       members.flatMap((member) => {

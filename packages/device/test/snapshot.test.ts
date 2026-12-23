@@ -1,4 +1,4 @@
-import { commitLedgerEntries, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { expect, test } from 'vitest'
@@ -19,6 +19,32 @@ test('snapshots copy control values and equal snapshots compare to null', async 
   first.members.splice(0)
   expect(second.members.length).toBeGreaterThan(0)
   expect(handle.listMembers().length).toBeGreaterThan(0)
+})
+
+test('a snapshot carries the recorded hub, apart from the handle', async () => {
+  const real = await createRealGroup(0, 'snapshot-hub')
+  const group = real.committer.handle
+  expect(snapshotOf(group).hub).toBeNull()
+  const hub = {
+    hubURL: 'https://hub.example',
+    hubStoreID: 'store',
+    serverDID: 'did:key:zHub',
+  }
+  const token = await signLedgerEntry({
+    identity: real.committer.identity,
+    entry: { type: HUB_ENTRY_TYPE, groupID: group.groupID, subject: group.groupID, value: hub },
+  })
+  const { newGroup } = await commitLedgerEntries({
+    group,
+    identity: real.committer.identity,
+    tokens: [token],
+  })
+  const snapshot = snapshotOf(newGroup)
+  expect(snapshot.hub).toEqual(hub)
+  if (snapshot.hub == null) throw new Error('Missing hub')
+  snapshot.hub.hubURL = 'https://other.example'
+  expect(newGroup.hub).toEqual(hub)
+  expect(snapshotOf(newGroup).hub).toEqual(hub)
 })
 
 test('comparison reports role changes, simultaneous additions and removals, and replacement leaves', async () => {
