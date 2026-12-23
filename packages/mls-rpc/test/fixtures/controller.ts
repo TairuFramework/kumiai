@@ -1,6 +1,7 @@
 import { audienceConfirmation, now } from '@kokuin/capability'
 import {
   type AddEvent,
+  ControllerFoldScope,
   type ControllerLog,
   createAdd,
   createControllerIdentity,
@@ -8,6 +9,7 @@ import {
   createRemove,
   createRenew,
   createRevoke,
+  createRotate,
   didFromInception,
   digestOf,
   epochHeads,
@@ -15,6 +17,7 @@ import {
   type InceptionEvent,
   type KeyState,
   type SignedEvent,
+  snapshotOf,
 } from '@kokuin/controller'
 import {
   createMultiKeyIdentity,
@@ -323,4 +326,25 @@ export async function trustedGrant(
   })
   rememberToken(token)
   return token
+}
+
+export function createEpochRotator(epoch: Epoch) {
+  const foldScope = new ControllerFoldScope()
+  const snapshot = snapshotOf({ state: epoch.head })
+  return async () => {
+    const prior = epoch.log.chain.at(-1)
+    if (prior == null) throw new Error('Missing controller epoch')
+    const folded = await foldLog({ did: epoch.did, input: epoch.log, foldScope })
+    if (!folded.ok) throw new Error(folded.reason)
+    epoch.log.chain.push(
+      await createRotate({
+        seed: epoch.seed,
+        profile: 0,
+        did: epoch.did,
+        prior: prior.event,
+        state: folded.head,
+        snapshot,
+      }),
+    )
+  }
 }

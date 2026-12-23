@@ -31,8 +31,9 @@ async function fixture() {
     }),
   )
   let stored: Uint8Array | null = null
+  const identity = await randomDeviceIdentity()
   const params: CreateHubAnchoredGroupParams = {
-    identity: await randomDeviceIdentity(),
+    identity,
     groupID: 'private-creator',
     now: Date.now,
     controllerSigner: {
@@ -58,7 +59,7 @@ async function fixture() {
       expect(seeds[0]?.every((byte) => byte === 0)).toBe(true)
     }),
   }
-  return { create, params, order, seeds, fetch, stored: () => stored }
+  return { create, params, identity, order, seeds, fetch, stored: () => stored }
 }
 
 test('creation stores signed genesis before durable MLS persistence', async () => {
@@ -249,3 +250,61 @@ test('creator rejects conflicting anchor extensions and controller keys', async 
   expect(f.params.persist).not.toHaveBeenCalled()
   expect(f.seeds[0]?.every((byte) => byte === 0)).toBe(true)
 })
+
+test('preparation runs before genesis and persistence', async () => {
+  const f = await fixture()
+  const prepare = vi.fn(async (created: mls.CreateGroupResult) => {
+    expect(f.stored()).toBeNull()
+    return {
+      ...created,
+      group: (
+        await mls.commitLedgerEntries({
+          group: created.group,
+          identity: f.identity,
+          tokens: [
+            await mls.signLedgerEntry({
+              identity: f.identity,
+              entry: {
+                type: 'app.initial',
+                groupID: created.group.groupID,
+                subject: f.params.identity.id,
+                value: 'initial',
+              },
+            }),
+          ],
+        })
+      ).newGroup,
+    }
+  })
+  const result = await f.create({ ...f.params, prepare })
+  expect(prepare).toHaveBeenCalledOnce()
+  const bytes = f.stored()
+  if (bytes == null) throw new Error('Missing genesis')
+  const anchor = mls.readHubAnchorKeys(result.group.anchor)
+  if (anchor == null) throw new Error('Missing anchor')
+  const genesis = hubChain.verifyHubStatement({
+    signed: hubChain.decodeSignedHubStatement(bytes),
+    publicKey: anchor.genesisKey,
+    kind: 'genesis',
+  })
+  expect(genesis.rootEpoch).toBe(Number(result.group.epoch))
+  expect(Number(result.group.epoch)).toBe(1)
+})
+
+test.each(['groupID', 'anchor', 'throw'])(
+  'rejects invalid preparation: %s before storage',
+  async (mode) => {
+    const f = await fixture()
+    const prepare = async (created: mls.CreateGroupResult) => {
+      if (mode === 'throw') throw new Error('prepare refused')
+      return await mls.createGroup({
+        identity: f.identity,
+        groupID: mode === 'groupID' ? 'different' : created.group.groupID,
+        now: Date.now,
+      })
+    }
+    await expect(f.create({ ...f.params, prepare })).rejects.toThrow()
+    expect(f.params.registrationStore.put).not.toHaveBeenCalled()
+    expect(f.params.persist).not.toHaveBeenCalled()
+  },
+)

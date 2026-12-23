@@ -1,0 +1,127 @@
+import type { SerializedGroupState } from '@kumiai/mls'
+import type { CommitKind } from '@kumiai/rpc'
+import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
+import { parse } from '@sozai/json'
+import { asType, createValidator, type Schema } from '@sozai/schema'
+
+import type { DeviceControllerChains } from './device-types.js'
+
+export type DeviceCommitRecord = {
+  controllerChains?: DeviceControllerChains
+  kind: CommitKind
+  candidate: SerializedGroupState
+  appData?: Uint8Array
+  invite?: Uint8Array
+  added: Array<string>
+  removed: Array<string>
+}
+
+export function encodeCommitRecord(record: DeviceCommitRecord): Uint8Array {
+  return fromUTF(
+    JSON.stringify({
+      ...record,
+      version: 1,
+      candidate: { ...record.candidate, mlsState: toB64U(record.candidate.mlsState) },
+      appData: record.appData == null ? undefined : toB64U(record.appData),
+      invite: record.invite == null ? undefined : toB64U(record.invite),
+    }),
+  )
+}
+
+const stringsSchema = { type: 'array', items: { type: 'string' } } as const satisfies Schema
+
+const commitRecordSchema = {
+  type: 'object',
+  properties: {
+    version: { const: 1 },
+    kind: { enum: ['ledger', 'invite', 'remove'] },
+    added: stringsSchema,
+    removed: stringsSchema,
+    candidate: {
+      type: 'object',
+      properties: {
+        mlsState: { type: 'string' },
+        epoch: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+        credential: { type: 'string' },
+        ledgerEntries: { type: 'string' },
+        capabilityTokens: { type: 'string' },
+        capabilityTokenHistory: { type: 'string' },
+      },
+      required: [
+        'mlsState',
+        'epoch',
+        'credential',
+        'ledgerEntries',
+        'capabilityTokens',
+        'capabilityTokenHistory',
+      ],
+    },
+    controllerChains: {
+      type: 'array',
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            sigs: stringsSchema,
+            event: {
+              type: 'object',
+              properties: {
+                v: { const: 1 },
+                t: { enum: ['icp', 'rot'] },
+                g: { type: 'number' },
+                s: { type: 'number' },
+                crit: { type: 'boolean' },
+                i: { type: 'string' },
+                p: { type: 'string' },
+              },
+              required: ['v', 't', 'g', 's', 'crit'],
+            },
+            recoveryKey: { type: 'string' },
+          },
+          required: ['sigs', 'event'],
+        },
+      },
+    },
+    appData: { type: 'string' },
+    invite: { type: 'string' },
+  },
+  required: ['version', 'kind', 'added', 'removed', 'candidate'],
+} as const satisfies Schema
+
+type StoredCommitRecord = Omit<DeviceCommitRecord, 'candidate' | 'appData' | 'invite'> & {
+  candidate: Omit<SerializedGroupState, 'mlsState'> & { mlsState: string }
+  appData?: string
+  invite?: string
+}
+
+const validateCommitRecord = createValidator<typeof commitRecordSchema, StoredCommitRecord>(
+  commitRecordSchema,
+)
+
+export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
+  try {
+    const value = asType(validateCommitRecord, parse(toUTF(blob)))
+    const candidate = value.candidate
+    return {
+      kind: value.kind,
+      ...(value.controllerChains === undefined ? {} : { controllerChains: value.controllerChains }),
+      added: value.added,
+      removed: value.removed,
+      candidate: {
+        mlsState: fromB64U(candidate.mlsState),
+        epoch: candidate.epoch,
+        credential: candidate.credential,
+        ledgerEntries: candidate.ledgerEntries,
+        capabilityTokens: candidate.capabilityTokens,
+        capabilityTokenHistory: candidate.capabilityTokenHistory,
+      },
+      ...(value.appData === undefined ? {} : { appData: fromB64U(value.appData) }),
+      ...(value.invite === undefined ? {} : { invite: fromB64U(value.invite) }),
+    }
+  } catch (cause) {
+    throw new Error('Unreadable device commit record; group is blocked and record retained', {
+      cause,
+    })
+  }
+}

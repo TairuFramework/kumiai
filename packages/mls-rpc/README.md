@@ -51,6 +51,7 @@ The package root exports `createHubAnchoredGroup` and `CreateHubAnchoredGroupPar
 type CreateHubAnchoredGroupParams = Omit<CreateGroupParams, 'hub'> & {
   controllerSigner: ControllerSigner
   registrationStore: RegistrationStore
+  prepare?: (created: CreateGroupResult) => Promise<CreateGroupResult>
   persist(result: CreateGroupResult): Promise<void>
 }
 
@@ -63,6 +64,9 @@ function createHubAnchoredGroup(
 `RegistrationStore` from `@kumiai/rpc`. The creator durably stores the signed public genesis and
 erases temporary signing secrets before calling `persist(result)`.
 
+- `prepare` runs after MLS creation, before epoch-key derivation, genesis signing and registration storage.
+  It can install initial ledger entries. It must preserve the group ID and encoded anchor.
+  A rejection or changed identity leaves registration and persistence untouched.
 - `persist` must resolve only after the group and credentials are durable. Registry hosts can
   seed the registry and await the outer transaction commit.
 - After an uncertain `persist`, inspect durable storage first. Never create a second group or
@@ -324,7 +328,9 @@ adoption throws, storage already holds the new handle and a restart loads it.
 
 ## Applying a commit inside a host transaction
 
-`processCommit` is `applyCommit` inside `access.mutate`, plus entry resolution before the lock. A host
+`processCommit` is `applyCommit` inside `access.mutate`, plus entry resolution before the lock.
+`createGroupMLS({ ..., onControllerChains })` calls the optional hook with verified chains before that mutation returns.
+Transactional hosts can retain those chains with the installing state. A throwing callback rejects the mutation. A host
 that records commit results in its own storage calls `applyCommit` inside its own transaction instead, from
 its own `GroupMLS.processCommit`, so the peer still sees each result and rotates its anchor:
 

@@ -1,0 +1,375 @@
+import { normalizeDID } from '@kokuin/token'
+import { EventEmitter } from '@sozai/event'
+
+import type {
+  CreateDeviceParams,
+  Device,
+  DeviceEventMap,
+  DeviceGroup,
+  DeviceProtocols,
+} from './device-types.js'
+import { DeviceDisposedError, GroupForgottenError, GroupRecordConflictError } from './errors.js'
+import { copyDeviceEvent } from './events.js'
+import { createDeviceGroupCreator } from './group-creation.js'
+import { createDeviceGroupLoader } from './group-loading.js'
+import { createDeviceGroupRegistry } from './group-registry.js'
+import type { GroupRuntime } from './group-runtime.js'
+import { createDeviceHubConnections } from './hub-connections.js'
+import { createDeviceJoins } from './joins.js'
+import { createTaskScope } from './tasks.js'
+
+export async function createDevice<TScope, Protocols extends DeviceProtocols>(
+  params: CreateDeviceParams<TScope, Protocols>,
+): Promise<Device<Protocols>> {
+  for (const name of Object.keys(params.protocols)) {
+    if (name.startsWith('device/') || name.startsWith('kumiai/'))
+      throw new Error(`Reserved protocol: ${name}`)
+  }
+  const { storage } = params
+  const work = createTaskScope()
+  const joining = new Set<string>()
+  const views = new Map<string, DeviceGroup<Protocols>>()
+  const runtimes = new Map<string, GroupRuntime<Protocols>>()
+  const failures = new Map<string, unknown>()
+  const emitter = new EventEmitter<DeviceEventMap>()
+  const events = {
+    on: <Name extends keyof DeviceEventMap>(
+      name: Name,
+      listener: (event: DeviceEventMap[Name]) => void,
+    ) =>
+      emitter.on(name, (event) => {
+        try {
+          void Promise.resolve(listener(copyDeviceEvent(event))).catch((error) => {
+            params.logger?.warn('Device listener failed', { error })
+          })
+        } catch (error) {
+          params.logger?.warn('Device listener failed', { error })
+        }
+      }),
+  }
+  const registry = createDeviceGroupRegistry({
+    ...params,
+    hooks: {
+      joined: async (tx, event) => {
+        joining.add(event.snapshot.groupID)
+        try {
+          await params.hooks?.joined?.(tx, structuredClone(event))
+        } finally {
+          joining.delete(event.snapshot.groupID)
+        }
+        storage.onCommit(tx, () => emitter.fire('groupJoined', event))
+      },
+      stateChanged: async (tx, change) => {
+        await params.hooks?.stateChanged?.(tx, structuredClone(change))
+        storage.onCommit(tx, () => {
+          emitter.fire('stateChanged', change)
+          if (change.selfRemoved) {
+            load.update(change.after.groupID, { status: 'removed' })
+            failures.delete(change.after.groupID)
+            emitter.fire('groupLeft', { groupID: change.after.groupID })
+            emitter.fire('outboxCleared', { groupID: change.after.groupID })
+            void runtimes
+              .get(change.after.groupID)
+              ?.stop(new Error('Group is no longer active'))
+              .catch((error) => {
+                params.logger?.warn('Removed group shutdown failed', { error })
+              })
+          }
+        })
+      },
+    },
+  })
+  const terminalRuntimes = new WeakSet<GroupRuntime<Protocols>>()
+  const fail = async (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => {
+    if (work.signal.aborted || runtimes.get(groupID) !== runtime || terminalRuntimes.has(runtime))
+      return
+    let active = true
+    try {
+      active = (await (await storage.device(storage.base)).groups.get(groupID))?.status === 'active'
+    } catch (error) {
+      params.logger?.warn('Group status read failed', { groupID, error })
+    }
+    if (
+      work.signal.aborted ||
+      !active ||
+      runtimes.get(groupID) !== runtime ||
+      terminalRuntimes.has(runtime)
+    )
+      return
+    terminalRuntimes.add(runtime)
+    failures.set(groupID, error)
+    emitter.fire('groupFailed', { groupID, error })
+    try {
+      await runtime.stop(error)
+    } catch (error) {
+      params.logger?.warn('Group shutdown failed', { groupID, error })
+    }
+  }
+  const hubs = createDeviceHubConnections(params, async (hubURL, error) => {
+    if (work.signal.aborted) return
+    await Promise.all(
+      [...views]
+        .filter(([, view]) => view.hubURL === hubURL)
+        .map(async ([groupID]) => {
+          const runtime = runtimes.get(groupID)
+          if (runtime != null) await fail(groupID, runtime, error)
+        }),
+    )
+  })
+  let disposing: Promise<void> | undefined
+  const start = (groupID: string, runtime: GroupRuntime<Protocols>) => {
+    return work
+      .run(async () => {
+        try {
+          await runtime.start()
+          if (runtimes.get(groupID) === runtime && !terminalRuntimes.has(runtime))
+            failures.delete(groupID)
+        } catch (error) {
+          if (
+            work.signal.aborted ||
+            terminalRuntimes.has(runtime) ||
+            runtimes.get(groupID) !== runtime
+          )
+            return
+          await fail(groupID, runtime, error)
+        }
+      })
+      .catch(() => {})
+  }
+  const restarts = new Map<string, () => Promise<void>>()
+  const controls = new Map<string, Promise<unknown>>()
+  const control = <T>(groupID: string, fn: () => Promise<T>): Promise<T> => {
+    const result = (controls.get(groupID) ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        work.signal.throwIfAborted()
+        return fn()
+      })
+    controls.set(groupID, result)
+    return result
+  }
+  const forget = (groupID: string) =>
+    work.run(() =>
+      control(groupID, async () => {
+        const saved = await (await storage.device(storage.base)).groups.get(groupID)
+        if (saved == null || saved.status === 'forgotten') throw new GroupForgottenError()
+        try {
+          await runtimes.get(groupID)?.stop(new GroupForgottenError())
+        } catch (error) {
+          params.logger?.warn('Group shutdown failed before forgetting', { groupID, error })
+        }
+        work.signal.throwIfAborted()
+        const erase = storage.withTransaction(storage.base, async (tx) => {
+          const records = (await storage.device(tx)).groups
+          const record = await records.get(groupID)
+          if (record == null) throw new GroupForgottenError()
+          await storage.clearMembership(tx, groupID)
+          await registry.registry.deleteHandle({ groupID, scope: tx })
+          if (
+            !(await records.replace({
+              ...record,
+              status: 'forgotten',
+              receipts: [],
+              installedPublishID: null,
+              hubChange: null,
+            }))
+          )
+            throw new GroupRecordConflictError(groupID)
+          await params.hooks?.forgotten?.(tx, groupID)
+          storage.onCommit(tx, () => {
+            load.update(groupID, { status: 'forgotten' })
+            views.delete(groupID)
+            failures.delete(groupID)
+            runtimes.delete(groupID)
+            restarts.delete(groupID)
+          })
+        })
+        try {
+          await erase
+        } catch (error) {
+          try {
+            if (!work.signal.aborted) await restarts.get(groupID)?.()
+          } catch (restartError) {
+            params.logger?.warn('Group restart failed', { groupID, error: restartError })
+          }
+          throw error
+        }
+      }),
+    )
+  const load = createDeviceGroupLoader({
+    params,
+    registry,
+    hubs,
+    work,
+    emit: (name, event) => emitter.fire(name, event),
+    start,
+    fail,
+    runtimes,
+    views,
+    restarts,
+    failures,
+    forget,
+  })
+  const create = createDeviceGroupCreator({
+    params,
+    registry,
+    hubs,
+    work,
+    onStatus: (event) => emitter.fire('hubStatus', event),
+  })
+  const joins = createDeviceJoins({
+    device: params,
+    signal: work.signal,
+    registry,
+    rejoin: (groupID, install) =>
+      control(groupID, async () => {
+        try {
+          await runtimes.get(groupID)?.stop(new Error('Group is rejoining'))
+        } catch (error) {
+          params.logger?.warn('Group shutdown failed before rejoining', { groupID, error })
+        }
+        try {
+          work.signal.throwIfAborted()
+          return await install()
+        } finally {
+          if (!work.signal.aborted) await restarts.get(groupID)?.()
+        }
+      }),
+  })
+  const creating = new Set<string>()
+  let retrying: Promise<void> | undefined
+  let joinQueue: Promise<unknown> = Promise.resolve()
+  const device: Device<Protocols> = {
+    did: normalizeDID(params.identity.id),
+    events,
+    groups: () => [...views.values()],
+    group: (groupID) => views.get(groupID),
+    failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
+    createGroup: (input = {}) =>
+      work.run(async () => {
+        const groupID = input.groupID
+        if (groupID != null) {
+          if (creating.has(groupID)) throw new GroupRecordConflictError(groupID)
+          creating.add(groupID)
+        }
+        try {
+          if (
+            groupID != null &&
+            (await (await storage.device(storage.base)).groups.get(groupID)) != null
+          )
+            throw new GroupRecordConflictError(groupID)
+          const record = await create(input)
+          work.signal.throwIfAborted()
+          return await load(record)
+        } finally {
+          if (groupID != null) creating.delete(groupID)
+        }
+      }),
+    prepareJoin: () => work.run(() => joins.prepare()),
+    cancelJoin: (requestID) => work.run(() => joins.cancel(requestID)),
+    readInvite: (invite) => work.run(() => joins.read(invite)),
+    join: (invite) =>
+      work.run(() => {
+        const result = joinQueue
+          .catch(() => {})
+          .then(async () => {
+            work.signal.throwIfAborted()
+            const record = await joins.join(invite)
+            work.signal.throwIfAborted()
+            return views.get(record.groupID) ?? (await load(record))
+          })
+        joinQueue = result
+        return result
+      }),
+    forget,
+    retryHubs: () =>
+      work.run(async () => {
+        retrying ??= (async () => {
+          const pending = [...failures.keys()].map((groupID) => ({
+            groupID,
+            runtime: runtimes.get(groupID),
+            restart: restarts.get(groupID),
+          }))
+          await hubs.retry()
+          for (const { groupID, runtime, restart } of pending) {
+            work.signal.throwIfAborted()
+            if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null)
+              continue
+            try {
+              await control(groupID, restart)
+            } catch (error) {
+              if (work.signal.aborted) throw error
+              params.logger?.warn('Group restart failed', { groupID, error })
+            }
+          }
+        })().finally(() => {
+          retrying = undefined
+        })
+        await retrying
+      }),
+    dispose: () => {
+      work.close()
+      disposing ??= (async () => {
+        const errors: Array<unknown> = []
+        const stop = async (runtime: GroupRuntime<Protocols>) => {
+          try {
+            await runtime.stop(new DeviceDisposedError())
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+        await Promise.all([...runtimes.values()].map(stop))
+        const waiting = setTimeout(() => {
+          for (const groupID of joining)
+            params.logger?.warn('Group hook is still waiting', { groupID })
+        }, 5000)
+        try {
+          await work.settled()
+        } finally {
+          clearTimeout(waiting)
+        }
+        try {
+          await registry.registry.dispose()
+        } catch (error) {
+          errors.push(error)
+        }
+        try {
+          await hubs.dispose()
+        } catch (error) {
+          errors.push(error)
+        }
+        if (errors.length > 0) throw new AggregateError(errors, 'Device shutdown failed')
+      })()
+      return disposing
+    },
+  }
+  try {
+    const store = await storage.device(storage.base)
+    const owner = await store.claimOwner(device.did)
+    if (normalizeDID(owner) !== device.did)
+      throw new Error('Device storage belongs to another identity')
+    const records = (await store.groups.list()).filter((record) => record.status !== 'forgotten')
+    for (let index = 0; index < records.length; index += 4) {
+      await Promise.all(
+        records.slice(index, index + 4).map(async (record) => {
+          try {
+            await load(record, false)
+          } catch (error) {
+            if (record.status !== 'active') return
+            failures.set(record.groupID, error)
+            emitter.fire('groupFailed', { groupID: record.groupID, error })
+          }
+        }),
+      )
+    }
+    for (const record of records) {
+      const runtime = runtimes.get(record.groupID)
+      if (runtime != null && record.status === 'active' && !failures.has(record.groupID))
+        start(record.groupID, runtime)
+    }
+    return device
+  } catch (error) {
+    await device.dispose()
+    throw error
+  }
+}

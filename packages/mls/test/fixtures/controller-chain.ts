@@ -24,6 +24,7 @@ export async function rotateChain(params: RotateChainParams): Promise<SignedEven
     profile: params.profile,
     did: params.did,
     prior: prior.event,
+    state: head,
     snapshot: { ...snapshot, deny: [...snapshot.deny, ...(params.deny ?? [])] },
   })
 }

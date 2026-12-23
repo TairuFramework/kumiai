@@ -18,6 +18,7 @@ export type GroupRecord = {
   anchor: Uint8Array
   hubStoreID: string | null
   designatedHubURL: string | null
+  hubServerDIDHint?: string
   source: LogSource | null
   hubChange: HubChange | null
   installedPublishID: string | null
