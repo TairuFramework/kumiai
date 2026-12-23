@@ -71,6 +71,7 @@ export type AnchoredLifecycleParams = {
   prepare: () => Promise<void>
   activate: () => Promise<void>
   onActivated?: () => void
+  onProved?: (params: { epoch: number }) => void
   onRetryOwned?: (owned: boolean) => void
   onError?: LifecycleErrorSink
   onSecurityNotice?: OnSecurityNotice
@@ -80,6 +81,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   const identity = structuredClone(params.identity)
   const callbacks = createHostBoundary()
   const onError = callbacks.wrap(createLifecycleErrorSink(params.onError))
+  const onProved = params.onProved == null ? undefined : callbacks.wrap(params.onProved)
   const onNotice =
     params.onSecurityNotice == null ? undefined : callbacks.wrap(params.onSecurityNotice)
   const work = new Set<Promise<unknown>>()
@@ -378,6 +380,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       authorised = { chain, audience, nodeID: position.nodeID, epoch: position.epoch }
       publishing = true
       if (activate) params.onActivated?.()
+      if (publishing) notifyHost(onProved, { epoch: position.epoch })
     } catch (error) {
       if (version !== generation || disposed || !connected) throw error
       close()
@@ -584,6 +587,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
           authorised = { chain, audience, nodeID: position.nodeID, epoch: position.epoch }
           publishing = true
           params.onActivated?.()
+          if (publishing) notifyHost(onProved, { epoch: position.epoch })
         }),
       )
       void operation.then(

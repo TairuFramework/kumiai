@@ -368,6 +368,7 @@ before startup never opens receive. A supplied `hubStoreID` requires an adapter 
 suspicion and pending adoption. Notices are observational, carry no genesis key and may repeat
 after restart. Their `groupID`, like the signer's, is the final commit topic ID: route through a
 local `chainID` map. Background lifecycle failures reach `onError({ error, trigger })`.
+`onActivated({ epoch })` reports each time the hub has accepted the group's proof for `epoch` and the peer may publish.
 
 ### Lifecycle checks and replay
 

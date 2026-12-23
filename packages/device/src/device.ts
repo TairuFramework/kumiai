@@ -217,7 +217,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const stopEpoch = registry.registry.onEpochChanged((groupID) => {
     const runtime = runtimes.get(groupID)
     runtime?.recovery?.epochChanged()
-    if (runtime?.recovery?.state().recovery === 'stranded') runtime.reconcile(false)
+    load.epochChanged(groupID)
+    if (runtime?.recovery?.state().recovery === 'stranded') runtime.reconcile()
   })
   const create = createDeviceGroupCreator({
     params,

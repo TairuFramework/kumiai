@@ -23,6 +23,7 @@ export type DevicePeerNotices = {
   onStrand?: GroupPeerParams<DeviceProtocols>['onStrand']
   onRecovery?: GroupPeerParams<DeviceProtocols>['onRecovery']
   onError?: GroupPeerMLSParams['onError']
+  onActivated?: GroupPeerMLSParams['onActivated']
   onSecurityNotice?: GroupPeerMLSParams['onSecurityNotice']
   onReconcile?: () => void
   onFailure: (error: unknown) => void
@@ -74,6 +75,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     adoptJournalled: params.commits.adoptJournalled,
     onStrand: (event) => params.onStrand?.({ ...event, groupID: group.id }),
     onError: params.onError,
+    onActivated: params.onActivated,
     onSecurityNotice: params.onSecurityNotice,
     onRecovery: (event) => {
       params.onRecovery?.({ ...event, groupID: group.id })

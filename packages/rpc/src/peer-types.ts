@@ -59,6 +59,7 @@ export type GroupPeerMLSParams = {
   controllerSigner?: ControllerSigner
   onSecurityNotice?: OnSecurityNotice
   onError?: (params: { error: unknown; trigger: AdoptionTrigger }) => void
+  onActivated?: (params: { epoch: number }) => void
   appOutbox: AppOutbox
   appOutboxLimit: number
   onAppOutboxCleared?: (event: AppOutboxCleared) => void | Promise<void>

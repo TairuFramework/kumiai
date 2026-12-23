@@ -362,6 +362,7 @@ async function fixture(
     order.push('controlLanes', 'runtime')
   })
   const publishingAtActivation: Array<boolean> = []
+  const onProved = vi.fn((_event: { epoch: number }) => {})
   const onActivated = vi.fn(() => {
     publishingAtActivation.push(lifecycle.isPublishing())
   })
@@ -378,6 +379,7 @@ async function fixture(
     prepare,
     activate,
     onActivated,
+    onProved,
     onError: options.defaultReporter ? undefined : host.onError,
     onSecurityNotice: host.onSecurityNotice,
     signal: abort.signal,
@@ -414,6 +416,7 @@ async function fixture(
     prepare,
     activate,
     onActivated,
+    onProved,
     publishingAtActivation,
     replay,
     catchUp,
@@ -1194,13 +1197,17 @@ test('activation is announced only after a pass that ran it opens publishing', a
   f.activate.mockRejectedValueOnce(new Error('runtime unavailable'))
   await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toThrow('runtime unavailable')
   expect(f.onActivated).not.toHaveBeenCalled()
+  expect(f.onProved).not.toHaveBeenCalled()
   await f.runInLane(() => f.lifecycle.checkInLane({ trigger: 'startup' }))
+  expect(f.onProved.mock.calls).toEqual([[{ epoch: await f.crypto.epoch() }]])
   expect(() => f.lifecycle.assertPublishing()).not.toThrow()
   expect(f.onActivated).not.toHaveBeenCalled()
   f.catchUp.mockResolvedValueOnce('stranded')
   await f.lifecycle.check({ trigger: 'startup' })
   expect(f.onActivated).not.toHaveBeenCalled()
+  expect(f.onProved).toHaveBeenCalledOnce()
   await f.lifecycle.check({ trigger: 'reconnect' })
+  expect(f.onProved).toHaveBeenCalledTimes(2)
   expect(f.publishingAtActivation).toEqual([true])
 })
 
@@ -2243,6 +2250,7 @@ test('a lookup refused as the publication gate opens closes it again', async () 
   await f.lifecycle.check({ trigger: 'startup' })
   expect(f.lifecycle.isPublishing()).toBe(false)
   expect(f.errors).toEqual([refusal])
+  expect(f.onProved).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(10_000)
   expect(f.lifecycle.isPublishing()).toBe(true)
 })

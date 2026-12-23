@@ -16,7 +16,7 @@ import { createDeviceGroupView } from './group.js'
 import { buildDeviceGroupPeer } from './group-peer.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
-import { adoptionActivation, equalHealth, groupHealth } from './health.js'
+import { equalHealth, groupHealth } from './health.js'
 import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import { createLocalLogHub } from './local-log-hub.js'
@@ -65,13 +65,14 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       onReconcile: (): void => runtime.reconcile(),
     })
     let hubStatus: GroupHealth['hub'] = record.designatedHubURL == null ? 'none' : 'connecting'
-    let activationRevision = 0
+    let provedEpoch: number | undefined
     let activation: GroupHealth['activation'] = 'pending'
     let lastHealth: GroupHealth | undefined
     let notify = () => {}
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () => {
       activation = 'pending'
+      provedEpoch = undefined
       hubStatus = record.designatedHubURL == null ? 'none' : 'connecting'
       const created: GroupRuntime<Protocols> = createGroupRuntime<Protocols>({
         groupID: record.groupID,
@@ -190,25 +191,6 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           if (!record.anchored) activation = 'active'
           notify()
         },
-        observe: async (peer, signal) => {
-          if (record.anchored) {
-            const revision = activationRevision
-            const result = await peer.reconcileAdoptions()
-            signal.throwIfAborted()
-            const ports = await storage.group(storage.base, record.groupID)
-            const proof = await ports.anchor.load()
-            signal.throwIfAborted()
-            const next = adoptionActivation({
-              result,
-              epoch: registry.registry.groupEpoch(record.groupID),
-              provedEpoch: proof?.proved?.epoch,
-            })
-            if (activationRevision === revision && (next === 'active' || activation !== 'refused'))
-              activation = next
-            notify()
-          }
-          notify()
-        },
         build: (source, signal) =>
           buildDeviceGroupPeer({
             device: params,
@@ -219,19 +201,22 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             signal,
             onError: ({ error }) => {
               if (signal.aborted) return
-              activationRevision++
-              const next =
+              activation =
                 error instanceof Error && error.name === 'HubActivationError'
                   ? 'refused'
                   : 'pending'
-              activation = next
               notify()
             },
             onSecurityNotice: (notice) => {
               if (signal.aborted) return
-              activationRevision++
-              const next = notice.kind === 'controllerAdoptionPending' ? 'pending' : 'refused'
-              activation = next
+              if (notice.kind !== 'controllerAdoptionPending') activation = 'refused'
+              else if (notice.reason === 'failed') activation = 'pending'
+              notify()
+            },
+            onActivated: ({ epoch }) => {
+              if (signal.aborted) return
+              provedEpoch = epoch
+              activation = 'active'
               notify()
             },
             onStrand: (event) => created.recovery?.strand(event),
@@ -302,7 +287,12 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       return groupHealth({
         local: record.designatedHubURL == null,
         hub: hubStatus,
-        activation,
+        activation:
+          activation === 'active' &&
+          record.anchored &&
+          provedEpoch !== registry.registry.groupEpoch(record.groupID)
+            ? 'pending'
+            : activation,
         running: record.status === 'active' && !failures.has(record.groupID) && status.running,
         settled: status.settled,
         settlementError: status.stopped ? undefined : status.error,
@@ -371,6 +361,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     if (records.get(groupID)?.status === 'active' && !failures.has(groupID))
       runtimes.get(groupID)?.recovery?.report(reason)
   }
+  load.epochChanged = (groupID: string) => notifications.get(groupID)?.()
   load.decryptFailure = (event: DecryptFailure) => {
     const epoch = registry.registry.groupEpoch(event.groupID)
     if (isRatchetWindowExceeded(event.error) && (event.epoch == null || event.epoch === epoch))

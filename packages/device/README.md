@@ -241,13 +241,10 @@ Its independent fields report:
 - `running`: whether this group currently has a usable peer.
 - `blocked`: `null`, or a reason of `hub`, `settlement`, `hook`, `recoveryRefused` or `failed`, with an optional error.
 
-Activation requires replay for local and unanchored groups, and a ready public adoption result with a durable proof for the current epoch for anchored groups.
-An anchored lifecycle transition without a public success notice remains `pending` until reconciliation observes it.
+Local and unanchored groups are active after replay. An anchored group is active once the hub has accepted its proof for the current epoch. A commit that still waits for a controller signature does not change this.
 A group without a running peer reports activation as `pending`, unless activation was refused.
 
 Recovery and strand notices identify RPC commit topics. The device associates them with their owning group runtime.
 Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch.
 A current commit cursor without a strand clears stranded health after reconciliation. Refusal and renewal holds take precedence.
-Activation observations have a thirty-second deadline and retry through group reconciliation.
-Commit readiness remains bounded by its existing deadline. An unavailable hub does not make an activation observation terminal.
 An unconfirmed anchored recovery publication can remain journalled after reopening while group state and application effects remain atomic.

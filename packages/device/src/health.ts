@@ -1,5 +1,3 @@
-import type { AdoptionResult } from '@kumiai/rpc'
-
 import type { GroupHealth } from './device-types.js'
 import type { RecoveryState } from './recovery.js'
 
@@ -57,17 +55,4 @@ export function equalHealth(left: GroupHealth, right: GroupHealth): boolean {
     left.blocked?.reason === right.blocked?.reason &&
     left.blocked?.error === right.blocked?.error
   )
-}
-
-export type AdoptionActivationParams = {
-  result: AdoptionResult
-  epoch: number | null
-  provedEpoch?: number
-}
-export function adoptionActivation({
-  result,
-  epoch,
-  provedEpoch,
-}: AdoptionActivationParams): GroupHealth['activation'] {
-  return result.state === 'ready' && epoch != null && provedEpoch === epoch ? 'active' : 'pending'
 }

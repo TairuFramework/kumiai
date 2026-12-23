@@ -89,6 +89,12 @@ for (const anchored of [false, true]) {
       },
       { timeout: 20_000 },
     )
+    await vi.waitFor(
+      () => {
+        for (const group of [a, b, c]) expect(group.health().activation).toBe('active')
+      },
+      { timeout: 20_000 },
+    )
     await Promise.all([alice.dispose(), bob.dispose(), carol.dispose()])
     const restored = await Promise.all([open(0), open(1), open(2)])
     for (const device of restored) {

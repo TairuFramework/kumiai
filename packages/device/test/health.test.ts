@@ -157,23 +157,6 @@ test('a failed group reports no peer and manual recovery rejects with its origin
   }
 })
 
-for (const row of [
-  { name: 'ready without proof', state: 'ready', proof: undefined, expected: 'pending' },
-  { name: 'ready with old proof', state: 'ready', proof: 1, expected: 'pending' },
-  { name: 'ready with current proof', state: 'ready', proof: 2, expected: 'active' },
-  { name: 'blocked with current proof', state: 'blocked', proof: 2, expected: 'pending' },
-] as const)
-  test(row.name, async () => {
-    const { adoptionActivation } = await import('../src/health.js')
-    expect(
-      adoptionActivation({
-        result: { state: row.state, pending: 0 },
-        epoch: 2,
-        provedEpoch: row.proof,
-      }),
-    ).toBe(row.expected)
-  })
-
 for (const action of ['forget', 'dispose', 'recover', 'throw'] as const) {
   test(`a health listener can ${action} without breaking the device`, async () => {
     const { createMemoryDeviceWorld } = await import('@kumiai/device-testing')
