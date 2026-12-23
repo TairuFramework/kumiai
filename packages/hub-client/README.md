@@ -322,3 +322,11 @@ authorises its replacement. Construction works offline.
 
 Hosts choose and persist the expectation as described in
 [host source ownership](../rpc/README.md#host-source-ownership-and-handoff).
+
+Authenticated adapters can supply `authenticatedHub.candidates(signal)` and `onCandidate(address)` to try several addresses in order.
+Each candidate has three seconds for transport, authenticated information and the pinned store check.
+Only the chosen connection receives subscriptions or group traffic. A failed round uses the existing backoff.
+
+`reconnect()` replaces the connection within the adapter and resolves with the first attempt's result.
+Overlapping calls share a replacement. Topics, receive iterators and unsent acknowledgements survive, and subscriptions replay before readiness.
+Interrupted calls reject without automatic publication replay. Calls after disposal or a terminal failure reject.

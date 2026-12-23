@@ -1,4 +1,4 @@
-import { Client, ServerAuthenticationError } from '@enkaku/client'
+import { Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
 import { normalizeDID } from '@kokuin/token'
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import { isVerifiableHubProcedure } from '@kumiai/hub-protocol'
@@ -31,10 +31,12 @@ import {
   rethrowHubError,
 } from './hub-errors.js'
 import type {
+  AuthenticatedHubParams,
   CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHubReceiveParams,
   HubAccessDenial,
+  HubCandidate,
   HubConnectionRequestParams,
   HubLikeEvent,
   HubLikeEvents,
@@ -56,6 +58,7 @@ export type {
   DeviceHubReceiveOptions,
   DeviceHubReceiveParams,
   HubAccessDenial,
+  HubCandidate,
   HubLikeEvent,
   HubLikeEvents,
   ReconnectingDeviceHub,
@@ -92,6 +95,12 @@ function decodeTransition(
     handover: transition.handover != null ? fromB64(transition.handover) : null,
     delegation: transition.delegation != null ? fromB64(transition.delegation) : null,
   }
+}
+
+type SelectCandidateParams = {
+  authenticatedHub: AuthenticatedHubParams
+  serverID: string
+  signal: AbortSignal
 }
 
 type RetryTopicsParams = {
@@ -158,6 +167,9 @@ class HubLikeAdapter {
   #checkedConnection = 0
   #storeCheck: { connection: number; task: Promise<void> } | null = null
   #work = new Set<Promise<unknown>>()
+  #openingController: AbortController | null = null
+  #replacement: Promise<boolean> | null = null
+  #refusedAddress: string | undefined
 
   constructor(params: CreateHubLikeParams | CreateAuthenticatedHubLikeParams) {
     this.#runtime = params.runtime
@@ -202,6 +214,9 @@ class HubLikeAdapter {
             }
             this.#audience = audience
             this.#dialledDID = serverID
+            if (authenticatedHub.candidates != null) {
+              return this.#selectCandidate({ authenticatedHub, serverID, signal })
+            }
             const transport = await authenticatedHub.createTransport(signal)
             return new Client<HubProtocol>({
               identity: authenticatedHub.identity,
@@ -267,6 +282,88 @@ class HubLikeAdapter {
     this.unsubscribe = this.#tracked(this.unsubscribe)
     this.info = this.#tracked(this.info)
     if (params.hubStoreID != null) this.pinStoreID(params.hubStoreID)
+  }
+
+  async #selectCandidate({
+    authenticatedHub,
+    serverID,
+    signal,
+  }: SelectCandidateParams): Promise<Client<HubProtocol>> {
+    const lookupAborted = defer<never>()
+    const onLookupAbort = () => lookupAborted.reject(signal.reason)
+    signal.addEventListener('abort', onLookupAbort, { once: true })
+    let candidates: Array<HubCandidate> | undefined
+    try {
+      signal.throwIfAborted()
+      candidates = await Promise.race([
+        authenticatedHub.candidates?.(signal),
+        lookupAborted.promise,
+      ])
+    } finally {
+      signal.removeEventListener('abort', onLookupAbort)
+    }
+    let mismatch: ServerAuthenticationError | undefined
+    let answered = false
+    this.#refusedAddress = undefined
+    for (const candidate of candidates ?? []) {
+      signal.throwIfAborted()
+      const controller = new AbortController()
+      const candidateSignal = AbortSignal.any([signal, controller.signal])
+      const timer = setTimeout(() => controller.abort(new Error('Hub candidate timed out')), 3000)
+      const aborted = defer<never>()
+      const onAbort = () => aborted.reject(candidateSignal.reason)
+      candidateSignal.addEventListener('abort', onAbort, { once: true })
+      let client: Client<HubProtocol> | undefined
+      const opening = Promise.resolve().then(async () => {
+        const transport = await candidate.createTransport(candidateSignal)
+        client = new Client<HubProtocol>({
+          identity: authenticatedHub.identity,
+          crypto: authenticatedHub.crypto,
+          serverID,
+          transport,
+          verifyReply: isVerifiableHubProcedure,
+          requestTimeoutMs: authenticatedHub.requestTimeoutMs,
+        })
+        if (candidateSignal.aborted) {
+          await client.dispose().catch(() => {})
+          candidateSignal.throwIfAborted()
+        }
+        const info = await new HubClient({ client }).info()
+        candidateSignal.throwIfAborted()
+        answered = true
+        const gate = this.#connectionGate
+        if (gate != null && info.storeID !== gate.expectedStoreID) {
+          throw new HubStoreChangedError({
+            expectedStoreID: gate.expectedStoreID,
+            observedStoreID: info.storeID,
+          })
+        }
+        return client
+      })
+      try {
+        const selected = await Promise.race([opening, aborted.promise])
+        signal.throwIfAborted()
+        if (this.#connectionGate != null) this.#checkedConnection = this.#connection
+        this.#proven = true
+        authenticatedHub.onCandidate?.(candidate.address)
+        return selected
+      } catch (error) {
+        if (error instanceof ServerAuthenticationError && isAccessDenied(error)) mismatch = error
+        else if (error instanceof ServerAuthenticationError || error instanceof RequestError)
+          answered = true
+        controller.abort(error)
+        if (client != null) void client.dispose().catch(() => {})
+        signal.throwIfAborted()
+      } finally {
+        clearTimeout(timer)
+        candidateSignal.removeEventListener('abort', onAbort)
+      }
+    }
+    if (mismatch != null && !answered) {
+      this.#refusedAddress = candidates?.[0]?.address
+      throw mismatch
+    }
+    throw new Error('No hub candidate accepted')
   }
 
   #track<TResult>(task: Promise<TResult>): Promise<TResult> {
@@ -437,7 +534,12 @@ class HubLikeAdapter {
     this.#controller.signal.addEventListener('abort', onAbort, { once: true })
     try {
       const decision = Promise.resolve()
-        .then(() => this.#onAccessDenied?.(refusedDID == null ? {} : { refusedDID }))
+        .then(() =>
+          this.#onAccessDenied?.({
+            ...(refusedDID == null ? {} : { refusedDID }),
+            ...(this.#refusedAddress == null ? {} : { address: this.#refusedAddress }),
+          }),
+        )
         .then(
           (result) => result === true,
           (handlerError: unknown) => {
@@ -518,9 +620,13 @@ class HubLikeAdapter {
   async #openInner(): Promise<void> {
     this.#connection++
     this.#opening = true
+    const controller = new AbortController()
+    this.#openingController = controller
     this.#reconnectPending = false
     try {
-      await this.#track(this.#openConnection())
+      await this.#track(
+        this.#openConnection(AbortSignal.any([this.#controller.signal, controller.signal])),
+      )
       if (this.#denial?.connection === this.#connection) {
         await this.#denial.task
         throw this.#denial.error
@@ -528,6 +634,7 @@ class HubLikeAdapter {
       this.#assertActive()
     } finally {
       this.#opening = false
+      if (this.#openingController === controller) this.#openingController = null
     }
   }
 
@@ -538,7 +645,7 @@ class HubLikeAdapter {
     }
   }
 
-  async #openConnection(): Promise<void> {
+  async #openConnection(signal: AbortSignal): Promise<void> {
     const connection = this.#connection
     const previous = this.#client
     this.#recordVerifiedClient(previous)
@@ -566,7 +673,7 @@ class HubLikeAdapter {
     }
 
     this.#assertActive()
-    const client = await this.#createClient(this.#controller.signal)
+    const client = await this.#createClient(signal)
     if (this.#disposed || this.#terminalError != null) {
       await client.dispose().catch(() => {})
       this.#assertActive()
@@ -944,6 +1051,77 @@ class HubLikeAdapter {
     }
     this.#assertCurrent(client, connection)
     return client
+  }
+
+  reconnect = (): Promise<boolean> => {
+    try {
+      this.#assertActive()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    if (this.#replacement != null) return this.#replacement
+    const task = this.#replaceConnection()
+    this.#replacement = task
+    void task
+      .finally(() => {
+        if (this.#replacement === task) this.#replacement = null
+      })
+      .catch(() => {})
+    return task
+  }
+
+  async #replaceConnection(): Promise<boolean> {
+    this.#reconnectAttempt = 0
+    if (this.#reconnectGate != null) {
+      const result = await this.retryNow()
+      if (this.#denial?.pending) await this.#denial.task
+      this.#assertActive()
+      return result
+    }
+    const gate = defer<void>()
+    this.#reconnectGate = gate.promise
+    this.#connected = false
+    this.#opened = false
+    this.#connection++
+    this.#acks.detach()
+    const channel = this.#channel
+    const client = this.#client
+    this.#recordVerifiedClient(client)
+    this.#client = null
+    this.#channel = null
+    this.#openingController?.abort(new Error('Hub connection replaced'))
+    let connected = false
+    const aborted = defer<never>()
+    const onAbort = () => aborted.reject(this.#controller.signal.reason)
+    this.#controller.signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      try {
+        channel?.close()
+      } catch {}
+      await client?.dispose().catch(() => {})
+      await Promise.race([this.#openPromise?.catch(() => {}), aborted.promise])
+      this.#openPromise = null
+      this.#assertActive()
+      void this.#emit({ type: 'reconnecting' })
+      await Promise.race([this.#openInner(), aborted.promise])
+      this.#assertActive()
+      this.#opened = true
+      connected = true
+      void this.#emit({ type: 'connected' })
+      return true
+    } catch (error) {
+      await this.#settleDenial(error, this.#connection)
+      this.#assertActive()
+      return false
+    } finally {
+      this.#controller.signal.removeEventListener('abort', onAbort)
+      this.#reconnectGate = null
+      this.#recoveryClient = null
+      gate.resolve()
+      this.#settleAttempt(connected)
+      if (connected) this.#topics.flushRemovals()
+      else this.#scheduleReconnect()
+    }
   }
 
   retryNow = async (): Promise<boolean> => {
