@@ -28,8 +28,11 @@ export class ExpiredFrameError extends CodedError {
   }
 }
 
-export class RetiredFrameError extends Error {
+export class RetiredFrameError extends CodedError {
   override name = 'RetiredFrameError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(TunnelErrors.params('FRAME_RETIRED', { ...options, message }))
+  }
 }
 
 export class EncryptError extends Error {

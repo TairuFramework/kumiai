@@ -8,6 +8,7 @@ import {
   type HubFrame,
   type MailboxHub,
   RetiredFrameError,
+  TunnelErrors,
 } from '@kumiai/hub-tunnel'
 import { type GroupHandle, isGenerationExpired, readMessageEpoch } from '@kumiai/mls'
 import { blake3 } from '@noble/hashes/blake3.js'
@@ -329,7 +330,7 @@ export class MLSEncryptor implements Encryptor {
               }
               results.push({ ok: true, bytes: payload })
             } catch (error) {
-              if (error instanceof RetiredFrameError) {
+              if (TunnelErrors.isDirect(error, 'FRAME_RETIRED')) {
                 results.push({ ok: false, error })
                 continue
               }

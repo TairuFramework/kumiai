@@ -10,7 +10,6 @@ import {
   EncryptError,
   EnvelopeDecodeError,
   type ExpiredFrameError,
-  RetiredFrameError,
 } from './errors.js'
 import type { ObservabilityEventListener } from './events.js'
 import { precedesSequenceID } from './sequence.js'
@@ -150,7 +149,7 @@ function wrapHub({
                 ackHandled(message.sequenceID)
                 continue
               }
-              if (cause instanceof RetiredFrameError) {
+              if (TunnelErrors.isDirect(cause, 'FRAME_RETIRED')) {
                 onEvent?.({ type: 'frame-dropped', reason: 'retired-session' })
                 ackHandled(message.sequenceID)
                 continue

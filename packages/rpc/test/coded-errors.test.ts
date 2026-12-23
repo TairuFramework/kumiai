@@ -3,7 +3,12 @@ import { expect, test } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
 import { AppFrameStorageError, FrameEpochError } from '../src/crypto.js'
-import { AppEntryTooLargeError, AppOutboxFullError, SendNotAdmissibleError } from '../src/errors.js'
+import {
+  AppEntryTooLargeError,
+  AppOutboxFullError,
+  LogClosedError,
+  SendNotAdmissibleError,
+} from '../src/errors.js'
 import { FrameTooLargeError } from '../src/frame-size.js'
 import { MalformedCommitCompanionError } from '../src/ledger-entries.js'
 
@@ -16,6 +21,7 @@ test.each([
   [new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }), 'FRAME_EPOCH_MISMATCH', 'conflict'],
   [new AppFrameStorageError('sample'), 'APP_FRAME_STORAGE_FAILED', 'unavailable'],
   [new RecoveryRequiredError('sample'), 'RECOVERY_REQUIRED', 'conflict'],
+  [new LogClosedError('sample'), 'LOG_CLOSED', 'conflict'],
 ] as const)('%s is internal with reason %s', (error, reason, category) => {
   expect(error).toBeInstanceOf(CodedError)
   expect(error.name).toBe(error.constructor.name)
@@ -34,4 +40,5 @@ test('keeps the original cause', () => {
   expect(new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }, { cause }).cause).toBe(cause)
   expect(new AppFrameStorageError('sample', { cause }).cause).toBe(cause)
   expect(new RecoveryRequiredError('sample', { cause }).cause).toBe(cause)
+  expect(new LogClosedError('sample', { cause }).cause).toBe(cause)
 })

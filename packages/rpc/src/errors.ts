@@ -6,8 +6,11 @@ export class PeerDisposedError extends Error {
   override name = 'PeerDisposedError'
 }
 
-export class LogClosedError extends Error {
+export class LogClosedError extends CodedError {
   override name = 'LogClosedError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(PeerErrors.params('LOG_CLOSED', { ...options, message }))
+  }
 }
 
 export class PeerRemovedError extends Error {

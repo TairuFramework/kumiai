@@ -294,7 +294,7 @@ describe('an own commit on a closed log', { concurrent: false }, () => {
       alice.peer.commit({
         build: buildLedgerCommit({ member: alice, tokens: [], options: { onBuild } }),
       }),
-    ).rejects.toBeInstanceOf(LogClosedError)
+    ).rejects.toMatchObject({ name: 'LogClosedError', code: 'KM06', reason: 'LOG_CLOSED' })
     await alice.peer.resync()
     await expect(
       alice.peer.commit({
@@ -735,9 +735,15 @@ describe('leaving a closed log', { concurrent: false }, () => {
   test('is refused while the log is open', async () => {
     controlRecoveryClock(5)
     const alice = member({ hub: new FakeHub() })
-    await expect(alice.peer.leaveLog({ read: false })).rejects.toThrow('not closed')
+    await expect(alice.peer.leaveLog({ read: false })).rejects.toMatchObject({
+      code: 'KM02',
+      reason: 'LOG_NOT_CLOSED',
+    })
     const plain = member({ hub: new FakeHub(), open: true })
-    await expect(plain.peer.leaveLog({ read: false })).rejects.toThrow('not closed')
+    await expect(plain.peer.leaveLog({ read: false })).rejects.toMatchObject({
+      code: 'KM02',
+      reason: 'LOG_NOT_CLOSED',
+    })
   })
 
   test('returns every held entry once, without those of the current ledger', async () => {

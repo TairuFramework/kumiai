@@ -9,4 +9,8 @@ export const PeerErrors = defineErrors('KM', {
   FRAME_EPOCH_MISMATCH: 'conflict',
   APP_FRAME_STORAGE_FAILED: 'unavailable',
   RECOVERY_REQUIRED: 'conflict',
+  RECOVERY_POSITION_MISSING: 'internal',
+  LOG_CLOSED: 'conflict',
+  LOG_NOT_CLOSED: 'invalid',
+  CLOSED_LOG_UNSETTLED: 'internal',
 })
