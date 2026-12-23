@@ -99,6 +99,7 @@ function decodeTransition(
 }
 
 async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  void task.catch(() => {})
   signal.throwIfAborted()
   const aborted = defer<never>()
   const onAbort = () => aborted.reject(signal.reason)
@@ -184,6 +185,7 @@ class HubLikeAdapter {
   #replacement: Promise<boolean> | null = null
   #refusedAddress: string | undefined
   #mixedIdentityRound = false
+  #declinedAddress: string | undefined
   #candidateTimeoutMs = 3000
   #closing = new Set<Promise<void>>()
   #restartOpening = false
@@ -245,6 +247,10 @@ class HubLikeAdapter {
               () => {},
             )
             const transport = await abortable(creating, signal)
+            if (signal.aborted) {
+              this.#closeTransport(transport)
+              signal.throwIfAborted()
+            }
             return new Client<HubProtocol>({
               identity: authenticatedHub.identity,
               crypto: authenticatedHub.crypto,
@@ -377,6 +383,7 @@ class HubLikeAdapter {
         if (this.#connectionGate != null) this.#checkedConnection = this.#connection
         this.#proven = true
         this.#candidateTimeoutMs = 3000
+        this.#declinedAddress = undefined
         authenticatedHub.onCandidate?.(candidate.address)
         return selected
       } catch (error) {
@@ -415,9 +422,10 @@ class HubLikeAdapter {
       this.#refusedAddress = denial.address
       throw denial.error
     }
-    if (mismatch != null) {
+    const mixed = mismatches !== candidates.length
+    if (mismatch != null && !(mixed && this.#declinedAddress === mismatch.address)) {
       this.#refusedAddress = mismatch.address
-      this.#mixedIdentityRound = mismatches !== candidates.length
+      this.#mixedIdentityRound = mixed
       throw mismatch.error
     }
     throw new Error('No hub candidate accepted', { cause: new AggregateError(errors) })
@@ -635,6 +643,7 @@ class HubLikeAdapter {
         this.#identityChangeApproved = true
         void this.#emit({ type: 'disconnected' })
       } else if (this.#mixedIdentityRound) {
+        this.#declinedAddress = this.#refusedAddress
         void this.#emit({ type: 'disconnected' })
       } else {
         this.#terminalError = error
@@ -679,7 +688,9 @@ class HubLikeAdapter {
           throw new Error('hub-like connection replaced during open')
         if (this.#denial?.connection === connection) throw this.#denial.error
         this.#opened = true
+        this.#restartOpening = false
         this.#reportConnected()
+        this.#settleAttempt(true)
         this.#topics.flushRemovals()
         this.#replayPendingReconnect()
       })
@@ -765,7 +776,10 @@ class HubLikeAdapter {
       () => {},
     )
     const client = await abortable(creating, signal)
-    signal.throwIfAborted()
+    if (signal.aborted) {
+      this.#closeClient(client)
+      signal.throwIfAborted()
+    }
     if (this.#disposed || this.#terminalError != null) {
       await client.dispose().catch(() => {})
       this.#assertActive()
@@ -1014,9 +1028,7 @@ class HubLikeAdapter {
       refusal instanceof Error && refusal.message ? refusal.message : 'receive loop ended'
     this.#logger?.debug('hub-like receive loop ended, scheduling reconnect', { reason })
     this.#endedConnection = connection
-    if (this.#reportedConnection === connection || !this.#opening) {
-      void this.#emit({ type: 'disconnected' })
-    }
+    if (this.#reportedConnection === connection) void this.#emit({ type: 'disconnected' })
   }
 
   #scheduleReconnect(): void {
@@ -1170,6 +1182,7 @@ class HubLikeAdapter {
   async #replaceConnection(): Promise<boolean> {
     this.#reconnectAttempt = 0
     this.#candidateTimeoutMs = 3000
+    this.#declinedAddress = undefined
     this.#boundNextOpening = true
     if (this.#reconnectGate != null) {
       if (this.#wakeReconnect == null && !this.#denial?.pending) {
@@ -1268,8 +1281,8 @@ class HubLikeAdapter {
     this.#attemptWaiters.push(attempt.resolve)
     this.#reconnectAttempt = 0
     if (this.#reconnectGate == null) {
-      if (this.#opening) this.#restartOpening = true
-      this.#scheduleReconnect()
+      if (this.#openPromise != null && !this.#opened) this.#restartOpening = true
+      else this.#scheduleReconnect()
     }
     this.#wakeReconnect?.()
     return await attempt.promise

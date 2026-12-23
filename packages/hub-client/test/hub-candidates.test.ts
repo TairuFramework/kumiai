@@ -701,6 +701,26 @@ for (const stage of ['transport', 'identity'] as const) {
   }, 45_000)
 }
 
+test('a declined mixed round asks again only after reconnect', async () => {
+  const f = await fixture()
+  f.set([
+    f.candidate(f.wrong.url),
+    {
+      address: 'offline',
+      createTransport: async () => {
+        throw new Error('offline')
+      },
+    },
+  ])
+  await expect(f.publish()).rejects.toThrow()
+  await expect.poll(f.rounds, { timeout: 10_000 }).toBeGreaterThan(4)
+  expect(f.denied).toHaveBeenCalledTimes(1)
+  await expect(f.adapter.reconnect()).resolves.toBe(false)
+  expect(f.denied).toHaveBeenCalledTimes(2)
+  f.set([f.candidate(f.good.url)])
+  await expect.poll(() => f.adapter.connected, { timeout: 10_000 }).toBe(true)
+}, 30_000)
+
 test('a timeout alongside another identity remains retryable after refusal', async () => {
   const f = await fixture()
   f.set([
