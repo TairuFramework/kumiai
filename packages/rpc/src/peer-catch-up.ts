@@ -30,7 +30,12 @@ export type CatchUpParams = {
   assertLive: () => void
 }
 
-export function createCatchUpCommits(params: CatchUpParams): () => Promise<CommitCatchUp> {
+export type CatchUp = {
+  catchUpCommits: () => Promise<CommitCatchUp>
+  whenCurrent: <TValue>(run: () => Promise<TValue>) => Promise<TValue | undefined>
+}
+
+export function createCatchUp(params: CatchUpParams): CatchUp {
   const {
     state,
     lane,
@@ -86,7 +91,13 @@ export function createCatchUpCommits(params: CatchUpParams): () => Promise<Commi
     return proven && !isRecovering() ? 'current' : 'stranded'
   }
 
-  return async () => {
+  const runInLane = <TValue>(operation: () => Promise<TValue>): Promise<TValue> => {
+    const op = lane.runSerial(operation)
+    void op.catch(() => {}).then(() => healIfRequested())
+    return op
+  }
+
+  const catchUpCommits = async (): Promise<CommitCatchUp> => {
     await configured()
     assertLive()
     if (mls == null)
@@ -98,8 +109,18 @@ export function createCatchUpCommits(params: CatchUpParams): () => Promise<Commi
       })
     await ready()
     assertLive()
-    const op = lane.runSerial(() => catchUp(mls))
-    void op.catch(() => {}).then(() => healIfRequested())
-    return op
+    return await runInLane(() => catchUp(mls))
   }
+
+  const whenCurrent = async <TValue>(run: () => Promise<TValue>): Promise<TValue | undefined> => {
+    if (mls == null) return undefined
+    await ready()
+    if (state.disposed || state.activeRecovery != null) return undefined
+    return await runInLane(async () => {
+      if (state.disposed) return undefined
+      return (await catchUp(mls)) === 'current' ? await run() : undefined
+    })
+  }
+
+  return { catchUpCommits, whenCurrent }
 }

@@ -88,6 +88,7 @@ export const mlsHostMembers = {
   readCommitHeader: 'host',
   processCommit: 'host',
   prepareRecovery: 'host',
+  trustedResponders: 'host',
   createRecoveryRequest: 'host',
   discardRecoveryRequest: 'host',
   sealGroupInfo: 'host',

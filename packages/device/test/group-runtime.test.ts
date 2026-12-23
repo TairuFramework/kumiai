@@ -25,6 +25,7 @@ for (const stage of ['source', 'build'] as const) {
       dropAppFrame: async () => {},
       retryAppDelivery: async () => {},
       commit: async () => ({}),
+      catchUpCommits: async () => 'current',
       replay: async () => ({}),
       recover: async () => ({ advanced: false, reenact: [] }),
       leaveLog: async () => {
@@ -80,6 +81,7 @@ test('messages use a built peer while replay is blocked and commits await settle
     dropAppFrame: async () => {},
     retryAppDelivery: async () => {},
     commit: async () => ({}),
+    catchUpCommits: async () => 'current',
     replay: async () => {
       entered.resolve()
       await release.promise
@@ -130,6 +132,7 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
     dropAppFrame: async () => {},
     retryAppDelivery: async () => {},
     commit: async () => ({}),
+    catchUpCommits: async () => 'current',
     replay: async () => {
       if (++attempts <= 2) throw new Error('network')
       if (attempts === 3) throw new Error('another network error')
@@ -181,6 +184,7 @@ test('commit settlement has a deadline without cancelling replay', async () => {
       dropAppFrame: async () => {},
       retryAppDelivery: async () => {},
       commit: async () => ({}),
+      catchUpCommits: async () => 'current',
       replay: async () => {
         entered.resolve()
         await release.promise
@@ -236,6 +240,7 @@ for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
         dropAppFrame: async () => {},
         retryAppDelivery: async () => {},
         commit: async () => ({}),
+        catchUpCommits: async () => 'current',
         replay: async () => {
           if (operation === 'rejoin') {
             entered.resolve()

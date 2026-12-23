@@ -206,10 +206,13 @@ test('is current again after a recovery replaces the state with the skipped chan
   const hub = new FakeHub()
   const options = { recovery: { timeoutMs: 1000, deadlineMs: 5000, getDelayMs: () => 0 } }
   const alice = member({ hub, options })
-  member({ hub, did: 'bob', options })
+  const bob = member({ hub, did: 'bob', options: { ...options, bodies: ['role:carol=admin'] } })
   await publish({ hub, epoch: 1, commit: missingEntries(1) })
   expect(await alice.peer.catchUpCommits()).toBe('stranded')
+  expect(await bob.peer.catchUpCommits()).toBe('current')
+  expect(bob.mls.epoch()).toBe(2)
   expect(await alice.peer.recover()).toMatchObject({ advanced: true })
+  expect(alice.mls.epoch()).toBe(3)
   expect(await alice.peer.catchUpCommits()).toBe('current')
 })
 

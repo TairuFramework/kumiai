@@ -174,6 +174,7 @@ export type MemoryGroupMLSOptions = {
   handshakeGeneration?: number
   persistHandshakeGeneration?: (generation: number) => void
   localDID?: string
+  creatorDID?: string
   signatureKey?: string
   bodies?: Array<string>
   members?: Array<string>
@@ -305,6 +306,7 @@ type MemoryGroupInfo = {
   members: Array<string>
   hubControllerHistory: Array<string>
   controllerLog?: MemoryControllerLog
+  attested?: { signer: string; ledger: Array<string> }
 }
 
 type MemoryRecoveryRequest = {
@@ -810,6 +812,39 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       return token == null ? [] : [token]
     })
 
+  const fold = (tokens: Array<string>): Map<string, string> => {
+    const folded = new Map<string, string>()
+    for (const token of tokens) {
+      const split = token.indexOf('=')
+      if (split > 0) folded.set(token.slice(0, split), token.slice(split + 1))
+    }
+    return folded
+  }
+
+  const isLedgerComplete = (): boolean => memoryLedgerHead(ledger) === ledgerHead
+
+  const trustedResponders = (): Array<string> | null => {
+    const creatorDID = options.creatorDID
+    if (creatorDID == null) return null
+    const folded = fold(ledgerTokens())
+    const admins = occupiedDIDs().filter(
+      (did) => did === creatorDID || folded.get(`role:${did}`) === 'admin',
+    )
+    const managed = admins.some((did) => did !== creatorDID)
+    return managed || !isLedgerComplete() ? admins : occupiedDIDs()
+  }
+
+  const removals = (tokens: Array<string>): Array<string> =>
+    [...fold(tokens).keys()].filter((key) => key.startsWith('removed:'))
+
+  const refusesReply = ({ attested }: MemoryGroupInfo): boolean => {
+    const trusted = trustedResponders()
+    if (trusted == null) return false
+    if (attested == null || !trusted.includes(attested.signer)) return true
+    const offered = removals(attested.ledger)
+    return removals(ledgerTokens()).some((known) => !offered.includes(known))
+  }
+
   const snapshot = (): MemoryGroupMLSSnapshot => {
     return structuredClone({
       groupID,
@@ -854,14 +889,8 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     async rosterEntries() {
       return rosterEntries()
     },
-    fold: () => {
-      const folded = new Map<string, string>()
-      for (const token of ledgerTokens()) {
-        const split = token.indexOf('=')
-        if (split > 0) folded.set(token.slice(0, split), token.slice(split + 1))
-      }
-      return folded
-    },
+    fold: () => fold(ledgerTokens()),
+    trustedResponders: async () => trustedResponders(),
     failNextRecoveryAdopt() {
       failRecoveryAdopt = true
     },
@@ -1072,7 +1101,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       return { advanced: true, epochBefore, epochAfter: epoch }
     },
     async isLedgerComplete() {
-      return memoryLedgerHead(ledger) === ledgerHead
+      return isLedgerComplete()
     },
     async getLedger() {
       return ledgerTokens()
@@ -1211,6 +1240,9 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
             hubControllerHistory: hubControllerHistory.map(toB64U),
             head: ledgerHead,
             controllerLog,
+            ...(options.creatorDID == null
+              ? {}
+              : { attested: { signer: localDID ?? '', ledger: ledgerTokens() } }),
           } satisfies MemoryGroupInfo),
         ),
       })
@@ -1246,7 +1278,8 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       let transferred = false
       try {
         const info = await open(sealed, requestID)
-        if (info == null) return null
+        if (info == null || refusesReply(info)) return null
+        const trusted = trustedResponders()
         if (controllerLog != null) {
           if (info.controllerLog == null) return null
           const { events: knownEvents, ...knownState } = controllerLog
@@ -1421,6 +1454,8 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
               verdict.commitDigest !== tuple.commitDigest
             )
               return 'advisory'
+            if (verdict.verdict === 'confirmed' && trusted != null && !trusted.includes(signer))
+              return 'advisory'
             if (verdict.verdict === 'confirmed')
               return verdict.epoch === info.epoch + 1 && verdict.tag === tuple.tag
                 ? 'authoritative'
@@ -1436,6 +1471,12 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
             }
             ledger = []
             ledgerHead = info.head
+            if (info.attested != null && options.creatorDID != null) {
+              for (const token of info.attested.ledger) bodies.set(memoryEntryID(token), token)
+              ledger = info.attested.ledger.map(memoryEntryID)
+              for (const did of occupiedDIDs()) slotRemoveDID(did)
+              for (const did of info.members) slotAdd(did)
+            }
             if (localDID != null) {
               slotRemoveDID(localDID)
               slotAdd(localDID)

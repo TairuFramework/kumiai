@@ -23,7 +23,7 @@ import { hubPublicationProof } from './hub-proof.js'
 import { createAnchorRotation } from './peer-anchor-rotation.js'
 import { createAnchored } from './peer-anchored.js'
 import { createAppDelivery } from './peer-app-delivery.js'
-import { createCatchUpCommits } from './peer-catch-up.js'
+import { createCatchUp } from './peer-catch-up.js'
 import { createCommitCursor } from './peer-commit-cursor.js'
 import { createCommitLane } from './peer-commit-lane.js'
 import { createCommitWalk } from './peer-commit-walk.js'
@@ -325,6 +325,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     replayJournal: () => replayJournal(),
     rebuildEpoch,
     reconcileCommits: () => commitWalk.reconcileCommits(),
+    whenCurrent: (run) => catchUp.whenCurrent(run),
     isStranded,
     isLogClosed,
   })
@@ -581,7 +582,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
   })
 
-  const catchUpCommits = createCatchUpCommits({
+  const catchUp = createCatchUp({
     state,
     host: params,
     lane,
@@ -809,7 +810,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
     commit: commitLane.commit,
     replay: commitLane.replay,
-    catchUpCommits,
+    catchUpCommits: catchUp.catchUpCommits,
     leaveLog: closedLog.leaveLog,
     recover: recovery.recover,
     resync: async () => {

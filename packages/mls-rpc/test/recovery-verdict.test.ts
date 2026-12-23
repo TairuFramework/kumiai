@@ -30,7 +30,7 @@ test('retained revocation knowledge alone makes fixed-tree verdicts advisory', a
   expect(known.controllers).toBe(knownRegistry.controllers)
   const treeHash = group.treeHash.slice()
   const epoch = group.epoch
-  const params = { now: Date.now, group, sourceTree, requestID }
+  const params = { now: Date.now, group, sourceTree, requestID, trustedResponders: null }
   const control = createVerdictJudge({ ...params, known: knownRegistry })
   const revoked = createVerdictJudge({ ...params, known })
   const binding = {

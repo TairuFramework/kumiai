@@ -71,6 +71,7 @@ export type MakeMLSPeerOptions = {
   epoch?: number
   bodies?: Array<string>
   members?: Array<string>
+  creatorDID?: string
   restartOf?: TestPeer
   mls?: MemoryGroupMLS
   crypto?: FakeCrypto
@@ -120,6 +121,7 @@ export function makeMLSPeer({
       localDID,
       ...(options.bodies != null ? { bodies: options.bodies } : {}),
       ...(options.members != null ? { members: options.members } : {}),
+      ...(options.creatorDID != null ? { creatorDID: options.creatorDID } : {}),
       ...(options.acceptsCommitter != null ? { acceptsCommitter: options.acceptsCommitter } : {}),
       onAdvance: (e) => crypto.setEpoch(e),
     })

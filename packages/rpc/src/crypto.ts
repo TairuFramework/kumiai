@@ -273,6 +273,7 @@ export type GroupMLS = {
   readCommitHeader(commit: Uint8Array): Promise<CommitHeader | null>
   processCommit(params: GroupMLSProcessCommitParams): Promise<ProcessCommitResult>
   prepareRecovery(): Promise<'ready' | 'renewal-required'>
+  trustedResponders?(): Promise<Array<string> | null>
   discardRecoveryRequest(requestID: string): void
   createRecoveryRequest(params: GroupMLSCreateRecoveryRequestParams): Promise<Uint8Array>
   sealGroupInfo(request: Uint8Array): Promise<Uint8Array>

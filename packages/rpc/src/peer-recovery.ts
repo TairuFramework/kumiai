@@ -364,6 +364,8 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 return failed('renewal-required')
               assertLive()
             }
+            const waitsForTrusted = !anchored && (await port.trustedResponders?.()) != null
+            assertLive()
             const requestID = newPublishID()
             const requestKeyLifetimeMs = Math.max(
               MIN_RECOVERY_REQUEST_KEY_LIFETIME_MS,
@@ -394,42 +396,52 @@ export function createRecovery(params: RecoveryParams): Recovery {
             }
             assertLive()
             if (isLogClosed()) return endClosed()
-            const outcome = await handshakes.requestGroupInfo({
+            const replies = handshakes.requestGroupInfo({
               request,
               requestID,
               topicID: rendezvous,
               deadline,
             })
-            if (outcome.kind === 'disposed' || state.disposed)
-              throw new PeerDisposedError('Peer is disposed')
-            if (outcome.kind === 'log-closed' || isLogClosed()) return endClosed()
-            if (outcome.kind === 'publish-failed') throw outcome.error
-            if (outcome.kind === 'timeout') {
-              discardRequest()
-              owner.discard = null
-              return failed(outcome.atDeadline ? 'deadline' : 'no-responder')
-            }
-
-            if (!anchored) await commitWalk.reconcileCommits()
-            assertLive()
-            if (isLogClosed()) return endClosed()
-            let pending: AppliedRecovery
+            let pending: AppliedRecovery = null
+            let refusedReply = false
             try {
-              pending = await port.applyRecovery({ sealed: outcome.sealed, requestID })
-              if (pending != null && !('renewalRequired' in pending)) {
-                const rawPending = pending
-                const discardCandidate = registerRecoveryDiscard(() => rawPending.onDiscarded())
-                owner.discard = () => {
-                  discardCandidate()
+              do {
+                const outcome = await replies.next()
+                if (outcome.kind === 'disposed' || state.disposed)
+                  throw new PeerDisposedError('Peer is disposed')
+                if (outcome.kind === 'log-closed' || isLogClosed()) return endClosed()
+                if (outcome.kind === 'publish-failed') throw outcome.error
+                if (outcome.kind === 'timeout') {
                   discardRequest()
+                  owner.discard = null
+                  if (refusedReply && !outcome.atDeadline) return null
+                  return failed(outcome.atDeadline ? 'deadline' : 'no-responder')
                 }
-                if (state.disposed) owner.discard()
-                pending = wrapPendingRecovery(boundary, rawPending)
-              }
-            } catch {
-              pending = null
+
+                if (!anchored) await commitWalk.reconcileCommits()
+                assertLive()
+                if (isLogClosed()) return endClosed()
+                try {
+                  pending = await port.applyRecovery({ sealed: outcome.sealed, requestID })
+                  if (pending != null && !('renewalRequired' in pending)) {
+                    const rawPending = pending
+                    const discardCandidate = registerRecoveryDiscard(() => rawPending.onDiscarded())
+                    owner.discard = () => {
+                      discardCandidate()
+                      discardRequest()
+                    }
+                    if (state.disposed) owner.discard()
+                    pending = wrapPendingRecovery(boundary, rawPending)
+                  }
+                } catch {
+                  pending = null
+                }
+                assertLive()
+                refusedReply = pending == null
+              } while (refusedReply && waitsForTrusted)
+            } finally {
+              replies.close()
             }
-            assertLive()
             if (pending == null || 'renewalRequired' in pending) {
               owner.discard?.()
               owner.discard = null

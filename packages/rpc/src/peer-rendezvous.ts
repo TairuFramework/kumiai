@@ -3,7 +3,7 @@ import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 
 import type { AppliedCommit } from './classify.js'
-import type { RecoveryVerdict } from './crypto.js'
+import type { GroupMLS, RecoveryVerdict } from './crypto.js'
 import {
   type DecodedHandshakeFrame,
   decodeHandshakeFrame,
@@ -12,6 +12,7 @@ import {
   HANDSHAKE_VERSION,
 } from './handshake.js'
 import type { HubMux } from './hub-mux.js'
+import type { CatchUp } from './peer-catch-up.js'
 import type { PeerLane } from './peer-lane.js'
 import type { PeerState } from './peer-state.js'
 import type { GroupPeerParams } from './peer-types.js'
@@ -35,7 +36,7 @@ import {
   type RecoveryCommitOutcome,
 } from './recovery-confirmation.js'
 
-const SUPPRESSED_REQUESTS_MAX = 1024
+const ANSWERED_REQUESTS_MAX = 1024
 
 export type RendezvousOutcome =
   | { kind: 'reply'; sealed: Uint8Array }
@@ -43,6 +44,16 @@ export type RendezvousOutcome =
   | { kind: 'log-closed' }
   | { kind: 'disposed' }
   | { kind: 'publish-failed'; error: unknown }
+
+export type RecoveryReplies = {
+  next: () => Promise<RendezvousOutcome>
+  close: () => void
+}
+
+type ReplyWaiter = {
+  receive: (senderDID: string, sealed: Uint8Array) => void
+  end: (outcome: RendezvousOutcome) => void
+}
 
 type RecoveryVerdictBinding = Pick<
   RecoveryVerdict,
@@ -92,6 +103,7 @@ export type PeerRendezvousParams = {
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
   reconcileCommits: () => Promise<void>
+  whenCurrent: CatchUp['whenCurrent']
   isStranded: () => boolean
   isLogClosed: () => boolean
 }
@@ -101,7 +113,7 @@ export type PeerRendezvous = {
   ledgerWaiters: Map<string, (sealed: Uint8Array) => void>
   recordCommitOutcome: (position: string, outcome: RecoveryCommitOutcome) => void
   onRendezvousMessage: (message: StoredMessage, ack: () => void) => void
-  requestGroupInfo: (params: RequestGroupInfoParams) => Promise<RendezvousOutcome>
+  requestGroupInfo: (params: RequestGroupInfoParams) => RecoveryReplies
   closeLog: () => void
   closeConfirmations: () => void
   closeRequests: () => void
@@ -122,14 +134,14 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     replayJournal,
     rebuildEpoch,
     reconcileCommits,
+    whenCurrent,
     isStranded,
     isLogClosed,
   } = params
   const { mls } = params.host
-  const recoveryWaiters = new Map<string, (outcome: RendezvousOutcome) => void>()
-  const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const recoveryWaiters = new Map<string, ReplyWaiter>()
   const pendingReplies = new Map<string, ReturnType<typeof setTimeout>>()
-  const suppressedRequests = new Set<string>()
+  const answeredRequests = new Map<string, Set<string>>()
   const confirmationWaiters = new Map<string, ConfirmationWaiter>()
   const commitOutcomes = createRecoveryCache<RecoveryCommitOutcome>((outcome) => {
     if (outcome.kind === 'applied') outcome.key.fill(0)
@@ -150,6 +162,9 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
   const ledgerWaiters = new Map<string, (sealed: Uint8Array) => void>()
   const pendingLedgerReplies = new Set<ReturnType<typeof setTimeout>>()
 
+  const readTrustedResponders = async (port: GroupMLS): Promise<Array<string> | null> =>
+    state.hubIdentity != null ? null : ((await port.trustedResponders?.()) ?? null)
+
   const handleRecoveryConfirmRequest = (request: RecoveryConfirmRequest): void => {
     if (mls == null || state.rendezvousTopicID == null || state.disposed) return
     const port = mls
@@ -167,42 +182,53 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
         state.pendingRecovery?.record.position != null &&
         request.position >= state.pendingRecovery.record.position
       if (blocked()) return
+      const deriveOutcome = async (): Promise<void> => {
+        if (
+          state.disposed ||
+          blocked() ||
+          isStranded() ||
+          commitOutcomes.get(request.position) != null
+        )
+          return
+        const currentEpoch = await port.readEpoch()
+        const applied = appliedByEpoch.get(currentEpoch - 1)
+        if (
+          applied?.confirmationEpoch !== currentEpoch ||
+          applied.sequenceID !== request.position ||
+          applied.digest !== request.commitDigest
+        )
+          return
+        const derived = await port.confirmationKey({
+          position: request.position,
+          commitDigest: request.commitDigest,
+        })
+        if (state.disposed || isStranded() || derived.epoch !== applied.confirmationEpoch) {
+          derived.key.fill(0)
+          return
+        }
+        recordCommitOutcome(request.position, {
+          kind: 'applied',
+          commitDigest: request.commitDigest,
+          ...derived,
+        })
+      }
+      const mustBeCurrent = (await readTrustedResponders(port)) != null
+      if (mustBeCurrent) {
+        const current = await whenCurrent(async () => {
+          await deriveOutcome()
+          return true
+        })
+        if (current !== true || state.disposed || blocked()) return
+      }
       let record = commitOutcomes.get(request.position)
-      if (record == null) {
+      if (record == null && !mustBeCurrent) {
         await ready()
         if (state.disposed) return
         await lane.runSerial(async () => {
           if (state.disposed) return
           if (await replayJournal()) await rebuildEpoch()
           await reconcileCommits()
-          if (
-            state.disposed ||
-            blocked() ||
-            isStranded() ||
-            commitOutcomes.get(request.position) != null
-          )
-            return
-          const currentEpoch = await port.readEpoch()
-          const applied = appliedByEpoch.get(currentEpoch - 1)
-          if (
-            applied?.confirmationEpoch !== currentEpoch ||
-            applied.sequenceID !== request.position ||
-            applied.digest !== request.commitDigest
-          )
-            return
-          const derived = await port.confirmationKey({
-            position: request.position,
-            commitDigest: request.commitDigest,
-          })
-          if (state.disposed || isStranded() || derived.epoch !== applied.confirmationEpoch) {
-            derived.key.fill(0)
-            return
-          }
-          recordCommitOutcome(request.position, {
-            kind: 'applied',
-            commitDigest: request.commitDigest,
-            ...derived,
-          })
+          await deriveOutcome()
         })
         if (state.disposed || blocked()) return
         record = commitOutcomes.get(request.position)
@@ -258,11 +284,28 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     })().catch((error: unknown) => state.lifecycle?.reportFailure(error))
   }
 
+  type SealAnswerParams = { port: GroupMLS; requestID: string; request: Uint8Array }
+
+  const sealAnswer = async ({
+    port,
+    requestID,
+    request,
+  }: SealAnswerParams): Promise<Uint8Array | undefined> => {
+    if ((await readTrustedResponders(port)) == null)
+      return answeredRequests.has(requestID) ? undefined : await port.sealGroupInfo(request)
+    return await whenCurrent(async () => {
+      const trusted = await port.trustedResponders?.()
+      const answeredBy = answeredRequests.get(requestID)
+      if (trusted?.some((did) => answeredBy?.has(did))) return undefined
+      return await port.sealGroupInfo(request)
+    })
+  }
+
   const handleRecoveryRequest = (request: { requestID: string; request: Uint8Array }): void => {
     const { requestID } = request
     if (mls == null || state.rendezvousTopicID == null || state.pendingRecovery != null) return
     if (isLogClosed()) return
-    if (suppressedRequests.has(requestID) || pendingReplies.has(requestID)) return
+    if (pendingReplies.has(requestID)) return
     const port = mls
     const topicID = state.rendezvousTopicID
     const timer = setTimeout(() => {
@@ -270,7 +313,8 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
       void (async () => {
         try {
           if (state.pendingRecovery != null || isLogClosed()) return
-          const groupInfo = await port.sealGroupInfo(request.request)
+          const groupInfo = await sealAnswer({ port, ...request })
+          if (groupInfo == null) return
           if (state.disposed || state.pendingRecovery != null || isLogClosed()) return
           await mux.publish({
             topicID,
@@ -285,28 +329,22 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     pendingReplies.set(requestID, timer)
   }
 
-  const handleRecoveryReply = (reply: { requestID: string; groupInfo: Uint8Array }): void => {
-    suppressedRequests.add(reply.requestID)
-    while (suppressedRequests.size > SUPPRESSED_REQUESTS_MAX) {
-      const oldest = suppressedRequests.values().next().value
+  type HandleRecoveryReplyParams = {
+    reply: { requestID: string; groupInfo: Uint8Array }
+    senderDID: string
+  }
+
+  const handleRecoveryReply = ({ reply, senderDID }: HandleRecoveryReplyParams): void => {
+    const sender = normalizeDID(senderDID)
+    const answeredBy = answeredRequests.get(reply.requestID)
+    if (answeredBy == null) answeredRequests.set(reply.requestID, new Set([sender]))
+    else answeredBy.add(sender)
+    while (answeredRequests.size > ANSWERED_REQUESTS_MAX) {
+      const oldest = answeredRequests.keys().next().value
       if (oldest === undefined) break
-      suppressedRequests.delete(oldest)
+      answeredRequests.delete(oldest)
     }
-    const replyTimer = pendingReplies.get(reply.requestID)
-    if (replyTimer != null) {
-      clearTimeout(replyTimer)
-      pendingReplies.delete(reply.requestID)
-    }
-    const waiter = recoveryWaiters.get(reply.requestID)
-    if (waiter != null) {
-      recoveryWaiters.delete(reply.requestID)
-      const timer = recoveryTimers.get(reply.requestID)
-      if (timer != null) {
-        clearTimeout(timer)
-        recoveryTimers.delete(reply.requestID)
-      }
-      waiter({ kind: 'reply', sealed: reply.groupInfo })
-    }
+    recoveryWaiters.get(reply.requestID)?.receive(sender, reply.groupInfo)
   }
 
   const handleLedgerRequest = (request: { requestID: string; request: Uint8Array }): void => {
@@ -351,7 +389,10 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
       if (frame.kind === HANDSHAKE_KIND.recoveryRequest) {
         handleRecoveryRequest(decodeRecoveryRequest(frame.payload))
       } else if (frame.kind === HANDSHAKE_KIND.recoveryReply) {
-        handleRecoveryReply(decodeRecoveryReply(frame.payload))
+        handleRecoveryReply({
+          reply: decodeRecoveryReply(frame.payload),
+          senderDID: message.senderDID,
+        })
       } else if (frame.kind === HANDSHAKE_KIND.ledgerRequest) {
         handleLedgerRequest(decodeLedgerRequest(frame.payload))
       } else if (frame.kind === HANDSHAKE_KIND.ledgerReply) {
@@ -365,40 +406,64 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     } catch {}
   }
 
-  const requestGroupInfo = async ({
+  const requestGroupInfo = ({
     request,
     requestID,
     topicID,
     deadline,
-  }: RequestGroupInfoParams): Promise<RendezvousOutcome> => {
+  }: RequestGroupInfoParams): RecoveryReplies => {
     const remaining = deadline - monotonicNow()
     const wait = Math.max(0, Math.min(recoveryTimeoutMs, remaining))
     const atDeadline = remaining <= recoveryTimeoutMs
-    return await new Promise<RendezvousOutcome>((resolve) => {
-      recoveryWaiters.set(requestID, resolve)
-      recoveryTimers.set(
-        requestID,
-        setTimeout(() => {
-          recoveryTimers.delete(requestID)
-          if (recoveryWaiters.delete(requestID)) resolve({ kind: 'timeout', atDeadline })
-        }, wait),
-      )
-      void Promise.resolve(
-        mux.publish({
-          topicID,
-          payload: encodeHandshakeFrame({
-            kind: HANDSHAKE_KIND.recoveryRequest,
-            payload: encodeRecoveryRequest({ requestID, request }),
-          }),
-        }),
-      ).catch((error: unknown) => {
-        if (!recoveryWaiters.delete(requestID)) return
-        const timer = recoveryTimers.get(requestID)
-        if (timer != null) clearTimeout(timer)
-        recoveryTimers.delete(requestID)
-        resolve({ kind: 'publish-failed', error })
-      })
+    const senders = new Set<string>()
+    const received: Array<RendezvousOutcome> = []
+    let ended: RendezvousOutcome | undefined
+    let waiting: ((outcome: RendezvousOutcome) => void) | undefined
+    const deliver = (outcome: RendezvousOutcome): boolean => {
+      const resolve = waiting
+      waiting = undefined
+      resolve?.(outcome)
+      return resolve != null
+    }
+    const close = (): void => {
+      clearTimeout(timer)
+      recoveryWaiters.delete(requestID)
+    }
+    const end = (outcome: RendezvousOutcome): void => {
+      if (ended != null) return
+      ended = outcome
+      close()
+      deliver(outcome)
+    }
+    const timer = setTimeout(() => end({ kind: 'timeout', atDeadline }), wait)
+    recoveryWaiters.set(requestID, {
+      receive: (senderDID, sealed) => {
+        if (senders.has(senderDID)) return
+        senders.add(senderDID)
+        const reply: RendezvousOutcome = { kind: 'reply', sealed }
+        if (!deliver(reply)) received.push(reply)
+      },
+      end,
     })
+    void Promise.resolve(
+      mux.publish({
+        topicID,
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryRequest,
+          payload: encodeRecoveryRequest({ requestID, request }),
+        }),
+      }),
+    ).catch((error: unknown) => end({ kind: 'publish-failed', error }))
+    return {
+      next: async () => {
+        const outcome = received.shift() ?? ended
+        if (outcome != null) return outcome
+        return await new Promise<RendezvousOutcome>((resolve) => {
+          waiting = resolve
+        })
+      },
+      close,
+    }
   }
 
   return {
@@ -409,10 +474,7 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     requestGroupInfo,
     closeLog: () => {
       for (const waiter of [...confirmationWaiters.values()]) waiter.dispose('log-closed')
-      for (const waiter of recoveryWaiters.values()) waiter({ kind: 'log-closed' })
-      recoveryWaiters.clear()
-      for (const timer of recoveryTimers.values()) clearTimeout(timer)
-      recoveryTimers.clear()
+      for (const waiter of [...recoveryWaiters.values()]) waiter.end({ kind: 'log-closed' })
       for (const timer of pendingReplies.values()) clearTimeout(timer)
       pendingReplies.clear()
     },
@@ -424,16 +486,13 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
       verdictTimers.clear()
     },
     closeRequests: () => {
-      for (const waiter of recoveryWaiters.values()) waiter({ kind: 'disposed' })
-      recoveryWaiters.clear()
-      for (const timer of recoveryTimers.values()) clearTimeout(timer)
+      for (const waiter of [...recoveryWaiters.values()]) waiter.end({ kind: 'disposed' })
       for (const timer of pendingReplies.values()) clearTimeout(timer)
       for (const timer of pendingLedgerReplies) clearTimeout(timer)
-      recoveryTimers.clear()
       pendingReplies.clear()
       pendingLedgerReplies.clear()
       ledgerWaiters.clear()
-      suppressedRequests.clear()
+      answeredRequests.clear()
     },
   }
 }
