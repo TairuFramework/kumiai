@@ -189,6 +189,7 @@ test('history does not shrink after a settlement', async () => {
     profile: 0,
     did,
     prior: inception.event,
+    state: head,
     snapshot: {
       members: [...head.members.values()].map(
         ({ removed: _removed, effective: _effective, ...member }) => member,
