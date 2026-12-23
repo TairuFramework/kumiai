@@ -22,14 +22,11 @@ export function createTunnelIncoming({
   let active: IncomingTopic | undefined
   let lastWarning: string | undefined
 
-  const release = ({ epoch, topic }: IncomingTopic) => {
-    void topic.release()
-    epoch.dispose()
-  }
   const releaseActive = () => {
     const current = active
     active = undefined
-    if (current != null) release(current)
+    void current?.topic.release()
+    current?.epoch.dispose()
   }
   const openIncoming = async (signal: AbortSignal): Promise<IncomingTopic> => {
     const epoch = await takeResult({
@@ -37,30 +34,30 @@ export function createTunnelIncoming({
       signal,
       discard: (late) => late.dispose(),
     })
-    if (epoch.incomingTopicID === active?.epoch.incomingTopicID) {
-      epoch.dispose()
-      return active
-    }
-    if (Number(epoch.epoch) !== context.groupEpoch()) {
-      epoch.dispose()
-      throw new TunnelEpochChangedError()
-    }
-    const failed = defer<unknown>()
-    const topic = context.openTopic({
-      topicID: epoch.incomingTopicID,
-      onMessage: ({ senderDID, payload }) => receive({ epoch, senderDID, payload }),
-      onFailed: failed.resolve,
-    })
-    const opened = { epoch, topic, failed }
+    let topic: TunnelTopic | undefined
     try {
+      signal.throwIfAborted()
+      if (epoch.incomingTopicID === active?.epoch.incomingTopicID) {
+        epoch.dispose()
+        return active
+      }
+      if (Number(epoch.epoch) !== context.groupEpoch()) throw new TunnelEpochChangedError()
+      const failed = defer<unknown>()
+      topic = context.openTopic({
+        topicID: epoch.incomingTopicID,
+        onMessage: ({ senderDID, payload }) => receive({ epoch, senderDID, payload }),
+        onFailed: failed.resolve,
+      })
       await raceSignal(topic.ready, signal)
+      signal.throwIfAborted()
+      releaseActive()
+      active = { epoch, topic, failed }
+      return active
     } catch (error) {
-      release(opened)
+      void topic?.release()
+      epoch.dispose()
       throw error
     }
-    releaseActive()
-    active = opened
-    return opened
   }
   const warn = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
@@ -74,7 +71,8 @@ export function createTunnelIncoming({
         const opened = await openIncoming(signal)
         attempt = 0
         const error = await raceSignal(opened.failed.promise, signal)
-        releaseActive()
+        if (active === opened) releaseActive()
+        signal.throwIfAborted()
         warn(error)
       } catch (error) {
         if (signal.aborted) return

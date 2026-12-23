@@ -90,6 +90,13 @@ export function openTunnelTopic({
     await hub.subscribe({ subscriberDID: localDID, topicID, ownerSignal: owner.signal })
   }
   const ready = subscribe()
+  const stopReading = async () => {
+    try {
+      await subscription?.return?.()
+    } catch (error) {
+      logger?.debug('Tunnel topic receiver failed to stop', { error })
+    }
+  }
   const release = async () => {
     try {
       await ready.catch(() => {})
@@ -107,8 +114,8 @@ export function openTunnelTopic({
       if (releasing == null) {
         closed = true
         stopStatus?.()
-        subscription?.return?.()
         releasing = release()
+        void stopReading()
       }
       return releasing
     },

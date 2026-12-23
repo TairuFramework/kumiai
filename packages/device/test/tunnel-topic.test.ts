@@ -155,3 +155,28 @@ test('a publication the server denies becomes a final hub error', async () => {
   expect(error).toMatchObject({ name: 'AuthorizationDeniedError', cause })
   expect(isFinalHubError(error)).toBe(true)
 })
+
+test('a receiver that fails to return does not stop the release', async () => {
+  const hub = createTunnelHub()
+  const link = hub.connect(DID)
+  const failing = {
+    ...link,
+    receive: (params: Parameters<typeof link.receive>[0]) => ({
+      ...link.receive(params),
+      return: () => {
+        throw new Error('The receiver cannot return')
+      },
+    }),
+  }
+  const topic = openTunnelTopic({
+    hub: failing,
+    localDID: DID,
+    topicID: 'topic',
+    onMessage: () => {},
+    onFailed: () => {},
+  })
+  await topic.ready
+  await Promise.all([topic.release(), topic.release()])
+  expect(hub.count('unsubscribe', DID)).toBe(1)
+  expect(hub.topics(DID)).toEqual([])
+})

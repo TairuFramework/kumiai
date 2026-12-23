@@ -101,6 +101,7 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
       params.ended()
       answer = undefined
     })
+    signal.throwIfAborted()
     timer = setTimeout(
       () => end({ error: new TunnelClosedError('hub'), notify: false }),
       CONFIRM_TIMEOUT_MS,

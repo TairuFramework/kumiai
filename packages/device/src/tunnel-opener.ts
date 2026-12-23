@@ -138,7 +138,8 @@ export function openTunnelAttempt({
           topicID: opening.topicID,
           payload: opening.message,
         })
-        if (keys == null && !signal.aborted) answerTimer ??= setTimeout(timeOut, ANSWER_TIMEOUT_MS)
+        if (keys == null && !roundSignal.aborted)
+          answerTimer ??= setTimeout(timeOut, ANSWER_TIMEOUT_MS)
       } catch (error) {
         lastError = error
         if (isFinalHubError(error) && !roundSignal.aborted) end({ error, notify: false })
