@@ -286,9 +286,11 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
       tokens,
       crypto: group.crypto,
       yield: params.yield,
+      anchor: group.anchor,
       baseRoster: group.roster,
       baseRegistry: group.registry,
       baseHub: group.hub,
+      baseRemoved: group.removedDIDs,
       entries: inputs,
       groupID: group.groupID,
       context:

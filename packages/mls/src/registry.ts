@@ -19,6 +19,7 @@ import {
   memberTombstoneIndices,
   revokeIndices,
 } from './controller-log.js'
+import { checkCreatorRule } from './creator-rule.js'
 import type { MLSCredentialIdentity } from './credential.js'
 import {
   type ControllerHeadResolutionOptions,
@@ -38,6 +39,7 @@ import {
   type RemovedEffect,
   type RemovedMember,
 } from './member-root.js'
+import { REMOVAL_ENTRY_TYPE } from './removal-entry.js'
 import {
   adminCount,
   ROLE_ENTRY_TYPE,
@@ -736,6 +738,7 @@ export type FoldControlResult = {
   roster: RosterState
   registry: DeviceRegistry
   hub: HubValue | null
+  removed: ReadonlySet<string>
 }
 
 export async function foldControl({
@@ -750,10 +753,21 @@ export async function foldControl({
   let roster = roleReducer.seed(anchor)
   let registry = registrySeed()
   let hub: HubValue | null = null
+  const removed = new Set<string>()
   for (const [position, { verified, entryID }] of entries.entries()) {
     const { entry, issuer } = verified
     if (entry.groupID !== groupID) {
       onDrop?.({ entryID, type: entry.type, reason: `cross-group entry for '${groupID}'` })
+      continue
+    }
+    const auth = authority({ registry, issuer })
+    const rule = checkCreatorRule({ anchor, roster, removed, issuer: auth, entry })
+    if (!rule.ok) {
+      onDrop?.({ entryID, type: entry.type, reason: rule.reason })
+      continue
+    }
+    if (entry.type === REMOVAL_ENTRY_TYPE) {
+      removed.add(normalizeDID(entry.subject))
       continue
     }
     if (entry.type === DEVICE_ENTRY_TYPE) {
@@ -799,7 +813,6 @@ export async function foldControl({
       onDrop?.({ entryID, type: entry.type, reason: 'invalid role value' })
       continue
     }
-    const auth = authority({ registry, issuer })
     if (roster.roles.get(auth) !== 'admin') {
       onDrop?.({
         entryID,
@@ -822,7 +835,7 @@ export async function foldControl({
     }
     roster = next
   }
-  return { roster, registry, hub }
+  return { roster, registry, hub, removed }
 }
 
 export type RevocationOfParams = {

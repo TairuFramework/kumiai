@@ -152,9 +152,11 @@ test.each(['author', 'receiver'] as const)(
       if (verified == null) throw new Error('Invalid revoke fixture')
       const fold = await foldEnvelope({
         tokens: fixtureLookup(),
+        anchor: author.anchor,
         baseRoster: author.roster,
         baseRegistry: author.registry,
         baseHub: null,
+        baseRemoved: new Set(),
         entries: [{ verified, entryID }],
         groupID: author.groupID,
         context: {

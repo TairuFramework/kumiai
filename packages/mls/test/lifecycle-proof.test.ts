@@ -173,9 +173,11 @@ describe('lifecycle envelope authority', () => {
       (
         await foldEnvelope({
           tokens: fixtureLookup(),
+          anchor: group.anchor,
           baseRoster: group.roster,
           baseRegistry: group.registry,
           baseHub: null,
+          baseRemoved: new Set(),
           entries: [{ verified, entryID: 'entry' }],
           groupID: group.groupID,
           context: {
@@ -197,9 +199,11 @@ describe('lifecycle envelope authority', () => {
       (
         await foldEnvelope({
           tokens: fixtureLookup(),
+          anchor: group.anchor,
           baseRoster: group.roster,
           baseRegistry: group.registry,
           baseHub: null,
+          baseRemoved: new Set(),
           entries: [{ verified, entryID: 'entry' }],
           groupID: group.groupID,
           context: {
@@ -224,9 +228,11 @@ describe('lifecycle envelope authority', () => {
       }
       const result = await foldEnvelope({
         tokens: fixtureLookup(),
+        anchor: group.anchor,
         baseRoster: group.roster,
         baseRegistry: group.registry,
         baseHub: null,
+        baseRemoved: new Set(),
         entries: [{ verified, entryID: 'entry' }],
         groupID: group.groupID,
         context: {

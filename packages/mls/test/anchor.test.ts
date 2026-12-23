@@ -918,3 +918,77 @@ test('the supplied runtime provides the salt bytes', async () => {
   expect(plain.anchor.salt).toBe(SALT)
   expect(controlled.anchor.salt).toBe(SALT)
 })
+
+describe('creatorManaged', () => {
+  test.each([
+    { creatorManaged: false },
+    { creatorManaged: null },
+    { creatorManaged: 1 },
+    { creatorManaged: 'true' },
+    { creatorManaged: true, controller: 'did:kokuin:profile' },
+  ])('decodeGroupAnchor refuses %j', (fields) => {
+    expect(decodeGroupAnchor(anchorBytes(fields))).toBeNull()
+  })
+
+  test.each<[string, HubAnchorKeys | undefined]>([
+    ['without hub keys', undefined],
+    ['with hub keys', { genesisKey: GENESIS, initialControllerKey: CONTROLLER }],
+  ])('a built anchor keeps the setting and its bytes %s', (_name, hub) => {
+    const { data } = buildCurrentGroupAnchorExtension({
+      creatorDID: 'did:key:z',
+      hub,
+      app: { label: 'managed' },
+      creatorManaged: true,
+    })
+    const decoded = decodeGroupAnchor(data as Uint8Array)
+    if (decoded == null) throw new Error('expected decoded anchor')
+    expect(decoded).toMatchObject({ creatorManaged: true, app: { label: 'managed' } })
+    expect(encodeGroupAnchor(decoded)).toEqual(data)
+  })
+
+  test.each([undefined, false])('an anchor built with %j has no setting', (creatorManaged) => {
+    const { data } = buildCurrentGroupAnchorExtension({ creatorDID: 'did:key:z', creatorManaged })
+    const decoded = decodeGroupAnchor(data as Uint8Array)
+    expect(decoded?.creatorDID).toBe('did:key:z')
+    expect(decoded).not.toHaveProperty('creatorManaged')
+  })
+
+  test('createGroup takes the setting from a supplied anchor, with its hub keys', async () => {
+    const identity = await randomIdentity()
+    const hub = { genesisKey: GENESIS, initialControllerKey: CONTROLLER }
+    const extension = buildCurrentGroupAnchorExtension({
+      creatorDID: identity.id,
+      hub,
+      creatorManaged: true,
+    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'creator-managed',
+        hub,
+        extensions: [extension],
+      }),
+    )
+    expect(group.anchor.creatorManaged).toBe(true)
+    expect(readGroupAnchorExtension(group)?.data).toEqual(extension.data)
+  })
+
+  test('createGroup refuses the setting for a group with a controller', async () => {
+    const { identity, controller } = await suppliedAnchorFixture()
+    await expect(
+      createGroup(
+        fixtureOptions({
+          now: Date.now,
+          identity,
+          groupID: 'creator-managed-controlled',
+          controller,
+          controllerLog: { chain: fixtureChain(controller.head), events: [] },
+          extensions: [
+            buildCurrentGroupAnchorExtension({ creatorDID: identity.id, creatorManaged: true }),
+          ],
+        }),
+      ),
+    ).rejects.toThrow('could not be decoded')
+  })
+})

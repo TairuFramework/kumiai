@@ -466,9 +466,11 @@ export async function renewLeaf({
           tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },
           crypto: group.crypto,
           yield: options.yield,
+          anchor: group.anchor,
           baseRoster: group.roster,
           baseRegistry: group.registry,
           baseHub: group.hub,
+          baseRemoved: group.removedDIDs,
           entries: [{ verified, entryID: ledgerEntryDigest(token) }],
           groupID: group.groupID,
           context:

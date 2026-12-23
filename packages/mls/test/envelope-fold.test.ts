@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
+import type { GroupAnchor } from '../src/anchor.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import type { FoldInput } from '../src/fold.js'
 import {
@@ -30,6 +31,7 @@ function roster(entries: Array<[string, GroupPermission]>): RosterState {
 }
 
 const EMPTY_REGISTRY = registrySeed()
+const ANCHOR: GroupAnchor = { creatorDID: CREATOR_DID, version: 1 }
 
 type EntryParams = {
   issuer: string
@@ -66,9 +68,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [appEntry],
       groupID: GROUP_ID,
     })
@@ -94,9 +98,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [memberEntry],
       groupID: GROUP_ID,
     })
@@ -126,9 +132,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [promoteBob, bobEntry],
       groupID: GROUP_ID,
     })
@@ -158,9 +166,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [bobEntry, promoteBob],
       groupID: GROUP_ID,
     })
@@ -182,9 +192,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [mystery],
       groupID: GROUP_ID,
     })
@@ -207,9 +219,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [hostEntry],
       groupID: GROUP_ID,
     })
@@ -232,9 +246,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [arbitrary],
       groupID: GROUP_ID,
     })
@@ -258,9 +274,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [crossGroup],
       groupID: GROUP_ID,
     })
@@ -284,9 +302,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [selfDemote],
       groupID: GROUP_ID,
     })
@@ -317,9 +337,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [promoteBob, selfDemote],
       groupID: GROUP_ID,
     })
@@ -343,9 +365,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [bogus],
       groupID: GROUP_ID,
     })
@@ -362,9 +386,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [],
       groupID: GROUP_ID,
     })
@@ -396,9 +422,11 @@ describe('foldEnvelope', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [colluderEntry, relayed],
       groupID: GROUP_ID,
     })
@@ -435,9 +463,11 @@ describe('foldEnvelope', () => {
       await expect(
         foldEnvelope({
           tokens: fixtureLookup(),
+          anchor: ANCHOR,
           baseRoster: base,
           baseRegistry: EMPTY_REGISTRY,
           baseHub: null,
+          baseRemoved: new Set(),
           entries: entries,
           groupID: GROUP_ID,
         }),
@@ -461,9 +491,11 @@ describe('foldEnvelope — kumiai.device branch', () => {
     })
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [register],
       groupID: GROUP_ID,
     })
@@ -485,9 +517,11 @@ describe('foldEnvelope — kumiai.device branch', () => {
     })
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [bad],
       groupID: GROUP_ID,
     })
@@ -513,9 +547,11 @@ describe('foldEnvelope — kumiai.device branch', () => {
     })
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [register, grant],
       groupID: GROUP_ID,
     })
@@ -528,9 +564,11 @@ describe('foldEnvelope — kumiai.device branch', () => {
     const mystery = input({ issuer: CREATOR_DID, type: 'kumiai.mystery', value: {}, entryID: 'm1' })
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster: base,
       baseRegistry: EMPTY_REGISTRY,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [mystery],
       groupID: GROUP_ID,
     })
@@ -554,9 +592,11 @@ describe('foldEnvelope beacon', () => {
 
     const result = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster,
       baseRegistry: registrySeed(),
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [beacon],
       groupID: GROUP_ID,
     })
@@ -579,9 +619,11 @@ describe('foldEnvelope beacon', () => {
     })
     const seeded = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster,
       baseRegistry: registrySeed(),
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [seedBeacon],
       groupID: GROUP_ID,
     })
@@ -597,9 +639,11 @@ describe('foldEnvelope beacon', () => {
     })
     const next = await foldEnvelope({
       tokens: fixtureLookup(),
+      anchor: ANCHOR,
       baseRoster,
       baseRegistry: seeded.registry,
       baseHub: null,
+      baseRemoved: new Set(),
       entries: [registerDevice],
       groupID: GROUP_ID,
     })
@@ -626,8 +670,10 @@ test('lifecycle envelope folds an effect-free log into the candidate registry', 
   })
   const result = await foldEnvelope({
     tokens: fixtureLookup(),
+    anchor: ANCHOR,
     baseRoster: roster([]),
     baseHub: null,
+    baseRemoved: new Set(),
     baseRegistry: await registryForLog({
       resolveControllerChain: fixtureResolveControllerChain,
       controller: f.did,

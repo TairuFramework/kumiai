@@ -1,6 +1,8 @@
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
+import type { GroupAnchor } from './anchor.js'
 import type { TokenLookup } from './capability-tokens.js'
+import { checkCreatorRule } from './creator-rule.js'
 import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
 import { RevokeProofError } from './errors.js'
 import type { FoldInput } from './fold.js'
@@ -15,9 +17,10 @@ import {
   isLifecycleDeviceValue,
   registryApply,
 } from './registry.js'
+import { REMOVAL_ENTRY_TYPE } from './removal-entry.js'
 import {
   adminCount,
-  type GroupPermission,
+  isRoleValue,
   ROLE_ENTRY_TYPE,
   type RoleValue,
   type RosterState,
@@ -31,6 +34,7 @@ export type EnvelopeFoldResult =
       roster: RosterState
       registry: DeviceRegistry
       hub: HubValue | null
+      removed: ReadonlySet<string>
       surfaced: Array<VerifiedLedgerEntry>
     }
   | { ok: false; reason: string; entryID: string; error?: RevokeProofError }
@@ -46,26 +50,25 @@ export type FoldEnvelopeParams = ControllerHeadResolutionOptions &
   CryptoOptions &
   YieldOptions & {
     tokens: TokenLookup
+    anchor: GroupAnchor
     baseRoster: RosterState
     baseRegistry: DeviceRegistry
     baseHub: HubValue | null
+    baseRemoved: ReadonlySet<string>
     entries: Array<FoldInput>
     groupID: string
     context?: FoldEnvelopeContext
   }
 
-function isRoleValue(value: unknown): value is GroupPermission {
-  return value === 'admin' || value === 'member'
-}
-
 export async function foldEnvelope(params: FoldEnvelopeParams): Promise<EnvelopeFoldResult> {
-  const { baseRoster, baseRegistry, entries, groupID, context, crypto } = params
+  const { anchor, baseRoster, baseRegistry, entries, groupID, context, crypto } = params
   let workingRoster: RosterState = { roles: new Map(baseRoster.roles) }
   let workingRegistry: DeviceRegistry = {
     devices: new Map(baseRegistry.devices),
     controllers: new Map(baseRegistry.controllers),
   }
   let workingHub = params.baseHub
+  const workingRemoved = new Set(params.baseRemoved)
   const surfaced: Array<VerifiedLedgerEntry> = []
 
   for (const { verified, entryID } of entries) {
@@ -73,6 +76,22 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
 
     if (entry.groupID !== groupID) {
       return { ok: false, reason: 'cross-group entry', entryID }
+    }
+
+    const rule = checkCreatorRule({
+      anchor,
+      roster: workingRoster,
+      removed: workingRemoved,
+      issuer: authority({ registry: workingRegistry, issuer }),
+      entry,
+    })
+    if (!rule.ok) {
+      return { ok: false, reason: rule.reason, entryID }
+    }
+
+    if (entry.type === REMOVAL_ENTRY_TYPE) {
+      workingRemoved.add(normalizeDID(entry.subject))
+      continue
     }
 
     if (entry.type === DEVICE_ENTRY_TYPE) {
@@ -158,6 +177,7 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
     roster: workingRoster,
     registry: workingRegistry,
     hub: workingHub,
+    removed: workingRemoved,
     surfaced,
   }
 }

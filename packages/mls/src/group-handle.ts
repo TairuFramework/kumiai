@@ -169,6 +169,7 @@ type FoldedControl = {
   roster: RosterState
   registry: DeviceRegistry
   hub: HubValue | null
+  removed: ReadonlySet<string>
   admission: SendAdmission | undefined
 }
 type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedControl }
@@ -587,6 +588,7 @@ export class GroupHandle {
   #roster: RosterState
   #registry: DeviceRegistry
   #hub: HubValue | null
+  #removed: ReadonlySet<string>
   #admission: SendAdmission | undefined
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
 
@@ -619,6 +621,7 @@ export class GroupHandle {
         roster: source.#roster,
         registry: source.#registry,
         hub: source.#hub,
+        removed: source.#removed,
         admission: source.#admission,
       })
       this.#anchor = snapshot.anchor
@@ -627,6 +630,7 @@ export class GroupHandle {
       this.#roster = snapshot.roster
       this.#registry = snapshot.registry
       this.#hub = snapshot.hub
+      this.#removed = snapshot.removed
       this.#admission = Object.freeze(snapshot.admission)
       for (const [index, held] of source.#ledger.entries()) {
         const copied = this.#ledger[index]
@@ -645,6 +649,7 @@ export class GroupHandle {
       this.#roster = control.roster
       this.#registry = control.registry
       this.#hub = control.hub
+      this.#removed = control.removed
       this.#admission = control.admission
     }
     const anchor = this.#anchor
@@ -831,6 +836,10 @@ export class GroupHandle {
 
   get hub(): HubValue | null {
     return this.#hub == null ? null : { ...this.#hub }
+  }
+
+  get removedDIDs(): ReadonlySet<string> {
+    return this.#removed
   }
 
   async settleAdvisory(): Promise<'ok' | 'prompt' | 'blocked'> {
@@ -1028,6 +1037,7 @@ export class GroupHandle {
       this.#roster = folded.roster
       this.#registry = registry
       this.#hub = folded.hub
+      this.#removed = folded.removed
       this.#admission = admission
       if (this.#pendingControlEvents != null) {
         this.emitControlEvents(appended.filter(({ entry }) => entry.type === DEVICE_ENTRY_TYPE))
@@ -1127,6 +1137,7 @@ export class GroupHandle {
         roster: this.#roster,
         registry: this.#registry,
         hub: this.#hub,
+        removed: this.#removed,
         admission: this.#admission,
       }
       const folded =
@@ -1178,6 +1189,7 @@ export class GroupHandle {
       this.#roster = folded.roster
       this.#registry = registry
       this.#hub = folded.hub
+      this.#removed = folded.removed
       this.#admission = admission
       try {
         await opts?.persist?.(this)
@@ -1189,6 +1201,7 @@ export class GroupHandle {
         this.#roster = previous.roster
         this.#registry = previous.registry
         this.#hub = previous.hub
+        this.#removed = previous.removed
         this.#admission = previous.admission
         throw error
       }
@@ -1493,6 +1506,7 @@ export class GroupHandle {
     let candidateRoster: RosterState = this.#roster
     let candidateRegistry: DeviceRegistry = this.#registry
     let candidateHub = this.#hub
+    let candidateRemoved = this.#removed
     let surfaced: Array<VerifiedLedgerEntry> = []
     let acceptedEntries: Array<LedgerLogEntry> = []
     let envelopeIDs: Array<string> = []
@@ -1550,9 +1564,11 @@ export class GroupHandle {
             tokens,
             crypto: this.#crypto,
             yield: opts?.yield,
+            anchor: this.#anchor,
             baseRoster: this.#roster,
             baseRegistry: this.#registry,
             baseHub: this.#hub,
+            baseRemoved: this.#removed,
             entries: ordered,
             groupID: this.groupID,
             context:
@@ -1570,6 +1586,7 @@ export class GroupHandle {
             candidateRoster = foldResult.roster
             candidateRegistry = foldResult.registry
             candidateHub = foldResult.hub
+            candidateRemoved = foldResult.removed
             surfaced = foldResult.surfaced
             acceptedEntries = ordered
 
@@ -1749,6 +1766,7 @@ export class GroupHandle {
       this.#roster = candidateRoster
       this.#registry = registry
       this.#hub = candidateHub
+      this.#removed = candidateRemoved
       this.#admission = admission
       const emit = () => {
         this.#notifyAccepted(
@@ -1992,6 +2010,7 @@ export class GroupHandle {
       const previousRoster = this.#roster
       const previousRegistry = this.#registry
       const previousHub = this.#hub
+      const previousRemoved = this.#removed
       this.#ledger = [...previousLedger]
       this.#entryBodies = new Map(previousEntryBodies)
       let notify: () => void
@@ -2014,6 +2033,7 @@ export class GroupHandle {
         this.#roster = previousRoster
         this.#registry = previousRegistry
         this.#hub = previousHub
+        this.#removed = previousRemoved
         this.#admission = previousAdmission
         throw error
       }
@@ -2166,7 +2186,14 @@ async function createGroupHandleWithControl({
   const seeded: FoldedGroupHandleParams = {
     ...params,
     crypto,
-    [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, hub: folded.hub, admission },
+    [FOLDED_CONTROL]: {
+      anchor,
+      roster: folded.roster,
+      registry,
+      hub: folded.hub,
+      removed: folded.removed,
+      admission,
+    },
   }
   return new GroupHandle(constructionToken(seeded))
 }
