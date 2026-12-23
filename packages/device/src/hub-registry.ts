@@ -108,8 +108,9 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
       }
       if (entry == null) {
         const dialers: Array<Dialer> = []
+        let creating: Dialer | undefined = dialer
         const current = (): Dialer => {
-          const latest = dialers[dialers.length - 1]
+          const latest = dialers[dialers.length - 1] ?? creating
           if (latest == null) throw new Error('shared hub adapter has no live lease')
           return latest
         }
@@ -194,6 +195,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                 onAccessDenied,
               }
         entry = { dialers, hub: create(shared) }
+        creating = undefined
         entries.set(key, entry)
         const created = entry
         entry.hub.events?.on('status', (event) => {
