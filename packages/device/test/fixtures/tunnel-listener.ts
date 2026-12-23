@@ -17,7 +17,12 @@ export type ListenerRequest = {
   refuse(reason: TunnelRefusalReason): Promise<void>
 }
 
-export async function listenForTunnels(world: TunnelWorld, index: number) {
+type ListeningMember = Pick<ReturnType<TunnelWorld['at']>, 'context' | 'handle'> & { did: string }
+
+export async function listenForTunnels(
+  world: { at(index: number): ListeningMember },
+  index: number,
+) {
   const { context, handle, did } = world.at(index)
   const received: Array<ListenerRequest> = []
   const messages: Array<StoredMessage> = []

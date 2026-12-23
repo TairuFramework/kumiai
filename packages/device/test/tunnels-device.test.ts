@@ -1,95 +1,22 @@
-import type { TransportType } from '@enkaku/transport'
 import { HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
-import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import type { Device, DeviceGroup } from '../src/device-types.js'
-import { createTunnelTopicOpener, type TunnelContext } from '../src/tunnel-context.js'
-import { createDeviceTunnelSlots } from '../src/tunnel-limits.js'
-import { openTunnelAttempt } from '../src/tunnel-opener.js'
-import type { TunnelDefinitions, TunnelServer } from '../src/tunnel-types.js'
 import {
   active,
-  addMember,
   commitValue,
   countOpen,
   hubURL,
   otherURL,
   type Protocols,
   rejoinInvite,
-  type Setup,
   setup,
   waitFor,
 } from './fixtures/hub.js'
+import { outcome, startTunnelDevice, type TunnelDevice } from './fixtures/tunnel-device.js'
 import { TUNNEL_PROTOCOL } from './fixtures/tunnel-keys.js'
 
-type Fixture = Awaited<ReturnType<typeof start>>
-type Handle = Awaited<ReturnType<typeof addMember>>['handle']
-type Served = { transport: TransportType<unknown, unknown>; dispose: () => Promise<void> }
-
-const outcome = (work: Promise<unknown>) =>
-  work.then(
-    () => 'done',
-    (error: unknown) => error,
-  )
-
-function joinTunnels(f: Setup, did: string, handle: Handle) {
-  const lease = f.hub.lease(hubURL)
-  const topics = createTunnelTopicOpener({ hub: () => lease, localDID: did })
-  const context: TunnelContext = {
-    localDID: did,
-    runtime: createRuntime(),
-    slots: createDeviceTunnelSlots({ now: () => performance.now() }),
-    hub: () => lease,
-    isConnected: () => true,
-    groupEpoch: () => Number(handle.epoch),
-    readHandle: (fn) => fn(handle.clone()),
-    openTopic: topics.open,
-  }
-  const attempts: Array<ReturnType<typeof openTunnelAttempt>> = []
-  return {
-    did,
-    open: (memberDID: string) => {
-      const attempt = openTunnelAttempt({
-        context,
-        memberDID,
-        protocol: TUNNEL_PROTOCOL,
-        caughtUp: Promise.resolve(),
-      })
-      attempts.push(attempt)
-      void attempt.transport.catch(() => {})
-      return attempt
-    },
-    leave: async () => {
-      for (const attempt of attempts) attempt.end({ error: new Error('left'), notify: false })
-      await Promise.all(attempts.map((attempt) => attempt.finished))
-      await topics.released()
-      await lease.dispose()
-    },
-  }
-}
-
-async function start(definition: Partial<TunnelDefinitions<Protocols>[string]> = {}) {
-  const served: Array<Served> = []
-  const stopping = { wait: async (): Promise<void> => {} }
-  const serve = vi.fn(
-    ({ transport }: { transport: TransportType<unknown, unknown> }): TunnelServer => {
-      const dispose = vi.fn(() => stopping.wait())
-      served.push({ transport, dispose })
-      return { dispose }
-    },
-  )
-  const f = await setup({ tunnels: { [TUNNEL_PROTOCOL]: { serve, ...definition } } })
-  const { device } = await f.open()
-  const group = await device.createGroup({ hub: hubURL, anchored: false })
-  await active(group)
-  const { member, handle } = await addMember({ group, identity: f.identity })
-  await active(group)
-  const other = joinTunnels(f, member.id, handle)
-  return { f, device, group, served, serve, stopping, other }
-}
-
-const actions: Record<string, (context: Fixture) => Promise<unknown>> = {
+const actions: Record<string, (context: TunnelDevice) => Promise<unknown>> = {
   forget: ({ group }) => group.forget(),
   dispose: ({ device }) => device.dispose(),
   failure: async ({ f, device, group }) => {
@@ -108,7 +35,7 @@ const names = Object.keys(actions)
 
 for (const name of names) {
   test(`${name} with an open session ends it, then gives up the hub`, async () => {
-    const context = await start()
+    const context = await startTunnelDevice()
     const { f, device, served, stopping, other } = context
     const transport = await other.open(device.did).transport
     await waitFor(() => expect(served).toHaveLength(1))
@@ -136,7 +63,7 @@ for (const name of names) {
   test(`${name} while accept is still running waits for it and serves nothing`, async () => {
     const answer = Promise.withResolvers<boolean>()
     const signals: Array<AbortSignal> = []
-    const context = await start({
+    const context = await startTunnelDevice({
       accept: ({ signal }) => {
         signals.push(signal)
         return answer.promise
@@ -157,7 +84,7 @@ for (const name of names) {
   }, 60_000)
 
   test(`${name} rejects a call that waits for an answer`, async () => {
-    const context = await start()
+    const context = await startTunnelDevice()
     const { f, device, group, other } = context
     const { length } = f.hub.open.owners
     const opening = outcome(group.tunnel({ protocol: TUNNEL_PROTOCOL, memberDID: other.did }))
@@ -174,7 +101,7 @@ for (const name of names) {
 test('an accept that never settles does not hold up the peer', async () => {
   const answer = Promise.withResolvers<boolean>()
   const accept = vi.fn(() => answer.promise)
-  const { f, device, group, other } = await start({ accept })
+  const { f, device, group, other } = await startTunnelDevice({ accept })
   other.open(device.did)
   await waitFor(() => expect(accept).toHaveBeenCalledOnce())
   await other.leave()
@@ -190,7 +117,7 @@ test('an accept that never settles does not hold up the peer', async () => {
 }, 60_000)
 
 test('a session goes on through a commit of the device', async () => {
-  const { f, device, group, served, other } = await start()
+  const { f, device, group, served, other } = await startTunnelDevice()
   const transport = await other.open(device.did).transport
   await waitFor(() => expect(served).toHaveLength(1))
   await commitValue(f, group, 'during the session')
@@ -200,7 +127,7 @@ test('a session goes on through a commit of the device', async () => {
 }, 60_000)
 
 test('a group that moves refuses new tunnels and keeps the open one', async () => {
-  const { f, device, group, served, other } = await start()
+  const { f, device, group, served, other } = await startTunnelDevice()
   const transport = await other.open(device.did).transport
   await waitFor(() => expect(served).toHaveLength(1))
   const incoming = countOpen(f.hub.open)
@@ -239,7 +166,7 @@ test('a group that moves refuses new tunnels and keeps the open one', async () =
 
 test('refreshTunnels ends a session that is no longer allowed', async () => {
   let isAllowed = true
-  const { device, served, other } = await start({ accept: async () => isAllowed })
+  const { device, served, other } = await startTunnelDevice({ accept: async () => isAllowed })
   const transport = await other.open(device.did).transport
   await waitFor(() => expect(served).toHaveLength(1))
   await device.refreshTunnels()

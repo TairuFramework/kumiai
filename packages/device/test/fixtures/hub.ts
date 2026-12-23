@@ -3,6 +3,7 @@ import type { MultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type {
+  HubBaseSubscribeParams,
   HubConnectionGate,
   HubPublishParams,
   HubReceiveSubscription,
@@ -115,7 +116,8 @@ async function createHub(serverDID: string) {
     infoCalls: 0,
     asked: asked.promise,
     beforeInfo: async () => {},
-    beforeLive: async () => {},
+    beforeLive: async (_params: HubPublishParams): Promise<void> => {},
+    beforeSubscribe: async (_params: HubBaseSubscribeParams): Promise<void> => {},
     onOpen: () => {},
     refuse: (error: Error) => status.fire('status', { type: 'disconnected', error }),
     lose: () => {
@@ -183,7 +185,7 @@ async function createHub(serverDID: string) {
       },
       publish: (params) =>
         online(async () => {
-          if (!('retain' in params) || params.retain !== 'log') await hub.beforeLive()
+          if (!('retain' in params) || params.retain !== 'log') await hub.beforeLive(params)
           const result = await log.publish(params)
           replyLost = isCommit(params) && hub.repliesLost
           if (replyLost) throw new Error('hub connection lost')
@@ -199,6 +201,7 @@ async function createHub(serverDID: string) {
       subscribe: (params) =>
         online(async () => {
           hub.onOpen()
+          await hub.beforeSubscribe(params)
           await log.subscribe(params)
         }),
       receive: (params) => {

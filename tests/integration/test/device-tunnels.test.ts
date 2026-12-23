@@ -181,6 +181,12 @@ test('a device opens tunnels to ten members, and ten members open one to it', as
   const f = await createTunnelTeam({ cleanup, anchored: false, count: 11 })
   const { did } = f.at(0).device
   const others = Array.from({ length: 10 }, (_, index) => index + 1)
+  f.resetCounts()
+  await Promise.all(others.map(async (index) => (await f.connect(0, index)).dispose()))
+  await waitFor(() => {
+    expect(f.closedTopics(did)).toBe(20)
+    for (const index of others) expect(f.closedTopics(f.at(index).device.did)).toBe(1)
+  })
   for (const direction of ['to', 'from'] as const) {
     f.resetCounts()
     const clients = await Promise.all(
@@ -188,9 +194,16 @@ test('a device opens tunnels to ten members, and ten members open one to it', as
     )
     await Promise.all(clients.map((client) => client.request('files/size', { param: 'x' })))
     await Promise.all(clients.map((client) => client.dispose()))
-    const topics = direction === 'to' ? 20 : 10
-    await waitFor(() =>
-      expect(f.counts(did)).toMatchObject({ subscribe: topics, unsubscribe: topics }),
-    )
+    const opener = { subscribe: 2, unsubscribe: 2, publish: 4 }
+    const acceptor = { subscribe: 1, unsubscribe: 1, publish: 3 }
+    const [one, member] = direction === 'to' ? [opener, acceptor] : [acceptor, opener]
+    await waitFor(() => {
+      expect(f.counts(did)).toEqual({
+        subscribe: one.subscribe * 10,
+        unsubscribe: one.unsubscribe * 10,
+        publish: one.publish * 10,
+      })
+      for (const index of others) expect(f.counts(f.at(index).device.did)).toEqual(member)
+    })
   }
 }, 300_000)

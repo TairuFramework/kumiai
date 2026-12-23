@@ -11,6 +11,7 @@ import {
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { AuthorizeRequest } from '@kumiai/hub-server'
+import { toB64 } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 import { expect, vi } from 'vitest'
 
@@ -191,20 +192,25 @@ export async function createTunnelTeam({
     return member
   }
   const counts = (did: string): HubCounts => {
-    const count = (action: string) =>
-      requests.filter(
-        (request) =>
-          request.action === action &&
-          'did' in request &&
-          request.did === did &&
-          (request.action !== 'publish' || request.retain === 'mailbox'),
-      ).length
+    const messages = wire.publicationAttempts
+      .filter(({ senderDID, retain }) => senderDID === did && retain !== 'log')
+      .map(({ payload }) => toB64(payload))
     return {
-      subscribe: count('subscribe'),
+      subscribe: requests.filter((request) => request.action === 'subscribe' && request.did === did)
+        .length,
       unsubscribe: wire.unsubscriptions.filter(({ subscriberDID }) => subscriberDID === did).length,
-      publish: count('publish'),
+      publish: new Set(messages).size,
     }
   }
+  const closedTopics = (did: string) =>
+    wire.unsubscriptions.filter(
+      ({ subscriberDID, topicID }) =>
+        subscriberDID === did &&
+        requests.some(
+          (request) =>
+            request.action === 'subscribe' && request.did === did && request.topicID === topicID,
+        ),
+    ).length
   return {
     wire,
     policy,
@@ -214,9 +220,11 @@ export async function createTunnelTeam({
     at,
     current,
     counts,
+    closedTopics,
     resetCounts: () => {
       requests.length = 0
       wire.unsubscriptions.length = 0
+      wire.publicationAttempts.length = 0
     },
     connect: async (from: number, to: number) =>
       new Client<FilesProtocol>({
