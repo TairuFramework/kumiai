@@ -327,7 +327,7 @@ is this device, and trimming could drop a commit it has not read.
 It is for unanchored groups that have no hub and no other member. Calling it again with the same hub does nothing.
 The device first checks the hub for up to 30 seconds. It then settles open commits on the local log, stops the group, saves the new hub in one
 transaction, and starts the group again. Unsent messages, owed ledger entries and messages waiting for a handler are kept.
-`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once per switch, when the choice is saved and the group has started again. If storage only confirms the switch later, or the group only starts again in `retryHubs()`, the event fires then. A listener can already send and commit. The hub may still be connecting then: see `group.health()`.
+`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once per switch, when the choice is saved and the group has started again. If storage only confirms the switch later, or the group only starts again in `retryHubs()`, the event fires then. It is not kept for the next start of the app, which reads `group.hubURL`. A listener can already send and commit. The hub may still be connecting then: see `group.health()`.
 
 | Error | Meaning |
 | --- | --- |

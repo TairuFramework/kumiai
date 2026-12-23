@@ -355,6 +355,7 @@ for (const role of ['admin', 'member'] as const) {
         reached = failed()
         failAt(0)
         if (operation === 'read' && reached) {
+          await (role === 'admin' ? alice : bob).retryHubs()
           await reopen(a.id)
           await settled(position)
         }
