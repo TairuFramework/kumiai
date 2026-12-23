@@ -8,6 +8,7 @@ export type FrameDroppedReason =
   | 'topic-mismatch'
   | 'session-mismatch'
   | 'stale-session-end'
+  | 'retired-session'
   | 'dedup'
 
 export type ObservabilityEvent =

@@ -7,6 +7,7 @@ import {
   ExpiredFrameError,
   type HubFrame,
   type MailboxHub,
+  RetiredFrameError,
 } from '@kumiai/hub-tunnel'
 import { type GroupHandle, isGenerationExpired, readMessageEpoch } from '@kumiai/mls'
 import { blake3 } from '@noble/hashes/blake3.js'
@@ -40,26 +41,47 @@ export type MLSEncryptorParams = {
 }
 
 const OPENED_FRAME_MEMORY = 1024
+const GIVEN_UP_MEMORY = 1024
 
-const openedFrames = new WeakMap<MLSEncryptorRegistry, Map<string, Set<string>>>()
+type FrameMemory = {
+  opened: Set<string>
+  givenUpRequests: Set<string>
+  givenUpSessions: Set<string>
+}
 
-function openedFramesOf(registry: MLSEncryptorRegistry, groupID: string): Set<string> {
-  let groups = openedFrames.get(registry)
+const frameMemories = new WeakMap<MLSEncryptorRegistry, Map<string, FrameMemory>>()
+
+function frameMemoryOf(registry: MLSEncryptorRegistry, groupID: string): FrameMemory {
+  let groups = frameMemories.get(registry)
   if (groups == null) {
     groups = new Map()
-    openedFrames.set(registry, groups)
+    frameMemories.set(registry, groups)
   }
-  let opened = groups.get(groupID)
-  if (opened == null) {
-    opened = new Set()
-    groups.set(groupID, opened)
+  let memory = groups.get(groupID)
+  if (memory == null) {
+    memory = { opened: new Set(), givenUpRequests: new Set(), givenUpSessions: new Set() }
+    groups.set(groupID, memory)
   }
-  return opened
+  return memory
 }
 
 function rememberOpened(opened: Set<string>, digest: string): void {
   opened.add(digest)
   if (opened.size > OPENED_FRAME_MEMORY) opened.delete(opened.values().next().value as string)
+}
+
+type RememberGivenUpParams = { givenUp: Set<string>; key: string }
+
+function rememberGivenUp({ givenUp, key }: RememberGivenUpParams): void {
+  givenUp.delete(key)
+  givenUp.add(key)
+  if (givenUp.size > GIVEN_UP_MEMORY) givenUp.delete(givenUp.values().next().value as string)
+}
+
+type RequestKeyParams = { sessionID: string; rid: string }
+
+function requestKey({ sessionID, rid }: RequestKeyParams): string {
+  return `${sessionID}\n${rid}`
 }
 
 function requestID(frame: HubFrame): string | null {
@@ -111,13 +133,20 @@ export class MLSEncryptor implements Encryptor {
       if (rid !== null) {
         const pending = this.#outstanding.get(frame.sessionID) ?? new Set<string>()
         pending.add(rid)
+        this.#memory().givenUpRequests.delete(requestKey({ sessionID: frame.sessionID, rid }))
         this.#outstanding.set(frame.sessionID, pending)
         this.#pendingPublish.set(toB64(encrypted), { sessionID: frame.sessionID, rid })
       } else if (frame.kind === 'session-end') {
-        this.#retireSession(frame.sessionID)
+        this.retireSession(frame.sessionID)
       } else if (frame.kind === 'message' && frame.body.payload.typ === 'abort') {
         const cancelled = frame.body.payload.rid
-        if (typeof cancelled === 'string') this.#retireRequest(frame.sessionID, cancelled)
+        if (typeof cancelled === 'string') {
+          this.#retireRequest(frame.sessionID, cancelled)
+          rememberGivenUp({
+            givenUp: this.#memory().givenUpRequests,
+            key: requestKey({ sessionID: frame.sessionID, rid: cancelled }),
+          })
+        }
       }
     }
     return encrypted
@@ -162,6 +191,22 @@ export class MLSEncryptor implements Encryptor {
 
   retireSession(sessionID: string): void {
     this.#retireSession(sessionID)
+    rememberGivenUp({ givenUp: this.#memory().givenUpSessions, key: sessionID })
+  }
+
+  #memory(): FrameMemory {
+    return frameMemoryOf(this.#registry, this.#groupID)
+  }
+
+  #wasGivenUp(frame: HubFrame): boolean {
+    if (this.#role !== 'dialer') return false
+    const rid = replyID(frame)
+    if (rid === null && frame.kind !== 'session-end') return false
+    const { givenUpRequests, givenUpSessions } = this.#memory()
+    return (
+      givenUpSessions.has(frame.sessionID) ||
+      (rid !== null && givenUpRequests.has(requestKey({ sessionID: frame.sessionID, rid })))
+    )
   }
 
   #retireSession(sessionID: string): void {
@@ -230,7 +275,7 @@ export class MLSEncryptor implements Encryptor {
         const chunk = batch.slice(offset, offset + 64)
         const outcomes = await this.#registry.withReceiveHandle(this.#groupID, async (handle) => {
           const results: Array<{ ok: true; bytes: Uint8Array } | { ok: false; error: unknown }> = []
-          const opened = openedFramesOf(this.#registry, this.#groupID)
+          const { opened } = this.#memory()
           for (const item of chunk) {
             const digest = toB64(blake3(item.ciphertext))
             if (opened.has(digest)) {
@@ -263,8 +308,13 @@ export class MLSEncryptor implements Encryptor {
                   this.#role !== 'dialer' ||
                   rid === null ||
                   !this.#outstanding.get(frame.sessionID)?.has(rid)
-                )
+                ) {
+                  if (senderDID !== undefined && this.#wasGivenUp(frame))
+                    throw new RetiredFrameError(
+                      'frame is for a request or session the dialer retired',
+                    )
                   throw new Error('MLS stale or nameless frame is not an outstanding reply')
+                }
               }
               if (this.#role === 'dialer' && frame.kind === 'session-end')
                 this.#retireSession(frame.sessionID)
@@ -279,6 +329,10 @@ export class MLSEncryptor implements Encryptor {
               }
               results.push({ ok: true, bytes: payload })
             } catch (error) {
+              if (error instanceof RetiredFrameError) {
+                results.push({ ok: false, error })
+                continue
+              }
               results.push({
                 ok: false,
                 error: isGenerationExpired(error)
