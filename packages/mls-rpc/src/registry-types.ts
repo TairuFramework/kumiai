@@ -302,7 +302,7 @@ export type Entry<TScope> = {
   receiverFlushing: number
   receiverTimer: ScheduledTask | null
   receiverFlush: Promise<void> | null
-  uncertainOpen: { epoch: number; stateVersion: number; error?: unknown } | null
+  uncertainOpen: { epoch: number; stateVersion: number; failure?: { error: unknown } } | null
   uncertainOpenRead: Promise<void> | null
   uncertainOpenDelay: number
   mutations: number

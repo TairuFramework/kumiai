@@ -159,6 +159,7 @@ only for the attempt that counts, and returns `{ result, accepted }`.
 
 `reload(groupID)` returns `{ dropped }`. The promise rejects if received frames cannot be saved with an error that is
 neither `08` nor `09`. The cached state stays in use then, and a later `reload` tries again.
+A version conflict (`GroupHandleConflictError`) is retried like `08` and `09`, for as long as it lasts.
 
 A custom `HandleAccess` must implement `encrypt(params)`. An access over a registry calls `registry.encrypt`.
 

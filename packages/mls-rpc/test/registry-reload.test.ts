@@ -266,14 +266,34 @@ test.each(['CONNECTION_DOWN', 'REPLY_LOST'] as const)(
     const frame = await s.seal()
     await s.crypto(registry).unwrap({ bytes: frame })
     let failures = 0
-    const stop = s.bob.store.intercept('save', () => async () => {
+    const stopFailing = s.bob.store.intercept('save', () => async () => {
       failures++
       throw StorageErrors.create(reason)
     })
-    const { dropped } = registry.reload(s.groupID)
-    await vi.waitFor(() => expect(failures).toBe(1))
-    stop()
-    await drive(s.scheduler, dropped)
+    let dropped = false
+    const reload = registry.reload(s.groupID).dropped.then(() => {
+      dropped = true
+    })
+    await vi.waitFor(async () => {
+      await s.scheduler.runNext()
+      expect(failures).toBeGreaterThan(3)
+    })
+    expect(dropped).toBe(false)
+    stopFailing()
+    const entered = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    s.bob.store.intercept('save', (next) => async (params) => {
+      entered.resolve()
+      await released.promise
+      return next(params)
+    })
+    const retried = drive(s.scheduler, entered.promise)
+    await entered.promise
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(dropped).toBe(false)
+    released.resolve()
+    await retried
+    await drive(s.scheduler, reload)
     await expect(s.crypto(s.restart()).unwrap({ bytes: frame })).rejects.toThrow()
   },
 )
@@ -294,11 +314,14 @@ test('a reload rejects with a save error that will not end and can be asked agai
   await expect(s.crypto(s.restart()).unwrap({ bytes: frame })).rejects.toThrow()
 })
 
-test('a reload rejects when the result of a staged open cannot be read', async () => {
+test.each([
+  ['a coded error', StorageErrors.create('ROW_INVALID')],
+  ['undefined', undefined],
+  ['null', null],
+])('a reload rejects when the read of a staged open fails with %s', async (_name, invalid) => {
   const s = await setup()
   const { registry } = s.bob
   const logged = await s.sealLogged()
-  const invalid = StorageErrors.create('ROW_INVALID')
   s.bob.store.intercept('saveOpened', () => async () => {
     throw StorageErrors.create('REPLY_LOST')
   })
@@ -318,13 +341,13 @@ test('a reload rejects when the result of a staged open cannot be read', async (
   const stop = s.bob.store.intercept('get', () => async () => {
     throw invalid
   })
-  const outcome = registry.reload(s.groupID).dropped.catch((error: unknown) => error)
+  const outcome = Promise.allSettled([registry.reload(s.groupID).dropped])
   await drive(s.scheduler, outcome)
-  expect(await outcome).toBe(invalid)
+  expect(await outcome).toEqual([{ status: 'rejected', reason: invalid }])
   stop()
-  const again = registry.reload(s.groupID).dropped.catch((error: unknown) => error)
+  const again = Promise.allSettled([registry.reload(s.groupID).dropped])
   await drive(s.scheduler, again)
-  expect(await again).toBeUndefined()
+  expect(await again).toEqual([{ status: 'fulfilled', value: undefined }])
 })
 
 test('disposal ends a reload that waits for a receive', async () => {
