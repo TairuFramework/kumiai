@@ -248,6 +248,6 @@ Local and unanchored groups are active after replay. An anchored group is active
 A group without a running peer reports activation as `pending`, unless activation was refused.
 
 Recovery and strand notices identify RPC commit topics. The device associates them with their owning group runtime.
-Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch.
+Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch. `recover()` on a stopped group rejects and keeps the refusal.
 A current commit cursor without a strand clears stranded health after reconciliation, unless a device report still waits for recovery. Refusal and renewal holds take precedence.
 An unconfirmed anchored recovery publication can remain journalled after reopening while group state and application effects remain atomic.

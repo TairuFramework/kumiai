@@ -976,7 +976,10 @@ test('recovery rejects a failed owed-entry write and retains the entries before 
     groupID: f.groupID,
   })
   const peer = {
-    recover: async () => ({ advanced: false, reenact: [token] }),
+    recover: vi
+      .fn()
+      .mockResolvedValueOnce({ advanced: false, reenact: [token] })
+      .mockResolvedValue({ advanced: false, reenact: [] }),
     commit: vi.fn(async () => {
       throw settlementError
     }),

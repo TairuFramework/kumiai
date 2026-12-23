@@ -323,3 +323,52 @@ for (const moved of [true, false])
     await vi.advanceTimersByTimeAsync(60_000)
     expect(run).toHaveBeenCalledTimes(moved ? 0 : 1)
   })
+
+test('an attempt that RPC reports as failed is repeated, although it does not throw', async () => {
+  const { control, run } = setup()
+  run.mockImplementation(async () => {
+    control.observe({
+      groupID: 'group',
+      attemptID: `attempt-${run.mock.calls.length}`,
+      trigger: 'consumer',
+      phase: 'failed',
+      reason: 'bootstrap-failed',
+    })
+    return { advanced: false }
+  })
+  control.report('ratchetWindow')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(control.state().recovery).toBe('stranded')
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(run).toHaveBeenCalledTimes(2)
+})
+
+test('a recovery that fails after RPC succeeded is reported as stranded', async () => {
+  const { control, run } = setup()
+  run.mockImplementation(async () => {
+    control.observe({
+      groupID: 'group',
+      attemptID: 'attempt',
+      trigger: 'consumer',
+      phase: 'succeeded',
+    })
+    throw new Error('receipt storage unavailable')
+  })
+  await expect(control.recover()).rejects.toThrow('receipt storage unavailable')
+  expect(control.state().recovery).toBe('stranded')
+})
+
+test('a manual recovery of a stopped group keeps the refusal', async () => {
+  const { control, remove } = setup()
+  control.observe({
+    groupID: 'group',
+    attemptID: 'refused',
+    trigger: 'automatic',
+    phase: 'failed',
+    reason: 'refused',
+  })
+  remove()
+  await expect(control.recover()).rejects.toThrow('unavailable')
+  expect(control.state().refused).toBe(true)
+})
