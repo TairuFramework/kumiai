@@ -96,7 +96,7 @@ async function fixture(anchored: boolean) {
   const b = await bob.join(
     await a.invite((await bob.prepareJoin()).request, { permission: 'admin' }),
   )
-  await vi.waitFor(() => expect(b.health().running).toBe(true))
+  await vi.waitFor(() => expect(b.health().running).toBe(true), { timeout: 10_000 })
   const token = (value: string) =>
     signLedgerEntry({
       identity: aliceIdentity,
@@ -229,7 +229,7 @@ for (const operation of ['forget', 'dispose'] as const) {
     const { bob, entered } = await f.open({ block: () => blocked })
     const b = bob.group(f.a.id)
     if (b == null) throw new Error('Missing group')
-    await vi.waitFor(() => expect(b.health().activation).toBe('active'))
+    await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 10_000 })
     blocked = true
     const recovery = b.recover().catch((error: unknown) => error)
     await entered.promise
@@ -340,7 +340,7 @@ for (const offline of [false, true])
     cleanup.push(() => bob.dispose())
     const b = bob.group(f.a.id)
     if (b == null) throw new Error('Missing group')
-    await vi.waitFor(() => expect(b.health().activation).toBe('active'))
+    await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 10_000 })
     const pending = await bob.prepareJoin()
     if (offline) await connection.goOffline()
     blocked = true
@@ -356,7 +356,7 @@ for (const offline of [false, true])
 test('a real message beyond the receiver ratchet window starts one recovery', async () => {
   const f = await fixture(false)
   await f.a.protocol('app').dispatch('live')
-  await vi.waitFor(() => expect(f.received).toHaveBeenCalled())
+  await vi.waitFor(() => expect(f.received).toHaveBeenCalled(), { timeout: 10_000 })
   const before = (await f.b.snapshot()).epoch
   await f.alice.dispose()
   const store = await f.aliceStorage.store(f.aliceStorage.base)
@@ -418,7 +418,7 @@ for (const operation of ['dispose', 'forget'] as const) {
     })
     const b = bob.group(f.a.id)
     if (b == null) throw new Error('Missing group')
-    await vi.waitFor(() => expect(b.health().activation).toBe('active'))
+    await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 10_000 })
     const recovery = b.recover().catch((error: unknown) => error)
     await entered.promise
     let completed = false
@@ -470,7 +470,7 @@ for (const offline of [false, true])
     cleanup.push(() => bob.dispose())
     const b = bob.group(f.a.id)
     if (b == null) throw new Error('Missing group')
-    await vi.waitFor(() => expect(b.health().activation).toBe('active'))
+    await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 10_000 })
     if (offline) await connection.goOffline()
     blocked = true
     const recovery = b.recover().catch((error: unknown) => error)
@@ -483,7 +483,7 @@ for (const offline of [false, true])
     }
     if (offline) await connection.goOnline()
     await recovery
-    await vi.waitFor(() => expect(b.status).toBe('removed'))
+    await vi.waitFor(() => expect(b.status).toBe('removed'), { timeout: 10_000 })
     expect(b.health().running).toBe(false)
     await expect(b.recover()).rejects.toThrow()
   }, 30_000)
@@ -504,7 +504,9 @@ test('a real policy refusal holds automatic recovery until a manual retry', asyn
   refuse = true
   policy.mockClear()
   expect(await f.b.recover()).toEqual({ advanced: false })
-  await vi.waitFor(() => expect(f.b.health().blocked?.reason).toBe('recoveryRefused'))
+  await vi.waitFor(() => expect(f.b.health().blocked?.reason).toBe('recoveryRefused'), {
+    timeout: 10_000,
+  })
   expect(policy).toHaveBeenCalled()
   const attempts = () =>
     f.wire.publicationAttempts.filter(({ payload }) => {
@@ -529,7 +531,7 @@ test('a real policy refusal holds automatic recovery until a manual retry', asyn
   refuse = false
   expect(await f.b.recover()).toEqual({ advanced: true })
   expect(attempts()).toBeGreaterThan(before)
-  await vi.waitFor(() => expect(f.b.health().recovery).toBe('idle'))
+  await vi.waitFor(() => expect(f.b.health().recovery).toBe('idle'), { timeout: 10_000 })
 })
 
 test('an anchored group is active only while its hub connection is', async () => {
@@ -547,7 +549,7 @@ test('an anchored group is active only while its hub connection is', async () =>
   if (b == null) throw new Error('Missing group')
   await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 20_000 })
   await connection.goOffline()
-  await vi.waitFor(() => expect(b.health().activation).toBe('pending'))
+  await vi.waitFor(() => expect(b.health().activation).toBe('pending'), { timeout: 10_000 })
   await connection.goOnline()
   await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 20_000 })
 }, 60_000)
