@@ -1,172 +1,171 @@
 import { normalizeDID } from '@kokuin/token'
+import { commitLedgerEntries, HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
+import { createKeyedQueue } from '@sozai/async'
 
 import type { DeviceGroupCommits } from './commits.js'
-import type { CreateDeviceParams, DeviceEventMap, DeviceProtocols } from './device-types.js'
+import type {
+  CreateDeviceParams,
+  DeviceCommitParams,
+  DeviceEventMap,
+  DeviceProtocols,
+} from './device-types.js'
 import {
   AnchoredHubChangeError,
   GroupForgottenError,
-  GroupRecordConflictError,
   HubChangeUnsupportedError,
   HubChangingError,
-  HubUnavailableError,
+  HubMovePendingError,
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime } from './group-runtime.js'
 import type { DeviceHubConnections } from './hub-connections.js'
-import type { GroupRecord, LogSource } from './records.js'
+import type { HubMover } from './hub-move.js'
+import type { HubSwitch, RefusedSends } from './hub-switch.js'
+import type { GroupRecord } from './records.js'
 import type { TaskScope } from './tasks.js'
-import { withTimeout } from './timeout.js'
 
 export type DeviceHubChangeParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
-  hubs: DeviceHubConnections
+  hubs: HubSwitch<TScope, Protocols> & Pick<DeviceHubConnections, 'during'>
+  canonical(url: string): string
+  mover: HubMover
   work: TaskScope
   control<TValue>(groupID: string, fn: () => Promise<TValue>): Promise<TValue>
   commits: Map<string, DeviceGroupCommits>
   runtimes: Map<string, GroupRuntime<Protocols>>
-  restarts: Map<string, () => Promise<void>>
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
-  update(groupID: string, changes: Partial<GroupRecord>): void
-  stop(runtime: GroupRuntime<Protocols>, error: Error): Promise<void>
-  failed(groupID: string, error: unknown): void
 }
 type HubTarget = { groupID: string; hubURL: string }
-type SwitchSourceParams = HubTarget & { source: LogSource; membership: number }
 
 export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>({
   device,
   registry,
   hubs,
+  canonical,
+  mover,
   work,
   control,
   commits,
   runtimes,
-  restarts,
   emit,
-  update,
-  stop,
-  failed,
 }: DeviceHubChangeParams<TScope, Protocols>) {
   const { storage } = device
   const did = normalizeDID(device.identity.id)
+  const moves = createKeyedQueue<string>()
   const isAlone = (members: Array<{ id: string }>) =>
     members.length === 1 && members.every((member) => normalizeDID(member.id) === did)
-  const readChangeable = async ({ groupID, hubURL }: HubTarget): Promise<GroupRecord | null> => {
+  const readChangeable = async (groupID: string): Promise<GroupRecord> => {
     const record = await (await storage.device(storage.base)).groups.get(groupID)
     if (record == null || record.status === 'forgotten') throw new GroupForgottenError()
     if (record.status !== 'active') throw new Error('Group is not active')
     if (record.anchored) throw new AnchoredHubChangeError(groupID)
-    if (record.designatedHubURL === hubURL) return null
-    if (record.designatedHubURL != null) throw new HubChangeUnsupportedError(groupID)
     return record
   }
-  const checkHub = (hubURL: string): Promise<LogSource> => {
-    const limit = new AbortController()
-    const signal = AbortSignal.any([work.signal, limit.signal])
-    return withTimeout({
-      work: (async () => {
-        const hub = await hubs.acquire({
+  const activeGroup = (groupID: string) => {
+    const runtime = runtimes.get(groupID)
+    const groupCommits = commits.get(groupID)
+    if (runtime == null || groupCommits == null) throw new Error('Group is not active')
+    return { runtime, groupCommits }
+  }
+  const leaveLocalLog = async ({ groupID, hubURL }: HubTarget) => {
+    const { source } = await hubs.checkHub({ groupID, hubURL })
+    await control(groupID, async () => {
+      const record = await readChangeable(groupID)
+      if (record.designatedHubURL === hubURL) return
+      if (record.designatedHubURL != null) throw new HubChangeUnsupportedError(groupID)
+      const { runtime, groupCommits } = activeGroup(groupID)
+      if (!isAlone((await registry.snapshot(groupID)).members))
+        throw new HubChangeUnsupportedError(groupID)
+      const release = groupCommits.hold(new HubChangingError(groupID))
+      let sends: RefusedSends | undefined
+      try {
+        await runtime.run((peer) => groupCommits.replay(peer))
+        sends = await hubs.refuseSends({ groupID, commits: groupCommits })
+        await hubs.switchGroup({
+          runtime,
+          reason: sends.reason,
+          expected: record,
           hubURL,
-          resolveDID: true,
-          signal,
-          onStatus: (status) => emit('hubStatus', { hubURL, status }),
+          source,
+          verify: async (tx) => {
+            const alone = await registry.registry.readHandle({
+              groupID,
+              scope: tx,
+              fn: (handle) => isAlone(handle.listMembers()),
+            })
+            if (!alone) throw new HubChangeUnsupportedError(groupID)
+          },
+          onSwitched: () =>
+            emit('hubChanged', { groupID, previousURL: record.designatedHubURL, hubURL }),
         })
-        const source = await hubs.source(hubURL, hub, signal)
-        signal.throwIfAborted()
-        await hubs.confirm(hubURL)
-        return source
-      })(),
-      delay: 30_000,
-      signal: work.signal,
-      error: () => {
-        const error = new HubUnavailableError(hubURL)
-        limit.abort(error)
-        return error
-      },
+      } finally {
+        sends?.release()
+        release()
+      }
     })
   }
-  const switchSource = ({ groupID, hubURL, source, membership }: SwitchSourceParams) =>
-    storage.withTransaction(storage.base, async (tx) => {
-      const store = await storage.device(tx)
-      const record = await store.groups.get(groupID)
-      if (
-        record == null ||
-        record.status !== 'active' ||
-        record.anchored ||
-        record.designatedHubURL != null ||
-        record.membership !== membership ||
-        (await (await storage.group(tx, groupID)).commitJournal.get()) != null
-      )
-        throw new GroupRecordConflictError(groupID)
-      const alone = await registry.registry.readHandle({
+  const moveGroup = async ({ groupID, hubURL }: HubTarget) => {
+    const record = await readChangeable(groupID)
+    const snapshot = await registry.snapshot(groupID)
+    if (snapshot.anchor?.controller != null) throw new HubChangeUnsupportedError(groupID)
+    if (snapshot.roster.roles.get(did) !== 'admin')
+      throw new Error('Only an admin may change the hub')
+    if (record.hubChange != null)
+      throw new HubMovePendingError({ groupID, hubURL: record.hubChange.hubURL })
+    if (record.designatedHubURL === hubURL) return
+    const { source, serverDID } = await hubs.checkHub({ groupID, hubURL })
+    const { hubStoreID } = source
+    if (hubStoreID == null) throw new Error(`Hub ${hubURL} has no store ID`)
+    const { runtime, groupCommits } = activeGroup(groupID)
+    const token = await signLedgerEntry({
+      identity: device.identity,
+      entry: {
+        type: HUB_ENTRY_TYPE,
         groupID,
-        scope: tx,
-        fn: (handle) => isAlone(handle.listMembers()),
-      })
-      if (!alone) throw new HubChangeUnsupportedError(groupID)
-      const changes = {
-        designatedHubURL: hubURL,
-        source,
-        hubServerDIDHint: (await store.hubs.getServerDID(hubURL)) ?? undefined,
-      }
-      await storage.detachSource(tx, groupID)
-      if (!(await store.groups.replace({ ...record, ...changes })))
-        throw new GroupRecordConflictError(groupID)
-      storage.onCommit(tx, () => {
-        update(groupID, changes)
-        emit('hubChanged', { groupID, previousURL: record.designatedHubURL, hubURL })
-      })
+        subject: groupID,
+        value: { hubURL, hubStoreID, serverDID },
+      },
     })
-  const restart = async (groupID: string) => {
-    if (work.signal.aborted) return
+    const { membership } = record
+    const build: DeviceCommitParams['build'] = async ({ group }) => {
+      const latest = await readChangeable(groupID)
+      if (
+        latest.hubChange != null ||
+        latest.membership !== membership ||
+        latest.designatedHubURL !== record.designatedHubURL
+      )
+        throw new HubChangingError(groupID)
+      const result = await commitLedgerEntries({
+        group,
+        identity: device.identity,
+        tokens: [token],
+      })
+      return { kind: 'ledger', result }
+    }
+    let committed = false
+    const move = mover.expect({ groupID, hubURL, hubStoreID })
     try {
-      await restarts.get(groupID)?.()
-    } catch (error) {
-      if (work.signal.aborted) return
-      try {
-        failed(groupID, error)
-      } catch {}
-      try {
-        device.logger?.warn('Group restart failed', { groupID, error })
-      } catch {}
+      await runtime
+        .commit(async (peer) => {
+          await groupCommits.commit(peer, { build })
+          committed = true
+        })
+        .catch((error) => {
+          if (!committed) throw error
+        })
+      await move.committed()
+    } finally {
+      move.cancel()
     }
   }
   return (groupID: string, hub: string): Promise<void> =>
     work.run(async () => {
-      const hubURL = hubs.canonical(hub)
-      if ((await readChangeable({ groupID, hubURL })) == null) return
-      const source = await checkHub(hubURL)
-      await control(groupID, async () => {
-        const record = await readChangeable({ groupID, hubURL })
-        if (record == null) return
-        const runtime = runtimes.get(groupID)
-        const groupCommits = commits.get(groupID)
-        if (runtime == null || groupCommits == null) throw new Error('Group is not active')
-        if (!isAlone((await registry.snapshot(groupID)).members))
-          throw new HubChangeUnsupportedError(groupID)
-        const release = groupCommits.hold(new HubChangingError(groupID))
-        let sends: ReturnType<DeviceGroupCommits['refuseSends']> | undefined
-        try {
-          await runtime.run((peer) => groupCommits.replay(peer))
-          sends = groupCommits.refuseSends(new HubChangingError(groupID))
-          await withTimeout({
-            work: sends.settled,
-            delay: 30_000,
-            signal: work.signal,
-            error: () => new Error('Group messages are still being sent'),
-          })
-          try {
-            await stop(runtime, new HubChangingError(groupID))
-            work.signal.throwIfAborted()
-            await switchSource({ groupID, hubURL, source, membership: record.membership })
-          } finally {
-            await restart(groupID)
-          }
-        } finally {
-          sends?.release()
-          release()
-        }
+      const hubURL = canonical(hub)
+      const record = await readChangeable(groupID)
+      await hubs.during(hubURL, async () => {
+        if (record.designatedHubURL == null) await leaveLocalLog({ groupID, hubURL })
+        else await moves.run(groupID, () => moveGroup({ groupID, hubURL }))
       })
     })
 }

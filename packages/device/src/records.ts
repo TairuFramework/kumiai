@@ -1,7 +1,12 @@
 import type { CommitJournalOutcome, CommitKind } from '@kumiai/rpc'
 
 export type LogSource = { logSource: string; hubURL: string | null; hubStoreID: string | null }
-export type HubChange = { next: LogSource; stage: 'settling' | 'draining' }
+export type HubChange = {
+  hubURL: string
+  hubStoreID: string
+  serverDID: string
+  readOwed: boolean
+}
 export type CommitReceipt = {
   publishID: string
   outcome: Exclude<CommitJournalOutcome, 'installed'>

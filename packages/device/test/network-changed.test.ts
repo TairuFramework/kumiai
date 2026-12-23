@@ -46,7 +46,12 @@ async function fixture(connected = true) {
     hubs: registry,
   }
   const connections = createDeviceHubConnections(params)
-  await connections.acquire({ hubURL, signal: new AbortController().signal, onStatus: () => {} })
+  await connections.acquire({
+    user: {},
+    hubURL,
+    signal: new AbortController().signal,
+    onStatus: () => {},
+  })
   cleanup.push(() => connections.dispose())
   return { params, connections, hub, info, registry, hubURL }
 }
@@ -92,6 +97,7 @@ test('devices sharing a registry check and reconnect once when one caller stops'
   const second = createDeviceHubConnections(f.params)
   cleanup.push(() => second.dispose())
   await second.acquire({
+    user: {},
     hubURL: f.hubURL,
     signal: new AbortController().signal,
     onStatus: () => {},

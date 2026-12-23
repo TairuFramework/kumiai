@@ -23,6 +23,7 @@ import {
   AnchorMismatchError,
   GroupForgottenError,
   GroupRecordConflictError,
+  HubStoreMismatchError,
   UnknownJoinError,
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
@@ -132,6 +133,11 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
       )
         throw new Error('Welcome differs from invite')
       const anchor = encodeGroupAnchor(group.anchor)
+      const hub = {
+        designatedHubURL: hubURL,
+        hubServerDIDHint: body.hubServerDID,
+        source: { hubURL, hubStoreID: body.hubStoreID, logSource: `hub:${body.hubStoreID}` },
+      }
       const install = () =>
         storage.withTransaction(storage.base, async (tx) => {
           const { current, request: latest } = await inspect(tx)
@@ -167,6 +173,8 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
               await consume()
               return current
             }
+            if (anchored && current.hubStoreID !== body.hubStoreID)
+              throw new HubStoreMismatchError(body.groupID)
             const ports = await storage.group(tx, body.groupID)
             const entry = await ports.commitJournal.get()
             const receipts = [...current.receipts]
@@ -190,6 +198,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
               membership: current.membership + 1,
               installedPublishID: null,
               receipts,
+              ...hub,
               hubChange: null,
             }
             if (!(await store.groups.replace(next)))
@@ -202,7 +211,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
               appData: body.appData,
             })
             await consume()
-            return next
+            return (await store.groups.get(body.groupID)) ?? next
           }
           const record: GroupRecord = {
             groupID: body.groupID,
@@ -212,9 +221,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
             anchored,
             anchor,
             hubStoreID: anchored ? body.hubStoreID : null,
-            designatedHubURL: hubURL,
-            hubServerDIDHint: body.hubServerDID,
-            source: { hubURL, hubStoreID: body.hubStoreID, logSource: `hub:${body.hubStoreID}` },
+            ...hub,
             hubChange: null,
             installedPublishID: null,
             receipts: [],
@@ -228,7 +235,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
             appData: body.appData,
           })
           await consume()
-          return record
+          return (await store.groups.get(body.groupID)) ?? record
         })
       const stored =
         initial.current == null
