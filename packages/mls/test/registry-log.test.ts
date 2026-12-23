@@ -298,6 +298,7 @@ test('log entry with a chain suffix settles without a revoke', async () => {
     profile: 0,
     did,
     prior: inception.event,
+    state: head,
     snapshot: snapshotOf({ state: head }),
   })
   const result = await replay(did, [
@@ -564,6 +565,7 @@ test('chain fork is refused and the prior log is kept', async () => {
     profile: 0,
     did,
     prior: inception.event,
+    state: head,
     snapshot: snapshotOf({ state: head }),
   }
   const left = await createRotate({ ...params, seal: 'left' })
@@ -727,6 +729,7 @@ test('seed tombstones a member dropped by settlement without denying its DID', a
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const drop = await createRotate({

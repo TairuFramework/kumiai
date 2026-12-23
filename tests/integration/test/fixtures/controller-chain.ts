@@ -19,6 +19,7 @@ export async function revokeChain(params: {
     profile: params.profile,
     did: params.did,
     prior: prior.event,
+    state: head,
     snapshot: { ...snapshotOf({ state: head }), deny: [...head.deny, params.subject] },
   })
 }

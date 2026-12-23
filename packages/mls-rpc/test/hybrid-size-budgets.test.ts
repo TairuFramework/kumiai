@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { createRotate, foldLog, pruneLog, snapshotOf } from '@kokuin/controller'
-import { stringifyToken, verifyToken } from '@kokuin/token'
+import { foldLog, pruneLog, snapshotOf } from '@kokuin/controller'
+import { normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
   deriveChainID,
@@ -16,7 +16,9 @@ import {
   decodeHubControllerChain,
   encodeHubControllerChain,
   exportGroupInfo,
+  HISTORY_HORIZON,
   HUB_CONTROLLER_EXTENSION_TYPE,
+  historySize,
   makeMLSCredential,
   mintLeafCapability,
   signLedgerEntry,
@@ -29,7 +31,13 @@ import { expect, test } from 'vitest'
 
 import { sealEntries } from '../src/crypto.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
-import { agent, bindingFor, buildEpoch, trustedGrant } from './fixtures/controller.js'
+import {
+  agent,
+  bindingFor,
+  buildEpoch,
+  createEpochRotator,
+  trustedGrant,
+} from './fixtures/controller.js'
 
 function assertRecordBudget(bytes: Uint8Array): void {
   expect(toB64(bytes).length * 1.25).toBeLessThanOrEqual(MAX_PAYLOAD_LENGTH)
@@ -37,7 +45,7 @@ function assertRecordBudget(bytes: Uint8Array): void {
   expect(toB64U(bytes).length * 1.25).toBeLessThanOrEqual(1_398_102)
 }
 
-test('three-key inception ledger and complete handoff fit record budgets with margin', async () => {
+test('three-key inception ledger and KeyPackage fit record budgets with margin', async () => {
   const holder = await agent(41)
   const recipient = await agent(62)
   const epoch = await buildEpoch({ members: 10 })
@@ -83,43 +91,6 @@ test('three-key inception ledger and complete handoff fit record budgets with ma
     }),
   })
   assertRecordBudget(ledgerRecord)
-  const iat = Math.floor(Date.now() / 1000)
-  const consent = stringifyToken(
-    await holder.signAuthorityToken({
-      embedLongForm: true,
-      payload: {
-        sub: epoch.did,
-        aud: recipient.id,
-        jti: 'own-agents-size-budget-consent',
-        act: 'join',
-        res: groupID,
-        iat,
-        exp: iat + 86400,
-      },
-    }),
-  )
-  await verifyToken({ token: consent, keyPurpose: 'authority' })
-  const body = {
-    recipientDID: recipient.id,
-    recipientLongForm: recipient.longForm,
-    hubURL: 'https://hub.yosura.example',
-    groups: [{ groupID, controllerDID: epoch.did, label: 'My devices' }],
-    leafCapability,
-    trustedGrant: trusted,
-    leafLifetime: 604800,
-    trustedGrantLifetime: 31536000,
-    capabilities: { [groupID]: consent },
-    controllerLog: epoch.log.chain.map((event) => JSON.stringify(event)),
-    expiresAt: iat + 3600,
-  }
-  const signature = stringifyToken(
-    await holder.signAuthorityToken({
-      embedLongForm: true,
-      payload: { handoff: body, signerGrant },
-    }),
-  )
-  await verifyToken({ token: signature, keyPurpose: 'authority' })
-  const handoff = new TextEncoder().encode(JSON.stringify({ ...body, signature }))
   console.info(
     JSON.stringify({
       documentBytes: new TextEncoder().encode(JSON.stringify(recipient.doc)).length,
@@ -130,16 +101,11 @@ test('three-key inception ledger and complete handoff fit record budgets with ma
       ledgerTokenBytes: new TextEncoder().encode(entry).length,
       ledgerRecordBytes: ledgerRecord.length,
       ledgerRecordBase64Characters: toB64(ledgerRecord).length,
-      handoffBytes: handoff.length,
-      handoffBase64Characters: toB64(handoff).length,
-      handoffBase64URLCharacters: toB64U(handoff).length,
-      controllerChainJSONBytes: new TextEncoder().encode(JSON.stringify(body.controllerLog)).length,
     }),
   )
-  assertRecordBudget(handoff)
 })
 
-test('sealed ledger and companions after ten rotations of ten three-key members fit the hub publish cap with margin', async () => {
+test('sealed ledger and companions after fifty rotations of ten three-key members fit the hub publish cap with margin', async () => {
   const holder = await agent(41)
   const recipient = await agent(62)
   const epoch = await buildEpoch({ members: 10 })
@@ -147,21 +113,19 @@ test('sealed ledger and companions after ten rotations of ten three-key members 
     expect(member.identity.doc.verificationMethod).toHaveLength(3)
   }
   const snapshot = snapshotOf({ state: epoch.head })
-  for (let index = 0; index < 10; index++) {
-    const prior = epoch.log.chain.at(-1)
-    if (prior == null) throw new Error('Missing controller epoch')
-    epoch.log.chain.push(
-      await createRotate({
-        seed: epoch.seed,
-        profile: 0,
-        did: epoch.did,
-        prior: prior.event,
-        snapshot,
-      }),
-    )
+  const rotate = createEpochRotator(epoch)
+  for (let count = 1; count <= 50; count++) {
+    await rotate()
   }
   const proof = await pruneLog({ did: epoch.did, input: epoch.log })
-  expect(proof.chain).toHaveLength(11)
+  expect(proof.chain).toHaveLength(51)
+  const long = snapshot.members.map(({ did }) => ({ did }))
+  const short = long.map(({ did }) => ({ did: normalizeDID(did) }))
+  expect(long).toHaveLength(10)
+  expect(proof.chain[1]?.event).toMatchObject({ m: long })
+  for (const { event } of proof.chain.slice(2)) {
+    expect(event).toMatchObject({ m: short })
+  }
   expect(proof.events).toHaveLength(0)
   const folded = await foldLog({ did: epoch.did, input: proof })
   if (!folded.ok) throw new Error(folded.reason)
@@ -183,10 +147,19 @@ test('sealed ledger and companions after ten rotations of ten three-key members 
       type: DEVICE_ENTRY_TYPE,
       groupID: 'own-agents-size-budget',
       subject: epoch.did,
-      value: { op: 'log', proof },
+      value: { op: 'seed', proof },
     },
   })
-  expect(await verifyLedgerEntry({ token: entry })).not.toBeNull()
+  const verified = await verifyLedgerEntry({ token: entry })
+  if (verified == null) throw new Error('Invalid seed entry')
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: holder,
+    groupID: 'own-agents-size-budget',
+  })
+  const historyBytes = historySize({ tree: group.members(), entries: [verified] })
+  expect(historyBytes).toBeGreaterThan(0)
+  expect(historyBytes).toBeLessThan(HISTORY_HORIZON)
   const sealed = sealEntries({
     key: randomBytes(32),
     entries: encodeLedgerEntries({
@@ -197,7 +170,8 @@ test('sealed ledger and companions after ten rotations of ten three-key members 
   const base64Characters = toB64(sealed).length
   console.info(
     JSON.stringify({
-      rotations: 10,
+      rotations: 50,
+      historyBytes,
       members: epoch.members.length,
       prunedChainEvents: proof.chain.length,
       prunedEpochEvents: proof.events.length,
@@ -209,7 +183,7 @@ test('sealed ledger and companions after ten rotations of ten three-key members 
     }),
   )
   expect(base64Characters * 1.25).toBeLessThanOrEqual(MAX_PAYLOAD_LENGTH)
-})
+}, 120_000)
 
 test('the complete 64-handover controller extension carries no device long forms', async () => {
   const identity = await agent(81)

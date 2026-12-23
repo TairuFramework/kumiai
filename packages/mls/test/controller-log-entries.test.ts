@@ -13,10 +13,11 @@ import {
   epochHeads,
   snapshotOf,
 } from '@kokuin/controller'
-import { type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
+import { isShortPeer4DID, type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes, encode, joinGroup, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { ingestControllerLog } from '../src/controller-ingest.js'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
 import type { JudgingContext } from '../src/engine/authentication.js'
@@ -510,6 +511,29 @@ test('author refuses to build a commit its receivers would reject', async () => 
   expect(engineState(f.group)).toBe(previous)
 })
 
+test('a ledger delta that names a member by short DID needs the recorded chain', async () => {
+  const f = await buildEpoch({ members: 1 })
+  const params = { seed: f.seed, profile: 0, did: f.did, snapshot: snapshotOf({ state: f.head }) }
+  const first = await createRotate({ ...params, prior: f.inception.event, state: f.head })
+  const recorded = { chain: [f.inception, first], events: [] }
+  const next = await createRotate({
+    ...params,
+    prior: first.event,
+    state: await head(f.did, recorded),
+  })
+  const member = params.snapshot.members[0]
+  const short = next.event.m?.[0]?.did
+  if (member == null || short == null) throw new Error('Missing member')
+  expect(isShortPeer4DID(short)).toBe(true)
+  expect(short).toBe(normalizeDID(member.did))
+  const proof = { chain: [next], events: [] }
+  const result = await ingestControllerLog({ controller: f.did, recorded, proof })
+  expect(result.after.head.members.get(member.add)?.did).toBe(member.did)
+  await expect(
+    ingestControllerLog({ controller: f.did, recorded: undefined, proof }),
+  ).rejects.toMatchObject({ reason: 'detached' })
+})
+
 test('publishControllerLog settles without a revoke', async () => {
   const f = await fixture()
   const { author, joined } = await receiver(f)
@@ -518,6 +542,7 @@ test('publishControllerLog settles without a revoke', async () => {
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const log = { chain: [...f.log.chain, rotation], events: [] }
@@ -615,6 +640,7 @@ test('log entry beside a proof is refused', async () => {
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: { ...snapshotOf({ state: f.head }), deny: [target] },
   })
   const proof = await signLedgerEntry({
@@ -732,6 +758,7 @@ test('controllerLogDelta returns missing events, a chain suffix, null and refuse
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const result = await api.publishControllerLog({
@@ -748,6 +775,7 @@ test('controllerLogDelta returns missing events, a chain suffix, null and refuse
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
     seal: 'fork',
   })
@@ -805,6 +833,7 @@ test('an unchanged evidenced child retains its binding against the candidate reg
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: { ...snapshotOf({ state: f.head }), deny: [issuer.id] },
   })
   const result = await api.revokeWithProof({
@@ -1130,6 +1159,7 @@ test.each(['completed', 'failed'] as const)(
                 profile: 0,
                 did: f.did,
                 prior: f.inception.event,
+                state: f.head,
                 snapshot: { ...snapshotOf({ state: f.head }), deny: [peer.id] },
               }),
             ],
@@ -1143,6 +1173,7 @@ test.each(['completed', 'failed'] as const)(
               profile: 0,
               did: f.did,
               prior: f.inception.event,
+              state: f.head,
               snapshot: { ...snapshotOf({ state: f.head }), deny: [peer.id] },
             }),
           ]),

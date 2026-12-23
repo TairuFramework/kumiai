@@ -665,6 +665,7 @@ describe('default provider', () => {
       profile: 0,
       did,
       prior: prior.event,
+      state: head,
       snapshot: { ...snapshot, deny: [...snapshot.deny, ...deny] },
     })
   }
