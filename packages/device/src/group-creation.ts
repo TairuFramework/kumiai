@@ -13,6 +13,7 @@ import type {
   DeviceEventMap,
   DeviceProtocols,
 } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { ControllerSignerMissingError, GroupRecordConflictError } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { DeviceHubConnections } from './hub-connections.js'
@@ -128,7 +129,10 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
             saved = await persist(result)
           },
         })
-        if (saved == null) throw new Error('Anchored creation did not persist')
+        if (saved == null)
+          throw DeviceErrors.create('GROUP_CREATION_INCOMPLETE', {
+            message: 'Anchored creation did not persist',
+          })
         return saved
       }
       return await persist(await createGroup(creation))

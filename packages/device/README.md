@@ -105,6 +105,29 @@ Equal or older invites consume their request without changing membership. A forg
 Moving a group from one hub to another and tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
+## Errors
+
+`DeviceErrors` matches the errors this package throws, for example `DeviceErrors.isDirect(error, 'COMMIT_LOST')`.
+Existing error classes keep their names. Some have two reasons, because the caller must act differently:
+
+| Class | Reason | Category | Meaning |
+| --- | --- | --- | --- |
+| `HubUnavailableError` | `HUB_UNAVAILABLE` | `KM08` | The call was not made. Try again later |
+| `HubUnavailableError` | `COMMIT_OUTCOME_UNKNOWN` | `KM09` | The commit was sent and may take effect |
+| `HubChangingError` | `HUB_CHANGING` | `KM08` | The call was refused during `setHub()` |
+| `HubChangingError` | `HUB_CHANGE_INTERRUPTED` | `KM09` | `setHub()` cut off a call that may have been handled |
+| `GroupForgottenError` | `GROUP_FORGOTTEN` | `KM05` | The group does not exist any more |
+| `GroupForgottenError` | `GROUP_FORGET_INTERRUPTED` | `KM10` | `forget()` stopped a running call |
+
+A commit that fails because the hub is unavailable while its journal entry stays open also rejects with `COMMIT_OUTCOME_UNKNOWN`,
+with the original error as `cause`. Do not repeat such a commit before `stateChanged` or `commitLost` reports its outcome.
+
+A throwing settlement hook rejects with `SETTLEMENT_HOOK_FAILED`. Read the hook's own error from `cause`: its code is not matched through the wrapper.
+Shutdown failures reject with `SHUTDOWN_FAILED`, with every failure in `cause.errors`.
+
+Settlement retries hub refusals, request errors, failed fetches and coded connection errors. The text of an error is not read,
+so a custom hub registry must keep the errors of `@kumiai/hub-client` intact.
+
 ## Storage
 
 An app implements `DeviceStorage<TScope>` over its own database. `TScope` is the app's transaction type. The port extends
@@ -290,9 +313,9 @@ transaction, and starts the group again. Unsent messages, owed ledger entries an
 | `HubUnavailableError` | The hub did not answer in time |
 | `HubChangingError` | Rejects other calls on the group, not `setHub` itself: a commit or `dispatch` made during the change, or another call that the stop cut off |
 
-A `dispatch` in the short moment while the group switches rejects with `HubChangingError`. It was not accepted, so it is safe to send it again afterwards.
+A `dispatch` in the short moment while the group switches rejects with `HubChangingError` (`HUB_CHANGING`). It was not accepted, so it is safe to send it again afterwards.
 The group stops only when earlier dispatches have settled. If that takes more than 30 seconds, `setHub` rejects and the group keeps running.
-A `request`, `gather` or `to` that the stop cuts off also rejects with `HubChangingError`, but its result is unknown: the other side may have handled it.
+A `request`, `gather` or `to` that the stop cuts off also rejects with `HubChangingError` (`HUB_CHANGE_INTERRUPTED`), but its result is unknown: the other side may have handled it.
 A handler or hook must not await `setHub` for its own group, because the change waits for that handler or hook to finish.
 A rejected call normally leaves the group on the log it had, and `group.hubURL` tells which one is saved. After a failure or a crash, the app calls it again.
 If only the start on the new hub fails, `setHub` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.

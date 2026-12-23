@@ -57,7 +57,11 @@ for (const stage of ['source', 'build'] as const) {
     const stopping = runtime.stop()
     const stopped =
       stage === 'build'
-        ? expect(stopping).rejects.toThrow('shutdown failed')
+        ? expect(stopping).rejects.toMatchObject({
+            reason: 'SHUTDOWN_FAILED',
+            message: 'Group shutdown failed',
+            cause: { errors: [expect.objectContaining({ message: 'dispose failed' })] },
+          })
         : expect(stopping).resolves.toBeUndefined()
     release.resolve()
     await starting
@@ -205,6 +209,7 @@ test('commit settlement has a deadline without cancelling replay', async () => {
   try {
     const result = expect(runtime.commit(async () => 'done')).rejects.toMatchObject({
       name: 'HubUnavailableError',
+      reason: 'HUB_UNAVAILABLE',
     })
     await vi.advanceTimersByTimeAsync(30_001)
     await result

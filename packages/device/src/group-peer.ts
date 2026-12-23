@@ -10,6 +10,7 @@ import {
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
 import { acceptsPresenceClock } from './presence-clock.js'
@@ -86,7 +87,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       const value = params.localPresence.get()
       try {
         if (param == null || typeof param !== 'object' || !('protocols' in param))
-          throw new Error('Invalid query')
+          throw DeviceErrors.create('PRESENCE_INVALID', { message: 'Invalid query' })
         const protocols = presenceProtocols(param.protocols)
         if (
           value != null &&
@@ -97,7 +98,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
         )
           return value
       } catch {}
-      throw new Error('Presence unavailable')
+      throw DeviceErrors.create('PRESENCE_UNAVAILABLE', { message: 'Presence unavailable' })
     },
   }
   const peer = createGroupPeer({
@@ -138,7 +139,10 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
         queueMicrotask(() => params.onReconcile?.())
     },
     onSubscribeFailed: ({ error }) => params.onFailure(error),
-    onReceiveEnded: ({ error }) => params.onFailure(error ?? new Error('Hub receive lane ended')),
+    onReceiveEnded: ({ error }) =>
+      params.onFailure(
+        error ?? DeviceErrors.create('HUB_RECEIVE_ENDED', { message: 'Hub receive lane ended' }),
+      ),
     onAppDeliveryStalled: params.onAppDeliveryStalled,
     onAppDeliveryResumed: params.onAppDeliveryResumed,
   })

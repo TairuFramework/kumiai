@@ -1,11 +1,12 @@
 import { CodedError, isPublicError } from '@sozai/error'
 import { expect, test } from 'vitest'
 
-import { RecoveryRequiredError } from '../src/commit.js'
+import { CommitDeadlineError, RecoveryRequiredError } from '../src/commit.js'
 import { AppFrameStorageError, FrameEpochError } from '../src/crypto.js'
 import {
   AppEntryTooLargeError,
   AppOutboxFullError,
+  HubActivationError,
   LogClosedError,
   SendNotAdmissibleError,
 } from '../src/errors.js'
@@ -22,6 +23,7 @@ test.each([
   [new AppFrameStorageError('sample'), 'APP_FRAME_STORAGE_FAILED', 'unavailable'],
   [new RecoveryRequiredError('sample'), 'RECOVERY_REQUIRED', 'conflict'],
   [new LogClosedError('sample'), 'LOG_CLOSED', 'conflict'],
+  [new CommitDeadlineError('sample'), 'COMMIT_DEADLINE', 'unavailable'],
 ] as const)('%s is internal with reason %s', (error, reason, category) => {
   expect(error).toBeInstanceOf(CodedError)
   expect(error.name).toBe(error.constructor.name)
@@ -42,3 +44,23 @@ test('keeps the original cause', () => {
   expect(new RecoveryRequiredError('sample', { cause }).cause).toBe(cause)
   expect(new LogClosedError('sample', { cause }).cause).toBe(cause)
 })
+
+test.each([
+  [false, 'HUB_ACTIVATION_FAILED', 'internal'],
+  [true, 'HUB_ACTIVATION_INTERRUPTED', 'conflict'],
+] as const)(
+  'a hub activation error keeps its phase, cause and text (interrupted: %s)',
+  (interrupted, reason, category) => {
+    const cause = new Error('original')
+    const error = new HubActivationError({ phase: 'proof', cause, interrupted })
+    expect(error).toMatchObject({
+      name: 'HubActivationError',
+      message: 'Hub activation failed during proof: Error: original',
+      phase: 'proof',
+      reason,
+      category,
+      cause,
+    })
+    expect(isPublicError(error)).toBe(false)
+  },
+)

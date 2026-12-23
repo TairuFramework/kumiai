@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceEventMap, DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import {
   AnchoredHubChangeError,
   GroupForgottenError,
@@ -55,7 +56,8 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
   const readChangeable = async ({ groupID, hubURL }: HubTarget): Promise<GroupRecord | null> => {
     const record = await (await storage.device(storage.base)).groups.get(groupID)
     if (record == null || record.status === 'forgotten') throw new GroupForgottenError()
-    if (record.status !== 'active') throw new Error('Group is not active')
+    if (record.status !== 'active')
+      throw DeviceErrors.create('GROUP_NOT_ACTIVE', { message: 'Group is not active' })
     if (record.anchored) throw new AnchoredHubChangeError(groupID)
     if (record.designatedHubURL === hubURL) return null
     if (record.designatedHubURL != null) throw new HubChangeUnsupportedError(groupID)
@@ -142,7 +144,8 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
         if (record == null) return
         const runtime = runtimes.get(groupID)
         const groupCommits = commits.get(groupID)
-        if (runtime == null || groupCommits == null) throw new Error('Group is not active')
+        if (runtime == null || groupCommits == null)
+          throw DeviceErrors.create('GROUP_NOT_ACTIVE', { message: 'Group is not active' })
         if (!isAlone((await registry.snapshot(groupID)).members))
           throw new HubChangeUnsupportedError(groupID)
         const release = groupCommits.hold(new HubChangingError(groupID))
@@ -154,10 +157,13 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
             work: sends.settled,
             delay: 30_000,
             signal: work.signal,
-            error: () => new Error('Group messages are still being sent'),
+            error: () =>
+              DeviceErrors.create('GROUP_SENDS_PENDING', {
+                message: 'Group messages are still being sent',
+              }),
           })
           try {
-            await stop(runtime, new HubChangingError(groupID))
+            await stop(runtime, new HubChangingError(groupID, { interrupted: true }))
             work.signal.throwIfAborted()
             await switchSource({ groupID, hubURL, source, membership: record.membership })
           } finally {

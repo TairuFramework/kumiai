@@ -3,6 +3,7 @@ import { HubClient } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { raceSignal } from '@sozai/async'
 
+import { DeviceErrors } from './error-registry.js'
 import { createHubAddresses, type HubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
 
@@ -17,7 +18,9 @@ export async function discoverHubSource(params: {
   try {
     const { storeID } = await awaitSourceWork({ work: hub.info(), signal: params.signal })
     if (client.verifiedServerID == null)
-      throw new Error('Authenticated hub identity is required for log ownership')
+      throw DeviceErrors.create('HUB_SOURCE_UNAUTHENTICATED', {
+        message: 'Authenticated hub identity is required for log ownership',
+      })
     return {
       logSource: `hub:${storeID}`,
       hubStoreID: storeID,

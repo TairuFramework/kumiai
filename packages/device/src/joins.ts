@@ -19,6 +19,7 @@ import {
   encodeRequest,
   verifyInvite,
 } from './envelope.js'
+import { DeviceErrors } from './error-registry.js'
 import {
   AnchorMismatchError,
   GroupForgottenError,
@@ -61,7 +62,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         expiresAt: Number(readKeyPackageInfo(bundle.publicPackage).notAfter) * 1000,
       }
       if (!(await (await storage.device(storage.base)).joins.put(join)))
-        throw new Error('Join request collision')
+        throw DeviceErrors.create('JOIN_REQUEST_CONFLICT', { message: 'Join request collision' })
       return { requestID, request }
     },
     cancel: async (requestID: string) => {
@@ -130,7 +131,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         group.findMemberLeafIndex(body.inviter) == null ||
         group.roster.roles.get(normalizeDID(body.inviter)) !== 'admin'
       )
-        throw new Error('Welcome differs from invite')
+        throw DeviceErrors.create('WELCOME_MISMATCH', { message: 'Welcome differs from invite' })
       const anchor = encodeGroupAnchor(group.anchor)
       const install = () =>
         storage.withTransaction(storage.base, async (tx) => {

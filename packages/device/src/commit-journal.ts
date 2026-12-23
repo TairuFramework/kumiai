@@ -1,6 +1,7 @@
 import type { CommitJournal, CommitKind } from '@kumiai/rpc'
 
 import { decodeCommitRecord } from './commit-record.js'
+import { DeviceErrors } from './error-registry.js'
 import { GroupRecordConflictError } from './errors.js'
 import type { DeviceStorage } from './storage.js'
 
@@ -35,7 +36,10 @@ export function createDeviceCommitJournal<TScope>({
     },
     put: async (entry) => {
       const record = decodeCommitRecord(entry.journal)
-      if (record.kind !== entry.kind) throw new Error('Commit journal kind differs')
+      if (record.kind !== entry.kind)
+        throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
+          message: 'Commit journal kind differs',
+        })
       await storage.withTransaction(storage.base, async (tx) => {
         const existing = await (await storage.group(tx, groupID)).commitJournal.get()
         if (existing != null) decodeCommitRecord(existing.journal)
@@ -52,7 +56,8 @@ export function createDeviceCommitJournal<TScope>({
         })
         const records = (await storage.device(tx)).groups
         const group = await records.get(groupID)
-        if (group == null) throw new Error('Group record missing')
+        if (group == null)
+          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
         if (
           group.receipts.some((receipt) => receipt.outcome === 'rebuilding') &&
           !(await records.replace({
@@ -74,7 +79,8 @@ export function createDeviceCommitJournal<TScope>({
         decodeCommitRecord(entry.journal)
         const records = (await storage.device(tx)).groups
         const group = await records.get(groupID)
-        if (group == null) throw new Error('Group record missing')
+        if (group == null)
+          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
         if (params.outcome !== 'installed' && group.installedPublishID !== entry.publishID) {
           const receipts = group.receipts.filter((receipt) => receipt.publishID !== entry.publishID)
           receipts.push({

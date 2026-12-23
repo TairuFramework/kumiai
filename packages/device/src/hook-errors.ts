@@ -1,6 +1,10 @@
-export class SettlementHookError extends Error {
+import { CodedError } from '@sozai/error'
+
+import { DeviceErrors } from './error-registry.js'
+
+export class SettlementHookError extends CodedError {
   constructor(message: string, options?: ErrorOptions) {
-    super(message, options)
+    super(DeviceErrors.params('SETTLEMENT_HOOK_FAILED', { ...options, message }))
     this.name = 'SettlementHookError'
   }
 }

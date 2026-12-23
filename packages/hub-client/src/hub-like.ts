@@ -257,7 +257,7 @@ class HubLikeAdapter {
       this.#chain = createChain({
         ready: () => this.#ready(),
         track: (task) => this.#track(task),
-        runOnConnection: (params) => this.#runOnConnection(params),
+        runOnConnection: (params) => this.#requestOnConnection(params),
         getConnection: () => this.#connection,
         assertCurrent: (client, connection) => {
           this.#assertCurrent(client, connection)
@@ -446,14 +446,16 @@ class HubLikeAdapter {
     return (...args) => this.#track(operation(...args))
   }
 
-  #assertCurrent(client: Client<HubProtocol>, connection: number): void {
+  #assertCurrent(client: Client<HubProtocol>, connection: number, sent = false): void {
     if (
       this.#disposed ||
       this.#terminalError != null ||
       this.#client !== client ||
       this.#connection !== connection
     ) {
-      throw new Error('hub-like connection replaced during request')
+      throw HubClientErrors.create(sent ? 'HUB_REQUEST_INTERRUPTED' : 'HUB_CONNECTION_REPLACED', {
+        message: 'hub-like connection replaced during request',
+      })
     }
   }
 
@@ -493,6 +495,23 @@ class HubLikeAdapter {
     return Promise.resolve(request())
   }
 
+  async #requestOnConnection<Result>(params: HubConnectionRequestParams<Result>): Promise<Result> {
+    const { client, connection, request } = params
+    let sent = false
+    try {
+      return await this.#runOnConnection({
+        client,
+        connection,
+        request: () => {
+          sent = true
+          return request()
+        },
+      })
+    } finally {
+      this.#assertCurrent(client, connection, sent)
+    }
+  }
+
   #checkStore(client: Client<HubProtocol>, connection: number): Promise<void> {
     this.#assertCurrent(client, connection)
     if (this.#connectionGate == null || this.#checkedConnection === connection)
@@ -515,7 +534,9 @@ class HubLikeAdapter {
         const { storeID } = await new HubClient({ client }).info()
         this.#assertActive()
         if (connection !== this.#connection)
-          throw new Error('hub-like connection replaced during check')
+          throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+            message: 'hub-like connection replaced during check',
+          })
         if (storeID !== gate.expectedStoreID) {
           const error = new HubStoreChangedError({
             expectedStoreID: gate.expectedStoreID,
@@ -672,7 +693,9 @@ class HubLikeAdapter {
       .then(async () => {
         this.#assertActive()
         if (connection !== this.#connection)
-          throw new Error('hub-like connection replaced during open')
+          throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+            message: 'hub-like connection replaced during open',
+          })
         if (this.#denial?.connection === connection) throw this.#denial.error
         this.#opened = true
         this.#restartOpening = false
@@ -779,7 +802,9 @@ class HubLikeAdapter {
     }
     if (connection !== this.#connection) {
       await client.dispose()
-      throw new Error('hub-like connection replaced during open')
+      throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+        message: 'hub-like connection replaced during open',
+      })
     }
     this.#assertActive()
     this.#client = client
@@ -801,7 +826,9 @@ class HubLikeAdapter {
         await this.#checkStore(client, connection)
       }
       if (this.#client !== client || this.#terminalError != null || this.#connection !== connection)
-        throw new Error('hub-like connection replaced during acknowledgement')
+        throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+          message: 'hub-like connection replaced during acknowledgement',
+        })
       await this.#track(channel.send({ ack: ids }))
     })
     this.#receiveTask = this.#runReceiveLoop({ client, channel, connection }).catch((error) => {
@@ -828,7 +855,9 @@ class HubLikeAdapter {
     this.#assertActive()
     if (this.#client !== client) {
       if (this.#denial?.connection === connection) throw this.#denial.error
-      throw new Error('hub-like connection replaced during open')
+      throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+        message: 'hub-like connection replaced during open',
+      })
     }
     for (const [i, result] of results.entries()) {
       const topicID = topics[i]
@@ -1120,12 +1149,11 @@ class HubLikeAdapter {
     const client = await this.#ready()
     const connection = this.#connection
     this.#assertCurrent(client, connection)
-    const result = await this.#runOnConnection({
+    const result = await this.#requestOnConnection({
       client,
       connection,
       request: () => new HubClient({ client }).info(),
     })
-    this.#assertCurrent(client, connection)
     return result
   }
 
@@ -1307,7 +1335,7 @@ class HubLikeAdapter {
         this.#assertCurrent(client, connection)
         const signedProof = await requestProof(proof)
         this.#assertCurrent(client, connection)
-        return await this.#runOnConnection({
+        return await this.#requestOnConnection({
           client,
           connection,
           request: () =>
@@ -1327,7 +1355,7 @@ class HubLikeAdapter {
                 ...(signedProof != null ? { proof: signedProof } : {}),
               },
             }),
-        }).finally(() => this.#assertCurrent(client, connection))
+        })
       },
     }).catch(rethrowRequestProofFailure)
     return { sequenceID: result.sequenceID }
@@ -1351,7 +1379,7 @@ class HubLikeAdapter {
         this.#assertCurrent(client, connection)
         const signedProof = await requestProof(proof)
         this.#assertCurrent(client, connection)
-        return await this.#runOnConnection({
+        return await this.#requestOnConnection({
           client,
           connection,
           request: () =>
@@ -1366,7 +1394,7 @@ class HubLikeAdapter {
                 ...(signedProof != null ? { proof: signedProof } : {}),
               },
             }),
-        }).finally(() => this.#assertCurrent(client, connection))
+        })
       },
       tokens: bound === true || requireBound != null ? 1 : 0,
     }).catch(rethrowRequestProofFailure)
@@ -1421,7 +1449,9 @@ class HubLikeAdapter {
       if (accepted) {
         this.#assertActive()
         if (connection !== this.#connection)
-          throw new Error('hub-like connection replaced during subscribe')
+          throw HubClientErrors.create('HUB_REQUEST_INTERRUPTED', {
+            message: 'hub-like connection replaced during subscribe',
+          })
         this.#failedTopics.delete(topicID)
         return
       }

@@ -224,7 +224,11 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       params.hub.chain !== chain ||
       normalizeDID(chain.audience) !== audience
     )
-      throw new HubActivationError({ phase: 'proof', cause: 'Lifecycle connection changed' })
+      throw new HubActivationError({
+        phase: 'proof',
+        cause: 'Lifecycle connection changed',
+        interrupted: true,
+      })
   }
   const pass = async ({ trigger }: { trigger: AdoptionTrigger }, activate: boolean) => {
     if (disposed || params.signal.aborted)
@@ -418,7 +422,11 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
         const previous = pending
         const retry = () => {
           if (disposed || previous.generation !== generation || !connected)
-            throw new HubActivationError({ phase: 'proof', cause: 'Lifecycle connection changed' })
+            throw new HubActivationError({
+              phase: 'proof',
+              cause: 'Lifecycle connection changed',
+              interrupted: true,
+            })
           return check(request)
         }
         previous.followUp ??= track(previous.promise.then(retry, retry))
@@ -435,7 +443,11 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     const promise = track(
       params.runInLane(() => {
         if (version !== generation || !connected)
-          throw new HubActivationError({ phase: 'proof', cause: 'Lifecycle connection changed' })
+          throw new HubActivationError({
+            phase: 'proof',
+            cause: 'Lifecycle connection changed',
+            interrupted: true,
+          })
         return inLane(request, true)
       }),
     )

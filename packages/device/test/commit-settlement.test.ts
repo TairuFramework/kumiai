@@ -1,9 +1,10 @@
 import { createInception } from '@kokuin/controller'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { HubClientErrors } from '@kumiai/hub-client'
 import { encodeGroupAnchor, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
-import type { GroupPeerCommitParams } from '@kumiai/rpc'
+import type { CommitJournalOutcome, GroupPeerCommitParams } from '@kumiai/rpc'
 import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
@@ -1036,7 +1037,9 @@ test('a recovery whose group stops keeps the owed entries for later and writes n
   }
   try {
     const write = vi.spyOn(f.storage, 'withTransaction')
-    const recovering = expect(commits.recover(peer, () => eligible)).rejects.toThrow('unavailable')
+    const recovering = expect(commits.recover(peer, () => eligible)).rejects.toMatchObject({
+      reason: 'RECOVERY_INTERRUPTED',
+    })
     await entered.promise
     let drained = false
     const draining = commits.drained().then(() => {
@@ -1054,3 +1057,145 @@ test('a recovery whose group stops keeps the owed entries for later and writes n
     await f.registry.registry.dispose()
   }
 })
+
+type PublishCase = {
+  name: string
+  journalled: boolean
+  error: Error
+  outcome?: CommitJournalOutcome
+  reported: 'unknown' | 'same'
+}
+const unreachable = () => HubClientErrors.create('HUB_UNREACHABLE', { message: 'hub is offline' })
+const publishCases: Array<PublishCase> = [
+  { name: 'before its journal write', journalled: false, error: unreachable(), reported: 'same' },
+  {
+    name: 'with its entry journalled',
+    journalled: true,
+    error: unreachable(),
+    reported: 'unknown',
+  },
+  {
+    name: 'after its entry was withdrawn',
+    journalled: true,
+    error: unreachable(),
+    outcome: 'rebuilding',
+    reported: 'same',
+  },
+  {
+    name: 'with an uncoded error and its entry journalled',
+    journalled: true,
+    error: new Error('host failed'),
+    reported: 'same',
+  },
+]
+for (const { name, journalled, error, outcome, reported } of publishCases) {
+  test(`a commit that fails ${name} reports ${reported === 'same' ? 'the original error' : 'an unknown outcome'}`, async () => {
+    const f = await fixture()
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        runtime: f.runtime,
+        storage: f.storage,
+        protocols: {},
+        handlers: () => ({}),
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    const token = await signLedgerEntry({
+      identity: f.real.committer.identity,
+      entry: {
+        type: 'app.value',
+        groupID: f.groupID,
+        subject: f.real.committer.identity.id,
+        value: 'attempt',
+      },
+    })
+    const peer = {
+      commit: async ({ build }: GroupPeerCommitParams) => {
+        const built = await build()
+        if (journalled)
+          await commits.journal.put({
+            publishID: 'attempt',
+            expectedHead: null,
+            epoch: Number(f.group.epoch),
+            commit: built.commit,
+            tokens: built.tokens,
+            bodies: built.bodies,
+            kind: built.kind,
+            journal: built.journal,
+          })
+        if (outcome != null) await commits.journal.clear({ publishID: 'attempt', outcome })
+        throw error
+      },
+    }
+    try {
+      const failure = await commits
+        .commitLedger(peer, { tokens: [token] })
+        .catch((failure: unknown) => failure)
+      if (reported === 'same') expect(failure).toBe(error)
+      else
+        expect(failure).toMatchObject({
+          code: 'KM09',
+          reason: 'COMMIT_OUTCOME_UNKNOWN',
+          message: 'hub is offline',
+          cause: error,
+        })
+    } finally {
+      await f.registry.registry.dispose()
+    }
+  }, 30_000)
+}
+
+test('a published commit whose settlement cannot reach the hub reports an unknown outcome', async () => {
+  const f = await fixture()
+  const error = unreachable()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const token = await signLedgerEntry({
+    identity: f.real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: f.groupID,
+      subject: f.real.committer.identity.id,
+      value: 'published',
+    },
+  })
+  let published = false
+  const peer = {
+    commit: async ({ build }: GroupPeerCommitParams) => {
+      if (published) throw error
+      published = true
+      const built = await build()
+      await commits.journal.put({
+        publishID: 'published',
+        expectedHead: null,
+        epoch: Number(f.group.epoch),
+        commit: built.commit,
+        tokens: built.tokens,
+        bodies: [token],
+        kind: built.kind,
+        journal: built.journal,
+      })
+      await commits.journal.clear({ publishID: 'published', outcome: 'rebuilding' })
+      return {}
+    },
+  }
+  try {
+    await expect(commits.commitLedger(peer, { tokens: [token] })).rejects.toMatchObject({
+      reason: 'COMMIT_OUTCOME_UNKNOWN',
+      cause: error,
+    })
+  } finally {
+    await f.registry.registry.dispose()
+  }
+}, 30_000)

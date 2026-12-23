@@ -21,6 +21,7 @@ import {
 import { defer, sleep } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64 } from '@sozai/codec'
+import { getErrorDetails } from '@sozai/error'
 import { getLogger, reset, setup } from '@sozai/log'
 import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -3442,7 +3443,7 @@ describe('denial quiesces asynchronous work', () => {
             outcomes.push('success')
           },
           (error: unknown) => {
-            outcomes.push(String(error))
+            outcomes.push(getErrorDetails(error)?.reason ?? String(error))
           },
         )
         await vi.advanceTimersByTimeAsync(0)
@@ -3455,9 +3456,7 @@ describe('denial quiesces asynchronous work', () => {
         signed.resolve('signed')
         await vi.advanceTimersByTimeAsync(0)
         expect(first.requests).toHaveLength(requests)
-        expect(outcomes).toEqual(
-          operation === 'subscribe' ? [] : ['Error: hub-like connection replaced during request'],
-        )
+        expect(outcomes).toEqual(operation === 'subscribe' ? [] : ['HUB_CONNECTION_REPLACED'])
         decision.resolve(true)
         await vi.advanceTimersByTimeAsync(200)
         await pending

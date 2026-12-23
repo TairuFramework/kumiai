@@ -4,8 +4,8 @@ import { normalizeDID } from '@kokuin/token'
 import {
   computeBackoff,
   HubClient,
+  HubClientErrors,
   type HubLikeEvent,
-  HubStoreChangedError,
   isHubReply,
   type ReconnectingDeviceHub,
 } from '@kumiai/hub-client'
@@ -19,8 +19,9 @@ import { createKeyedQueue, defer, raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { HubChainsUnsupportedError } from './errors.js'
-import { createHubIdentityResolver, HubIdentityUnverifiedError } from './hub-identity.js'
+import { createHubIdentityResolver } from './hub-identity.js'
 import { checkHubConnection, createHubRegistry } from './hub-registry.js'
 import { createHubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
@@ -47,7 +48,10 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   const confirm = (hubURL: string): Promise<void> => {
     return writes.run(hubURL, async () => {
       const did = verified.get(hubURL)
-      if (did == null) throw new Error(`Missing verified identity for ${hubURL}`)
+      if (did == null)
+        throw DeviceErrors.create('HUB_IDENTITY_MISSING', {
+          message: `Missing verified identity for ${hubURL}`,
+        })
       const records = (await params.storage.device(params.storage.base)).hubs
       if ((await records.getServerDID(hubURL)) === did) return
       await params.storage.withTransaction(params.storage.base, async (tx) => {
@@ -55,7 +59,9 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         const previous = await records.getServerDID(hubURL)
         if (previous === did) return
         if (!(await records.setServerDID({ hubURL, expected: previous, serverDID: did })))
-          throw new Error(`Hub identity write conflicted: ${hubURL}`)
+          throw DeviceErrors.create('HUB_IDENTITY_CONFLICT', {
+            message: `Hub identity write conflicted: ${hubURL}`,
+          })
       })
     })
   }
@@ -169,7 +175,10 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     lease: ReconnectingDeviceHub,
     signal: AbortSignal,
   ): Promise<LogSource> => {
-    if (lease.info == null) throw new Error(`Hub ${hubURL} has no authenticated info`)
+    if (lease.info == null)
+      throw DeviceErrors.create('HUB_INFO_UNSUPPORTED', {
+        message: `Hub ${hubURL} has no authenticated info`,
+      })
     let attempt = 0
     let storeID: string
     for (;;) {
@@ -188,13 +197,15 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
             signal,
           })
           if (audience == null || normalizeDID(did) !== normalizeDID(audience))
-            throw new Error(`Hub lookup identity differs from authenticated connection: ${hubURL}`)
+            throw DeviceErrors.create('HUB_IDENTITY_MISMATCH', {
+              message: `Hub lookup identity differs from authenticated connection: ${hubURL}`,
+            })
         }
         pins.set(hubURL, did)
         verified.set(hubURL, did)
         break
       } catch (error) {
-        if (error instanceof HubIdentityUnverifiedError) throw error
+        if (DeviceErrors.isDirect(error, 'HUB_IDENTITY_UNVERIFIED')) throw error
         params.logger?.debug('Hub source lookup failed', { hubURL, error })
         signal.throwIfAborted()
         if (terminal.has(hubURL)) throw terminal.get(hubURL)
@@ -319,7 +330,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
               })
             } catch (error) {
               lifetime.signal.throwIfAborted()
-              if (error instanceof HubStoreChangedError && address != null) {
+              if (HubClientErrors.isDirect(error, 'HUB_STORE_CHANGED') && address != null) {
                 refusedAddresses.add(address)
                 params.logger?.warn('Hub address belongs to another store', {
                   hubURL,
@@ -438,7 +449,11 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
       )
-      if (errors.length > 0) throw new AggregateError(errors, 'Hub shutdown failed')
+      if (errors.length > 0)
+        throw DeviceErrors.create('SHUTDOWN_FAILED', {
+          message: 'Hub shutdown failed',
+          cause: new AggregateError(errors),
+        })
     },
   }
 }

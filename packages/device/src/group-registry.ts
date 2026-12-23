@@ -14,6 +14,7 @@ import { equalBytes } from '@sozai/bytes'
 import type { Runtime } from '@sozai/runtime'
 
 import type { DeviceControllerChains } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { AnchorMismatchError, GroupRecordConflictError, HubStoreMismatchError } from './errors.js'
 import { settlementHook } from './hook-errors.js'
 import {
@@ -115,7 +116,10 @@ export function createDeviceGroupRegistry<TScope>(
   const transactions = new Map<TScope, Map<string, GroupSnapshot>>()
   const origins = new Map<TScope, Map<string, InstallOrigin>>()
   const frames = (tx: TScope) => {
-    if (!storage.isTransactionBound(tx)) throw new Error('Group install requires a transaction')
+    if (!storage.isTransactionBound(tx))
+      throw DeviceErrors.create('GROUP_TRANSACTION_MISSING', {
+        message: 'Group install requires a transaction',
+      })
     let value = transactions.get(tx)
     if (value == null) {
       value = new Map()
@@ -144,7 +148,8 @@ export function createDeviceGroupRegistry<TScope>(
   }
   const validate = async ({ tx, handle, hubStoreID }: ValidateGroupParams<TScope>) => {
     const record = await (await storage.device(tx)).groups.get(handle.groupID)
-    if (record == null) throw new Error('Group record is missing')
+    if (record == null)
+      throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record is missing' })
     if (
       !equalBytes(record.anchor, encodeGroupAnchor(handle.anchor)) ||
       record.anchored !== (readHubAnchorKeys(handle.anchor) != null)
@@ -163,7 +168,10 @@ export function createDeviceGroupRegistry<TScope>(
     const local = frames(tx)
     const before = local.get(handle.groupID) ?? committed.get(handle.groupID)
     const after = snapshotOf(handle)
-    if (!seed && before == null) throw new Error('Group snapshot is missing before install')
+    if (!seed && before == null)
+      throw DeviceErrors.create('GROUP_SNAPSHOT_MISSING', {
+        message: 'Group snapshot is missing before install',
+      })
     if (!seed && before != null) {
       const delta = compareSnapshots({ before, after })
       if (delta != null) {
@@ -203,7 +211,9 @@ export function createDeviceGroupRegistry<TScope>(
     afterSave: async (tx, info) => {
       if (info.handle == null) {
         if (info.epochAdvanced || info.ledgerChanged)
-          throw new Error('Control state save requires a handle')
+          throw DeviceErrors.create('GROUP_HANDLE_MISSING', {
+            message: 'Control state save requires a handle',
+          })
         return
       }
       if (storage.isTransactionBound(tx) || info.epochAdvanced || info.ledgerChanged)
@@ -224,7 +234,8 @@ export function createDeviceGroupRegistry<TScope>(
     hooks: stateHooks,
   })
   const install = async ({ input, source, publishID }: InstallWithOriginParams<TScope>) => {
-    if (input.groupID !== input.handle.groupID) throw new Error('Group ID differs')
+    if (input.groupID !== input.handle.groupID)
+      throw DeviceErrors.create('GROUP_ID_MISMATCH', { message: 'Group ID differs' })
     await storage.withTransaction(input.scope ?? storage.base, async (tx) => {
       await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
       origin({
@@ -248,7 +259,10 @@ export function createDeviceGroupRegistry<TScope>(
         scope: tx,
       })
       origins.get(tx)?.delete(input.groupID)
-      if (!replaced) throw new Error('Group state replacement refused')
+      if (!replaced)
+        throw DeviceErrors.create('GROUP_REPLACEMENT_REFUSED', {
+          message: 'Group state replacement refused',
+        })
     })
   }
   return {
@@ -266,7 +280,10 @@ export function createDeviceGroupRegistry<TScope>(
       return {
         ...delegated,
         controllerChains: (chains) => {
-          if (activeScope == null) throw new Error('Controller chains require an active mutation')
+          if (activeScope == null)
+            throw DeviceErrors.create('CONTROLLER_CHAINS_REFUSED', {
+              message: 'Controller chains require an active mutation',
+            })
           origin({
             tx: activeScope.tx,
             groupID,
@@ -305,7 +322,8 @@ export function createDeviceGroupRegistry<TScope>(
       return structuredClone(value)
     },
     seed: async (input) => {
-      if (input.groupID !== input.handle.groupID) throw new Error('Group ID differs')
+      if (input.groupID !== input.handle.groupID)
+        throw DeviceErrors.create('GROUP_ID_MISMATCH', { message: 'Group ID differs' })
       await storage.withTransaction(input.scope ?? storage.base, async (tx) => {
         await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
         await registry.seed({ ...input, scope: tx, replace: input.cause === 'rejoin' })
@@ -330,7 +348,9 @@ export function createDeviceGroupRegistry<TScope>(
       await storage.withTransaction(storage.base, async (tx) => {
         const entry = await (await storage.group(tx, groupID)).commitJournal.get()
         if (entry == null || !equalBytes(entry.journal, blob))
-          throw new Error('Commit journal blob differs')
+          throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
+            message: 'Commit journal blob differs',
+          })
         const record = await (await storage.device(tx)).groups.get(groupID)
         if (record?.installedPublishID === entry.publishID) return
         const candidate = await restore(entry.journal.slice(), tx, entry.controllerChains)

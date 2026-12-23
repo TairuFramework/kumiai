@@ -4,6 +4,7 @@ import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
+import { HubClientErrors } from './error-registry.js'
 import { isHTTPFailure, isHubReply, isPermanentSubscribeFailure } from './hub-errors.js'
 import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
@@ -83,14 +84,16 @@ export class TopicSubscriptions {
     while (this.#work.size > 0) await Promise.allSettled([...this.#work])
   }
 
-  #assertCurrent(client: Client<HubProtocol>, connection: number): void {
+  #assertCurrent(client: Client<HubProtocol>, connection: number, sent = false): void {
     if (
       this.#isDisposed() ||
       this.#signal.aborted ||
       this.#getClient() !== client ||
       this.#getConnection() !== connection
     ) {
-      throw new Error('hub-like connection replaced during subscribe')
+      throw HubClientErrors.create(sent ? 'HUB_REQUEST_INTERRUPTED' : 'HUB_CONNECTION_REPLACED', {
+        message: 'hub-like connection replaced during subscribe',
+      })
     }
   }
 
@@ -172,7 +175,7 @@ export class TopicSubscriptions {
           },
         })
       })
-      this.#assertCurrent(client, connection)
+      this.#assertCurrent(client, connection, true)
       if (record != null && this.#retains.get(topicID)?.includes(record)) {
         record.held = true
         this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
@@ -281,12 +284,12 @@ export class TopicSubscriptions {
             connection,
             request: () => client.request('hub/v1/subscribe', { param: { topicID } }),
           })
-          this.#assertCurrent(client, connection)
+          this.#assertCurrent(client, connection, true)
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
           this.#forgottenTopics.delete(topicID)
           if (!(await this.#acquire())) return
-          this.#assertCurrent(client, connection)
+          this.#assertCurrent(client, connection, true)
         }
         await this.#request({
           client,
@@ -296,7 +299,7 @@ export class TopicSubscriptions {
               param: { topicID, expectedGeneration: removal.generation },
             }),
         })
-        this.#assertCurrent(client, connection)
+        this.#assertCurrent(client, connection, true)
         if (
           !this.#pendingRemovals.has(topicID) &&
           this.#topicGenerations.get(topicID) === removal.generation
@@ -456,7 +459,7 @@ export class TopicSubscriptions {
           },
         }),
     })
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent(client, connection, true)
     this.#topicGenerations.set(topicID, generation)
     this.#forgottenTopics.delete(topicID)
     const removal = this.#pendingRemovals.get(topicID)

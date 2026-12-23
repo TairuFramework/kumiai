@@ -1,4 +1,5 @@
 ---
+"@kumiai/device": minor
 "@kumiai/device-conformance": patch
 "@kumiai/hub-chain": patch
 "@kumiai/hub-client": patch
@@ -27,7 +28,7 @@ When `@kumiai/hub-server` refuses permission to publish, it now returns `KM04 AU
 
 ### Hub client, chain and tunnel
 
-`@kumiai/hub-client` exports `HubClientErrors` and `isHubReply(error)`, which is true for a request error that is not a connection or HTTP failure. A request timeout also returns true. Failures to open a connection carry `HUB_UNREACHABLE`, `HUB_OPEN_TIMEOUT` or `HUB_CONNECTION_REPLACED`, all `KM08`: the waiting request was not sent. Replace `rateLimitCode(error)` with the boolean `isRateLimited(error)`. It matches `RATE_LIMITED` and returns false for `EK01`.
+`@kumiai/hub-client` exports `HubClientErrors` and `isHubReply(error)`, which is true for a request error that is not a connection or HTTP failure. A request timeout also returns true. Failures to open a connection carry `HUB_UNREACHABLE`, `HUB_OPEN_TIMEOUT` or `HUB_CONNECTION_REPLACED`, all `KM08`: the waiting request was not sent. A request that was sent before its connection was replaced fails with `KM09 HUB_REQUEST_INTERRUPTED`. Replace `rateLimitCode(error)` with the boolean `isRateLimited(error)`. It matches `RATE_LIMITED` and returns false for `EK01`.
 
 `isAccessDenied` no longer matches `FORBIDDEN` or `UNAUTHORIZED`. It matches `ACCESS_DENIED`, `TOKEN_EXPIRED` and `AUTHORIZATION_DENIED`. It also matches `REPLY_IDENTITY_MISMATCH` on a local `ServerAuthenticationError`.
 
@@ -42,6 +43,21 @@ Both `@kumiai/rpc` and `@kumiai/hub-client` now treat an HTTP failure from a pro
 `SendNotAdmissibleError.reason` now identifies the coded error. Read the previous value from `.detail`.
 
 `LogClosedError` carries `KM06 LOG_CLOSED`. `leaveLog()` rejects with `KM02 LOG_NOT_CLOSED` while the log is open.
+
+`CommitDeadlineError` carries `KM08 COMMIT_DEADLINE`. `HubActivationError` carries `KM01 HUB_ACTIVATION_FAILED`, or `KM06 HUB_ACTIVATION_INTERRUPTED` when its connection changed. It keeps `.phase` and `.cause`, but registries no longer match the code of its cause.
+
+### Device
+
+`@kumiai/device` exports `DeviceErrors`. Every error it throws has a `KM` code and a reason, and existing classes keep their names and messages.
+
+- `HubUnavailableError` is `KM08 HUB_UNAVAILABLE` when the call was not made and `KM09 COMMIT_OUTCOME_UNKNOWN` when a commit was already sent.
+- A commit that fails with an unavailable error while its journal entry is open now rejects with `KM09 COMMIT_OUTCOME_UNKNOWN`. The original error is in `cause`.
+- `HubChangingError` is `KM08 HUB_CHANGING` for a refused call and `KM09 HUB_CHANGE_INTERRUPTED` for a call that `setHub()` cut off.
+- `GroupForgottenError` is `KM05 GROUP_FORGOTTEN`, or `KM10 GROUP_FORGET_INTERRUPTED` for a call that `forget()` stopped.
+- A failed settlement hook is `KM01 SETTLEMENT_HOOK_FAILED`. Read the code of the hook's own error from `cause`.
+- Shutdown failures are `KM01 SHUTDOWN_FAILED` instead of an `AggregateError`. Read the list from `cause.errors`.
+
+Settlement no longer retries an error because its text contains `connection` or `transport`. Custom hub registries must pass on the coded errors of `@kumiai/hub-client`.
 
 ### MLS
 

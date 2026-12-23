@@ -4,9 +4,9 @@ import { defer, getBackoffDelay, raceSignal } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import type { DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { DeviceDisposedError, HubUnavailableError } from './errors.js'
 import { createGroupHub, type GroupHub } from './group-hub.js'
-import { SettlementHookError } from './hook-errors.js'
 import type { DevicePresence } from './presence.js'
 import type { DeviceRecovery } from './recovery.js'
 import { createTaskScope } from './tasks.js'
@@ -85,7 +85,10 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
               })
             }
             work.signal.throwIfAborted()
-            if (peer == null) throw new Error('Group has no active peer')
+            if (peer == null)
+              throw DeviceErrors.create('GROUP_PEER_MISSING', {
+                message: 'Group has no active peer',
+              })
             return await raceSignal(fn(peer), work.signal)
           }),
     start: () => {
@@ -102,7 +105,8 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         reconciling = true
         await preparing
         work.signal.throwIfAborted()
-        if (peer == null) throw new Error('Group has no active peer')
+        if (peer == null)
+          throw DeviceErrors.create('GROUP_PEER_MISSING', { message: 'Group has no active peer' })
         try {
           if (params.settle == null) await raceSignal(peer.replay(), work.signal)
           else await raceSignal(params.settle(peer, work.signal), work.signal)
@@ -171,7 +175,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           delay: 30_000,
           signal: work.signal,
           error: () =>
-            settlementError instanceof SettlementHookError
+            DeviceErrors.isDirect(settlementError, 'SETTLEMENT_HOOK_FAILED')
               ? settlementError
               : new HubUnavailableError(params.hubURL ?? 'local', { cause: settlementError }),
         })
@@ -216,7 +220,11 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           } catch (error) {
             errors.push(error)
           }
-          if (errors.length > 0) throw new AggregateError(errors, 'Group shutdown failed')
+          if (errors.length > 0)
+            throw DeviceErrors.create('SHUTDOWN_FAILED', {
+              message: 'Group shutdown failed',
+              cause: new AggregateError(errors),
+            })
         } finally {
           clearTimeout(timer)
         }

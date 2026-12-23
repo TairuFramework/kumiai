@@ -7,6 +7,7 @@ import type {
 } from '@kumiai/hub-tunnel'
 import { raceSignal } from '@sozai/async'
 
+import { DeviceErrors } from './error-registry.js'
 import { DeviceDisposedError } from './errors.js'
 
 export type GroupHub = { hub: LogHub; close(error?: unknown): void }
@@ -74,7 +75,10 @@ export function createGroupHub(hub: LogHub): GroupHub {
       : {
           info: () =>
             run(() => hub.info?.()).then((value) => {
-              if (value == null) throw new Error('Hub info unavailable')
+              if (value == null)
+                throw DeviceErrors.create('HUB_INFO_UNSUPPORTED', {
+                  message: 'Hub info unavailable',
+                })
               return value
             }),
         }),

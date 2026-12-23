@@ -10,6 +10,7 @@ import type {
   DeviceGroup,
   DeviceProtocols,
 } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { DeviceDisposedError, GroupForgottenError, GroupRecordConflictError } from './errors.js'
 import { copyDeviceEvent } from './events.js'
 import { createDeviceGroupCreator } from './group-creation.js'
@@ -28,7 +29,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
 ): Promise<Device<Protocols>> {
   for (const name of Object.keys(params.protocols)) {
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
-      throw new Error(`Reserved protocol: ${name}`)
+      throw DeviceErrors.create('PROTOCOL_RESERVED', { message: `Reserved protocol: ${name}` })
   }
   const { storage } = params
   const work = createTaskScope()
@@ -85,7 +86,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             emitter.fire('outboxCleared', { groupID: change.after.groupID })
             void runtimes
               .get(change.after.groupID)
-              ?.stop(new Error('Group is no longer active'))
+              ?.stop(DeviceErrors.create('GROUP_REMOVED', { message: 'Group is no longer active' }))
               .catch((error) => {
                 params.logger?.warn('Removed group shutdown failed', { error })
               })
@@ -186,7 +187,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         const saved = await (await storage.device(storage.base)).groups.get(groupID)
         if (saved == null || saved.status === 'forgotten') throw new GroupForgottenError()
         try {
-          await runtimes.get(groupID)?.stop(new GroupForgottenError())
+          await runtimes.get(groupID)?.stop(new GroupForgottenError({ interrupted: true }))
         } catch (error) {
           params.logger?.warn('Group shutdown failed before forgetting', { groupID, error })
         }
@@ -292,7 +293,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     rejoin: (groupID, install) =>
       control(groupID, async () => {
         try {
-          await runtimes.get(groupID)?.stop(new Error('Group is rejoining'))
+          await runtimes
+            .get(groupID)
+            ?.stop(DeviceErrors.create('GROUP_REJOINING', { message: 'Group is rejoining' }))
         } catch (error) {
           params.logger?.warn('Group shutdown failed before rejoining', { groupID, error })
         }
@@ -448,7 +451,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } catch (error) {
           errors.push(error)
         }
-        if (errors.length > 0) throw new AggregateError(errors, 'Device shutdown failed')
+        if (errors.length > 0)
+          throw DeviceErrors.create('SHUTDOWN_FAILED', {
+            message: 'Device shutdown failed',
+            cause: new AggregateError(errors),
+          })
       })
       return disposing
     },
@@ -457,7 +464,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     const store = await storage.device(storage.base)
     const owner = await store.claimOwner(device.did)
     if (normalizeDID(owner) !== device.did)
-      throw new Error('Device storage belongs to another identity')
+      throw DeviceErrors.create('STORAGE_OWNER_MISMATCH', {
+        message: 'Device storage belongs to another identity',
+      })
     const savedPresence = await store.presence.getLocal()
     await localPresence.set(params.presence ?? savedPresence.profile)
     const records = (await store.groups.list()).filter((record) => record.status !== 'forgotten')

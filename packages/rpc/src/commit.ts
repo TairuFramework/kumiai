@@ -61,8 +61,11 @@ export type LostCommit =
 
 export type LaneResult = { lost?: LostCommit; reenact?: Array<string> }
 
-export class CommitDeadlineError extends Error {
+export class CommitDeadlineError extends CodedError {
   override name = 'CommitDeadlineError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(PeerErrors.params('COMMIT_DEADLINE', { ...options, message }))
+  }
 }
 
 export class JournalEpochError extends Error {

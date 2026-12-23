@@ -792,15 +792,20 @@ test('an admitted message is accepted before the group stops and is sent once', 
   f.faults.put = async () => {}
   const changing = group.setHub({ hub: hubURL })
   await waitFor(() => expect(f.observed.refusals).toHaveLength(1))
-  await expect(app.dispatch('note', { data: { text: 'refused' } })).rejects.toBeInstanceOf(
-    HubChangingError,
-  )
+  await expect(app.dispatch('note', { data: { text: 'refused' } })).rejects.toMatchObject({
+    name: HubChangingError.name,
+    reason: 'HUB_CHANGING',
+  })
   expect(f.observed.stops).toEqual([])
   expect(await f.unsent(group.id)).toEqual([])
   gate.resolve()
   await sending
   await changing
   await app.dispatch('note', { data: { text: 'after' } })
+  expect(f.observed.stops[0]).toMatchObject({
+    name: HubChangingError.name,
+    reason: 'HUB_CHANGE_INTERRUPTED',
+  })
   await waitFor(() => expect(f.delivered).toEqual(['held', 'after']))
   expect(await f.unsent(group.id)).toEqual([])
   await onHub(f, group)
@@ -838,9 +843,9 @@ test('a message that is never accepted ends the change before the group stops', 
   const sending = group.protocol('app').dispatch('note', { data: { text: 'slow' } })
   await entered.promise
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const refused = expect(group.setHub({ hub: hubURL })).rejects.toThrow(
-    'Group messages are still being sent',
-  )
+  const refused = expect(group.setHub({ hub: hubURL })).rejects.toMatchObject({
+    reason: 'GROUP_SENDS_PENDING',
+  })
   await waitFor(() => expect(f.observed.refusals).toHaveLength(1))
   await vi.advanceTimersByTimeAsync(30_000)
   await refused
@@ -883,7 +888,7 @@ test('a started commit finishes before the change and a later one is refused', a
   await waitFor(() => expect(f.observed.holds).toHaveLength(1))
   const refusal = commitValue(f, group, 'refused')
   await expect(refusal).rejects.toBeInstanceOf(HubChangingError)
-  await expect(refusal).rejects.toMatchObject({ groupID: group.id })
+  await expect(refusal).rejects.toMatchObject({ groupID: group.id, reason: 'HUB_CHANGING' })
   expect((await f.read(group.id)).designatedHubURL).toBeNull()
   gate.resolve()
   await Promise.all([started, changing])
@@ -1020,7 +1025,10 @@ test('an unreachable hub rejects after the limit and leaves the local log in use
   await f.hub.asked
   await vi.advanceTimersByTimeAsync(29_999)
   expect(settled).not.toHaveBeenCalled()
-  const refused = expect(changing).rejects.toBeInstanceOf(HubUnavailableError)
+  const refused = expect(changing).rejects.toMatchObject({
+    name: HubUnavailableError.name,
+    reason: 'HUB_UNAVAILABLE',
+  })
   await vi.advanceTimersByTimeAsync(1)
   await refused
   const calls = f.hub.infoCalls
@@ -1132,8 +1140,11 @@ for (const action of ['forget', 'dispose'] as const) {
       if (action === 'forget') {
         expect(record.status).toBe('forgotten')
         expect(device.groups()).toEqual([])
+        expect(f.observed.stops.at(-1)).toMatchObject({ reason: 'GROUP_FORGET_INTERRUPTED' })
         if (step === 'check')
-          expect(result).toMatchObject({ reason: { name: GroupForgottenError.name } })
+          expect(result).toMatchObject({
+            reason: { name: GroupForgottenError.name, reason: 'GROUP_FORGOTTEN' },
+          })
         else expect(result.status).toBe('fulfilled')
       } else if (step === 'switch') {
         expect(result.status).toBe('fulfilled')

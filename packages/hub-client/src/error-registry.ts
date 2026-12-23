@@ -5,4 +5,5 @@ export const HubClientErrors = defineErrors('KM', {
   HUB_UNREACHABLE: 'unavailable',
   HUB_OPEN_TIMEOUT: 'unavailable',
   HUB_CONNECTION_REPLACED: 'unavailable',
+  HUB_REQUEST_INTERRUPTED: 'outcomeUnknown',
 })

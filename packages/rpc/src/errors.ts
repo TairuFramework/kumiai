@@ -61,16 +61,24 @@ export class SendNotAdmissibleError extends CodedError {
 export type HubActivationErrorParams = {
   phase: 'configuration' | 'registration' | 'genesis' | 'proof' | 'binding'
   cause: unknown
+  interrupted?: boolean
 }
 
-export class HubActivationError extends Error {
+export class HubActivationError extends CodedError {
   override name = 'HubActivationError'
   #phase: HubActivationErrorParams['phase']
 
   constructor(params: HubActivationErrorParams) {
-    super(`Hub activation failed during ${params.phase}: ${String(params.cause)}`, {
-      cause: params.cause,
-    })
+    super(
+      PeerErrors.params(
+        params.interrupted ? 'HUB_ACTIVATION_INTERRUPTED' : 'HUB_ACTIVATION_FAILED',
+        {
+          message: `Hub activation failed during ${params.phase}: ${String(params.cause)}`,
+          data: { phase: params.phase },
+          cause: params.cause,
+        },
+      ),
+    )
     this.#phase = params.phase
   }
 

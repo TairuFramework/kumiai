@@ -1,8 +1,6 @@
-import { RequestError } from '@enkaku/client'
-import { HubError } from '@kumiai/hub-protocol'
 import { isRatchetWindowExceeded } from '@kumiai/mls'
 import type { DecryptFailure } from '@kumiai/mls-rpc'
-import type { AppDeliveryStalled, ProtocolSurface } from '@kumiai/rpc'
+import { type AppDeliveryStalled, PeerErrors, type ProtocolSurface } from '@kumiai/rpc'
 import { raceSignal } from '@sozai/async'
 
 import { decodeCommitRecord } from './commit-record.js'
@@ -14,6 +12,7 @@ import type {
   DeviceProtocols,
   GroupHealth,
 } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { GroupRecordConflictError, NoHubError } from './errors.js'
 import { createDeviceGroupView } from './group.js'
 import { createGroupPresence } from './group-members.js'
@@ -21,7 +20,6 @@ import { buildDeviceGroupPeer } from './group-peer.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
 import { equalHealth, groupHealth } from './health.js'
-import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import { createDevicePresence } from './presence.js'
@@ -30,6 +28,7 @@ import { PRESENCE_PROTOCOL, type presenceProtocol } from './presence-protocol.js
 import type { PresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
 import { createDeviceRecovery, type RecoveryReason } from './recovery.js'
+import { isRetryableSettlementError } from './settlement-retry.js'
 import type { TaskScope } from './tasks.js'
 
 export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
@@ -108,7 +107,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           await commits.journal.get()
           for (const receipt of record.receipts) decodeCommitRecord(receipt.journal)
           const latest = await (await storage.device(storage.base)).groups.get(record.groupID)
-          if (latest == null) throw new Error('Group record missing')
+          if (latest == null)
+            throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
           Object.assign(record, latest)
           if (record.designatedHubURL != null) {
             const hubURL = record.designatedHubURL
@@ -154,7 +154,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             const savedSource = await storage.withTransaction(storage.base, async (tx) => {
               const records = (await storage.device(tx)).groups
               const current = await records.get(record.groupID)
-              if (current == null) throw new Error('Group record missing')
+              if (current == null)
+                throw DeviceErrors.create('GROUP_RECORD_MISSING', {
+                  message: 'Group record missing',
+                })
               if (current.source == null && !(await records.replace({ ...current, source })))
                 throw new GroupRecordConflictError(record.groupID)
               storage.onCommit(tx, () =>
@@ -168,7 +171,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
               hubStoreID: savedSource.hubStoreID ?? undefined,
             }
           }
-          if (record.source == null) throw new Error('Local group has no log source')
+          if (record.source == null)
+            throw DeviceErrors.create('LOG_SOURCE_MISSING', {
+              message: 'Local group has no log source',
+            })
           const ports = await storage.group(storage.base, record.groupID)
           return {
             hub: createLocalLogHub({ store: ports.localLog, logger: params.logger }),
@@ -180,18 +186,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           const current = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (current?.status === 'removed') await commits.settle()
         },
-        retry: (error) =>
-          error instanceof SettlementHookError ||
-          error instanceof HubError ||
-          error instanceof RequestError ||
-          (error instanceof Error &&
-            (error.name === 'SettlementPendingError' ||
-              error.name === 'RecoveryRequiredError' ||
-              error.name === 'RequestTimeoutError' ||
-              error.name === 'HubUnavailableError' ||
-              error.name === 'TypeError' ||
-              error.message.includes('connection') ||
-              error.message.includes('transport'))),
+        retry: isRetryableSettlementError,
         onFailure: (error) => {
           void fail(record.groupID, created, error)
         },
@@ -239,7 +234,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             signal,
             onError: ({ error }) => {
               if (signal.aborted) return
-              if (error instanceof Error && error.name === 'HubActivationError') refused = true
+              if (PeerErrors.isDirect(error, 'HUB_ACTIVATION_FAILED', 'HUB_ACTIVATION_INTERRUPTED'))
+                refused = true
               notify()
             },
             onSecurityNotice: (notice) => {
@@ -291,7 +287,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           (await (await storage.group(storage.base, record.groupID)).appOutbox.list()).length,
         send: (value) =>
           created.run(async () => {
-            if (presenceSurface == null) throw new Error('Presence unavailable')
+            if (presenceSurface == null)
+              throw DeviceErrors.create('PRESENCE_UNAVAILABLE', { message: 'Presence unavailable' })
             await presenceSurface.dispatch('presence/announce', { data: value })
           }),
         markAnnounced: (value) =>
@@ -308,7 +305,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         run: () =>
           work.run(() =>
             created.run(async (peer) => {
-              if (!eligible()) throw new Error('Group recovery is unavailable')
+              if (!eligible())
+                throw DeviceErrors.create('RECOVERY_UNAVAILABLE', {
+                  message: 'Group recovery is unavailable',
+                })
               return commits.recover(peer, eligible)
             }),
           ),
@@ -382,7 +382,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         signal: () => AbortSignal.any([work.signal, lifetime.signal]),
         run: (fn) =>
           runtime.run(async () => {
-            if (presenceSurface == null) throw new Error('Presence unavailable')
+            if (presenceSurface == null)
+              throw DeviceErrors.create('PRESENCE_UNAVAILABLE', { message: 'Presence unavailable' })
             return fn(presenceSurface)
           }),
         now: () => params.runtime.now(),
@@ -393,7 +394,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         if (failures.has(record.groupID)) return Promise.reject(failures.get(record.groupID))
         if (record.designatedHubURL == null) return Promise.reject(new NoHubError())
         if (runtime.recovery == null)
-          return Promise.reject(new Error('Group recovery is unavailable'))
+          return Promise.reject(
+            DeviceErrors.create('RECOVERY_UNAVAILABLE', {
+              message: 'Group recovery is unavailable',
+            }),
+          )
         return runtime.recovery.recover()
       },
       record: () => record,
@@ -404,7 +409,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       stalled,
       currentRecord: async () => {
         const current = await (await storage.device(storage.base)).groups.get(record.groupID)
-        if (current == null) throw new Error('Group record missing')
+        if (current == null)
+          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
         Object.assign(record, current)
         return current
       },
@@ -421,7 +427,9 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     if (record.status === 'removed') {
       load.prunePresence(record.groupID)
       try {
-        await runtime.stop(new Error('Group has no active peer'))
+        await runtime.stop(
+          DeviceErrors.create('GROUP_NOT_ACTIVE', { message: 'Group has no active peer' }),
+        )
       } catch (error) {
         params.logger?.warn('Removed group settlement failed', { groupID: record.groupID, error })
         throw error

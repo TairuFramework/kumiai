@@ -31,9 +31,11 @@ export function createChain(params: CreateChainParams): HubChainCapability {
       signal: params.signal,
       request: async () => {
         params.assertCurrent(client, connection)
-        return await params
-          .runOnConnection({ client, connection, request: () => invoke(new HubClient({ client })) })
-          .finally(() => params.assertCurrent(client, connection))
+        return await params.runOnConnection({
+          client,
+          connection,
+          request: () => invoke(new HubClient({ client })),
+        })
       },
     })
   }
