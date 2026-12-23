@@ -54,7 +54,7 @@ import {
   NoHubError,
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
-import { settlementHook } from './hook-errors.js'
+import { settlementHook, settlementWrite } from './hook-errors.js'
 import type { CommitReceipt } from './records.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
@@ -219,21 +219,23 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     const candidate = await registry
       .access(groupID)
       .read(async (handle) => serializeGroupState(handle))
-    await storage.withTransaction(storage.base, async (tx) => {
-      const records = (await storage.device(tx)).groups
-      const group = await records.get(groupID)
-      if (group == null || group.status === 'forgotten')
-        throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
-      const receipt = {
-        publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
-        outcome: 'recovered' as const,
-        kind: 'ledger' as const,
-        bodies,
-        journal: encodeCommitRecord({ kind: 'ledger', candidate, added: [], removed: [] }),
-      }
-      if (!(await records.replace({ ...group, receipts: [...group.receipts, receipt] })))
-        throw new GroupRecordConflictError(groupID)
-    })
+    await settlementWrite(() =>
+      storage.withTransaction(storage.base, async (tx) => {
+        const records = (await storage.device(tx)).groups
+        const group = await records.get(groupID)
+        if (group == null || group.status === 'forgotten')
+          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
+        const receipt = {
+          publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
+          outcome: 'recovered' as const,
+          kind: 'ledger' as const,
+          bodies,
+          journal: encodeCommitRecord({ kind: 'ledger', candidate, added: [], removed: [] }),
+        }
+        if (!(await records.replace({ ...group, receipts: [...group.receipts, receipt] })))
+          throw new GroupRecordConflictError(groupID)
+      }),
+    )
     for (const body of bodies) unretained.delete(body)
   }
   const effective = (receipt: CommitReceipt, handle: GroupHandle) => {

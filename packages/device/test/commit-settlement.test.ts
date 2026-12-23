@@ -6,6 +6,7 @@ import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type { GroupPeerCommitParams } from '@kumiai/rpc'
 import { PeerErrors } from '@kumiai/rpc'
+import { defineErrors } from '@sozai/error'
 import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
@@ -14,12 +15,14 @@ import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDevice } from '../src/device.js'
 import type { DeviceProtocols } from '../src/device-types.js'
+import { DeviceErrors } from '../src/error-registry.js'
 import { createDeviceGroupLoader } from '../src/group-loading.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import type { GroupRuntime } from '../src/group-runtime.js'
 import { createDeviceHubConnections } from '../src/hub-connections.js'
 import { createPresenceRecords } from '../src/presence-records.js'
 import { createDeviceRecovery } from '../src/recovery.js'
+import { isRetryableSettlementError } from '../src/settlement-retry.js'
 import { createTaskScope } from '../src/tasks.js'
 
 async function fixture() {
@@ -571,6 +574,39 @@ test('replay retains and installs reenact entries that the peer has drained', as
   expect((await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts).toEqual(
     [],
   )
+  await f.registry.registry.dispose()
+})
+
+test('replay reports lost entries whose receipt may have been stored', async () => {
+  const f = await fixture()
+  const StorageErrors = defineErrors('ST', { WRITE_INTERRUPTED: 'outcomeUnknown' })
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: {
+        ...f.storage,
+        withTransaction: async (scope, fn) => {
+          await f.storage.withTransaction(scope, fn)
+          throw StorageErrors.create('WRITE_INTERRUPTED')
+        },
+      },
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const commit = vi.fn(async () => ({}))
+  const error = await commits
+    .replay({ replay: async () => ({ reenact: ['owed'] }), commit })
+    .catch((error: unknown) => error)
+  expect(DeviceErrors.isDirect(error, 'SETTLEMENT_WRITE_INTERRUPTED')).toBe(true)
+  expect(isRetryableSettlementError(error)).toBe(false)
+  expect(commit).not.toHaveBeenCalled()
+  expect(
+    (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
+  ).toMatchObject([{ bodies: ['owed'] }])
   await f.registry.registry.dispose()
 })
 

@@ -1,35 +1,39 @@
-import { RequestError } from '@enkaku/client'
-import { HubClientErrors } from '@kumiai/hub-client'
-import { HubError } from '@kumiai/hub-protocol'
+import { HubClientErrors, isHubReply, isReplyAuthenticationFailure } from '@kumiai/hub-client'
 import { PeerErrors } from '@kumiai/rpc'
+import { getErrorDetails, hasCategory } from '@sozai/error'
 
 import { DeviceErrors } from './error-registry.js'
 
-function isConnectionReplaced(error: unknown): boolean {
-  return HubClientErrors.isDirect(error, 'HUB_CONNECTION_REPLACED', 'HUB_REQUEST_INTERRUPTED')
+function isTerminal(error: unknown): boolean {
+  return (
+    DeviceErrors.is(
+      error,
+      'SETTLEMENT_WRITE_INTERRUPTED',
+      'GROUP_REJOINING',
+      'GROUP_REJOIN_INTERRUPTED',
+      'HUB_CHANGING',
+      'HUB_CHANGE_INTERRUPTED',
+      'HUB_RECEIVE_ENDED',
+    ) || PeerErrors.is(error, 'RECOVERY_INTERRUPTED')
+  )
+}
+
+function hasUnauthenticatedReply(error: unknown): boolean {
+  return (
+    isReplyAuthenticationFailure(error) ||
+    (error instanceof Error && error.cause != null && hasUnauthenticatedReply(error.cause))
+  )
 }
 
 export function isRetryableSettlementError(error: unknown): boolean {
+  if (isTerminal(error) || hasUnauthenticatedReply(error)) return false
   return (
-    error instanceof HubError ||
-    error instanceof RequestError ||
-    isConnectionReplaced(error) ||
-    PeerErrors.isDirect(
-      error,
-      'RECOVERY_REQUIRED',
-      'HUB_ACTIVATION_INTERRUPTED',
-      'COMMIT_OUTCOME_UNKNOWN',
-    ) ||
-    DeviceErrors.isDirect(
-      error,
-      'SETTLEMENT_HOOK_FAILED',
-      'SETTLEMENT_PENDING',
-      'HUB_UNAVAILABLE',
-      'HUB_IDENTITY_MISMATCH',
-      'HUB_DID_UNAVAILABLE',
-    ) ||
-    (error instanceof Error &&
-      (error.name === 'TypeError' ||
-        (PeerErrors.isDirect(error, 'HUB_ACTIVATION_FAILED') && isConnectionReplaced(error.cause))))
+    hasCategory(error, 'unavailable', 'outcomeUnknown') ||
+    isHubReply(error) ||
+    getErrorDetails(error)?.namespace === 'EK' ||
+    HubClientErrors.isDirect(error, 'HUB_CONNECTION_REPLACED') ||
+    PeerErrors.isDirect(error, 'RECOVERY_REQUIRED', 'HUB_ACTIVATION_INTERRUPTED') ||
+    DeviceErrors.isDirect(error, 'SETTLEMENT_HOOK_FAILED', 'HUB_IDENTITY_MISMATCH') ||
+    (error instanceof Error && error.name === 'TypeError')
   )
 }

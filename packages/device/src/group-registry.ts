@@ -16,7 +16,7 @@ import type { Runtime } from '@sozai/runtime'
 import type { DeviceControllerChains } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { AnchorMismatchError, GroupRecordConflictError, HubStoreMismatchError } from './errors.js'
-import { settlementHook } from './hook-errors.js'
+import { settlementHook, settlementWrite } from './hook-errors.js'
 import {
   compareSnapshots,
   type GroupSnapshot,
@@ -291,23 +291,25 @@ export function createDeviceGroupRegistry<TScope>(
           })
         },
         mutate: (fn) =>
-          registry.withHandleReplacingInTransaction({
-            groupID,
-            options,
-            scope: storage.base,
-            fn: async ({ handle, scope }) => {
-              let updated = handle
-              activeScope = { tx: scope }
-              try {
-                const result = await fn(handle, async (candidate) => {
-                  updated = candidate
-                })
-                return { result, updated }
-              } finally {
-                activeScope = undefined
-              }
-            },
-          }),
+          settlementWrite(() =>
+            registry.withHandleReplacingInTransaction({
+              groupID,
+              options,
+              scope: storage.base,
+              fn: async ({ handle, scope }) => {
+                let updated = handle
+                activeScope = { tx: scope }
+                try {
+                  const result = await fn(handle, async (candidate) => {
+                    updated = candidate
+                  })
+                  return { result, updated }
+                } finally {
+                  activeScope = undefined
+                }
+              },
+            }),
+          ),
         replace: ({ next, guard }) =>
           install({
             input: { groupID, handle: next, guard, precondition: options?.precondition?.(next) },
@@ -344,26 +346,29 @@ export function createDeviceGroupRegistry<TScope>(
         publishID: input.publishID,
       }),
     replaceRecovery: (input) => install({ input, source: { cause: 'recovery' } }),
-    adoptJournalled: async ({ groupID, blob, restore }) => {
-      await storage.withTransaction(storage.base, async (tx) => {
-        const entry = await (await storage.group(tx, groupID)).commitJournal.get()
-        if (entry == null || !equalBytes(entry.journal, blob))
-          throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
-            message: 'Commit journal blob differs',
+    adoptJournalled: ({ groupID, blob, restore }) =>
+      settlementWrite(() =>
+        storage.withTransaction(storage.base, async (tx) => {
+          const entry = await (await storage.group(tx, groupID)).commitJournal.get()
+          if (entry == null || !equalBytes(entry.journal, blob))
+            throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
+              message: 'Commit journal blob differs',
+            })
+          const record = await (await storage.device(tx)).groups.get(groupID)
+          if (record?.installedPublishID === entry.publishID) return
+          const candidate = await restore(entry.journal.slice(), tx, entry.controllerChains)
+          await install({
+            input: { groupID, handle: candidate.handle, scope: tx },
+            source: {
+              cause: 'ownCommit',
+              appData: candidate.appData?.slice(),
+              controllerChains: structuredClone(
+                candidate.controllerChains ?? entry.controllerChains,
+              ),
+            },
+            publishID: entry.publishID,
           })
-        const record = await (await storage.device(tx)).groups.get(groupID)
-        if (record?.installedPublishID === entry.publishID) return
-        const candidate = await restore(entry.journal.slice(), tx, entry.controllerChains)
-        await install({
-          input: { groupID, handle: candidate.handle, scope: tx },
-          source: {
-            cause: 'ownCommit',
-            appData: candidate.appData?.slice(),
-            controllerChains: structuredClone(candidate.controllerChains ?? entry.controllerChains),
-          },
-          publishID: entry.publishID,
-        })
-      })
-    },
+        }),
+      ),
   }
 }

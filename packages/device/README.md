@@ -113,20 +113,31 @@ Existing error classes keep their names. Some have two reasons, because the call
 | Class | Reason | Category | Meaning |
 | --- | --- | --- | --- |
 | `HubUnavailableError` | `HUB_UNAVAILABLE` | `KM08` | The call was not made. Try again later |
-| `HubUnavailableError` | `COMMIT_OUTCOME_UNKNOWN` | `KM09` | The commit was sent and may take effect |
+| `HubUnavailableError` | `COMMIT_OUTCOME_UNKNOWN` (`PeerErrors`) | `KM09` | The commit was sent and may take effect |
 | `HubChangingError` | `HUB_CHANGING` | `KM08` | The call was refused during `setHub()` |
 | `HubChangingError` | `HUB_CHANGE_INTERRUPTED` | `KM09` | `setHub()` cut off a call that may have been handled |
+| Rejoin | `GROUP_REJOINING` | `KM08` | The call was refused while the group rejoins |
+| Rejoin | `GROUP_REJOIN_INTERRUPTED` | `KM09` | A rejoin cut off a call that may have been handled |
+| Removal | `GROUP_NOT_ACTIVE` | `KM02` | The call was refused because the device is not in the group |
+| Removal | `GROUP_REMOVED` | `KM10` | The removal stopped a running call |
 | `GroupForgottenError` | `GROUP_FORGOTTEN` | `KM05` | The group does not exist any more |
 | `GroupForgottenError` | `GROUP_FORGET_INTERRUPTED` | `KM10` | `forget()` stopped a running call |
 
 A commit that fails because the hub is unavailable while its journal entry stays open also rejects with `COMMIT_OUTCOME_UNKNOWN`,
 with the original error as `cause`. Do not repeat such a commit before `stateChanged` or `commitLost` reports its outcome.
+Match it with `PeerErrors` from `@kumiai/rpc`.
+
+`group.recover()` rejects with `RECOVERY_INTERRUPTED` (`KM09`, in `PeerErrors`) once a recovery that can still take effect exists.
+Before that, an unavailable hub gives a `KM08` error.
 
 A throwing settlement hook rejects with `SETTLEMENT_HOOK_FAILED`. Read the hook's own error from `cause`: its code is not matched through the wrapper.
-Shutdown failures reject with `SHUTDOWN_FAILED`, with every failure in `cause.errors`.
+Shutdown failures reject with a `ShutdownError` (`SHUTDOWN_FAILED`). Its `errors` lists every failure at one level, including those of groups and hubs.
 
-Settlement retries hub refusals, request errors, failed fetches and coded connection errors. The text of an error is not read,
-so a custom hub registry must keep the errors of `@kumiai/hub-client` intact.
+Settlement retries hub refusals, request errors, failed fetches, and any error of category `08` (unavailable) or `09` (outcome unknown).
+The text of an error is not read, so a custom hub registry must keep the errors of `@kumiai/hub-client` intact.
+It does not retry errors that mean the group is being stopped or replaced, or a reply that failed authentication.
+A `09` from storage while a commit is installed, or while lost ledger entries are stored, is not retried either: the group fails with
+`SETTLEMENT_WRITE_INTERRUPTED` and is listed in `failedGroups()`. Opening the device again settles it from the stored state.
 
 ## Storage
 
@@ -154,6 +165,10 @@ used through the base scope only. One device at a time may use a storage. The po
 **When a write counts.** A refused write returns `false`. A write that returned `true` counts only once `withTransaction`
 resolves: a database may find a conflict as late as the commit, and must then undo the whole transaction. Making the second
 writer wait for a row lock, and then refusing it, is equally correct.
+
+**Lost connections.** An adapter throws an error of category `08` when the operation did not run, and of category `09` when it may
+have run, for example when the connection is lost during a write or a transaction commit. Define them with `defineErrors` from
+`@sozai/error`, and never report `08` for a write that may have run. Settlement does not retry a plain error: the group fails.
 
 `pendingFrames` must share its data with `GroupStateStore.saveOpened`, which writes the group state and a frame together.
 
