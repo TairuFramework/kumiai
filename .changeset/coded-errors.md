@@ -79,7 +79,7 @@ For `CommitRejectedError`, `LeafBindingError`, `LeafLapsedError` and `RevokeProo
 
 `@kumiai/mls-rpc` exports `GroupStateErrors`. On `MissingGroupMLSStateError`, `.code` now holds a `KM` category and `.reason` holds the old code. The check `error.code === 'GROUP_MLS_STATE_MISSING'` still compiles but never matches. Use `GroupStateErrors.isDirect(error, 'GROUP_MLS_STATE_MISSING')` instead. A replacement that its precondition refuses now fails with `GROUP_STATE_PRECONDITION_REFUSED` instead of a plain error with the same message.
 
-`GroupHandleRegistry` has a new `reload(groupID)`. Call it after a transaction that wrote the group state rejects at its commit, because the write may have been applied. It returns `{ dropped }`, a promise that resolves once reads take the state from storage. Received frames that are not saved yet are saved first, so `dropped` waits while storage fails or a transaction for the group is open.
+`GroupHandleRegistry` has a new `reload(groupID)`. Call it after a transaction that wrote the group state rejects at its commit, because the write may have been applied. It returns `{ dropped }` at once. The promise resolves when reads take the state from storage. It waits for running sends and receives, for an open transaction of the group, and for received frames to be saved. A sender generation that was given out is never used again, also when the send failed or the cached state was dropped during the send.
 
 Instances of `GroupHandleConflictError` now have `.name` set to `'GroupHandleConflictError'` instead of `'Error'`.
 

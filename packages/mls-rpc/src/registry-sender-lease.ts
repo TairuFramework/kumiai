@@ -65,14 +65,22 @@ export class RegistrySenderLease<TScope> {
               })
             }
             entry.mutations++
+            const reserved = { epoch, hwm: lease.hwm, generation: lease.hwm }
+            this.#senderFloors.set(groupID, reserved)
+            let failed = true
             try {
-              return { result: await fn(handle), persist: false }
+              const result = await fn(handle)
+              failed = false
+              return { result, persist: false }
             } finally {
-              this.#senderFloors.set(groupID, {
-                epoch,
-                hwm: lease.hwm,
-                generation: handle.senderGeneration(),
-              })
+              if (
+                this.#senderFloors.get(groupID) === reserved &&
+                this.#params.core.entries.get(groupID) === entry
+              )
+                this.#senderFloors.set(groupID, {
+                  ...reserved,
+                  generation: handle.senderGeneration() + (failed ? 1 : 0),
+                })
             }
           },
         })

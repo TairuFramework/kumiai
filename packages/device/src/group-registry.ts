@@ -141,6 +141,16 @@ export function createDeviceGroupRegistry<TScope>(
     complete: await handle.isLedgerComplete(),
   })
   const committed = new Map<string, CommittedState>()
+  const versions = new Map<string, number>()
+  const versionOf = (groupID: string) => versions.get(groupID) ?? 0
+  const setCommitted = (groupID: string, state: CommittedState) => {
+    versions.set(groupID, versionOf(groupID) + 1)
+    committed.set(groupID, state)
+  }
+  const forgetCommitted = (groupID: string) => {
+    versions.set(groupID, versionOf(groupID) + 1)
+    committed.delete(groupID)
+  }
   const transactions = new Map<TScope, Map<string, CommittedState>>()
   const uncertain = new Set<string>()
   const written = new Map<TScope, Set<string>>()
@@ -160,18 +170,15 @@ export function createDeviceGroupRegistry<TScope>(
         }
       })
     } catch (error) {
-      if (finished)
-        await Promise.allSettled(
-          [...touched].map(async (groupID) => {
-            uncertain.add(groupID)
-            committed.delete(groupID)
-            const { dropped } = await registry.reload(groupID)
-            void dropped.then(() => {
-              uncertain.delete(groupID)
-              params.onUnconfirmedWrite?.(groupID)
-            })
-          }),
-        )
+      for (const groupID of finished ? touched : []) {
+        uncertain.add(groupID)
+        forgetCommitted(groupID)
+        void registry.reload(groupID).dropped.then(() => {
+          uncertain.delete(groupID)
+          forgetCommitted(groupID)
+          params.onUnconfirmedWrite?.(groupID)
+        })
+      }
       throw error
     }
   }
@@ -187,12 +194,12 @@ export function createDeviceGroupRegistry<TScope>(
       const states = value
       transactions.set(tx, states)
       storage.onCommit(tx, () => {
-        for (const [groupID, state] of states) committed.set(groupID, state)
+        for (const [groupID, state] of states) setCommitted(groupID, state)
         transactions.delete(tx)
         origins.delete(tx)
       })
       storage.onRollback(tx, () => {
-        for (const groupID of states.keys()) committed.delete(groupID)
+        for (const groupID of states.keys()) forgetCommitted(groupID)
         transactions.delete(tx)
         origins.delete(tx)
       })
@@ -422,8 +429,11 @@ export function createDeviceGroupRegistry<TScope>(
       }
     },
     snapshot: async (groupID) => {
-      const value = committed.get(groupID) ?? (await registry.readHandle({ groupID, fn: stateOf }))
-      if (!uncertain.has(groupID)) committed.set(groupID, value)
+      const held = committed.get(groupID)
+      if (held != null) return structuredClone(held.snapshot)
+      const version = versionOf(groupID)
+      const value = await registry.readHandle({ groupID, fn: stateOf })
+      if (!uncertain.has(groupID) && versionOf(groupID) === version) committed.set(groupID, value)
       return structuredClone(value.snapshot)
     },
     seed: async (input) => {

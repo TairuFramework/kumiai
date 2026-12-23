@@ -23,6 +23,7 @@ import { encodeCommitRecord } from '../src/commit-record.js'
 import { AnchorMismatchError, HubStoreMismatchError } from '../src/errors.js'
 import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
 import type { GroupRecord } from '../src/records.js'
+import type { DeviceStorage } from '../src/storage.js'
 import { type CommitFault, createUnconfirmedStorage } from './fixtures/unconfirmed-storage.js'
 
 async function fixture(anchored = false) {
@@ -906,19 +907,110 @@ test('work holding the old handle cannot replace a state whose commit was unconf
   await f.device.registry.dispose()
 })
 
+type SendDuringCommitParams<TScope> = {
+  storage: DeviceStorage<TScope>
+  registry: GroupHandleRegistry<TScope>
+  groupID: string
+  until: Promise<unknown>
+}
+
+async function sendDuringCommit<TScope>({
+  storage,
+  registry,
+  groupID,
+  until,
+}: SendDuringCommitParams<TScope>) {
+  await registry.withSenderHandle(groupID, async () => {})
+  const transaction = storage.withTransaction.bind(storage)
+  const sent = Promise.withResolvers<void>()
+  vi.spyOn(storage, 'withTransaction').mockImplementationOnce((scope, fn) =>
+    transaction(scope, async (tx) => {
+      const result = await fn(tx)
+      const entered = Promise.withResolvers<void>()
+      const send = registry.withSenderHandle(groupID, async () => {
+        entered.resolve()
+        await until
+      })
+      send.then(sent.resolve, sent.reject)
+      await entered.promise
+      return result
+    }),
+  )
+  return { sent: sent.promise }
+}
+
 test('a snapshot read while an unconfirmed state reloads is not kept', async () => {
   const f = await fixture()
   const { groupID } = f.group
   const { registry } = f.device
-  const reload = registry.reload.bind(registry)
-  let during: number | undefined
-  vi.spyOn(registry, 'reload').mockImplementation(async (id) => {
-    during = (await f.device.snapshot(id)).epoch
-    return reload(id)
+  const reload = vi.spyOn(registry, 'reload')
+  const resume = Promise.withResolvers<void>()
+  const { sent } = await sendDuringCommit({
+    storage: f.storage,
+    registry,
+    groupID,
+    until: resume.promise,
   })
   f.failCommit('applied', new Error('closed'))
   await expect(f.pending.onAccepted()).rejects.toThrow('closed')
-  expect(during).toBe(Number(f.group.epoch))
+  const during = f.device.snapshot(groupID)
+  resume.resolve()
+  await Promise.all([sent, during])
+  await reload.mock.results[0]?.value.dropped
+  expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+  await registry.dispose()
+})
+
+test.each(['unconfirmed', 'confirmed'])(
+  'a snapshot that ends after a commit is not kept (%s)',
+  async (commit) => {
+    const f = await fixture()
+    const { groupID } = f.group
+    const { registry } = f.device
+    f.failCommit('rolled back', new Error('refused'))
+    await expect(f.pending.onAccepted()).rejects.toThrow('refused')
+    const read = registry.readHandle.bind(registry)
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    vi.spyOn(registry, 'readHandle').mockImplementationOnce(({ fn, ...params }) =>
+      read({
+        ...params,
+        fn: async (handle) => {
+          reading.resolve()
+          await resume.promise
+          return fn(handle)
+        },
+      }),
+    )
+    const late = f.device.snapshot(groupID)
+    await reading.promise
+    if (commit === 'unconfirmed') {
+      f.failCommit('applied', new Error('closed'))
+      await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+    } else await f.pending.onAccepted()
+    resume.resolve()
+    expect((await late).epoch).toBe(Number(f.group.epoch))
+    expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+    await registry.dispose()
+  },
+)
+
+test('a send may wait for the transaction whose rejection reloads its group', async () => {
+  const f = await fixture()
+  const { groupID } = f.group
+  const { registry } = f.device
+  const reload = vi.spyOn(registry, 'reload')
+  const rejected = Promise.withResolvers<void>()
+  const { sent } = await sendDuringCommit({
+    storage: f.storage,
+    registry,
+    groupID,
+    until: rejected.promise,
+  })
+  f.failCommit('applied', new Error('closed'))
+  await expect(f.pending.onAccepted().finally(rejected.resolve)).rejects.toThrow('closed')
+  await sent
+  await reload.mock.results[0]?.value.dropped
   expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
   await registry.dispose()
 })

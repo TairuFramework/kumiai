@@ -7,6 +7,7 @@ import { RegistryDurableOpen } from './registry-durable-open.js'
 import { RegistryLifecycle } from './registry-lifecycle.js'
 import { RegistryMutations } from './registry-mutations.js'
 import { RegistryReceive } from './registry-receive.js'
+import { type GroupReload, RegistryReload } from './registry-reload.js'
 import { RegistrySenderLease } from './registry-sender-lease.js'
 import { RegistrySnapshots } from './registry-snapshots.js'
 import {
@@ -18,7 +19,6 @@ import {
   MissingGroupMLSStateError,
   MUTEX_ACQUIRE_TIMEOUT_MS,
   type OpenStagedFn,
-  RECEIVE_FLUSH_MS,
   type ReadHandleParams,
   type RegistryHandleEvents,
   type ReplaceHandleParams,
@@ -31,6 +31,7 @@ import {
   type WithHandleReplacingParams,
 } from './registry-types.js'
 
+export type { GroupReload } from './registry-reload.js'
 export {
   type ControlSnapshot,
   type DeleteHandleParams,
@@ -57,8 +58,6 @@ export {
   type WithHandleReplacingParams,
 } from './registry-types.js'
 
-export type GroupReload = { dropped: Promise<void> }
-
 export class GroupHandleRegistry<TScope> {
   #snapshots: RegistrySnapshots<TScope>
   #durableOpen: RegistryDurableOpen<TScope>
@@ -67,6 +66,7 @@ export class GroupHandleRegistry<TScope> {
   #mutations: RegistryMutations<TScope>
   #lifecycle: RegistryLifecycle<TScope>
   #core: RegistryCore<TScope>
+  #reload: RegistryReload<TScope>
 
   constructor(params: GroupHandleRegistryParams<TScope>) {
     const hooks = params.hooks
@@ -149,6 +149,13 @@ export class GroupHandleRegistry<TScope> {
       senderLease: this.#senderLease,
       hooks,
     })
+    this.#reload = new RegistryReload({
+      facade: this,
+      core: this.#core,
+      durableOpen: this.#durableOpen,
+      mutations: this.#mutations,
+      receive: this.#receive,
+    })
   }
 
   onHandleEvent<Event extends keyof RegistryHandleEvents>(
@@ -179,6 +186,7 @@ export class GroupHandleRegistry<TScope> {
 
   async dispose(): Promise<void> {
     this.#core.disposed = true
+    this.#reload.dispose()
     for (const entry of this.#core.entries.values()) {
       entry.receiverTimer?.cancel()
       entry.receiverTimer = null
@@ -370,30 +378,8 @@ export class GroupHandleRegistry<TScope> {
     this.#snapshots.invalidate(groupID)
   }
 
-  async reload(groupID: string): Promise<GroupReload> {
-    const dropped = Promise.withResolvers<void>()
-    await this.#dropWhenSaved(groupID, dropped.resolve)
-    return { dropped: dropped.promise }
-  }
-
-  async #dropWhenSaved(groupID: string, done: () => void): Promise<void> {
-    if (this.#core.disposed) return done()
-    if (this.#core.entries.get(groupID)?.intent == null)
-      await this.flushReceives(groupID).catch(() => {})
-    const entry = this.#core.entries.get(groupID)
-    if (entry?.intent != null) {
-      void entry.intent.settled.then(() => this.#dropWhenSaved(groupID, done))
-      return
-    }
-    if (entry != null && entry.receiverDirty > 0) {
-      this.#receive.scheduleReceiveFlushTask(
-        () => this.#dropWhenSaved(groupID, done),
-        RECEIVE_FLUSH_MS,
-      )
-      return
-    }
-    this.invalidate(groupID)
-    done()
+  reload(groupID: string): GroupReload {
+    return this.#reload.reload(groupID)
   }
 
   replaceHandle(params: ReplaceHandleParams<TScope>): Promise<boolean> {

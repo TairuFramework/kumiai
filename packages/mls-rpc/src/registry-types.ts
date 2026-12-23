@@ -287,6 +287,8 @@ export type Entry<TScope> = {
   uncertainOpenRead: Promise<void> | null
   uncertainOpenDelay: number
   mutations: number
+  active: boolean
+  retirement: Promise<void> | null
 }
 
 export type AdoptionEvents = {

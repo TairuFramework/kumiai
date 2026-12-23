@@ -109,6 +109,8 @@ export class RegistryCore<TScope> {
         uncertainOpenRead: null,
         uncertainOpenDelay: RECEIVE_FLUSH_MS,
         mutations: 0,
+        active: false,
+        retirement: null,
       }
       this.#entries.set(groupID, entry)
     }

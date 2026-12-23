@@ -16,6 +16,7 @@ import type { RegistrySnapshots } from './registry-snapshots.js'
 import {
   advanceRestoredSender,
   type DurableMutationParams,
+  type Entry,
   GroupHandleConflictError,
   GroupStateUncertainError,
   MissingGroupMLSStateError,
@@ -566,6 +567,15 @@ export class RegistryMutations<TScope> {
     }
   }
 
+  async #occupy<T>(entry: Entry<TScope>, fn: () => Promise<T>): Promise<T> {
+    entry.active = true
+    try {
+      return await fn()
+    } finally {
+      entry.active = false
+    }
+  }
+
   runLocked<T>({ groupID, entry, fn }: RunLockedParams<T, TScope>): Promise<T> {
     const controller = new AbortController()
     let lockError: Error | undefined
@@ -574,7 +584,7 @@ export class RegistryMutations<TScope> {
       () => {
         timer?.cancel()
         timer = undefined
-        return fn()
+        return this.#occupy(entry, fn)
       },
       { signal: controller.signal },
     )
