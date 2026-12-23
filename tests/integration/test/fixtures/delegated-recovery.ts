@@ -16,7 +16,7 @@ import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import type { GroupMLS, GroupMLSProcessCommitParams } from '@kumiai/rpc'
-import { raceSignal } from '@sozai/async'
+import { raceSignal, sleep } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 
 export function observeCommitTraffic({
@@ -127,6 +127,8 @@ export function wireFixture(
   const connectionCounts = new Map<string, number>()
   const publicationAttempts: Array<PublishParams> = []
   const limitedTopics = new Set<string>()
+  const subscribers = new Map<string, Set<string>>()
+  let subscribeDelayMs = 0
   const makeHub = (transport: WireTransport['server']) =>
     createHub({
       authorize: options.authorize,
@@ -141,6 +143,13 @@ export function wireFixture(
           return store.getChain(request)
         },
         fetchPending: (request) => store.fetchPending(request),
+        subscribe: async (request) => {
+          if (subscribeDelayMs > 0) await sleep(subscribeDelayMs)
+          const result = await store.subscribe(request)
+          const members = subscribers.get(request.topicID) ?? new Set<string>()
+          subscribers.set(request.topicID, members.add(request.subscriberDID))
+          return result
+        },
         publish: async (request) => {
           publicationAttempts.push(request)
           if (limitedTopics.delete(request.topicID)) throw new RateLimitedError()
@@ -261,12 +270,17 @@ export function wireFixture(
       await Promise.all(transports.map((transport) => transport.dispose()))
       identity = randomIdentity()
       store = createMemoryStore()
+      subscribers.clear()
       const replacement: WireTransport = new DirectTransports()
       transports.push(replacement)
       hub = makeHub(replacement.server)
     },
     connect,
     publicationAttempts,
+    subscribers,
+    delaySubscriptions: (delayMs: number) => {
+      subscribeDelayMs = delayMs
+    },
     connectionCounts,
     rateLimitNextPublication: (topicID: string) => limitedTopics.add(topicID),
     now: () => now,
