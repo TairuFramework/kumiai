@@ -5,7 +5,10 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { concatBytes } from '@sozai/bytes'
 import { describe, expect, test } from 'vitest'
 
+import { nativeState } from '../src/engine/native-state.js'
 import { XWING_KEM } from '../src/engine/xwing.js'
+import { createGroup } from '../src/group-create.js'
+import { engineStateFor } from '../src/group-handle.js'
 import { TunnelCipher } from '../src/tunnel-cipher.js'
 import {
   assertTunnelProtocol,
@@ -19,6 +22,7 @@ import {
   type TunnelStatement,
   tunnelSigningInput,
 } from '../src/tunnel-encoding.js'
+import { readTunnelEpoch, tunnelEpochState } from '../src/tunnel-epoch.js'
 import { TunnelDisposedError, TunnelMessageError } from '../src/tunnel-errors.js'
 import {
   answerTopicID,
@@ -28,6 +32,8 @@ import {
   TunnelSecretScope,
   unsealTunnelMessage,
 } from '../src/tunnel-keys.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { randomIdentity } from './fixtures/device.js'
 
 type SignedVector = { input: string; signature: string; message: string; digest: string }
 type Vectors = {
@@ -45,12 +51,16 @@ type Vectors = {
     acceptorPublicKey: string
     kemSeed: string
     kemPublicKey: string
+    kemRandomness: string
     encapsulation: string
     sharedSecret: string
     openNonce: string
     answerNonce: string
+    refuseNonce: string
+    exporterSecret: string
     framePlaintext: string
   }
+  exported: Record<'sealKey' | 'sessionSalt' | 'topicSecret', string>
   open: SignedVector
   accept: SignedVector
   refuse: Record<TunnelRefusalReason, SignedVector>
@@ -58,6 +68,7 @@ type Vectors = {
   answerTopicID: string
   sealedOpen: string
   sealedAccept: string
+  sealedRefuse: string
   session: [{ key: string; topicID: string }, { key: string; topicID: string }]
   frames: { opener: string; acceptor: string }
 }
@@ -151,7 +162,14 @@ describe('literal vectors', () => {
       plaintext: vectors.accept.message,
       expected: vectors.sealedAccept,
     },
-  ])('sealed message of kind $kind', ({ kind, topicID, nonce, plaintext, expected }) => {
+    {
+      kind: 'answer' as const,
+      topicID: vectors.answerTopicID,
+      nonce: input.refuseNonce,
+      plaintext: vectors.refuse.refused.message,
+      expected: vectors.sealedRefuse,
+    },
+  ])('sealed message of kind $kind (%#)', ({ kind, topicID, nonce, plaintext, expected }) => {
     const common = { ...attempt, kind, topicID, sealKey: hexToBytes(input.sealKey) }
     const message = sealTunnelMessage({
       ...common,
@@ -162,6 +180,37 @@ describe('literal vectors', () => {
     const sealed = decodeSealedMessage(message)
     expect(sealed.epoch).toBe(attempt.epoch)
     expect(bytesToHex(unsealTunnelMessage({ ...common, sealed }))).toBe(plaintext)
+  })
+
+  test('secrets exported by a group', async () => {
+    const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: await randomIdentity(),
+      groupID: input.groupID,
+    })
+    const { exporterSecret } = nativeState(engineStateFor(group)).keySchedule
+    exporterSecret.set(hexToBytes(input.exporterSecret))
+    const { secrets } = tunnelEpochState(await readTunnelEpoch({ group }))
+    expect({
+      sealKey: bytesToHex(secrets.sealKey),
+      sessionSalt: bytesToHex(secrets.sessionSalt),
+      topicSecret: bytesToHex(secrets.topicSecret),
+    }).toEqual(vectors.exported)
+  })
+
+  test('encapsulation with fixed randomness', async () => {
+    const lengths: Array<number> = []
+    const { enc, sharedSecret } = await XWING_KEM.encap({
+      recipientPublicKey: await XWING_KEM.publicKeyFromPrivate(hexToBytes(input.kemSeed)),
+      randomBytes: (length) => {
+        lengths.push(length)
+        return hexToBytes(input.kemRandomness)
+      },
+    })
+    expect(lengths).toEqual([64])
+    expect(bytesToHex(enc)).toBe(input.encapsulation)
+    expect(bytesToHex(sharedSecret)).toBe(input.sharedSecret)
   })
 
   test('session outputs and frames', async () => {
