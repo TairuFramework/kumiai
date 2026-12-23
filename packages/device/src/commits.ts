@@ -82,9 +82,12 @@ export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> 
   onReconcile?(): void
 }
 
-function asUnknownOutcome(error: unknown): unknown {
+function asUnknownOutcome(
+  error: unknown,
+  reason: 'COMMIT_OUTCOME_UNKNOWN' | 'RECOVERY_INTERRUPTED',
+): unknown {
   return hasCategory(error, 'unavailable')
-    ? DeviceErrors.create('COMMIT_OUTCOME_UNKNOWN', {
+    ? PeerErrors.create(reason, {
         message: error instanceof Error ? error.message : String(error),
         cause: error,
       })
@@ -338,7 +341,13 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     const run = commands
       .catch(() => {})
       .then(async () => {
-        await waitSettlement(settle(peer))
+        try {
+          await waitSettlement(settle(peer))
+        } catch (error) {
+          throw hasCategory(error, 'outcomeUnknown')
+            ? new HubUnavailableError(groupID, { cause: error })
+            : error
+        }
         let lost = false
         let installed = false
         const callerRecords = new Set<string>()
@@ -406,7 +415,6 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             onReconcile?.()
             return
           }
-          let mayPublish = callerRecords.size > 0
           try {
             await storage.withTransaction(storage.base, async (tx) => {
               const records = (await storage.device(tx)).groups
@@ -424,13 +432,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               )
                 throw new GroupRecordConflictError(groupID)
             })
-            const entry = await journal.get()
-            mayPublish = entry != null && waiting(entry.journal)
-            if (entry != null) onReconcile?.()
+            if ((await journal.get()) != null) onReconcile?.()
           } catch (cleanupError) {
             device.logger?.warn('Commit cleanup failed', { groupID, error: cleanupError })
           }
-          throw mayPublish ? asUnknownOutcome(error) : error
+          throw error
         }
         try {
           await settleCaller()
@@ -439,7 +445,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           onReconcile?.()
           if (!installed) {
             if (lost) throw new CommitLostError(groupID, { cause: error })
-            throw asUnknownOutcome(error)
+            throw asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN')
           }
         }
         if (lost && !installed) throw new CommitLostError(groupID)
@@ -504,13 +510,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               },
             },
           })
-          if (retentionFailed) throw retentionError
+          if (retentionFailed) throw asUnknownOutcome(retentionError, 'RECOVERY_INTERRUPTED')
           if (!eligible())
-            throw DeviceErrors.create('RECOVERY_INTERRUPTED', {
+            throw PeerErrors.create('RECOVERY_INTERRUPTED', {
               message: 'Group recovery is unavailable',
             })
-          await retainReenact({})
-          await settle(peer)
+          try {
+            await retainReenact({})
+            await settle(peer)
+          } catch (error) {
+            throw asUnknownOutcome(error, 'RECOVERY_INTERRUPTED')
+          }
           return { advanced: result.advanced }
         })
         .catch((error) => {

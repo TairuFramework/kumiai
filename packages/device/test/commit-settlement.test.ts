@@ -4,7 +4,8 @@ import { HubClientErrors } from '@kumiai/hub-client'
 import { encodeGroupAnchor, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
-import type { CommitJournalOutcome, GroupPeerCommitParams } from '@kumiai/rpc'
+import type { GroupPeerCommitParams } from '@kumiai/rpc'
+import { PeerErrors } from '@kumiai/rpc'
 import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
@@ -1011,6 +1012,39 @@ test('recovery rejects a failed owed-entry write and retains the entries before 
   }
 })
 
+test('a storage outage after the peer recovered reports an interrupted recovery', async () => {
+  const f = await fixture()
+  const outage = unreachable()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const read = vi.spyOn(f.storage, 'device')
+  const peer = {
+    recover: async () => {
+      read.mockRejectedValue(outage)
+      return { advanced: true, reenact: [] }
+    },
+    commit: vi.fn(async () => ({})),
+  }
+  try {
+    await expect(commits.recover(peer, () => true)).rejects.toMatchObject({
+      reason: 'RECOVERY_INTERRUPTED',
+      cause: outage,
+    })
+  } finally {
+    read.mockRestore()
+    await f.registry.registry.dispose()
+  }
+})
+
 test('a recovery whose group stops keeps the owed entries for later and writes nothing', async () => {
   const f = await fixture()
   const commits = createDeviceGroupCommits({
@@ -1058,94 +1092,51 @@ test('a recovery whose group stops keeps the owed entries for later and writes n
   }
 })
 
-type PublishCase = {
-  name: string
-  journalled: boolean
-  error: Error
-  outcome?: CommitJournalOutcome
-  reported: 'unknown' | 'same'
-}
 const unreachable = () => HubClientErrors.create('HUB_UNREACHABLE', { message: 'hub is offline' })
-const publishCases: Array<PublishCase> = [
-  { name: 'before its journal write', journalled: false, error: unreachable(), reported: 'same' },
-  {
-    name: 'with its entry journalled',
-    journalled: true,
-    error: unreachable(),
-    reported: 'unknown',
-  },
-  {
-    name: 'after its entry was withdrawn',
-    journalled: true,
-    error: unreachable(),
-    outcome: 'rebuilding',
-    reported: 'same',
-  },
-  {
-    name: 'with an uncoded error and its entry journalled',
-    journalled: true,
-    error: new Error('host failed'),
-    reported: 'same',
-  },
-]
-for (const { name, journalled, error, outcome, reported } of publishCases) {
-  test(`a commit that fails ${name} reports ${reported === 'same' ? 'the original error' : 'an unknown outcome'}`, async () => {
-    const f = await fixture()
-    const commits = createDeviceGroupCommits({
-      device: {
-        identity: f.real.committer.identity,
-        runtime: f.runtime,
-        storage: f.storage,
-        protocols: {},
-        handlers: () => ({}),
-      },
-      registry: f.registry,
-      groupID: f.groupID,
-    })
-    const token = await signLedgerEntry({
+
+test('a commit held back by an unresolved earlier settlement reports that it did not run', async () => {
+  const f = await fixture()
+  const commits = createDeviceGroupCommits({
+    device: {
       identity: f.real.committer.identity,
-      entry: {
-        type: 'app.value',
-        groupID: f.groupID,
-        subject: f.real.committer.identity.id,
-        value: 'attempt',
-      },
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const token = await signLedgerEntry({
+    identity: f.real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: f.groupID,
+      subject: f.real.committer.identity.id,
+      value: 'earlier',
+    },
+  })
+  const unknown = PeerErrors.create('COMMIT_OUTCOME_UNKNOWN', { cause: unreachable() })
+  const peer = {
+    recover: async () => ({ advanced: false, reenact: [token] }),
+    commit: vi.fn(async () => {
+      throw unknown
+    }),
+  }
+  const build = vi.fn(async () => {
+    throw new Error('not reached')
+  })
+  try {
+    await expect(commits.recover(peer, () => true)).rejects.toBe(unknown)
+    await expect(commits.commit(peer, { build })).rejects.toMatchObject({
+      reason: 'HUB_UNAVAILABLE',
+      cause: unknown,
     })
-    const peer = {
-      commit: async ({ build }: GroupPeerCommitParams) => {
-        const built = await build()
-        if (journalled)
-          await commits.journal.put({
-            publishID: 'attempt',
-            expectedHead: null,
-            epoch: Number(f.group.epoch),
-            commit: built.commit,
-            tokens: built.tokens,
-            bodies: built.bodies,
-            kind: built.kind,
-            journal: built.journal,
-          })
-        if (outcome != null) await commits.journal.clear({ publishID: 'attempt', outcome })
-        throw error
-      },
-    }
-    try {
-      const failure = await commits
-        .commitLedger(peer, { tokens: [token] })
-        .catch((failure: unknown) => failure)
-      if (reported === 'same') expect(failure).toBe(error)
-      else
-        expect(failure).toMatchObject({
-          code: 'KM09',
-          reason: 'COMMIT_OUTCOME_UNKNOWN',
-          message: 'hub is offline',
-          cause: error,
-        })
-    } finally {
-      await f.registry.registry.dispose()
-    }
-  }, 30_000)
-}
+    expect(build).not.toHaveBeenCalled()
+  } finally {
+    await f.registry.registry.dispose()
+  }
+})
 
 test('a published commit whose settlement cannot reach the hub reports an unknown outcome', async () => {
   const f = await fixture()

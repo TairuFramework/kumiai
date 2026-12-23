@@ -1,3 +1,4 @@
+import { PeerErrors } from '@kumiai/rpc'
 import { CodedError } from '@sozai/error'
 
 import { DeviceErrors } from './error-registry.js'
@@ -118,11 +119,11 @@ export type HubUnavailableErrorOptions = ErrorOptions & { outcomeUnknown?: boole
 export class HubUnavailableError extends CodedError {
   constructor(hubURL: string, options: HubUnavailableErrorOptions = {}) {
     const { outcomeUnknown, ...rest } = options
+    const message = `Hub unavailable: ${hubURL}`
     super(
-      DeviceErrors.params(outcomeUnknown ? 'COMMIT_OUTCOME_UNKNOWN' : 'HUB_UNAVAILABLE', {
-        ...rest,
-        message: `Hub unavailable: ${hubURL}`,
-      }),
+      outcomeUnknown
+        ? PeerErrors.params('COMMIT_OUTCOME_UNKNOWN', { ...rest, message })
+        : DeviceErrors.params('HUB_UNAVAILABLE', { ...rest, message }),
     )
     this.name = 'HubUnavailableError'
   }

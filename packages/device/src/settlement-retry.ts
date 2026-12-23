@@ -14,13 +14,17 @@ export function isRetryableSettlementError(error: unknown): boolean {
     error instanceof HubError ||
     error instanceof RequestError ||
     isConnectionReplaced(error) ||
-    PeerErrors.isDirect(error, 'RECOVERY_REQUIRED', 'HUB_ACTIVATION_INTERRUPTED') ||
+    PeerErrors.isDirect(
+      error,
+      'RECOVERY_REQUIRED',
+      'HUB_ACTIVATION_INTERRUPTED',
+      'COMMIT_OUTCOME_UNKNOWN',
+    ) ||
     DeviceErrors.isDirect(
       error,
       'SETTLEMENT_HOOK_FAILED',
       'SETTLEMENT_PENDING',
       'HUB_UNAVAILABLE',
-      'COMMIT_OUTCOME_UNKNOWN',
       'HUB_IDENTITY_MISMATCH',
       'HUB_DID_UNAVAILABLE',
     ) ||

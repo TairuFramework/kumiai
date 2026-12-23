@@ -1,6 +1,18 @@
-import { CodedError } from '@sozai/error'
+import { CodedError, hasCategory } from '@sozai/error'
 
 import { PeerErrors } from './error-registry.js'
+
+export function asUnknownOutcome(
+  error: unknown,
+  reason: 'COMMIT_OUTCOME_UNKNOWN' | 'RECOVERY_INTERRUPTED',
+): unknown {
+  return hasCategory(error, 'unavailable')
+    ? PeerErrors.create(reason, {
+        message: error instanceof Error ? error.message : String(error),
+        cause: error,
+      })
+    : error
+}
 
 export class PeerDisposedError extends Error {
   override name = 'PeerDisposedError'
