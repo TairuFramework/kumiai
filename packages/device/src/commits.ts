@@ -454,6 +454,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             if ((await journal.get()) != null) onReconcile?.()
           } catch (cleanupError) {
             device.logger?.warn('Commit cleanup failed', { groupID, error: cleanupError })
+            onReconcile?.()
           }
           throw error
         }

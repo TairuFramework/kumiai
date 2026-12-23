@@ -1291,3 +1291,39 @@ test('a published commit whose settlement cannot reach the hub reports an unknow
     await f.registry.registry.dispose()
   }
 }, 30_000)
+
+test('a rejected commit whose cleanup fails still asks for settlement', async () => {
+  const f = await fixture()
+  const onReconcile = vi.fn()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: {
+        ...f.storage,
+        withTransaction: async () => {
+          throw new Error('Storage failed')
+        },
+      },
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+    onReconcile,
+  })
+  const refused = new Error('Commit refused')
+  await expect(
+    commits.remove(
+      {
+        commit: async ({ build }) => {
+          await build()
+          throw refused
+        },
+      },
+      f.member.identity.id,
+    ),
+  ).rejects.toBe(refused)
+  expect(onReconcile).toHaveBeenCalledOnce()
+  await f.registry.registry.dispose()
+})
