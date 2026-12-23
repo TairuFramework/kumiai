@@ -10,6 +10,7 @@ import {
   EncryptError,
   EnvelopeDecodeError,
   ExpiredFrameError,
+  RetiredFrameError,
 } from './errors.js'
 import type { ObservabilityEventListener } from './events.js'
 import { precedesSequenceID } from './sequence.js'
@@ -146,6 +147,11 @@ function wrapHub({
             } catch (cause) {
               if (cause instanceof DuplicateFrameError) {
                 onEvent?.({ type: 'frame-dropped', reason: 'dedup' })
+                ackHandled(message.sequenceID)
+                continue
+              }
+              if (cause instanceof RetiredFrameError) {
+                onEvent?.({ type: 'frame-dropped', reason: 'retired-session' })
                 ackHandled(message.sequenceID)
                 continue
               }

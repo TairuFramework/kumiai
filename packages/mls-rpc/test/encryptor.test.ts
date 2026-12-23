@@ -1,4 +1,9 @@
-import { DuplicateFrameError, encodeEnvelope, type HubPublishParams } from '@kumiai/hub-tunnel'
+import {
+  DuplicateFrameError,
+  encodeEnvelope,
+  type HubPublishParams,
+  RetiredFrameError,
+} from '@kumiai/hub-tunnel'
 import {
   commitInvite,
   controlCapabilities,
@@ -323,6 +328,85 @@ describe('MLSEncryptor across epochs', () => {
     await expect(dialer.decrypt(lateError)).rejects.toThrow(STALE)
   })
 
+  test('old-epoch frames for requests and sessions the dialer gave up are told apart', async () => {
+    const { group, registry, dialer, bobSeal } = await aliceDialer('given-up')
+    const groupID = group.committer.handle.groupID
+    const request = (sessionID: string, rid: string, seq = 0) =>
+      messageFrame({ sessionID, seq, payload: { typ: 'request', rid, prc: 'records/sync' } })
+    const reply = (sessionID: string, rid: string) =>
+      messageFrame({ sessionID, seq: 1, payload: { typ: 'result', rid, val: {} } })
+    const abort = (sessionID: string, rid: string) =>
+      messageFrame({ sessionID, seq: 1, payload: { typ: 'abort', rid } })
+
+    await dialer.encrypt(request('live', 'aborted-rid'))
+    await dialer.encrypt(request('live', 'awaited-rid', 1))
+    await dialer.encrypt(request('ended', 'ended-rid'))
+    await dialer.encrypt(request('retired', 'retired-rid'))
+    await dialer.encrypt(request('live', 'reused-rid', 2))
+    const givenUp = [
+      await bobSeal(reply('live', 'aborted-rid')),
+      await bobSeal(reply('ended', 'ended-rid')),
+      await bobSeal(endFrame('ended', 2)),
+      await bobSeal(reply('retired', 'retired-rid')),
+    ]
+    const unknownReply = await bobSeal(reply('live', 'unknown-rid'))
+    const unknownEnd = await bobSeal(endFrame('unknown', 0))
+    const peerRequest = await bobSeal(request('ended', 'ended-rid'))
+    const reusedReply = reply('live', 'reused-rid')
+    const sealedReused = await bobSeal(reusedReply)
+    const awaitedReply = reply('live', 'awaited-rid')
+    const sealedAwaited = await bobSeal(awaitedReply)
+    await dialer.encrypt(abort('live', 'aborted-rid'))
+    await dialer.encrypt(abort('live', 'reused-rid'))
+    await dialer.encrypt(request('live', 'reused-rid', 3))
+    await dialer.encrypt(endFrame('ended', 1))
+    dialer.retireSession('retired')
+    await registry.applyCommits(groupID, [await buildRealCommit(group)])
+
+    for (const frame of givenUp) {
+      await expect(dialer.decrypt(frame)).rejects.toBeInstanceOf(RetiredFrameError)
+    }
+    expect(registry.failures).toEqual([])
+    expect(await dialer.decrypt(sealedReused)).toEqual(reusedReply)
+    expect(await dialer.decrypt(sealedAwaited)).toEqual(awaitedReply)
+    for (const frame of [unknownReply, unknownEnd, peerRequest]) {
+      await expect(dialer.decrypt(frame)).rejects.toThrow(STALE)
+    }
+    expect(registry.failures).toHaveLength(3)
+    await expect(dialer.decrypt(givenUp[0] as Uint8Array)).rejects.toBeInstanceOf(
+      DuplicateFrameError,
+    )
+  })
+
+  test('a replacement dialer recognises frames for a session its predecessor ended', async () => {
+    const { group, bob, registry, dialer, bobSeal } = await aliceDialer('replaced-dialer')
+    const groupID = group.committer.handle.groupID
+    await dialer.encrypt(
+      messageFrame({
+        sessionID: 'replaced',
+        seq: 0,
+        payload: { typ: 'request', rid: 'late-rid', prc: 'records/sync' },
+      }),
+    )
+    const reply = await bobSeal(
+      messageFrame({
+        sessionID: 'replaced',
+        seq: 0,
+        payload: { typ: 'result', rid: 'late-rid', val: {} },
+      }),
+    )
+    dialer.retireSession('replaced')
+    dialer.clear()
+    await registry.applyCommits(groupID, [await buildRealCommit(group)])
+    const replacement = new MLSEncryptor({
+      registry,
+      groupID,
+      peerDID: bob.identity.id,
+      role: 'dialer',
+    })
+    await expect(replacement.decrypt(reply)).rejects.toBeInstanceOf(RetiredFrameError)
+  })
+
   test('aborted, ended, failed, and disposed dialer requests reject late old-epoch replies', async () => {
     const { group, alice, registry, dialer, bobSeal } = await aliceDialer('cleared-replies')
     const groupID = group.committer.handle.groupID
@@ -376,8 +460,8 @@ describe('MLSEncryptor across epochs', () => {
     await expect(dialer.decrypt(lateEndedReply)).rejects.toThrow(STALE)
     await expect(publish(completedCiphertext)).rejects.toBe(publishFailure)
     expect(await dialer.decrypt(reusedReply)).toEqual(reply('completed', 'reused-rid'))
-    await expect(dialer.decrypt(abortedReply)).rejects.toThrow(STALE)
-    await expect(dialer.decrypt(endedReply)).rejects.toThrow(STALE)
+    await expect(dialer.decrypt(abortedReply)).rejects.toBeInstanceOf(RetiredFrameError)
+    await expect(dialer.decrypt(endedReply)).rejects.toBeInstanceOf(RetiredFrameError)
     await expect(dialer.decrypt(remoteEndedReply)).rejects.toThrow(STALE)
     await expect(dialer.decrypt(failedReply)).rejects.toThrow(STALE)
 
