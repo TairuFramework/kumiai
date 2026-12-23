@@ -130,6 +130,7 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
       else if (kind === 'join') copyEntry(source.joins, target.joins)
       else if (kind === 'announcement' && !key.endsWith('*'))
         copyEntry(source.announcements, target.announcements)
+      else if (kind === 'address') copyEntry(source.addresses, target.addresses)
       else if (kind === 'hub') copyEntry(source.hubs, target.hubs)
       else if (kind === 'group') publishGroup(transaction, unit)
       revisions.set(unit, (revisions.get(unit) ?? 0) + 1)

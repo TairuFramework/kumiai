@@ -105,17 +105,20 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       params.logger?.warn('Group shutdown failed', { groupID, error })
     }
   }
-  const hubs = createDeviceHubConnections(params, async (hubURL, error) => {
-    if (work.signal.aborted) return
-    await Promise.all(
-      [...views]
-        .filter(([, view]) => view.hubURL === hubURL)
-        .map(async ([groupID]) => {
-          const runtime = runtimes.get(groupID)
-          if (runtime != null) await fail(groupID, runtime, error)
-        }),
-    )
-  })
+  const hubs = createDeviceHubConnections(
+    { ...params, onHubIdentityChanged: (change) => emitter.fire('securityNotice', change) },
+    async (hubURL, error) => {
+      if (work.signal.aborted) return
+      await Promise.all(
+        [...views]
+          .filter(([, view]) => view.hubURL === hubURL)
+          .map(async ([groupID]) => {
+            const runtime = runtimes.get(groupID)
+            if (runtime != null) await fail(groupID, runtime, error)
+          }),
+      )
+    },
+  )
   let disposing: Promise<void> | undefined
   const start = (groupID: string, runtime: GroupRuntime<Protocols>) => {
     return work

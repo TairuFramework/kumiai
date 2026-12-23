@@ -327,3 +327,101 @@ test('private HTTP does not store a hint that the hub refused', async () => {
   expect(await f.records.getServerDID(privateURL)).toBeNull()
   expect(f.readStoreID).not.toHaveBeenCalled()
 })
+
+test('a refused address owns the identity lookup and store check despite mapping changes', async () => {
+  const resolveHubURL = vi.fn(() => 'https://other.example/')
+  const f = await fixture(createHubAddresses({ resolveHubURL }))
+  await f.records.setServerDID({ hubURL, expected: null, serverDID: 'did:key:old' })
+  f.setDID('did:key:new')
+  const address = 'https://refused.example/relay'
+  expect(
+    await f.resolver.refresh({
+      hubURL,
+      address,
+      refusedDID: 'did:key:old',
+      expectedStoreID: 'store',
+    }),
+  ).toBe('did:key:new')
+  expect(resolveHubURL).not.toHaveBeenCalled()
+  expect(f.fetch.mock.calls[0]?.[0]).toBe('https://refused.example/info')
+  expect(f.readStoreID).toHaveBeenCalledWith({
+    hubURL,
+    address,
+    serverDID: 'did:key:new',
+    signal: undefined,
+  })
+  expect(await f.resolver.dialURL({ hubURL, address })).toBe(address)
+  expect(resolveHubURL).not.toHaveBeenCalled()
+})
+
+test('stopping the resolver owner aborts an in-flight information request', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const owner = new AbortController()
+  const started = Promise.withResolvers<void>()
+  const stopped = vi.fn()
+  const resolver = createHubIdentityResolver({
+    signal: owner.signal,
+    records: async () => (await storage.device(storage.base)).hubs,
+    runtime: createRuntime({
+      fetch: async (_url, init) => {
+        started.resolve()
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              stopped()
+              reject(init.signal?.reason)
+            },
+            { once: true },
+          )
+        })
+      },
+    }),
+    readStoreID: async () => 'store',
+  })
+  const pending = resolver.resolve({ hubURL, signal: owner.signal })
+  await started.promise
+  owner.abort(new Error('Stopped'))
+  await expect(pending).rejects.toThrow('Stopped')
+  expect(stopped).toHaveBeenCalledOnce()
+})
+
+test('an aborted store check cannot install a changed identity when it completes late', async () => {
+  const f = await fixture()
+  await f.resolver.resolve({ hubURL })
+  f.setDID('did:key:new')
+  const started = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<string>()
+  f.readStoreID.mockImplementation(async () => {
+    started.resolve()
+    return held.promise
+  })
+  const owner = new AbortController()
+  const pending = f.resolver.refresh({
+    hubURL,
+    address: hubURL,
+    refusedDID: 'did:key:old',
+    expectedStoreID: 'store',
+    signal: owner.signal,
+  })
+  await started.promise
+  owner.abort(new Error('Stopped'))
+  held.resolve('store')
+  await expect(pending).rejects.toThrow('Stopped')
+  expect(await f.records.getServerDID(hubURL)).toBe('did:key:old')
+  expect(f.onChanged).not.toHaveBeenCalled()
+})
+
+test('an explicit refused address must pass the address rules before lookup', async () => {
+  const f = await fixture()
+  await expect(
+    f.resolver.refresh({
+      hubURL,
+      address: 'http://public.example/',
+      refusedDID: 'did:key:old',
+      expectedStoreID: 'store',
+    }),
+  ).rejects.toThrow('HTTPS')
+  expect(f.fetch).not.toHaveBeenCalled()
+  expect(f.readStoreID).not.toHaveBeenCalled()
+})

@@ -134,6 +134,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
 }
 export type DeviceEventMap = {
   healthChanged: { groupID: string; health: GroupHealth }
+  securityNotice: { hubURL: string; previousDID: string; serverDID: string }
   hubStatus: { hubURL: string; status: HubLikeEvent }
   groupJoined: {
     cause: 'create' | 'join' | 'rejoin'

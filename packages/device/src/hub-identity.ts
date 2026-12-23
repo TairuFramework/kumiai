@@ -11,20 +11,23 @@ export type ResolveHubIdentityParams = { hubURL: string; hint?: string; signal?:
 export type RefreshHubIdentityParams = {
   hubURL: string
   refusedDID: string
+  address?: string
   expectedStoreID: string | null
   signal?: AbortSignal
 }
 export type HubIdentityResolver = {
   resolve(params: ResolveHubIdentityParams): Promise<string>
   refresh(params: RefreshHubIdentityParams): Promise<string>
-  dialURL(params: { hubURL: string; signal?: AbortSignal }): Promise<string>
+  dialURL(params: { hubURL: string; address?: string; signal?: AbortSignal }): Promise<string>
 }
 export type CreateHubIdentityResolverParams = {
+  signal?: AbortSignal
   addresses?: HubAddresses
   records: () => Promise<HubRecordStore>
   readStoreID: (params: {
     hubURL: string
     serverDID: string
+    address?: string
     signal?: AbortSignal
   }) => Promise<string>
   runtime: Runtime
@@ -80,7 +83,8 @@ export function createHubIdentityResolver(
     dialURL?: string
   }): Promise<HubLookup> => {
     const { hubURL, refusedDID } = input
-    const dialURL = input.dialURL ?? (await addresses.dial(hubURL))
+    const dialURL =
+      input.dialURL == null ? await addresses.dial(hubURL) : addresses.canonical(input.dialURL)
     const key = JSON.stringify([hubURL, dialURL])
     const running = pending.get(key)
     if (running != null) return running
@@ -98,7 +102,11 @@ export function createHubIdentityResolver(
     )
       throw failed.error
     const work = (async () => {
-      const info = await fetchHubInfo({ hubURL: dialURL, fetch: params.runtime.fetch })
+      const info = await fetchHubInfo({
+        hubURL: dialURL,
+        fetch: params.runtime.fetch,
+        signal: params.signal,
+      })
       const result = { info, dialURL }
       cached.set(key, { result, at: params.runtime.monotonicNow() })
       return result
@@ -121,7 +129,7 @@ export function createHubIdentityResolver(
     let result: HubLookup
     try {
       result = await awaitSourceWork({
-        work: lookup({ hubURL, refusedDID: input.refusedDID }),
+        work: lookup({ hubURL, refusedDID: input.refusedDID, dialURL: input.address }),
         signal: input.signal,
       })
     } catch (error) {
@@ -141,7 +149,12 @@ export function createHubIdentityResolver(
       return knownDID
     }
     const check = async (serverDID: string) => {
-      const observedStoreID = await params.readStoreID({ hubURL, serverDID, signal: input.signal })
+      const observedStoreID = await params.readStoreID({
+        hubURL,
+        serverDID,
+        ...(input.address == null ? {} : { address: result.dialURL }),
+        signal: input.signal,
+      })
       if (input.expectedStoreID != null && observedStoreID !== input.expectedStoreID)
         throw new HubStoreChangedError({ expectedStoreID: input.expectedStoreID, observedStoreID })
       input.signal?.throwIfAborted()
@@ -173,10 +186,10 @@ export function createHubIdentityResolver(
       if (winner == null) throw new Error('Missing hub identity')
       return winner
     },
-    dialURL: async ({ hubURL: input, signal }) => {
+    dialURL: async ({ hubURL: input, address, signal }) => {
       signal?.throwIfAborted()
       const hubURL = addresses.canonical(input)
-      const dialURL = await addresses.dial(hubURL)
+      const dialURL = address == null ? await addresses.dial(hubURL) : addresses.canonical(address)
       signal?.throwIfAborted()
       const url = new URL(dialURL)
       if (url.pathname !== '/' || url.search !== '') return dialURL

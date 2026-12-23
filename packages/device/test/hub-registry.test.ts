@@ -510,3 +510,75 @@ test('private registry keys use stored canonical URLs and never mapped addresses
   expect(mapping).not.toHaveBeenCalled()
   await Promise.all([a.dispose(), b.dispose(), c.dispose()])
 })
+
+test('an authenticated opening keeps its lease for identity, candidates, selection and denial', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'opening')).localLog })
+  let adapter: CreateAuthenticatedHubLikeParams | undefined
+  const registry = createHubRegistry({
+    create: (params) => {
+      if (params.authenticatedHub == null) throw new Error('Expected authenticated hub')
+      adapter = params
+      return {
+        ...local,
+        connected: false,
+        pinStoreID: () => {},
+        reconnect: async () => true,
+        retryNow: async () => true,
+        dispose: async () => {},
+      }
+    },
+  })
+  const identity = await createMultiKeyIdentity({
+    writeSeed: new Uint8Array(32).fill(7),
+    authoritySeed: new Uint8Array(32).fill(8),
+    agreementSeed: new Uint8Array(32).fill(9),
+  })
+  const held = Promise.withResolvers<string>()
+  const selected = vi.fn()
+  const denied = vi.fn(async () => false)
+  const candidates = vi.fn(async () => [])
+  const params = {
+    hubURL: 'https://hub.example/',
+    runtime: createRuntime(),
+    localDID: identity.id,
+    authenticatedHub: {
+      identity,
+      getHubDID: () => identity.id,
+      resolveHubDID: () => held.promise,
+      candidates,
+      onCandidate: selected,
+      createTransport: async () => {
+        throw new Error('Unexpected dial')
+      },
+    },
+    onAccessDenied: denied,
+  }
+  const first = registry.acquire(params)
+  if (adapter == null) throw new Error('Missing adapter')
+  const auth = adapter.authenticatedHub
+  const signal = new AbortController().signal
+  const resolving = auth.resolveHubDID?.(signal)
+  const secondCandidates = vi.fn(async () => [])
+  const second = registry.acquire({
+    ...params,
+    authenticatedHub: {
+      ...params.authenticatedHub,
+      candidates: secondCandidates,
+    },
+  })
+  await first.dispose()
+  held.resolve(identity.id)
+  await resolving
+  await auth.candidates?.(signal)
+  auth.onCandidate?.('https://home.example/')
+  await adapter.onAccessDenied?.({ refusedDID: identity.id })
+  expect(candidates).toHaveBeenCalledOnce()
+  expect(secondCandidates).not.toHaveBeenCalled()
+  expect(selected).toHaveBeenCalledWith('https://home.example/')
+  expect(denied).toHaveBeenCalledOnce()
+  await auth.resolveHubDID?.(signal)
+  await auth.candidates?.(signal)
+  expect(secondCandidates).toHaveBeenCalledOnce()
+  await second.dispose()
+})

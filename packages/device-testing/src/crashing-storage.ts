@@ -119,6 +119,8 @@ export function createCrashingStorage<TScope>(
             call(scope, true, () => port.presence.deleteAnnouncement(...args)),
         },
         hubs: {
+          getAddress: (...args) => call(scope, false, () => port.hubs.getAddress(...args)),
+          setAddress: (...args) => call(scope, true, () => port.hubs.setAddress(...args)),
           getServerDID: (...args) => call(scope, false, () => port.hubs.getServerDID(...args)),
           setServerDID: (...args) => call(scope, true, () => port.hubs.setServerDID(...args)),
         },

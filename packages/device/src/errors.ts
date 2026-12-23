@@ -93,3 +93,10 @@ export class GroupForgottenError extends Error {
     super('Group was forgotten')
   }
 }
+
+export class HubAddressMissingError extends Error {
+  constructor(hubURL: string) {
+    super(`No address for hub ${hubURL}`)
+    this.name = 'HubAddressMissingError'
+  }
+}

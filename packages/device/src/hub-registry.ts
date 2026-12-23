@@ -83,8 +83,9 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           }
           signal.throwIfAborted()
         }
+        let opening: Dialer | undefined
         const onAccessDenied = async (denial: HubAccessDenial) =>
-          (await current().onAccessDenied?.(denial)) ?? false
+          (await (opening ?? current()).onAccessDenied?.(denial)) ?? false
         const shared: HubParams =
           adapterParams.authenticatedHub != null
             ? {
@@ -92,12 +93,13 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                 authenticatedHub: {
                   ...adapterParams.authenticatedHub,
                   getHubDID: () => {
-                    const live = current().authenticatedHub
+                    const live = (opening ?? current()).authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     return live.getHubDID()
                   },
                   resolveHubDID: async (signal) => {
-                    const live = current().authenticatedHub
+                    opening = current()
+                    const live = (opening ?? current()).authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     const did =
                       live.resolveHubDID == null
@@ -106,9 +108,23 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                     if (did == null) throw new Error('Hub DID is unavailable before connection')
                     return did
                   },
+                  get candidates() {
+                    const live = (opening ?? current()).authenticatedHub
+                    if (live?.candidates == null) return undefined
+                    return async (signal: AbortSignal) => {
+                      await waitForPrevious(signal)
+                      const live = (opening ?? current()).authenticatedHub
+                      if (live?.candidates == null) throw new Error('Expected candidate lease')
+                      return live.candidates(signal)
+                    }
+                  },
+                  onCandidate: (address: string) => {
+                    const live = (opening ?? current()).authenticatedHub
+                    live?.onCandidate?.(address)
+                  },
                   createTransport: async (signal) => {
                     await waitForPrevious(signal)
-                    const live = current().authenticatedHub
+                    const live = (opening ?? current()).authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     return live.createTransport(signal)
                   },
@@ -118,8 +134,9 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
             : {
                 ...adapterParams,
                 createClient: async (signal) => {
+                  opening = current()
                   await waitForPrevious(signal)
-                  const live = current().createClient
+                  const live = opening.createClient
                   if (live == null) throw new Error('Expected client lease')
                   return live(signal)
                 },

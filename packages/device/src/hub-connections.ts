@@ -5,6 +5,7 @@ import {
   computeBackoff,
   HubClient,
   type HubLikeEvent,
+  HubStoreChangedError,
   type ReconnectingDeviceHub,
 } from '@kumiai/hub-client'
 import {
@@ -24,7 +25,13 @@ import { createHubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
 
 export function createDeviceHubConnections<TScope, Protocols extends DeviceProtocols>(
-  params: CreateDeviceParams<TScope, Protocols>,
+  params: CreateDeviceParams<TScope, Protocols> & {
+    onHubIdentityChanged?: (change: {
+      hubURL: string
+      previousDID: string
+      serverDID: string
+    }) => void
+  },
   onFailure: (hubURL: string, error: unknown) => Promise<void> = async () => {},
 ) {
   const addresses = params.addresses ?? createHubAddresses()
@@ -60,21 +67,42 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       .catch(() => {})
     return pending
   }
-  const transport = async (hubURL: string, signal: AbortSignal) => {
-    const dialURL = await resolver.dialURL({ hubURL, signal })
+  const transport = async ({
+    hubURL,
+    signal,
+    address,
+  }: {
+    hubURL: string
+    signal: AbortSignal
+    address?: string
+  }) => {
+    const dialURL = await resolver.dialURL({ hubURL, signal, address })
     signal.throwIfAborted()
-    return params.createHubTransport == null
-      ? new ClientTransport<HubProtocol>({ url: dialURL, fetch: params.runtime.fetch })
-      : await params.createHubTransport({ dialURL, signal })
+    const work = Promise.resolve(
+      params.createHubTransport == null
+        ? new ClientTransport<HubProtocol>({ url: dialURL, fetch: params.runtime.fetch })
+        : params.createHubTransport({ dialURL, signal }),
+    ).then(async (transport) => {
+      if (signal.aborted) {
+        await transport.dispose()
+        signal.throwIfAborted()
+      }
+      return transport
+    })
+    return await awaitSourceWork({ work, signal })
   }
   const resolver = createHubIdentityResolver({
     addresses,
+    signal: lifetime.signal,
     refreshIntervalMs: 0,
+    onChanged: params.onHubIdentityChanged,
     runtime: params.runtime,
     logger: params.logger,
     records: async () => {
       const records = (await params.storage.device(params.storage.base)).hubs
       return {
+        getAddress: (url) => records.getAddress(url),
+        setAddress: (input) => records.setAddress(input),
         getServerDID: async (url) => pins.get(url) ?? (await records.getServerDID(url)),
         setServerDID: async ({ hubURL, expected, serverDID }) => {
           const current = pins.get(hubURL) ?? (await records.getServerDID(hubURL))
@@ -84,10 +112,10 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         },
       }
     },
-    readStoreID: async ({ hubURL, serverDID, signal }) => {
-      const owner = signal ?? new AbortController().signal
+    readStoreID: async ({ hubURL, serverDID, signal, address }) => {
+      const owner = AbortSignal.any([signal ?? lifetime.signal, AbortSignal.timeout(5000)])
       const client = new Client<HubProtocol>({
-        transport: await transport(hubURL, owner),
+        transport: await transport({ hubURL, signal: owner, address }),
         identity: params.identity,
         crypto: params.crypto,
         serverID: serverDID,
@@ -96,7 +124,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       })
       const hub = new HubClient({ client })
       try {
-        return (await awaitSourceWork({ work: hub.info(), signal })).storeID
+        return (await awaitSourceWork({ work: hub.info(), signal: owner })).storeID
       } finally {
         await hub.dispose()
       }
@@ -164,13 +192,20 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       const hubURL = addresses.canonical(input.hubURL)
       await releasing.get(hubURL)
       input.signal.throwIfAborted()
+      lifetime.signal.throwIfAborted()
       const saved = await (await params.storage.device(params.storage.base)).hubs.getServerDID(
         hubURL,
       )
       if (saved != null && !pins.has(hubURL)) pins.set(hubURL, saved)
       if (input.resolveDID) await resolver.resolve({ hubURL, signal: input.signal })
+      input.signal.throwIfAborted()
+      lifetime.signal.throwIfAborted()
       let lease = leases.get(hubURL)
       if (lease == null) {
+        const refusedAddresses = new Set<string>()
+        let firstOpening = true
+        let knownBeforeResolve = saved != null || input.hint != null
+        let refreshAddress: string | undefined
         lease = registry.acquire({
           hubURL,
           hubStoreID: input.hubStoreID,
@@ -182,21 +217,87 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
             crypto: params.crypto,
             getHubDID: () => pins.get(hubURL),
             resolveHubDID: async (signal) => {
+              knownBeforeResolve = firstOpening
+                ? saved != null || input.hint != null
+                : pins.has(hubURL) ||
+                  input.hint != null ||
+                  (await (
+                    await params.storage.device(params.storage.base)
+                  ).hubs.getServerDID(hubURL)) != null
+              firstOpening = false
               const did = await resolver.resolve({ hubURL, hint: input.hint, signal })
               pins.set(hubURL, did)
               return did
             },
-            createTransport: (signal) => transport(hubURL, signal),
+            createTransport: (signal) => transport({ hubURL, signal, address: refreshAddress }),
+            ...(addresses.hasResolver === false
+              ? {}
+              : {
+                  candidates: async (signal: AbortSignal) => {
+                    const refreshed = refreshAddress
+                    refreshAddress = undefined
+                    let candidates =
+                      refreshed == null ? await addresses.dialAll(hubURL) : [refreshed]
+                    signal.throwIfAborted()
+                    const records = (await params.storage.device(params.storage.base)).hubs
+                    const known = knownBeforeResolve
+                    if (!known) candidates = candidates.slice(0, 1)
+                    else {
+                      const last = await records.getAddress(hubURL)
+                      if (last != null && candidates.includes(last))
+                        candidates = [last, ...candidates.filter((address) => address !== last)]
+                    }
+                    candidates.sort(
+                      (a, b) => Number(refusedAddresses.has(a)) - Number(refusedAddresses.has(b)),
+                    )
+                    signal.throwIfAborted()
+                    return candidates.map((address) => ({
+                      address,
+                      createTransport: (signal: AbortSignal) =>
+                        transport({ hubURL, signal, address }),
+                    }))
+                  },
+                  onCandidate: (address: string) => {
+                    refusedAddresses.clear()
+                    refreshAddress = undefined
+                    void (async () => {
+                      lifetime.signal.throwIfAborted()
+                      const records = (await params.storage.device(params.storage.base)).hubs
+                      lifetime.signal.throwIfAborted()
+                      await records.setAddress({ hubURL, address })
+                    })().catch((error) =>
+                      params.logger?.warn('Hub address save failed', { hubURL, error }),
+                    )
+                  },
+                }),
           },
-          onAccessDenied: async ({ refusedDID }) => {
+          onAccessDenied: async ({ refusedDID, address }) => {
             if (refusedDID == null) return false
-            const did = await resolver.refresh({
-              hubURL,
-              refusedDID,
-              expectedStoreID: lease?.connectionGate?.expectedStoreID ?? null,
-              signal: lifetime.signal,
-            })
+            let did: string
+            try {
+              did = await resolver.refresh({
+                hubURL,
+                refusedDID,
+                address,
+                expectedStoreID: lease?.connectionGate?.expectedStoreID ?? null,
+                signal: lifetime.signal,
+              })
+            } catch (error) {
+              lifetime.signal.throwIfAborted()
+              if (error instanceof HubStoreChangedError && address != null) {
+                refusedAddresses.add(address)
+                params.logger?.warn('Hub address belongs to another store', {
+                  hubURL,
+                  address,
+                  error,
+                })
+                return false
+              }
+              throw error
+            }
+            lifetime.signal.throwIfAborted()
             pins.set(hubURL, did)
+            if (did !== refusedDID) refreshAddress = address
             return did !== refusedDID
           },
         })
