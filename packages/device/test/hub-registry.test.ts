@@ -70,6 +70,7 @@ test('leases dial through newest live owner, release once and revoke retained ca
           drained: async () => {},
         },
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose,
       }
@@ -152,6 +153,7 @@ test('store conflicts are refused and a failed adapter is evicted', async () => 
         if (pin != null && id !== pin) throw new Error('conflicting store')
         pin = id
       },
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -188,6 +190,7 @@ test('long and short DIDs share a registry entry', async () => {
       ...local,
       connected: false,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -214,6 +217,7 @@ test('releasing an older lease leaves the replacement subscription alive', async
       ...local,
       connected: true,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -251,6 +255,7 @@ test.each([false, true])('new dialing waits for disposal, including failure %s',
         ...local,
         connected: false,
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose: () => closing.promise,
       }
@@ -295,6 +300,7 @@ test('failed and unsubscribed bindings are forgotten', async () => {
       },
       unsubscribe,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -331,6 +337,7 @@ test('successive releases retain the oldest disposal barrier', async () => {
         ...local,
         connected: false,
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose: async () => {
           if (first) await closing.promise
@@ -444,6 +451,7 @@ test('a stuck disposal permits a successor after five seconds', async () => {
         ...local,
         connected: false,
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose: () => new Promise(() => {}),
       }
@@ -481,6 +489,7 @@ test('private registry keys use stored canonical URLs and never mapped addresses
       ...local,
       connected: false,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),

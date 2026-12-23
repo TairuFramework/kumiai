@@ -28,6 +28,7 @@ async function fixture(error: unknown) {
       control: fail,
     },
     pinStoreID: () => {},
+    reconnect: async () => true,
     retryNow: async () => true,
     dispose: async () => {},
   }
