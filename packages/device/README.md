@@ -102,7 +102,7 @@ The saved log source stays the same. Existing group and protocol surfaces use th
 If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
-Hub changes, presence, tunnels and health APIs are not implemented yet.
+Hub changes, presence and tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage
@@ -161,7 +161,7 @@ All device leases use the `authenticatedHub` form, including unanchored groups.
 
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
-refuses every call, and is never used to connect again. Each opening takes its identity, addresses and callbacks from one live lease.
+refuses every call, and is never used to connect again. Each opening takes its identity, addresses and callbacks from one live lease. A refused connection is handled by a lease that is still live.
 Anchored groups need a lease acquired with `authenticatedHub`. Leases on one hub must use the same form.
 A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
 

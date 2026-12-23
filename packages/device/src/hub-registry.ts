@@ -113,7 +113,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           if (latest == null) throw new Error('shared hub adapter has no live lease')
           return latest
         }
-        const previous = disposing.get(key)
+        let previous = disposing.get(key)
         const waitForPrevious = async (signal: AbortSignal) => {
           if (previous != null) {
             let timer: ReturnType<typeof setTimeout> | undefined
@@ -125,6 +125,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
             })
             try {
               await awaitSourceWork({ work: Promise.race([previous, timeout]), signal })
+              previous = undefined
             } finally {
               clearTimeout(timer)
             }
@@ -133,7 +134,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
         }
         let opening: Dialer | undefined
         const onAccessDenied = async (denial: HubAccessDenial) =>
-          (await (opening ?? current()).onAccessDenied?.(denial)) ?? false
+          (await (opening != null && dialers.includes(opening)
+            ? opening
+            : current()
+          ).onAccessDenied?.(denial)) ?? false
         const shared: HubParams =
           adapterParams.authenticatedHub != null
             ? {
@@ -147,7 +151,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                   },
                   resolveHubDID: async (signal) => {
                     opening = current()
-                    const live = (opening ?? current()).authenticatedHub
+                    const live = opening.authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     const did =
                       live.resolveHubDID == null

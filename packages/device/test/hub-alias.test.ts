@@ -23,14 +23,16 @@ test('equivalent peer DID forms have the same alias', async () => {
   expect(hubAliasURL(identity.longForm)).toBe(hubAliasURL(identity.id))
 })
 
-test.each(['https://hub.invalid/', 'https://INVALID./', 'https://invalid/'])(
-  'canonical accepts an alias but dial refuses %s',
-  async (alias) => {
-    const addresses = createHubAddresses()
-    expect(addresses.canonical(alias)).toBe(new URL(alias).toString())
-    await expect(addresses.dial(alias)).rejects.toBeInstanceOf(HubAddressMissingError)
-  },
-)
+test.each([
+  'https://hub.invalid/',
+  'https://INVALID./',
+  'https://invalid/',
+  'https://hub.invalid../',
+])('canonical accepts an alias but dial refuses %s', async (alias) => {
+  const addresses = createHubAddresses()
+  expect(addresses.canonical(alias)).toBe(new URL(alias).toString())
+  await expect(addresses.dial(alias)).rejects.toBeInstanceOf(HubAddressMissingError)
+})
 
 test('lists filter invalid names and accept explicit alias mappings', async () => {
   const alias = hubAliasURL('did:example:hub')

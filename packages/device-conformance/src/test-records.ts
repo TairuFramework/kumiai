@@ -93,6 +93,11 @@ export function testRecords<TScope>(
           }),
         ).rejects.toThrow('Rollback')
         expect(await hubs.getAddress(hubURL)).toBe(address)
+        const other = 'https://second.example'
+        expect(await hubs.getAddress(other)).toBeNull()
+        await hubs.setAddress({ hubURL: other, address: 'https://other.example/' })
+        expect(await hubs.getAddress(hubURL)).toBe(address)
+        expect(await hubs.getAddress(other)).toBe('https://other.example/')
         await s.withTransaction(s.base, async (tx) => {
           await (await s.device(tx)).hubs.setAddress({ hubURL, address: 'https://work.example/' })
         })

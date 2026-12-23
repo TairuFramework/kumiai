@@ -130,6 +130,41 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       }
     },
   })
+  const refreshAnywhere = async ({
+    hubURL,
+    refusedDID,
+    audience,
+    expectedStoreID,
+    signal,
+  }: {
+    hubURL: string
+    refusedDID: string
+    audience?: string
+    expectedStoreID: string
+    signal: AbortSignal
+  }): Promise<string> => {
+    const list = await addresses.dialAll(hubURL)
+    if (audience == null || list.length === 1)
+      return resolver.refresh({ hubURL, refusedDID, expectedStoreID, signal })
+    let failure: unknown
+    for (const address of list) {
+      try {
+        const did = await resolver.refresh({
+          hubURL,
+          refusedDID,
+          address,
+          expectedStoreID,
+          signal,
+        })
+        if (normalizeDID(did) === normalizeDID(audience)) return did
+      } catch (error) {
+        signal.throwIfAborted()
+        failure = error
+      }
+    }
+    if (failure != null) throw failure
+    return refusedDID
+  }
   const source = async (
     hubURL: string,
     lease: ReconnectingDeviceHub,
@@ -146,9 +181,10 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         let did = pins.get(hubURL) ?? (await resolver.resolve({ hubURL, signal }))
         const audience = lease.chain?.audience
         if (audience == null || normalizeDID(did) !== normalizeDID(audience)) {
-          did = await resolver.refresh({
+          did = await refreshAnywhere({
             hubURL,
             refusedDID: did,
+            audience,
             expectedStoreID: storeID,
             signal,
           })

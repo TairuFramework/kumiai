@@ -475,6 +475,10 @@ test('a stuck disposal permits a successor after five seconds', async () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(dial).toHaveBeenCalledTimes(1)
     await pending
+    const next = adapters[1]?.createClient(new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dial).toHaveBeenCalledTimes(2)
+    await next
   } finally {
     vi.useRealTimers()
   }
@@ -511,7 +515,7 @@ test('private registry keys use stored canonical URLs and never mapped addresses
   await Promise.all([a.dispose(), b.dispose(), c.dispose()])
 })
 
-test('an authenticated opening keeps its lease for identity, candidates, selection and denial', async () => {
+test('an authenticated opening keeps its lease for identity, candidates and selection, and a denial goes to a live lease', async () => {
   const s = await createMemoryDeviceWorld().open()
   const local = createLocalLogHub({ store: (await s.group(s.base, 'opening')).localLog })
   let adapter: CreateAuthenticatedHubLikeParams | undefined
@@ -560,8 +564,10 @@ test('an authenticated opening keeps its lease for identity, candidates, selecti
   const signal = new AbortController().signal
   const resolving = auth.resolveHubDID?.(signal)
   const secondCandidates = vi.fn(async () => [])
+  const secondDenied = vi.fn(async () => true)
   const second = registry.acquire({
     ...params,
+    onAccessDenied: secondDenied,
     authenticatedHub: {
       ...params.authenticatedHub,
       candidates: secondCandidates,
@@ -572,13 +578,49 @@ test('an authenticated opening keeps its lease for identity, candidates, selecti
   await resolving
   await auth.candidates?.(signal)
   auth.onCandidate?.('https://home.example/')
-  await adapter.onAccessDenied?.({ refusedDID: identity.id })
+  expect(await adapter.onAccessDenied?.({ refusedDID: identity.id })).toBe(true)
   expect(candidates).toHaveBeenCalledOnce()
   expect(secondCandidates).not.toHaveBeenCalled()
   expect(selected).toHaveBeenCalledWith('https://home.example/')
-  expect(denied).toHaveBeenCalledOnce()
+  expect(denied).not.toHaveBeenCalled()
+  expect(secondDenied).toHaveBeenCalledOnce()
   await auth.resolveHubDID?.(signal)
   await auth.candidates?.(signal)
   expect(secondCandidates).toHaveBeenCalledOnce()
   await second.dispose()
+})
+
+test('a denial after the opening lease was released reaches a live lease', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  let adapter: CreateHubLikeParams | undefined
+  const registry = createHubRegistry({
+    create: (p) => {
+      if (p.createClient == null) throw new Error('Expected client')
+      adapter = p
+      return {
+        ...local,
+        connected: true,
+        pinStoreID: () => {},
+        reconnect: async () => true,
+        retryNow: async () => true,
+        dispose: async () => {},
+      }
+    },
+  })
+  const base = {
+    hubURL: 'https://hub.example',
+    runtime: createRuntime(),
+    localDID: 'did:key:z6MkDevice',
+    createClient: vi.fn(),
+  }
+  const released = vi.fn(async () => false)
+  const live = vi.fn(async () => true)
+  const first = registry.acquire({ ...base, onAccessDenied: released })
+  await adapter?.createClient(new AbortController().signal)
+  registry.acquire({ ...base, onAccessDenied: live })
+  await first.dispose()
+  expect(await adapter?.onAccessDenied?.({ refusedDID: 'did:key:refused' })).toBe(true)
+  expect(released).not.toHaveBeenCalled()
+  expect(live).toHaveBeenCalledOnce()
 })

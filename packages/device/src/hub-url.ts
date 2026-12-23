@@ -52,7 +52,7 @@ function isPrivateHost(hostname: string): boolean {
 }
 
 export function assertHubDialAddress(address: string): string {
-  const hostname = new URL(address).hostname.replace(/\.$/, '')
+  const hostname = new URL(address).hostname.replace(/\.+$/, '')
   if (hostname === 'invalid' || hostname.endsWith('.invalid'))
     throw new HubAddressMissingError(address)
   return address

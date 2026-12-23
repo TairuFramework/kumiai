@@ -384,3 +384,45 @@ test('network changes retain healthy connections and replace silent open connect
   await expect.poll(() => connections).toBe(count + 1)
   await expect.poll(() => group.health().hub).toBe('connected')
 }, 15_000)
+
+test('a device that joins a shared connection with an old identity asks every address', async () => {
+  const wire = wireFixture(cleanup, { authorize: () => true })
+  const hubURL = 'https://hub.example/'
+  const home = 'https://home.example/relay'
+  const work = 'https://work.example/relay'
+  const addresses = createHubAddresses({ resolveHubURL: () => [home, work] })
+  const hubs = createHubRegistry({ addresses })
+  const identity = await deviceIdentity()
+  const open = async (serverDID: string) => {
+    const storage = await createMemoryDeviceWorld().open()
+    const records = (await storage.device(storage.base)).hubs
+    await records.setServerDID({ hubURL, expected: null, serverDID })
+    const device = await createDevice({
+      identity,
+      storage,
+      addresses,
+      hubs,
+      runtime: createRuntime({
+        fetch: async (url) => {
+          if (String(url).includes('home')) throw new Error('Home unreachable')
+          return Response.json({ did: wire.identity.id, protocols: {} })
+        },
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      createHubTransport: async ({ dialURL }: { dialURL: string; signal: AbortSignal }) => {
+        if (dialURL === home) throw new Error('Home unreachable')
+        return wire.openTransport()
+      },
+    })
+    cleanup.push(() => device.dispose())
+    return { device, records }
+  }
+  const first = await open(wire.identity.id)
+  const group = await first.device.createGroup({ hub: hubURL, anchored: false })
+  await expect.poll(() => group.health().running).toBe(true)
+  const second = await open((await deviceIdentity()).id)
+  const late = await second.device.createGroup({ hub: hubURL, anchored: false })
+  await expect.poll(() => late.health().running, { timeout: 5000 }).toBe(true)
+  await expect.poll(() => second.records.getServerDID(hubURL)).toBe(wire.identity.id)
+})

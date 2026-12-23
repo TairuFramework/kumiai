@@ -441,7 +441,7 @@ test.each([false, true])(
     expect(await f.resolver.dialURL({ hubURL })).toBe('https://hub.example/fresh')
     if (reject) late.reject(new Error('old network'))
     else late.resolve(Response.json({ did: 'did:key:old', protocols: { relay: '/old' } }))
-    await old
+    expect(await old).toBe('https://hub.example/fresh')
     expect(await f.resolver.dialURL({ hubURL })).toBe('https://hub.example/fresh')
     expect(f.fetch).toHaveBeenCalledTimes(2)
   },
@@ -466,9 +466,9 @@ test('a stale lookup failure does not delay a new network lookup', async () => {
   const old = f.resolver.dialURL({ hubURL })
   await expect.poll(() => f.fetch.mock.calls.length).toBe(1)
   f.resolver.invalidate()
-  late.reject(new Error('old network'))
-  await old
   f.fetch.mockResolvedValue(Response.json({ did: 'did:key:fresh', protocols: { relay: '/fresh' } }))
+  late.reject(new Error('old network'))
+  expect(await old).toBe('https://hub.example/fresh')
   expect(await f.resolver.dialURL({ hubURL })).toBe('https://hub.example/fresh')
   expect(f.fetch).toHaveBeenCalledTimes(2)
 })
@@ -502,3 +502,31 @@ test.each([false, true])(
     expect(f.fetch).toHaveBeenCalledTimes(2)
   },
 )
+
+test('an identity answered by the previous network is not trusted', async () => {
+  const f = await fixture()
+  const late = Promise.withResolvers<Response>()
+  f.fetch.mockImplementationOnce(() => late.promise)
+  const resolving = f.resolver.resolve({ hubURL })
+  await expect.poll(() => f.fetch.mock.calls.length).toBe(1)
+  f.resolver.invalidate()
+  f.setDID('did:key:fresh')
+  late.resolve(Response.json({ did: 'did:key:previous', protocols: {} }))
+  expect(await resolving).toBe('did:key:fresh')
+  expect(await f.records.getServerDID(hubURL)).toBe('did:key:fresh')
+})
+
+test('a lookup that spans a network change dials the new address', async () => {
+  const late = Promise.withResolvers<Response>()
+  const resolveHubURL = vi
+    .fn()
+    .mockResolvedValueOnce('https://old.example/')
+    .mockResolvedValue('https://new.example/')
+  const f = await fixture(createHubAddresses({ resolveHubURL }))
+  f.fetch.mockImplementationOnce(() => late.promise)
+  const dialling = f.resolver.dialURL({ hubURL })
+  await expect.poll(() => f.fetch.mock.calls.length).toBe(1)
+  f.resolver.invalidate()
+  late.resolve(Response.json({ did: 'did:key:old', protocols: { relay: '/old' } }))
+  expect(await dialling).toBe('https://new.example/relay')
+})

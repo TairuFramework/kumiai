@@ -96,9 +96,18 @@ export function createHubIdentityResolver(
         ? await addresses.dial(hubURL)
         : assertHubDialAddress(addresses.canonical(input.dialURL))
     if (started !== generation) return lookup(input)
+    const follow = async (work: Promise<HubLookup>): Promise<HubLookup> => {
+      try {
+        const result = await work
+        return started === generation ? result : await lookup(input)
+      } catch (error) {
+        if (started === generation || params.signal?.aborted) throw error
+        return await lookup(input)
+      }
+    }
     const key = JSON.stringify([hubURL, dialURL])
     const running = pending.get(key)
-    if (running != null) return running
+    if (running != null) return follow(running)
     const held = cached.get(key)
     if (
       held != null &&
@@ -130,7 +139,7 @@ export function createHubIdentityResolver(
       if (pending.get(key) === work) pending.delete(key)
     }
     void work.then(finish, finish)
-    return work
+    return follow(work)
   }
   const refresh = async (input: RefreshHubIdentityParams): Promise<string> => {
     input.signal?.throwIfAborted()
@@ -181,6 +190,34 @@ export function createHubIdentityResolver(
     if (winner !== info.did) await check(winner)
     return winner
   }
+  const dialURL: HubIdentityResolver['dialURL'] = async (input) => {
+    const { address, signal } = input
+    signal?.throwIfAborted()
+    const started = generation
+    const outdated = () => address == null && started !== generation
+    const hubURL = addresses.canonical(input.hubURL)
+    const dialled =
+      address == null
+        ? await addresses.dial(hubURL)
+        : assertHubDialAddress(addresses.canonical(address))
+    signal?.throwIfAborted()
+    if (outdated()) return dialURL(input)
+    const url = new URL(dialled)
+    if (url.pathname !== '/' || url.search !== '') return dialled
+    let info: HubInfo | undefined
+    try {
+      info = (await awaitSourceWork({ work: lookup({ hubURL, dialURL: dialled }), signal })).info
+    } catch {
+      signal?.throwIfAborted()
+    }
+    if (outdated()) return dialURL(input)
+    const relay = info?.protocols.relay
+    if (relay == null) return dialled
+    const target = new URL(relay, dialled)
+    if (target.origin !== url.origin)
+      throw new Error(`Relay origin ${target.origin} differs from hub origin ${url.origin}`)
+    return addresses.canonical(target.toString())
+  }
   return {
     invalidate: () => {
       generation++
@@ -204,36 +241,6 @@ export function createHubIdentityResolver(
       if (winner == null) throw new Error('Missing hub identity')
       return winner
     },
-    dialURL: async ({ hubURL: input, address, signal }) => {
-      signal?.throwIfAborted()
-      const hubURL = addresses.canonical(input)
-      let started = generation
-      let dialURL =
-        address == null
-          ? await addresses.dial(hubURL)
-          : assertHubDialAddress(addresses.canonical(address))
-      while (address == null && started !== generation) {
-        signal?.throwIfAborted()
-        started = generation
-        dialURL = await addresses.dial(hubURL)
-      }
-      signal?.throwIfAborted()
-      const url = new URL(dialURL)
-      if (url.pathname !== '/' || url.search !== '') return dialURL
-      let info: HubInfo
-      try {
-        const result = await awaitSourceWork({ work: lookup({ hubURL, dialURL }), signal })
-        info = result.info
-      } catch {
-        signal?.throwIfAborted()
-        return dialURL
-      }
-      const relay = info.protocols.relay
-      if (relay == null) return dialURL
-      const target = new URL(relay, dialURL)
-      if (target.origin !== url.origin)
-        throw new Error(`Relay origin ${target.origin} differs from hub origin ${url.origin}`)
-      return addresses.canonical(target.toString())
-    },
+    dialURL,
   }
 }
