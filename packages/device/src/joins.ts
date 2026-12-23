@@ -134,7 +134,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         throw DeviceErrors.create('WELCOME_MISMATCH', { message: 'Welcome differs from invite' })
       const anchor = encodeGroupAnchor(group.anchor)
       const install = () =>
-        storage.withTransaction(storage.base, async (tx) => {
+        registry.withTransaction(storage.base, async (tx) => {
           const { current, request: latest } = await inspect(tx)
           if (latest?.status === 'consumed') {
             if (current == null) throw new GroupForgottenError()

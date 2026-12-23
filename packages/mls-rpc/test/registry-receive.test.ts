@@ -842,3 +842,21 @@ test('a receive callback that finishes after dispose is rejected and its frame s
     for (const member of g.members) await member.registry.dispose()
   }
 })
+
+test('a reload keeps frames spent that no write has stored yet', async () => {
+  const s = await setup()
+  const { groupID, aliceRegistry, bobRegistry } = s
+  const crypto = async (registry: typeof bobRegistry) =>
+    createRegistryGroupCrypto({
+      registry,
+      groupID,
+      initialEpoch: await currentEpoch(registry, groupID),
+      runtime: createRuntime(),
+    })
+  const bobCrypto = await crypto(bobRegistry)
+  const frame = await (await crypto(aliceRegistry)).wrap({ bytes: new Uint8Array([7]) })
+  await bobCrypto.unwrap({ bytes: frame })
+  await bobRegistry.reload(groupID)
+  await expect((await crypto(bobRegistry)).unwrap({ bytes: frame })).rejects.toThrow()
+  await expect((await crypto(s.restart())).unwrap({ bytes: frame })).rejects.toThrow()
+})

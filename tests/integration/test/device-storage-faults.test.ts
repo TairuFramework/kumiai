@@ -6,7 +6,6 @@ import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
-import { getErrorDetails } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -19,7 +18,12 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-test.each<StorageFault>(['not sent', 'not applied', 'applied'])(
+test.each<StorageFault>([
+  'not sent',
+  'not applied',
+  'applied',
+  'applied without a commit callback',
+])(
   'a commit settles once when one of its storage writes is %s',
   async (fault) => {
     const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
@@ -108,11 +112,9 @@ test.each<StorageFault>(['not sent', 'not applied', 'applied'])(
 const WRITES_OF_THE_REJECTED_COMMAND = 1
 
 for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
-  const applied: StorageFault = outcome === 'lost' ? 'applied' : 'applied without a commit callback'
-  test.each<StorageFault>(['not sent', applied])(
+  test.each<StorageFault>(['not sent', 'applied without a commit callback'])(
     `a commit that is ${outcome} settles once when a settlement write is %s`,
     async (fault) => {
-      let stopped = 0
       let reached = true
       for (let position = 1; reached; position++) {
         const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
@@ -200,42 +202,20 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
             `journal at ${position}`,
           ).toBeNull()
         }
-        await vi.waitFor(
-          async () => {
-            if (alice.failedGroups().length === 0) await settled()
-          },
-          { timeout: 20_000 },
-        )
+        await vi.waitFor(settled, { timeout: 20_000 })
         reached = failed()
         failWrite(0, fault)
-        let current = a
-        let device = alice
-        const [failure] = alice.failedGroups()
-        if (failure != null) {
-          stopped++
-          expect(getErrorDetails(failure.error)?.reason).toBe('GROUP_WRITE_INTERRUPTED')
-          await alice.dispose()
-          device = await createDevice({
-            ...params,
-            storage: base,
-            hubs: { acquire: () => wire.connect(identity).adapter },
-          })
-          await vi.waitFor(settled, { timeout: 20_000 })
-          const reopened = device.group(a.id)
-          if (reopened == null) throw new Error('Missing group')
-          current = reopened
-        }
+        expect(alice.failedGroups()).toEqual([])
         const row = await (await base.store(base.base)).get(a.id)
         expect(row?.deleted === false && row.serialized.epoch, `epoch at ${position}`).toBe(
-          (await current.snapshot()).epoch,
+          (await a.snapshot()).epoch,
         )
         expect(
           await (await base.device(base.base)).hubs.getServerDID('effect'),
           `effects at ${position}`,
         ).toBe('1')
-        await Promise.all([device.dispose(), bob.dispose(), carol.dispose()])
+        await Promise.all([alice.dispose(), bob.dispose(), carol.dispose()])
       }
-      expect(stopped > 0).toBe(fault === 'applied without a commit callback')
     },
     180_000,
   )

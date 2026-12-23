@@ -367,6 +367,19 @@ export class GroupHandleRegistry<TScope> {
     this.#snapshots.invalidate(groupID)
   }
 
+  async reload(groupID: string): Promise<void> {
+    if (this.#reloadAfterIntent(groupID)) return
+    await this.flushReceives(groupID).catch(() => {})
+    if (!this.#reloadAfterIntent(groupID)) this.invalidate(groupID)
+  }
+
+  #reloadAfterIntent(groupID: string): boolean {
+    const intent = this.#core.entries.get(groupID)?.intent
+    if (intent == null) return false
+    void intent.settled.then(() => this.reload(groupID))
+    return true
+  }
+
   replaceHandle(params: ReplaceHandleParams<TScope>): Promise<boolean> {
     return this.#lifecycle.replaceHandle(params)
   }

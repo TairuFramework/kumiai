@@ -206,7 +206,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           params.logger?.warn('Group shutdown failed before forgetting', { groupID, error })
         }
         work.signal.throwIfAborted()
-        const erase = storage.withTransaction(storage.base, async (tx) => {
+        const erase = registry.withTransaction(storage.base, async (tx) => {
           const records = (await storage.device(tx)).groups
           const record = await records.get(groupID)
           if (record == null) throw new GroupForgottenError()

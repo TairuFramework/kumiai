@@ -56,7 +56,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
     work.signal.throwIfAborted()
     const localStoreID =
       hubURL == null ? await (await storage.group(storage.base, groupID)).localLog.storeID() : null
-    const record = await storage.withTransaction(storage.base, async (tx) => {
+    const record = await registry.withTransaction(storage.base, async (tx) => {
       const persist = async (created: CreateGroupResult) => {
         if (input.ledgerEntries != null && !anchored) {
           const tokens = await input.ledgerEntries(snapshotOf(created.group))

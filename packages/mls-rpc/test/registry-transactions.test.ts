@@ -1509,3 +1509,18 @@ test('a failed delete CAS must not publish a tombstone on commit', async () => {
     for (const entry of g.members) await entry.registry.dispose()
   }
 })
+
+test('a reload during an open transaction still publishes what it commits', async () => {
+  const s = await setup()
+  const registry = s.alice.registry
+  const before = await registry.readHandle({ groupID: s.groupID, fn: epoch })
+  const advanced = await s.advance()
+  const changes: Array<number> = []
+  registry.onEpochChanged((_, value) => changes.push(value))
+  await s.scopes.withTransaction(s.scopes.base, async (scope) => {
+    await registry.replaceHandle({ groupID: s.groupID, handle: advanced, scope })
+    await registry.reload(s.groupID)
+  })
+  expect(changes).toEqual([before + 1])
+  expect(await registry.readHandle({ groupID: s.groupID, fn: epoch })).toBe(before + 1)
+})
