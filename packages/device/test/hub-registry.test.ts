@@ -70,6 +70,7 @@ test('leases dial through newest live owner, release once and revoke retained ca
           drained: async () => {},
         },
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose,
       }
@@ -152,6 +153,7 @@ test('store conflicts are refused and a failed adapter is evicted', async () => 
         if (pin != null && id !== pin) throw new Error('conflicting store')
         pin = id
       },
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -188,6 +190,7 @@ test('long and short DIDs share a registry entry', async () => {
       ...local,
       connected: false,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -214,6 +217,7 @@ test('releasing an older lease leaves the replacement subscription alive', async
       ...local,
       connected: true,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -251,6 +255,7 @@ test.each([false, true])('new dialing waits for disposal, including failure %s',
         ...local,
         connected: false,
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose: () => closing.promise,
       }
@@ -295,6 +300,7 @@ test('failed and unsubscribed bindings are forgotten', async () => {
       },
       unsubscribe,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -331,6 +337,7 @@ test('successive releases retain the oldest disposal barrier', async () => {
         ...local,
         connected: false,
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose: async () => {
           if (first) await closing.promise
@@ -444,6 +451,7 @@ test('a stuck disposal permits a successor after five seconds', async () => {
         ...local,
         connected: false,
         pinStoreID: () => {},
+        reconnect: async () => true,
         retryNow: async () => true,
         dispose: () => new Promise(() => {}),
       }
@@ -461,12 +469,21 @@ test('a stuck disposal permits a successor after five seconds', async () => {
     const a = registry.acquire(base)
     void a.dispose()
     registry.acquire(base)
+    const abandoned = new AbortController()
+    const first = adapters[1]?.createClient(abandoned.signal)
+    void Promise.resolve(first).catch(() => {})
+    await vi.advanceTimersByTimeAsync(4000)
+    abandoned.abort()
     const pending = adapters[1]?.createClient(new AbortController().signal)
-    await vi.advanceTimersByTimeAsync(4999)
+    await vi.advanceTimersByTimeAsync(999)
     expect(dial).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(dial).toHaveBeenCalledTimes(1)
     await pending
+    const next = adapters[1]?.createClient(new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dial).toHaveBeenCalledTimes(2)
+    await next
   } finally {
     vi.useRealTimers()
   }
@@ -481,6 +498,7 @@ test('private registry keys use stored canonical URLs and never mapped addresses
       ...local,
       connected: false,
       pinStoreID: () => {},
+      reconnect: async () => true,
       retryNow: async () => true,
       dispose: async () => {},
     }),
@@ -500,4 +518,145 @@ test('private registry keys use stored canonical URLs and never mapped addresses
   expect(create).toHaveBeenCalledTimes(2)
   expect(mapping).not.toHaveBeenCalled()
   await Promise.all([a.dispose(), b.dispose(), c.dispose()])
+})
+
+test('an authenticated opening keeps its lease for identity, candidates and selection, and a denial goes to a live lease', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'opening')).localLog })
+  let adapter: CreateAuthenticatedHubLikeParams | undefined
+  const registry = createHubRegistry({
+    create: (params) => {
+      if (params.authenticatedHub == null) throw new Error('Expected authenticated hub')
+      adapter = params
+      return {
+        ...local,
+        connected: false,
+        pinStoreID: () => {},
+        reconnect: async () => true,
+        retryNow: async () => true,
+        dispose: async () => {},
+      }
+    },
+  })
+  const identity = await createMultiKeyIdentity({
+    writeSeed: new Uint8Array(32).fill(7),
+    authoritySeed: new Uint8Array(32).fill(8),
+    agreementSeed: new Uint8Array(32).fill(9),
+  })
+  const held = Promise.withResolvers<string>()
+  const selected = vi.fn()
+  const denied = vi.fn(async () => false)
+  const candidates = vi.fn(async () => [])
+  const params = {
+    hubURL: 'https://hub.example/',
+    runtime: createRuntime(),
+    localDID: identity.id,
+    authenticatedHub: {
+      identity,
+      getHubDID: () => identity.id,
+      resolveHubDID: () => held.promise,
+      candidates,
+      onCandidate: selected,
+      createTransport: async () => {
+        throw new Error('Unexpected dial')
+      },
+    },
+    onAccessDenied: denied,
+  }
+  const first = registry.acquire(params)
+  if (adapter == null) throw new Error('Missing adapter')
+  const auth = adapter.authenticatedHub
+  const signal = new AbortController().signal
+  const resolving = auth.resolveHubDID?.(signal)
+  const secondCandidates = vi.fn(async () => [])
+  const secondDenied = vi.fn(async () => true)
+  const second = registry.acquire({
+    ...params,
+    onAccessDenied: secondDenied,
+    authenticatedHub: {
+      ...params.authenticatedHub,
+      candidates: secondCandidates,
+    },
+  })
+  await first.dispose()
+  held.resolve(identity.id)
+  await resolving
+  await auth.candidates?.(signal)
+  auth.onCandidate?.('https://home.example/')
+  expect(await adapter.onAccessDenied?.({ refusedDID: identity.id })).toBe(true)
+  expect(candidates).toHaveBeenCalledOnce()
+  expect(secondCandidates).not.toHaveBeenCalled()
+  expect(selected).toHaveBeenCalledWith('https://home.example/')
+  expect(denied).not.toHaveBeenCalled()
+  expect(secondDenied).toHaveBeenCalledOnce()
+  await auth.resolveHubDID?.(signal)
+  await auth.candidates?.(signal)
+  expect(secondCandidates).toHaveBeenCalledOnce()
+  await second.dispose()
+})
+
+test('a denial after the opening lease was released reaches a live lease', async () => {
+  const s = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await s.group(s.base, 'g')).localLog })
+  let adapter: CreateHubLikeParams | undefined
+  const registry = createHubRegistry({
+    create: (p) => {
+      if (p.createClient == null) throw new Error('Expected client')
+      adapter = p
+      return {
+        ...local,
+        connected: true,
+        pinStoreID: () => {},
+        reconnect: async () => true,
+        retryNow: async () => true,
+        dispose: async () => {},
+      }
+    },
+  })
+  const base = {
+    hubURL: 'https://hub.example',
+    runtime: createRuntime(),
+    localDID: 'did:key:z6MkDevice',
+    createClient: vi.fn(),
+  }
+  const released = vi.fn(async () => false)
+  const live = vi.fn(async () => true)
+  const first = registry.acquire({ ...base, onAccessDenied: released })
+  await adapter?.createClient(new AbortController().signal)
+  registry.acquire({ ...base, onAccessDenied: live })
+  await first.dispose()
+  expect(await adapter?.onAccessDenied?.({ refusedDID: 'did:key:refused' })).toBe(true)
+  expect(released).not.toHaveBeenCalled()
+  expect(live).toHaveBeenCalledOnce()
+})
+
+test('a custom create may copy the authenticated params', async () => {
+  const identity = await createMultiKeyIdentity({
+    writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+    authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+    agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+  })
+  let copied: CreateAuthenticatedHubLikeParams['authenticatedHub'] | undefined
+  const registry = createHubRegistry({
+    create: (params) => {
+      if (params.authenticatedHub == null) throw new Error('Expected authenticated params')
+      copied = { ...params.authenticatedHub }
+      return createHubLike({ ...params, authenticatedHub: copied })
+    },
+  })
+  const lease = registry.acquire({
+    hubURL: 'https://hub.example',
+    runtime: createRuntime(),
+    localDID: 'did:key:z6MkDevice',
+    authenticatedHub: {
+      identity,
+      getHubDID: () => 'did:key:z6MkHub',
+      candidates: async () => [],
+      createTransport: async () => {
+        throw new Error('Unexpected dial')
+      },
+    },
+  })
+  expect(copied?.candidates).toBeTypeOf('function')
+  await lease.dispose()
 })

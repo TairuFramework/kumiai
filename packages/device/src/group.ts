@@ -1,13 +1,14 @@
 import type { AppDeliveryStalled, GroupProtocolDefinition, ProtocolSurface } from '@kumiai/rpc'
 
 import type { DeviceGroupCommits } from './commits.js'
-import type { DeviceGroup, DeviceProtocols, GroupHealth } from './device-types.js'
+import type { DeviceGroup, DeviceProtocols, GroupHealth, GroupPresence } from './device-types.js'
 import { GroupForgottenError } from './errors.js'
 import type { GroupRuntime } from './group-runtime.js'
 import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 
 export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
+  members: GroupPresence
   health(): GroupHealth
   recover(): Promise<{ advanced: boolean }>
   forget?(): Promise<void>
@@ -19,6 +20,7 @@ export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
   stalled: Map<string, AppDeliveryStalled>
 }
 export function createDeviceGroupView<Protocols extends DeviceProtocols>({
+  members,
   record,
   runtime,
   snapshot,
@@ -37,6 +39,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     return runtime()
   }
   return {
+    members,
     health,
     recover: async () => {
       check()

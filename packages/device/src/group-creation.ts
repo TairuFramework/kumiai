@@ -101,6 +101,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
         groupID,
         now: params.runtime.now,
         crypto: params.crypto,
+        runtime: params.runtime,
       }
       if (anchored) {
         if (params.controllerSigner == null) throw new ControllerSignerMissingError()

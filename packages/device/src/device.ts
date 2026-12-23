@@ -15,7 +15,10 @@ import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime } from './group-runtime.js'
 import { createDeviceHubConnections } from './hub-connections.js'
+import { awaitSourceWork } from './hub-source.js'
 import { createDeviceJoins } from './joins.js'
+import { createLocalPresence } from './presence-local.js'
+import { createPresenceRecords } from './presence-records.js'
 import { createTaskScope } from './tasks.js'
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
@@ -57,12 +60,22 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } finally {
           joining.delete(event.snapshot.groupID)
         }
-        storage.onCommit(tx, () => emitter.fire('groupJoined', event))
+        storage.onCommit(tx, () => {
+          emitter.fire('groupJoined', event)
+          if (event.cause === 'rejoin') load.prunePresence(event.snapshot.groupID)
+        })
       },
       stateChanged: async (tx, change) => {
+        if (change.added.length > 0)
+          await (await storage.device(tx)).presence.deleteAnnouncement({
+            groupID: change.after.groupID,
+            memberDID: normalizeDID(params.identity.id),
+          })
         await params.hooks?.stateChanged?.(tx, structuredClone(change))
         storage.onCommit(tx, () => {
           emitter.fire('stateChanged', change)
+          if (change.removed.length > 0) load.prunePresence(change.after.groupID)
+          if (change.added.length > 0) runtimes.get(change.after.groupID)?.presence?.trigger()
           if (change.selfRemoved) {
             load.update(change.after.groupID, { status: 'removed' })
             failures.delete(change.after.groupID)
@@ -77,6 +90,23 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           }
         })
       },
+    },
+  })
+  const presenceRecords = createPresenceRecords({
+    storage,
+    did: normalizeDID(params.identity.id),
+    members: async (groupID) =>
+      (await registry.snapshot(groupID)).members.map((member) => member.id),
+    emit: (event) => emitter.fire('presenceChanged', event),
+    run: (fn) => work.run(fn),
+  })
+  const localPresence = createLocalPresence({
+    storage,
+    did: normalizeDID(params.identity.id),
+    now: () => params.runtime.now(),
+    logger: params.logger,
+    changed: () => {
+      for (const runtime of runtimes.values()) runtime.presence?.trigger()
     },
   })
   const terminalRuntimes = new WeakSet<GroupRuntime<Protocols>>()
@@ -105,17 +135,20 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       params.logger?.warn('Group shutdown failed', { groupID, error })
     }
   }
-  const hubs = createDeviceHubConnections(params, async (hubURL, error) => {
-    if (work.signal.aborted) return
-    await Promise.all(
-      [...views]
-        .filter(([, view]) => view.hubURL === hubURL)
-        .map(async ([groupID]) => {
-          const runtime = runtimes.get(groupID)
-          if (runtime != null) await fail(groupID, runtime, error)
-        }),
-    )
-  })
+  const hubs = createDeviceHubConnections(
+    { ...params, onHubIdentityChanged: (change) => emitter.fire('securityNotice', change) },
+    async (hubURL, error) => {
+      if (work.signal.aborted) return
+      await Promise.all(
+        [...views]
+          .filter(([, view]) => view.hubURL === hubURL)
+          .map(async ([groupID]) => {
+            const runtime = runtimes.get(groupID)
+            if (runtime != null) await fail(groupID, runtime, error)
+          }),
+      )
+    },
+  )
   let disposing: Promise<void> | undefined
   const start = (groupID: string, runtime: GroupRuntime<Protocols>) => {
     return work
@@ -198,6 +231,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     )
   const load = createDeviceGroupLoader({
     params,
+    presenceRecords,
+    localPresence,
     registry,
     hubs,
     work,
@@ -246,11 +281,37 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
   })
+  const prepareRestarts = () => {
+    const pending = [...failures.keys()].map((groupID) => ({
+      groupID,
+      runtime: runtimes.get(groupID),
+      restart: restarts.get(groupID),
+    }))
+    return async () => {
+      await Promise.all(
+        pending.map(async ({ groupID, runtime, restart }) => {
+          work.signal.throwIfAborted()
+          if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null) return
+          try {
+            await control(groupID, async () => {
+              if (failures.has(groupID) && runtimes.get(groupID) === runtime) await restart()
+            })
+          } catch (error) {
+            if (work.signal.aborted) throw error
+            params.logger?.warn('Group restart failed', { groupID, error })
+          }
+        }),
+      )
+    }
+  }
   const creating = new Set<string>()
+  let changing: Promise<void> | undefined
+  let changeAgain = false
   let retrying: Promise<void> | undefined
   let joinQueue: Promise<unknown> = Promise.resolve()
   const device: Device<Protocols> = {
     did: normalizeDID(params.identity.id),
+    setPresence: (profile) => work.run(() => localPresence.set(profile)),
     events,
     groups: () => [...views.values()],
     group: (groupID) => views.get(groupID),
@@ -292,27 +353,44 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         return result
       }),
     forget,
+    networkChanged: () => {
+      if (work.signal.aborted) return Promise.resolve()
+      if (changing != null) {
+        changeAgain = true
+        return changing
+      }
+      const limit = new AbortController()
+      const timer = setTimeout(() => limit.abort(), 5000)
+      const signal = AbortSignal.any([work.signal, limit.signal])
+      changing = (async () => {
+        for (let round = 0; round < 2; round++) {
+          changeAgain = false
+          await awaitSourceWork({ work: hubs.networkChanged(signal), signal })
+          if (signal.aborted) return
+          void work.run(prepareRestarts()).catch((error) => {
+            if (!work.signal.aborted) params.logger?.warn('Network restart failed', { error })
+          })
+          if (!changeAgain) return
+        }
+      })()
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(timer)
+          changing = undefined
+          if (changeAgain) void device.networkChanged()
+        })
+      return changing
+    },
     retryHubs: () =>
       work.run(async () => {
-        retrying ??= (async () => {
-          const pending = [...failures.keys()].map((groupID) => ({
-            groupID,
-            runtime: runtimes.get(groupID),
-            restart: restarts.get(groupID),
-          }))
-          await hubs.retry()
-          for (const { groupID, runtime, restart } of pending) {
-            work.signal.throwIfAborted()
-            if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null)
-              continue
-            try {
-              await control(groupID, restart)
-            } catch (error) {
-              if (work.signal.aborted) throw error
-              params.logger?.warn('Group restart failed', { groupID, error })
-            }
-          }
-        })().finally(() => {
+        retrying ??= awaitSourceWork({
+          work: (async () => {
+            const restart = prepareRestarts()
+            await hubs.retry()
+            await restart()
+          })(),
+          signal: work.signal,
+        }).finally(() => {
           retrying = undefined
         })
         await retrying
@@ -361,6 +439,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     const owner = await store.claimOwner(device.did)
     if (normalizeDID(owner) !== device.did)
       throw new Error('Device storage belongs to another identity')
+    const savedPresence = await store.presence.getLocal()
+    await localPresence.set(params.presence ?? savedPresence.profile)
     const records = (await store.groups.list()).filter((record) => record.status !== 'forgotten')
     for (let index = 0; index < records.length; index += 4) {
       await Promise.all(

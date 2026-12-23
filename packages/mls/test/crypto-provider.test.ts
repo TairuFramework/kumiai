@@ -730,6 +730,7 @@ describe('default provider', () => {
         }),
       )
 
+      const holderGrantDigest = rememberToken(await grant(joiner))
       const bundle = await createKeyPackageBundle(
         fixtureOptions({
           now: Date.now,
@@ -749,7 +750,7 @@ describe('default provider', () => {
                 parent: await grant(issuer),
               }),
             ),
-            holderGrantDigest: rememberToken(await grant(joiner)),
+            holderGrantDigest,
           },
         }),
       )

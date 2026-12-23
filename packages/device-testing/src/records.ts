@@ -14,6 +14,7 @@ export type RecordData = {
   joins: Map<string, { requestID: string; record: ConformanceJoinRecord }>
   local: { profile: ConformancePresenceProfile | null; clock: string | null }
   announcements: Map<string, ConformancePresenceAnnouncement>
+  addresses: Map<string, string>
   hubs: Map<string, string>
 }
 
@@ -23,6 +24,7 @@ export const createRecordData = (): RecordData => ({
   joins: new Map(),
   local: { profile: null, clock: null },
   announcements: new Map(),
+  addresses: new Map(),
   hubs: new Map(),
 })
 
@@ -145,6 +147,13 @@ export function recordPorts(data: () => RecordData, write: MemoryWrite): Conform
       },
     },
     hubs: {
+      getAddress: async (url) => data().addresses.get(url) ?? null,
+      setAddress: async ({ hubURL, address }) => {
+        await write((touch) => {
+          touch(`address:${hubURL}`)
+          data().addresses.set(hubURL, address)
+        })
+      },
       getServerDID: async (url) => data().hubs.get(url) ?? null,
       setServerDID: async (p) => {
         return write((touch) => {

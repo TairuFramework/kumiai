@@ -1,0 +1,254 @@
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import type { ReconnectingDeviceHub } from '@kumiai/hub-client'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import { createRuntime } from '@sozai/runtime'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import { createDevice } from '../src/device.js'
+import * as connectionsModule from '../src/hub-connections.js'
+import { createDeviceHubConnections } from '../src/hub-connections.js'
+import { checkHubConnection, createHubRegistry } from '../src/hub-registry.js'
+import { createLocalLogHub } from '../src/local-log-hub.js'
+
+const cleanup: Array<() => Promise<unknown>> = []
+afterEach(async () => {
+  vi.useRealTimers()
+  for (const close of cleanup.splice(0).reverse()) await close()
+  vi.restoreAllMocks()
+})
+
+async function fixture(connected = true) {
+  const storage = await createMemoryDeviceWorld().open()
+  const identity = await randomDeviceIdentity()
+  const hubURL = 'https://hub.example/'
+  await (await storage.device(storage.base)).hubs.setServerDID({
+    hubURL,
+    expected: null,
+    serverDID: identity.id,
+  })
+  const info = vi.fn(async () => ({ storeID: 'store' }))
+  const hub: ReconnectingDeviceHub = {
+    ...createLocalLogHub({ store: (await storage.group(storage.base, 'network')).localLog }),
+    info,
+    connected,
+    reconnect: vi.fn(async () => true),
+    retryNow: vi.fn(async () => true),
+    pinStoreID: () => {},
+    dispose: vi.fn(async () => {}),
+  }
+  const registry = createHubRegistry({ create: () => hub })
+  const params = {
+    storage,
+    identity,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+    hubs: registry,
+  }
+  const connections = createDeviceHubConnections(params)
+  await connections.acquire({ hubURL, signal: new AbortController().signal, onStatus: () => {} })
+  cleanup.push(() => connections.dispose())
+  return { params, connections, hub, info, registry, hubURL }
+}
+
+test('a healthy connection keeps calls in flight', async () => {
+  const f = await fixture()
+  const held = Promise.withResolvers<void>()
+  f.hub.publish = vi.fn(async () => {
+    await held.promise
+    return { sequenceID: 'one' }
+  })
+  const publish = f.hub.publish({
+    senderDID: f.params.identity.id,
+    topicID: 'topic',
+    payload: new Uint8Array(),
+  })
+  await f.connections.networkChanged(new AbortController().signal)
+  expect(f.hub.reconnect).not.toHaveBeenCalled()
+  held.resolve()
+  await expect(publish).resolves.toEqual({ sequenceID: 'one' })
+  expect(f.hub.publish).toHaveBeenCalledOnce()
+})
+
+test('dead open hubs are checked together and replaced after three seconds', async () => {
+  const f = await fixture()
+  vi.useFakeTimers()
+  f.info.mockImplementation(() => new Promise(() => {}))
+  const other = { ...f.hub, reconnect: vi.fn(async () => true) }
+  const owner = new AbortController()
+  const checks = Promise.all([
+    checkHubConnection(f.hub, owner.signal),
+    checkHubConnection(other, owner.signal),
+  ])
+  await vi.advanceTimersByTimeAsync(3000)
+  await checks
+  expect(f.hub.reconnect).toHaveBeenCalledOnce()
+  expect(other.reconnect).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+test('devices sharing a registry check and reconnect once when one caller stops', async () => {
+  const f = await fixture()
+  const second = createDeviceHubConnections(f.params)
+  cleanup.push(() => second.dispose())
+  await second.acquire({
+    hubURL: f.hubURL,
+    signal: new AbortController().signal,
+    onStatus: () => {},
+  })
+  vi.useFakeTimers()
+  f.info.mockImplementation(() => new Promise(() => {}))
+  const owner = new AbortController()
+  const first = f.connections.networkChanged(owner.signal)
+  await vi.advanceTimersByTimeAsync(1000)
+  const other = second.networkChanged(new AbortController().signal)
+  owner.abort()
+  await vi.advanceTimersByTimeAsync(2000)
+  await Promise.all([first, other])
+  expect(f.info).toHaveBeenCalledOnce()
+  expect(f.hub.reconnect).toHaveBeenCalledOnce()
+})
+
+test('a closed hub is retried without waiting for its answer', async () => {
+  const f = await fixture(false)
+  f.hub.retryNow = vi.fn(() => new Promise<boolean>(() => {}))
+  await f.connections.networkChanged(new AbortController().signal)
+  expect(f.hub.retryNow).toHaveBeenCalledOnce()
+  expect(f.info).not.toHaveBeenCalled()
+})
+
+test('overlapping platform events share one run with one follow-up within five seconds', async () => {
+  const f = await fixture()
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const device = await createDevice(f.params)
+  cleanup.push(() => device.dispose())
+  vi.useFakeTimers()
+  f.info.mockImplementation(() => new Promise(() => {}))
+  const first = device.networkChanged()
+  expect(device.networkChanged()).toBe(first)
+  await vi.advanceTimersByTimeAsync(5000)
+  await first
+  expect(f.info).toHaveBeenCalledTimes(2)
+  await device.dispose()
+  await device.networkChanged()
+  expect(f.info).toHaveBeenCalledTimes(2)
+})
+
+test('an event during the follow-up check is checked by a new run', async () => {
+  const f = await fixture()
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const device = await createDevice(f.params)
+  cleanup.push(() => device.dispose())
+  const replies: Array<() => void> = []
+  f.info.mockImplementation(
+    () => new Promise((resolve) => replies.push(() => resolve({ storeID: 'store' }))),
+  )
+  const run = device.networkChanged()
+  void device.networkChanged()
+  await expect.poll(() => replies.length).toBe(1)
+  replies[0]?.()
+  await expect.poll(() => replies.length).toBe(2)
+  void device.networkChanged()
+  replies[1]?.()
+  await run
+  await expect.poll(() => replies.length).toBe(3)
+  replies[2]?.()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(replies).toHaveLength(3)
+})
+
+test('disposal during a platform event prevents replacement', async () => {
+  const f = await fixture()
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const device = await createDevice(f.params)
+  vi.useFakeTimers()
+  f.info.mockImplementation(() => new Promise(() => {}))
+  const check = device.networkChanged()
+  await device.dispose()
+  await check
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(f.hub.reconnect).not.toHaveBeenCalled()
+})
+
+test('failed groups restart once per event and forgotten groups stay forgotten', async () => {
+  const f = await fixture()
+  const handlers = vi.fn(() => {
+    throw new Error('permanent handler failure')
+  })
+  const device = await createDevice({ ...f.params, handlers })
+  cleanup.push(() => device.dispose())
+  await device.createGroup({ groupID: 'failed' })
+  await expect.poll(() => device.failedGroups().length).toBe(1)
+  const attempts = handlers.mock.calls.length
+  await Promise.all([device.networkChanged(), device.retryHubs()])
+  await expect.poll(() => handlers.mock.calls.length).toBe(attempts + 1)
+  await expect.poll(() => device.failedGroups().length).toBe(1)
+  await device.forget('failed')
+  await device.networkChanged()
+  expect(handlers).toHaveBeenCalledTimes(attempts + 1)
+})
+
+test('network events finish when restart storage never answers', async () => {
+  const f = await fixture()
+  let hold = false
+  const held = Promise.withResolvers<void>()
+  const device = await createDevice({
+    ...f.params,
+    handlers: () => {
+      throw new Error('failed')
+    },
+    storage: {
+      ...f.params.storage,
+      device: async (scope) => {
+        if (hold) await held.promise
+        return f.params.storage.device(scope)
+      },
+    },
+  })
+  cleanup.push(() => device.dispose())
+  await device.createGroup()
+  await expect.poll(() => device.failedGroups().length).toBe(1)
+  hold = true
+  try {
+    await device.networkChanged()
+    const closed = Promise.withResolvers<void>()
+    const closing = device.dispose().then(() => closed.resolve())
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        closed.promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Disposal held by restart storage')), 500)
+        }),
+      ])
+      await closing
+    } finally {
+      clearTimeout(timer)
+    }
+  } finally {
+    hold = false
+    held.resolve()
+  }
+})
+
+test('disposal cancels a network retry when a closed hub never answers', async () => {
+  const f = await fixture(false)
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  f.hub.retryNow = vi.fn(() => new Promise<boolean>(() => {}))
+  const device = await createDevice(f.params)
+  cleanup.push(() => device.dispose())
+  const retry = device.retryHubs().catch(() => {})
+  await device.networkChanged()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      device.dispose(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Disposal held by hub retry')), 500)
+      }),
+    ])
+    await retry
+  } finally {
+    clearTimeout(timer)
+  }
+})

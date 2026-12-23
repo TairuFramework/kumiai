@@ -55,6 +55,9 @@ async function fixture(anchored: boolean) {
     ...common,
     identity: aliceIdentity,
     storage: aliceStorage,
+    hubs: createHubRegistry({
+      create: (params) => createHubLike({ ...params, pacer: { acquire: async () => {} } }),
+    }),
   })
   cleanup.push(() => alice.dispose())
   const open = async (
@@ -72,7 +75,7 @@ async function fixture(anchored: boolean) {
       hooks: options.hooks,
       hubs: createHubRegistry({
         create: (params) => {
-          const hub = createHubLike(params)
+          const hub = createHubLike({ ...params, pacer: { acquire: async () => {} } })
           const fetch = hub.fetchTopic.bind(hub)
           hub.fetchTopic = (request) => {
             if (options.block?.()) {
@@ -200,6 +203,9 @@ for (const anchored of [false, true]) {
         ).toHaveLength(1)
         expect((await b.snapshot()).ledger.filter((entry) => entry.token === owed)).toHaveLength(1)
         expect(await (await f.storage.group(f.storage.base, b.id)).appOutbox.list()).toEqual([])
+        expect((await (await f.storage.device(f.storage.base)).groups.get(b.id))?.receipts).toEqual(
+          [],
+        )
       },
       { timeout: 25_000 },
     )
