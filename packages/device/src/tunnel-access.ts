@@ -1,4 +1,4 @@
-import { raceSignal } from '@sozai/async'
+import { defer, raceSignal, sleep } from '@sozai/async'
 
 import type { DeviceGroup, DeviceProtocols } from './device-types.js'
 import type { TunnelContext } from './tunnel-context.js'
@@ -33,6 +33,12 @@ export type CreateTunnelAccessParams<Protocols extends DeviceProtocols> = {
   group(): DeviceGroup<Protocols>
 }
 
+type RepeatedCheck = {
+  round: number
+  startedAt: number
+  decision: Promise<TunnelDecision>
+  settled: Promise<void>
+}
 type DecideParams = { use: TunnelUse; signal: AbortSignal; settled(): void }
 
 export const tunnelUseKey = ({ memberDID, protocol }: TunnelUse): string =>
@@ -46,7 +52,7 @@ export function createTunnelAccess<Protocols extends DeviceProtocols>({
   const uses = createKeyedTunnelSlots(PROTOCOL_ACCEPT_CALLS)
   const refusals = new Map<string, number>()
   const running = new Set<Promise<unknown>>()
-  const repeated = new Map<string, { round: number; decision: Promise<TunnelDecision> }>()
+  const repeated = new Map<string, RepeatedCheck>()
   let round = 0
   let pass = new AbortController()
 
@@ -107,20 +113,39 @@ export function createTunnelAccess<Protocols extends DeviceProtocols>({
     }
     return await decide({ use, signal, settled })
   }
+  const waitSettled = async ({ settled, startedAt }: RepeatedCheck, signal: AbortSignal) => {
+    const left = startedAt + ACCEPT_TIMEOUT_MS - context.runtime.monotonicNow()
+    const waiting = new AbortController()
+    try {
+      const limit = sleep(Math.max(0, left), AbortSignal.any([signal, waiting.signal]))
+      return await Promise.race([settled.then(() => true), limit.then(() => false)])
+    } finally {
+      waiting.abort()
+    }
+  }
   const askAgain = async (use: TunnelUse, signal: AbortSignal): Promise<TunnelDecision> => {
     signal.throwIfAborted()
     if (definitions[use.protocol]?.accept == null) return { round, result: 'accepted' }
     const key = tunnelUseKey(use)
-    const started = round
     let current = repeated.get(key)
-    if (current != null && current.round !== started) return { round: started, result: 'refused' }
+    while (current != null && current.round !== round) {
+      if (!(await waitSettled(current, signal))) return { round, result: 'refused' }
+      signal.throwIfAborted()
+      current = repeated.get(key)
+    }
     if (current == null) {
+      const started = round
+      const { promise: settled, resolve } = defer<void>()
+      const startedAt = context.runtime.monotonicNow()
       const decision = decide({
         use,
         signal: pass.signal,
-        settled: () => repeated.delete(key),
+        settled: () => {
+          repeated.delete(key)
+          resolve()
+        },
       }).catch((): TunnelDecision => ({ round: started, result: 'refused' }))
-      current = { round: started, decision }
+      current = { round: started, startedAt, decision, settled }
       repeated.set(key, current)
     }
     return await raceSignal(current.decision, signal)

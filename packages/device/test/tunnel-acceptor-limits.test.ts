@@ -102,7 +102,11 @@ test('a check of an earlier refresh that never settles counts as refused', async
   void f.acceptor.refresh()
   await until(() => held.length === 1)
   expect(accept.mock.calls[0]?.[0].signal.aborted).toBe(false)
-  await f.acceptor.refresh()
+  const refreshed = f.acceptor.refresh()
+  await pass(4900)
+  expect(f.acceptor.entries()).toHaveLength(1)
+  await pass(200)
+  await refreshed
   expect(accept).toHaveBeenCalledOnce()
   expect(accept.mock.calls[0]?.[0].signal.aborted).toBe(true)
   expect(await read).toMatchObject({ name: 'TunnelClosedError', reason: 'peer' })
@@ -112,6 +116,25 @@ test('a check of an earlier refresh that never settles counts as refused', async
   const knock = await f.knock(1)
   await until(() => knock.answers.length === 1)
   expect(kinds(knock.answers)).toEqual(['accepted'])
+  await f.stop()
+})
+
+test('refreshes that overlap keep an allowed session when accept obeys its signal', async () => {
+  const { served, serve } = createServedTunnels()
+  const accept = vi.fn<Accept>(async ({ signal }) => {
+    await turns(3)
+    signal.throwIfAborted()
+    return true
+  })
+  const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: { serve, accept } })
+  const { echo } = await openServed(f, served)
+  accept.mockClear()
+  const refreshes = [f.acceptor.refresh()]
+  await until(() => accept.mock.calls.length === 1)
+  refreshes.push(f.acceptor.refresh(), f.acceptor.refresh())
+  await Promise.all(refreshes)
+  expect(accept).toHaveBeenCalledTimes(2)
+  expect(await echo()).toBe('still here')
   await f.stop()
 })
 

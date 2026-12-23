@@ -405,7 +405,7 @@ Names must not start with `device/` or `kumiai/`, and have 1 to 256 bytes.
 The device can call it again for the same tunnel, so it must have no lasting effects. A refusal is kept for 30 seconds.
 A call does not prove that the member is asking now: after a restart, the hub can deliver an old opening of the same epoch again. So do not notify a user from `accept`. `serve` runs only when the other device is there.
 Call `await device.refreshTunnels()` when the rules change. It forgets kept refusals, asks `accept` once for each member and protocol with incoming sessions, and ends the sessions that are refused.
-These calls do not count towards the limits below. If the call of an earlier refresh has not settled yet, the newer refresh counts it as refused, so wait for one refresh before you start the next.
+These calls do not count towards the limits below. A newer refresh aborts the `signal` of an earlier call that is still running and waits until it settles. If it has not settled 5 seconds after it started, that counts as refused.
 
 **`serve`** returns an object with `dispose()`, such as an `@enkaku` server. The device calls `dispose()` once when the session ends.
 After a clean end from the other side it first gives the server up to 5 seconds to read the remaining messages.

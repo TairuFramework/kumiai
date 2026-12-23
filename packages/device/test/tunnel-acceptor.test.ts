@@ -729,13 +729,15 @@ test('two refreshes one after the other each ask, and both wait for a refused se
   f.world.hub.beforePublish = () => stopped.promise
   const settled = vi.fn()
   const both = [f.acceptor.refresh().then(settled), f.acceptor.refresh().then(settled)]
+  await until(() => calls.length === 4)
+  calls[3]?.answer(true)
+  await until(() => calls.length === 5)
+  calls[4]?.answer(false)
   await turns(20)
-  expect(calls).toHaveLength(4)
   expect(settled).not.toHaveBeenCalled()
   stopped.resolve()
   await Promise.all(both)
   expect(served[0]?.dispose).toHaveBeenCalledOnce()
-  calls[3]?.answer(true)
   await f.stop()
 })
 
