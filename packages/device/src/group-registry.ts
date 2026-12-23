@@ -1,0 +1,260 @@
+import type { CryptoProvider } from '@kokuin/crypto'
+import type { GroupHandle } from '@kumiai/mls'
+import { encodeGroupAnchor, readHubAnchorKeys } from '@kumiai/mls'
+import {
+  createRegistryHandleAccess,
+  GroupHandleRegistry,
+  type GroupStateHooks,
+  type GroupStatePrecondition,
+  type HandleAccess,
+  type HandleCallOptions,
+  retainsKnownEffects,
+} from '@kumiai/mls-rpc'
+import type { Runtime } from '@sozai/runtime'
+
+import { AnchorMismatchError, GroupRecordConflictError, HubStoreMismatchError } from './errors.js'
+import {
+  compareSnapshots,
+  type GroupSnapshot,
+  type SnapshotChange,
+  snapshotOf,
+} from './snapshot.js'
+import type { DeviceStorage } from './storage.js'
+
+export type StateChangeCause = 'ownCommit' | 'remoteCommit' | 'recovery' | 'ledgerBootstrap'
+export type StateChange = SnapshotChange & {
+  cause: StateChangeCause
+  before: GroupSnapshot
+  after: GroupSnapshot
+  appData?: Uint8Array
+}
+export type RegistryDeviceHooks<TScope> = {
+  stateChanged?(tx: TScope, change: StateChange): Promise<void>
+  joined?(
+    tx: TScope,
+    group: { cause: 'create' | 'join' | 'rejoin'; snapshot: GroupSnapshot; appData?: Uint8Array },
+  ): Promise<void>
+}
+export type DeviceGroupRegistryParams<TScope> = {
+  storage: DeviceStorage<TScope>
+  runtime: Runtime
+  crypto?: CryptoProvider
+  hooks?: RegistryDeviceHooks<TScope>
+}
+export type InstallGroupParams<TScope> = {
+  groupID: string
+  handle: GroupHandle
+  scope?: TScope
+  hubStoreID?: string | null
+  guard?: (live: GroupHandle) => void | Promise<void>
+  precondition?: GroupStatePrecondition<TScope>
+}
+export type SeedDeviceGroupParams<TScope> = InstallGroupParams<TScope> & {
+  cause: 'create' | 'join' | 'rejoin'
+  appData?: Uint8Array
+}
+export type DeviceHandleAccessOptions<TScope> = HandleCallOptions & {
+  precondition?: (next: GroupHandle) => GroupStatePrecondition<TScope> | undefined
+}
+export type DeviceGroupRegistry<TScope> = {
+  registry: GroupHandleRegistry<TScope>
+  stateHooks: GroupStateHooks<TScope>
+  access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): HandleAccess
+  snapshot(groupID: string): Promise<GroupSnapshot>
+  seed(params: SeedDeviceGroupParams<TScope>): Promise<void>
+}
+type ValidateGroupParams<TScope> = { tx: TScope; handle: GroupHandle; hubStoreID?: string | null }
+type InstallWithOriginParams<TScope> = {
+  input: InstallGroupParams<TScope>
+  source: InstallOrigin
+}
+type SetInstallOriginParams<TScope> = { tx: TScope; groupID: string; value: InstallOrigin }
+type CompareInstallParams<TScope> = { tx: TScope; handle: GroupHandle; seed: boolean }
+type InstallOrigin = { cause: StateChangeCause; appData?: Uint8Array }
+
+const equalBytes = (left: Uint8Array, right: Uint8Array) =>
+  left.length === right.length && left.every((value, index) => value === right[index])
+
+export function createDeviceGroupRegistry<TScope>(
+  params: DeviceGroupRegistryParams<TScope>,
+): DeviceGroupRegistry<TScope> {
+  const { storage } = params
+  const committed = new Map<string, GroupSnapshot>()
+  const transactions = new Map<TScope, Map<string, GroupSnapshot>>()
+  const origins = new Map<TScope, Map<string, InstallOrigin>>()
+  const frames = (tx: TScope) => {
+    if (!storage.isTransactionBound(tx)) throw new Error('Group install requires a transaction')
+    let value = transactions.get(tx)
+    if (value == null) {
+      value = new Map()
+      const snapshots = value
+      transactions.set(tx, snapshots)
+      storage.onCommit(tx, () => {
+        for (const [groupID, snapshot] of snapshots) committed.set(groupID, snapshot)
+        transactions.delete(tx)
+        origins.delete(tx)
+      })
+      storage.onRollback(tx, () => {
+        transactions.delete(tx)
+        origins.delete(tx)
+      })
+    }
+    return value
+  }
+  const origin = ({ tx, groupID, value }: SetInstallOriginParams<TScope>) => {
+    frames(tx)
+    let entries = origins.get(tx)
+    if (entries == null) {
+      entries = new Map()
+      origins.set(tx, entries)
+    }
+    entries.set(groupID, value)
+  }
+  const validate = async ({ tx, handle, hubStoreID }: ValidateGroupParams<TScope>) => {
+    const record = await (await storage.device(tx)).groups.get(handle.groupID)
+    if (record == null) throw new Error('Group record is missing')
+    if (
+      !equalBytes(record.anchor, encodeGroupAnchor(handle.anchor)) ||
+      record.anchored !== (readHubAnchorKeys(handle.anchor) != null)
+    )
+      throw new AnchorMismatchError(handle.groupID)
+    if (
+      record.anchored &&
+      (record.hubStoreID == null ||
+        (hubStoreID !== undefined && hubStoreID !== record.hubStoreID) ||
+        (record.source != null && record.source.hubStoreID !== record.hubStoreID))
+    )
+      throw new HubStoreMismatchError(handle.groupID)
+  }
+  const compare = async ({ tx, handle, seed }: CompareInstallParams<TScope>) => {
+    await validate({ tx, handle })
+    const local = frames(tx)
+    const before = local.get(handle.groupID) ?? committed.get(handle.groupID)
+    const after = snapshotOf(handle)
+    if (!seed && before == null) throw new Error('Group snapshot is missing before install')
+    if (!seed && before != null) {
+      const delta = compareSnapshots({ before, after })
+      if (delta != null) {
+        const source = origins.get(tx)?.get(handle.groupID) ?? {
+          cause: before.epoch === after.epoch ? 'ledgerBootstrap' : 'remoteCommit',
+        }
+        const change: StateChange = {
+          ...delta,
+          ...source,
+          before: structuredClone(before),
+          after: structuredClone(after),
+        }
+        await params.hooks?.stateChanged?.(tx, structuredClone(change))
+        if (delta.selfRemoved) {
+          const device = await storage.device(tx)
+          const record = await device.groups.get(handle.groupID)
+          if (record == null || !(await device.groups.replace({ ...record, status: 'removed' })))
+            throw new GroupRecordConflictError(handle.groupID)
+          await (await storage.group(tx, handle.groupID)).appOutbox.clear()
+        }
+      }
+    }
+    local.set(handle.groupID, after)
+  }
+  const stateHooks: GroupStateHooks<TScope> = {
+    saveNeedsTransaction: (_scope, info) => info.epochAdvanced || info.ledgerChanged,
+    beforeSave: async (tx, info) => {
+      if (!info.epochAdvanced && !info.ledgerChanged) return
+      const local = frames(tx)
+      if (!local.has(info.groupID)) {
+        const before =
+          committed.get(info.groupID) ??
+          (await registry.readHandle({ groupID: info.groupID, scope: tx, fn: snapshotOf }))
+        local.set(info.groupID, structuredClone(before))
+      }
+    },
+    afterSave: async (tx, info) => {
+      if (info.handle == null) {
+        if (info.epochAdvanced || info.ledgerChanged)
+          throw new Error('Control state save requires a handle')
+        return
+      }
+      if (storage.isTransactionBound(tx) || info.epochAdvanced || info.ledgerChanged)
+        await compare({ tx, handle: info.handle, seed: false })
+    },
+    beforeSeedSave: async (tx, info) => {
+      frames(tx)
+      await validate({ tx, handle: info.handle })
+    },
+    afterSeedSave: async (tx, info) => {
+      await compare({ tx, handle: info.handle, seed: true })
+    },
+  }
+  const registry = new GroupHandleRegistry({
+    scopes: storage,
+    runtime: params.runtime,
+    crypto: params.crypto,
+    hooks: stateHooks,
+  })
+  const install = async ({ input, source }: InstallWithOriginParams<TScope>) => {
+    if (input.groupID !== input.handle.groupID) throw new Error('Group ID differs')
+    await storage.withTransaction(input.scope ?? storage.base, async (tx) => {
+      await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
+      origin({ tx, groupID: input.groupID, value: source })
+      const replaced = await registry.replaceHandle({
+        ...input,
+        guard: input.guard ?? retainsKnownEffects(input.handle),
+        scope: tx,
+      })
+      origins.get(tx)?.delete(input.groupID)
+      if (!replaced) throw new Error('Group state replacement refused')
+    })
+  }
+  return {
+    registry,
+    stateHooks,
+    access: (groupID, options) => {
+      const delegated = createRegistryHandleAccess({
+        registry,
+        groupID,
+        scope: storage.base,
+        entrySlot: options?.entrySlot,
+        initialEpoch: registry.groupEpoch(groupID) ?? 0,
+      })
+      return {
+        ...delegated,
+        mutate: (fn) =>
+          registry.withHandleReplacingInTransaction({
+            groupID,
+            options,
+            scope: storage.base,
+            fn: async ({ handle }) => {
+              let updated = handle
+              const result = await fn(handle, async (candidate) => {
+                updated = candidate
+              })
+              return { result, updated }
+            },
+          }),
+        replace: ({ next, guard }) =>
+          install({
+            input: { groupID, handle: next, guard, precondition: options?.precondition?.(next) },
+            source: { cause: 'recovery' },
+          }),
+      }
+    },
+    snapshot: async (groupID) => {
+      const value =
+        committed.get(groupID) ?? (await registry.readHandle({ groupID, fn: snapshotOf }))
+      committed.set(groupID, value)
+      return structuredClone(value)
+    },
+    seed: async (input) => {
+      if (input.groupID !== input.handle.groupID) throw new Error('Group ID differs')
+      await storage.withTransaction(input.scope ?? storage.base, async (tx) => {
+        await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
+        await registry.seed({ ...input, scope: tx, replace: input.cause === 'rejoin' })
+        await params.hooks?.joined?.(tx, {
+          cause: input.cause,
+          snapshot: snapshotOf(input.handle),
+          ...(input.appData == null ? {} : { appData: input.appData.slice() }),
+        })
+      })
+    },
+  }
+}

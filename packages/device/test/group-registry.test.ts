@@ -1,0 +1,671 @@
+import { generateKeyPairSync } from 'node:crypto'
+import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
+import {
+  commitLedgerEntries,
+  encodeGroupAnchor,
+  restoreGroupState,
+  serializeGroupState,
+  signLedgerEntry,
+} from '@kumiai/mls'
+import { buildLedgerCommit, createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { createRuntime } from '@sozai/runtime'
+import { expect, test, vi } from 'vitest'
+
+import { AnchorMismatchError, HubStoreMismatchError } from '../src/errors.js'
+import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
+import type { GroupRecord } from '../src/records.js'
+
+async function fixture(anchored = false) {
+  const hubKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x
+  if (hubKey == null) throw new Error('Missing hub public key')
+  const real = await createRealGroupFactory(
+    createLedgerEntrySlot,
+    anchored
+      ? {
+          hub: {
+            genesisKey: new Uint8Array(Buffer.from(hubKey, 'base64url')),
+            initialControllerKey: null,
+          },
+        }
+      : {},
+  )(0, 'registry-hooks')
+  const storage = await createMemoryDeviceWorld().open()
+  const group = real.committer.handle
+  const record: GroupRecord = {
+    groupID: group.groupID,
+    revision: 0,
+    status: 'active',
+    membership: 0,
+    anchored,
+    anchor: encodeGroupAnchor(group.anchor),
+    hubStoreID: anchored ? 'hub-store' : null,
+    designatedHubURL: null,
+    source: null,
+    hubChange: null,
+    installedPublishID: null,
+    receipts: [],
+  }
+  await (await storage.device(storage.base)).groups.insert(record)
+  const effects: Array<string> = []
+  const changes: Array<StateChange> = []
+  const joined: Array<string> = []
+  let refuseJoin = false
+  let refuse = false
+  const device = createDeviceGroupRegistry({
+    storage,
+    runtime: createRuntime(),
+    hooks: {
+      joined: async (tx, event) => {
+        await (await storage.device(tx)).hubs.setServerDID({
+          hubURL: `https://joined-${event.snapshot.epoch}.example`,
+          expected: null,
+          serverDID: event.cause,
+        })
+        if (refuseJoin) throw new Error('join refused')
+        storage.onCommit(tx, () => joined.push(event.cause))
+      },
+      stateChanged: async (tx, change) => {
+        const port = await storage.device(tx)
+        await port.hubs.setServerDID({
+          hubURL: `https://effect-${change.after.epoch}.example`,
+          expected: null,
+          serverDID: change.cause,
+        })
+        if (refuse) throw new Error('hook refused')
+        storage.onCommit(tx, () => {
+          effects.push(change.cause)
+          changes.push(change)
+        })
+      },
+    },
+  })
+  await device.seed({ groupID: group.groupID, handle: group, cause: 'create' })
+  const access = device.access(group.groupID)
+  let candidate = group
+  const token = await signLedgerEntry({
+    identity: real.committer.identity,
+    entry: {
+      type: 'app.value',
+      groupID: group.groupID,
+      subject: real.committer.identity.id,
+      value: 'changed',
+    },
+  })
+  const pending = await buildLedgerCommit({
+    identity: real.committer.identity,
+    access,
+    tokens: [token],
+    options: {
+      serializeJournal: ({ result }) => {
+        candidate = result.newGroup
+        return new Uint8Array([1, 2, 3])
+      },
+      adopt: async ({ result }) =>
+        device.access(group.groupID).replace({ next: result.newGroup, guard: async () => {} }),
+    },
+  })()
+  return {
+    real,
+    storage,
+    group,
+    candidate,
+    pending,
+    device,
+    effects,
+    changes,
+    joined,
+    refuseJoin: (value: boolean) => {
+      refuseJoin = value
+    },
+    refuse: (value: boolean) => {
+      refuse = value
+    },
+  }
+}
+
+for (const cause of ['recovery'] as const) {
+  test(`${cause} installs atomically, rolls back a throwing hook, and retries once`, async () => {
+    const f = await fixture()
+    const before = await f.device.snapshot(f.group.groupID)
+    f.refuse(true)
+    const install = () =>
+      f.device.access(f.group.groupID).replace({
+        next: f.candidate,
+        guard: async () => {},
+      })
+    await expect(install()).rejects.toThrow('hook refused')
+    expect(await f.device.snapshot(f.group.groupID)).toEqual(before)
+    const row = await (await f.storage.store(f.storage.base)).get(f.group.groupID)
+    expect(row?.deleted === false && row.serialized.epoch).toBe(before.epoch)
+    expect(
+      await (await f.storage.device(f.storage.base)).hubs.getServerDID(
+        `https://effect-${Number(f.candidate.epoch)}.example`,
+      ),
+    ).toBeNull()
+    f.refuse(false)
+    await install()
+    expect(f.effects).toEqual([cause])
+    expect(f.changes[0]?.before).toEqual(before)
+    expect(f.changes[0]?.after.epoch).toBe(Number(f.candidate.epoch))
+    expect(f.changes[0]?.appData).toBeUndefined()
+    expect((await f.device.snapshot(f.group.groupID)).epoch).toBe(Number(f.candidate.epoch))
+    await f.device.registry.dispose()
+  })
+}
+
+test('a save without a handle cannot advance the epoch', async () => {
+  const f = await fixture()
+  await expect(
+    f.storage.withTransaction(f.storage.base, async (tx) => {
+      await f.device.stateHooks.afterSave?.(tx, {
+        groupID: f.group.groupID,
+        epoch: Number(f.group.epoch) + 1,
+        stateVersion: 1,
+        epochAdvanced: true,
+        ledgerChanged: false,
+      })
+    }),
+  ).rejects.toThrow('handle')
+  expect(serializeGroupState(f.group).epoch).toBe(Number(f.group.epoch))
+  await f.device.registry.dispose()
+})
+
+for (const path of ['recovery', 'seed'] as const) {
+  test(`${path} refuses a different retained anchor`, async () => {
+    const f = await fixture()
+    const other = await createRealGroupFactory(createLedgerEntrySlot)(0, f.group.groupID)
+    const handle = other.committer.handle
+    const install =
+      path === 'recovery'
+        ? f.device.access(f.group.groupID).replace({ next: handle, guard: async () => {} })
+        : f.device.seed({ groupID: f.group.groupID, handle: handle, cause: 'rejoin' })
+    await expect(install).rejects.toThrow('anchor')
+    expect(f.effects).toEqual([])
+    await f.device.registry.dispose()
+  })
+}
+
+test('two saves in the same transaction compare against the last installed snapshot', async () => {
+  const f = await fixture()
+  await f.storage.withTransaction(f.storage.base, async (tx) => {
+    await f.device.registry.replaceHandle({
+      groupID: f.group.groupID,
+      handle: f.candidate,
+      scope: tx,
+    })
+    await f.device.registry.replaceHandle({
+      groupID: f.group.groupID,
+      handle: f.candidate,
+      scope: tx,
+    })
+    expect((await f.device.snapshot(f.group.groupID)).epoch).toBe(Number(f.group.epoch))
+  })
+  expect(f.effects).toEqual(['remoteCommit'])
+  await f.device.registry.dispose()
+})
+
+test('sender reservations and unchanged saves produce no app effect', async () => {
+  const f = await fixture()
+  await f.device
+    .access(f.group.groupID)
+    .mutate((handle, persist) => handle.reserveHandshakeGeneration(persist))
+  await f.device.registry.withSenderHandle(f.group.groupID, (handle) =>
+    handle.encrypt({ plaintext: new Uint8Array([1]) }),
+  )
+  expect(f.effects).toEqual([])
+  await f.device.registry.dispose()
+})
+
+test('an epoch-changing checkpoint is refused even inside the final save transaction', async () => {
+  const f = await fixture()
+  await expect(
+    f.storage.withTransaction(f.storage.base, (tx) =>
+      f.device.registry.withHandleReplacing({
+        groupID: f.group.groupID,
+        scope: tx,
+        fn: async (_working, persist) => {
+          await persist(f.candidate)
+          return { result: undefined, updated: f.candidate }
+        },
+      }),
+    ),
+  ).rejects.toThrow('Control state save requires a handle')
+  expect(f.effects).toEqual([])
+  const row = await (await f.storage.store(f.storage.base)).get(f.group.groupID)
+  expect(row?.deleted === false && row.serialized.epoch).toBe(Number(f.group.epoch))
+  await f.device.registry.dispose()
+})
+
+test('a rejoin runs joined atomically and emits no stateChanged effect', async () => {
+  const f = await fixture()
+  f.refuseJoin(true)
+  const seed = () =>
+    f.device.seed({
+      groupID: f.group.groupID,
+      handle: f.candidate,
+      cause: 'rejoin',
+      appData: new Uint8Array([5]),
+    })
+  await expect(seed()).rejects.toThrow('join refused')
+  expect((await f.device.snapshot(f.group.groupID)).epoch).toBe(Number(f.group.epoch))
+  expect(
+    await (await f.storage.device(f.storage.base)).hubs.getServerDID(
+      `https://joined-${Number(f.candidate.epoch)}.example`,
+    ),
+  ).toBeNull()
+  f.refuseJoin(false)
+  await seed()
+  expect(f.joined).toEqual(['create', 'rejoin'])
+  expect(f.effects).toEqual([])
+  await f.device.registry.dispose()
+})
+
+for (const path of ['recovery', 'seed'] as const) {
+  test(`${path} refuses a different anchored hub store`, async () => {
+    const f = await fixture(true)
+    const records = (await f.storage.device(f.storage.base)).groups
+    const record = await records.get(f.group.groupID)
+    if (record == null) throw new Error('Missing fixture record')
+    await records.replace({
+      ...record,
+      source: {
+        logSource: 'hub:other-store',
+        hubURL: 'https://hub.example',
+        hubStoreID: 'other-store',
+      },
+    })
+    const install =
+      path === 'recovery'
+        ? f.device.access(f.group.groupID).replace({ next: f.candidate, guard: async () => {} })
+        : f.device.seed({ groupID: f.group.groupID, handle: f.candidate, cause: 'rejoin' })
+    await expect(install).rejects.toThrow('hub store')
+    expect(f.effects).toEqual([])
+    await f.device.registry.dispose()
+  })
+}
+
+test('a recovery guard and precondition run within the installing transaction', async () => {
+  const f = await fixture()
+  let guarded = false
+  await expect(
+    f.device
+      .access(f.group.groupID, {
+        precondition: () => async (tx) => {
+          expect(f.storage.isTransactionBound(tx)).toBe(true)
+          return false
+        },
+      })
+      .replace({
+        next: f.candidate,
+        guard: async (live) => {
+          expect(live.epoch).toBe(f.group.epoch)
+          guarded = true
+        },
+      }),
+  ).rejects.toThrow('refused')
+  expect(guarded).toBe(true)
+  expect(f.effects).toEqual([])
+  await f.device.registry.dispose()
+})
+
+test('a same-epoch ledger final save reports bootstrap and rolls back a throwing hook', async () => {
+  const f = await fixture()
+  const partial = await restoreGroupState({
+    serialized: { ...serializeGroupState(f.candidate), ledgerEntries: '[]' },
+  })
+  await f.device.seed({ groupID: partial.groupID, handle: partial, cause: 'rejoin' })
+  const before = await f.device.snapshot(partial.groupID)
+  const tokens = await f.candidate.getLedger()
+  const install = () =>
+    f.device.access(partial.groupID).mutate(async (working, persist) => {
+      await working.bootstrapLedger({ tokens, persist })
+    })
+  f.refuse(true)
+  await expect(install()).rejects.toThrow('hook refused')
+  expect(await f.device.snapshot(partial.groupID)).toEqual(before)
+  f.refuse(false)
+  await install()
+  expect(f.effects).toEqual(['ledgerBootstrap'])
+  expect(f.changes[0]?.before).toEqual(before)
+  expect(f.changes[0]?.after.epoch).toBe(before.epoch)
+  expect(f.changes[0]?.ledgerEntries).toHaveLength(1)
+  await f.device.registry.dispose()
+})
+
+test('a base-scope save with no control changes needs no transaction', async () => {
+  const f = await fixture()
+  const info = {
+    groupID: f.group.groupID,
+    epoch: Number(f.group.epoch),
+    stateVersion: 1,
+    epochAdvanced: false,
+    ledgerChanged: false,
+  }
+  expect(f.device.stateHooks.saveNeedsTransaction?.(f.storage.base, info)).toBe(false)
+  await f.device.stateHooks.beforeSave?.(f.storage.base, info)
+  await f.device.stateHooks.afterSave?.(f.storage.base, info)
+  expect(f.effects).toEqual([])
+  await f.device.registry.dispose()
+})
+
+for (const refuse of [false, true]) {
+  test(`remote application with a ${refuse ? 'throwing' : 'successful'} hook uses device access`, async () => {
+    const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'remote-origin')
+    const member = real.members[0]
+    if (member == null) throw new Error('Missing recipient')
+    const group = member.handle
+    const storage = await createMemoryDeviceWorld().open()
+    await (await storage.device(storage.base)).groups.insert({
+      groupID: group.groupID,
+      revision: 0,
+      status: 'active',
+      membership: 0,
+      anchored: false,
+      anchor: encodeGroupAnchor(group.anchor),
+      hubStoreID: null,
+      designatedHubURL: null,
+      source: null,
+      hubChange: null,
+      installedPublishID: null,
+      receipts: [],
+    })
+    const effects: Array<StateChange> = []
+    let rejectHook = refuse
+    const device = createDeviceGroupRegistry({
+      storage,
+      runtime: createRuntime(),
+      hooks: {
+        stateChanged: async (tx, change) => {
+          if (rejectHook) throw new Error('hook refused')
+          storage.onCommit(tx, () => effects.push(change))
+        },
+      },
+    })
+    await device.seed({ groupID: group.groupID, handle: group, cause: 'join' })
+    const token = await signLedgerEntry({
+      identity: real.committer.identity,
+      entry: {
+        type: 'app.remote',
+        groupID: group.groupID,
+        subject: real.committer.identity.id,
+        value: 'remote',
+      },
+    })
+    const built = await commitLedgerEntries({
+      group: real.committer.handle,
+      identity: real.committer.identity,
+      tokens: [token],
+    })
+    const before = await device.snapshot(group.groupID)
+    const install = () =>
+      device
+        .access(group.groupID, { resolveLedgerEntries: async () => [token] })
+        .mutate(async (working, persist) => {
+          await working.processMessage({
+            message: built.commitMessage,
+            resolveCarriedTokens: async () => built.carriedTokens,
+            persist,
+          })
+        })
+    if (refuse) {
+      await expect(install()).rejects.toThrow('hook refused')
+      expect(await device.snapshot(group.groupID)).toEqual(before)
+      expect(effects).toEqual([])
+      rejectHook = false
+    }
+    await install()
+    expect(effects).toHaveLength(1)
+    expect(effects[0]?.cause).toBe('remoteCommit')
+    expect(effects[0]?.before).toEqual(before)
+    expect(effects[0]?.after.epoch).toBe(Number(built.newGroup.epoch))
+    expect(effects[0]?.appData).toBeUndefined()
+    await device.registry.dispose()
+  })
+}
+
+for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
+  test(`${kind} keeps state and app effects together at every durable boundary`, async () => {
+    const real = await createRealGroupFactory(createLedgerEntrySlot)(
+      kind === 'remoteCommit' ? 1 : 0,
+      `crash-${kind}`,
+    )
+    const member = kind === 'remoteCommit' ? real.members[0] : real.committer
+    if (member == null) throw new Error('Missing recipient')
+    const token = await signLedgerEntry({
+      identity: real.committer.identity,
+      entry: {
+        type: 'app.crash',
+        groupID: member.handle.groupID,
+        subject: real.committer.identity.id,
+        value: 'durable',
+      },
+    })
+    const built = await commitLedgerEntries({
+      group: real.committer.handle,
+      identity: real.committer.identity,
+      tokens: [token],
+    })
+    const initial =
+      kind === 'remoteCommit'
+        ? serializeGroupState(member.handle)
+        : { ...serializeGroupState(built.newGroup), ledgerEntries: '[]' }
+    let boundaries = 0
+    for (let boundary = 0; boundary <= boundaries; boundary++) {
+      const world = createMemoryDeviceWorld()
+      const base = await world.open()
+      const crash = createCrashingStorage(base)
+      const storage = crash.storage
+      const group = await restoreGroupState({ serialized: structuredClone(initial) })
+      await (await storage.device(storage.base)).groups.insert({
+        groupID: group.groupID,
+        revision: 0,
+        status: 'active',
+        membership: 0,
+        anchored: false,
+        anchor: encodeGroupAnchor(group.anchor),
+        hubStoreID: null,
+        designatedHubURL: null,
+        source: null,
+        hubChange: null,
+        installedPublishID: null,
+        receipts: [],
+      })
+      const device = createDeviceGroupRegistry({
+        storage,
+        runtime: createRuntime(),
+        hooks: {
+          stateChanged: async (tx, change) => {
+            expect(change.cause).toBe(kind)
+            await (await storage.device(tx)).hubs.setServerDID({
+              hubURL: 'https://effect.example',
+              expected: null,
+              serverDID: kind,
+            })
+          },
+        },
+      })
+      await device.seed({ groupID: group.groupID, handle: group, cause: 'join' })
+      const before = crash.writes()
+      if (boundary > 0) crash.crashAfter(boundary)
+      const operation = device
+        .access(group.groupID, { resolveLedgerEntries: async () => [token] })
+        .mutate(async (working, persist) => {
+          if (kind === 'remoteCommit')
+            await working.processMessage({
+              message: built.commitMessage,
+              resolveCarriedTokens: async () => built.carriedTokens,
+              persist,
+            })
+          else await working.bootstrapLedger({ tokens: await built.newGroup.getLedger(), persist })
+        })
+      if (boundary === 0) {
+        await operation
+        boundaries = crash.writes() - before
+        await device.registry.dispose()
+      } else await expect(operation).rejects.toThrow('crash')
+      const reopened = await world.open()
+      const row = await (await reopened.store(reopened.base)).get(group.groupID)
+      if (row == null || row.deleted) throw new Error('Missing durable state')
+      const effect = await (await reopened.device(reopened.base)).hubs.getServerDID(
+        'https://effect.example',
+      )
+      const installed =
+        kind === 'remoteCommit'
+          ? row.serialized.epoch === Number(built.newGroup.epoch)
+          : row.serialized.ledgerEntries !== '[]'
+      expect(installed).toBe(effect === kind)
+      const restored = createDeviceGroupRegistry({ storage: reopened, runtime: createRuntime() })
+      expect((await restored.snapshot(group.groupID)).epoch).toBe(row.serialized.epoch)
+      await restored.registry.dispose()
+    }
+    expect(boundaries).toBe(1)
+  })
+}
+
+test('durable message opens use no storage transaction or lifecycle hook', async () => {
+  const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'silent-open')
+  const recipient = real.members[0]
+  if (recipient == null) throw new Error('Missing recipient')
+  const storage = await createMemoryDeviceWorld().open()
+  const handle = recipient.handle
+  await (await storage.device(storage.base)).groups.insert({
+    groupID: handle.groupID,
+    revision: 0,
+    status: 'active',
+    membership: 0,
+    anchored: false,
+    anchor: encodeGroupAnchor(handle.anchor),
+    hubStoreID: null,
+    designatedHubURL: null,
+    source: null,
+    hubChange: null,
+    installedPublishID: null,
+    receipts: [],
+  })
+  const changed = vi.fn()
+  const device = createDeviceGroupRegistry({
+    storage,
+    runtime: createRuntime(),
+    hooks: { stateChanged: changed },
+  })
+  await device.seed({ groupID: handle.groupID, handle, cause: 'join' })
+  const transaction = vi.spyOn(storage, 'withTransaction')
+  const before = vi.spyOn(device.stateHooks, 'beforeSave')
+  const after = vi.spyOn(device.stateHooks, 'afterSave')
+  const message = await real.committer.handle.encrypt({ plaintext: new Uint8Array([5]) })
+  const access = device.access(handle.groupID)
+  const opened = await access.open({
+    fn: (group, persist) =>
+      group.decryptStaged({
+        message,
+        opts: {},
+        persist: (state, result) =>
+          persist(state, {
+            payload: result.payload,
+            senderDID: result.senderDID,
+            frame: { id: 'silent', topicID: 'topic', protocol: 'app', segment: 0, position: '1' },
+          }),
+      }),
+    persistOpened: async () => {
+      throw new Error('Registry must own durable opens')
+    },
+  })
+  expect(opened.payload).toEqual(new Uint8Array([5]))
+  expect(transaction).not.toHaveBeenCalled()
+  expect(before).not.toHaveBeenCalled()
+  expect(after).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+  await device.registry.dispose()
+})
+
+for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
+  for (const mismatch of ['anchor', 'store'] as const) {
+    test(`${kind} refuses a retained ${mismatch} mismatch through device access`, async () => {
+      const publicKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x
+      if (publicKey == null) throw new Error('Missing public key')
+      const real = await createRealGroupFactory(createLedgerEntrySlot, {
+        hub: {
+          genesisKey: new Uint8Array(Buffer.from(publicKey, 'base64url')),
+          initialControllerKey: null,
+        },
+      })(kind === 'remoteCommit' ? 1 : 0, `${kind}-${mismatch}`)
+      const member = kind === 'remoteCommit' ? real.members[0] : real.committer
+      if (member == null) throw new Error('Missing recipient')
+      const token = await signLedgerEntry({
+        identity: real.committer.identity,
+        entry: {
+          type: 'app.validation',
+          groupID: member.handle.groupID,
+          subject: real.committer.identity.id,
+          value: 'changed',
+        },
+      })
+      const built = await commitLedgerEntries({
+        group: real.committer.handle,
+        identity: real.committer.identity,
+        tokens: [token],
+      })
+      const handle =
+        kind === 'remoteCommit'
+          ? member.handle
+          : await restoreGroupState({
+              serialized: { ...serializeGroupState(built.newGroup), ledgerEntries: '[]' },
+            })
+      const storage = await createMemoryDeviceWorld().open()
+      const records = (await storage.device(storage.base)).groups
+      const record: GroupRecord = {
+        groupID: handle.groupID,
+        revision: 0,
+        status: 'active',
+        membership: 0,
+        anchored: true,
+        anchor: encodeGroupAnchor(handle.anchor),
+        hubStoreID: 'expected',
+        designatedHubURL: null,
+        source: null,
+        hubChange: null,
+        installedPublishID: null,
+        receipts: [],
+      }
+      await records.insert(record)
+      const changed = vi.fn()
+      const device = createDeviceGroupRegistry({
+        storage,
+        runtime: createRuntime(),
+        hooks: { stateChanged: changed },
+      })
+      await device.seed({ groupID: handle.groupID, handle, cause: 'join' })
+      await records.replace(
+        mismatch === 'anchor'
+          ? { ...record, anchor: new Uint8Array([0]) }
+          : {
+              ...record,
+              source: {
+                logSource: 'hub:other',
+                hubURL: 'https://hub.example',
+                hubStoreID: 'other',
+              },
+            },
+      )
+      const before = await device.snapshot(handle.groupID)
+      const installing = device
+        .access(handle.groupID, { resolveLedgerEntries: async () => [token] })
+        .mutate(async (working, persist) => {
+          if (kind === 'remoteCommit')
+            await working.processMessage({
+              message: built.commitMessage,
+              resolveCarriedTokens: async () => built.carriedTokens,
+              persist,
+            })
+          else await working.bootstrapLedger({ tokens: await built.newGroup.getLedger(), persist })
+        })
+      await expect(installing).rejects.toBeInstanceOf(
+        mismatch === 'anchor' ? AnchorMismatchError : HubStoreMismatchError,
+      )
+      expect(await device.snapshot(handle.groupID)).toEqual(before)
+      expect(changed).not.toHaveBeenCalled()
+      await device.registry.dispose()
+    })
+  }
+}

@@ -1,3 +1,7 @@
+export { createDevice } from './device.js'
+export * from './device-types.js'
+export * from './errors.js'
+export type { StateChange, StateChangeCause } from './group-registry.js'
 export {
   type CreateHubIdentityResolverParams,
   createHubIdentityResolver,
@@ -15,4 +19,11 @@ export {
 } from './hub-url.js'
 export { createLocalLogHub, LocalLogChainUnsupportedError } from './local-log-hub.js'
 export * from './records.js'
+export {
+  compareSnapshots,
+  type GroupSnapshot,
+  type SnapshotChange,
+  snapshotOf,
+} from './snapshot.js'
 export * from './storage.js'
+export { createTaskScope, type TaskScope } from './tasks.js'

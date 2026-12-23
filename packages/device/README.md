@@ -1,8 +1,52 @@
 # @kumiai/device
 
-The parts a group messaging device is built on, for one identity: a storage port the app implements, shared hub
-connections, hub identity checks and a local log for groups with no hub. `createDevice`, which composes them, is not in
-this package yet.
+`createDevice` composes group storage, MLS state, shared hub connections and protocol handlers for one identity.
+It creates local, unanchored hub and anchored hub groups, restores them, and supports durable application messaging.
+
+```typescript
+const device = await createDevice({ identity, storage, runtime, protocols, handlers })
+const group = await device.createGroup()
+await group.protocol('app').dispatch('ping')
+await device.dispose()
+```
+
+Pass `hub` to create a hub group. Hub groups default to anchored and require a `controllerSigner`.
+Use `anchored: false` for unanchored groups.
+`ledgerEntries(snapshot)` supplies initial signed ledger tokens before persistence and, for anchored groups, before genesis signing.
+
+`groups()`, `group(id)` and `snapshot()` work before background peer startup completes.
+Snapshots and event data contain copied values, never live MLS handles. Event errors retain their original instances.
+A failing group or handler factory leaves other groups running. A startup load failure remains listed in `failedGroups()`.
+`retryHubs()` retries loading it and starts its peer. Its view remains available through `groups()`.
+
+A logged message whose handler throws stays stored. The peer tries it again with a growing delay of up to 60 s, before any
+later message of that protocol. A handler that will never succeed must return normally to let the next message through.
+`stalledFrames()` lists messages that cannot be opened, not failed handlers. `retryDelivery()` tries a topic again now, and
+`dropFrame()` gives up on one of the listed messages.
+
+A saved source lets a group build its peer offline and queue logged dispatches durably.
+The reconnecting hub flushes them when it returns.
+A group without a saved source discovers it automatically, retrying transient failures with backoff.
+Calls wait up to 30 seconds for the first peer, then reject with `HubUnavailableError`.
+Disposal aborts those waits with `DeviceDisposedError`. Terminal hub failures reject group work with their original error.
+A committed `createGroup()` returns its group even if later startup fails. Disposal after commit may still reject with `DeviceDisposedError`.
+After a restart, check `groups()` before retrying creation with the same ID. Duplicate IDs reject with `GroupRecordConflictError`.
+A hub that never authenticates keeps trying indefinitely, including during anchored `createGroup()`.
+This state is absent from `failedGroups()` and appears in `hubStatus` events.
+
+`failedGroups()` lists failures requiring intervention, including terminal access refusals and a changed hub store.
+`retryHubs()` releases failed connection state and builds fresh runtimes behind existing group and protocol objects.
+It still refuses a different store. Transient connection failures recover without this call.
+
+`joined` and `stateChanged` hooks run in the same transaction as the corresponding MLS and group records.
+A throwing hook rolls everything back. Hooks use their transaction scope for app writes.
+Hooks must never call the device or a group: those calls can wait for the transaction running the hook.
+Events run after commit and are not durable. Listener failures are isolated.
+`handlers({ group, signal })` builds the handlers of one group. `signal` aborts when that group stops. `dispose()` waits for
+running handlers and hooks without a limit, so a handler that waits for something must stop on that signal.
+
+Membership commands, joining, rejoining, forgetting, receipt settlement, hub changes, presence, tunnels and health APIs are not implemented yet.
+The underlying peer's automatic recovery remains active.
 
 ## Storage
 
@@ -47,6 +91,17 @@ Run `@kumiai/device-conformance` against every implementation.
 
 ## Hubs
 
+A hub must provide authenticated `hub/info`, a stable store ID, signed replies, topic logs and mailbox delivery.
+Configure reply signing with `signReply: isVerifiableHubProcedure` (or sign every reply).
+Anchored groups additionally require chain registration, binding, proofs, queries and controller operations.
+They work with the hub's default bound-topic policy and need no `authorize` hook.
+
+Unanchored groups use unbound topics. Their hub's `authorize` hook must allow `publish`, `subscribe`, `unsubscribe`,
+`topic/fetch`, `receive` and `receive/deliver` for the relevant identity and topics.
+The application decides which identities and topics it trusts.
+Unanchored groups do not require chain support.
+All device leases use the `authenticatedHub` form, including unanchored groups.
+
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
 refuses every call, and is never used to connect again. Connection settings come from the first lease.
@@ -61,7 +116,8 @@ Without one, a fresh HTTPS lookup is trusted. The relay must use the dialled ori
 Hub URLs require HTTPS, except on loopback addresses. `createHubAddresses({ allowPrivateHTTP: true })` also allows HTTP on
 private IPv4 and IPv6 networks, link-local addresses and `.local` names. Public HTTP addresses remain refused. A `.local`
 name is accepted by its spelling: the network decides which address it leads to.
-Pass the same `addresses` to `createHubRegistry`, `createHubIdentityResolver` and `discoverHubSource`.
+Pass the same `addresses` to `createDevice` and a caller-supplied `createHubRegistry`.
+Also pass them to any separately used `createHubIdentityResolver` and `discoverHubSource`.
 `canonicalHubURL` keeps the default strict rules.
 
 `resolveHubURL` maps a stored hub URL to the address this device dials, synchronously or asynchronously.
@@ -78,8 +134,23 @@ An unchanged DID or a first lookup without a stored DID remains allowed. Invite 
 
 WARNING: over plain HTTP, someone on the network can see which topics a device uses.
 A lookup made before the device knows the hub's DID trusts whoever answers, and that DID is then kept. Pass the DID from the
-invite or pairing as `hint`, so that no such lookup is needed.
+invite or pairing as `hint` when using the identity resolver directly. `createDevice` has no hint parameter.
+Private HTTP deployments through `createDevice` therefore trust the first lookup.
 Message contents stay encrypted.
+
+`createDevice({ addresses })` controls canonicalisation, private HTTP rules and dial URL mapping.
+`createHubTransport({ dialURL, signal })` supplies a custom transport for the resolved address and must honour cancellation.
+Without it, the device uses HTTP fetch through `runtime.fetch`.
+`controllerSigner` supplies the hub chain controller key and signing operations for anchored creation.
+
+A caller-supplied `hubs` registry must return authenticated leases and forward `onAccessDenied(denial)` with `refusedDID` intact.
+Its leases must forward `events`, `connectionGate`, `info`, `chain`, `pinStoreID`, `retryNow` and disposal.
+Forward live properties through getters so reconnects update `chain`, `connected` and `connectionGate`.
+`chain.audience` must identify the DID verified by the connection. The device compares discovery against that audience before saving a DID.
+Dropping `refusedDID` disables identity refresh. Dropping status events prevents terminal failure handling.
+Connection settings come from the first shared lease, including its transport and authentication configuration.
+
+Registry handle replacement currently reports `recovery`. Own-commit adoption needs an explicit origin when membership commands are added.
 
 ## Local log
 

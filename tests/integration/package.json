@@ -22,6 +22,7 @@
     "@kokuin/token": "catalog:",
     "@kumiai/broadcast": "workspace:^",
     "@kumiai/device": "workspace:^",
+    "@kumiai/device-testing": "workspace:^",
     "@kumiai/hub-chain": "workspace:^",
     "@kumiai/hub-client": "workspace:^",
     "@kumiai/hub-conformance": "workspace:^",

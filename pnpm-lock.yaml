@@ -372,6 +372,12 @@ importers:
       '@enkaku/client':
         specifier: 'catalog:'
         version: 0.23.16(@logtape/logtape@2.4.2)
+      '@enkaku/http-fetch':
+        specifier: 'catalog:'
+        version: 0.23.6(@logtape/logtape@2.4.2)
+      '@kokuin/crypto':
+        specifier: 'catalog:'
+        version: 0.9.5
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.9.4(@logtape/logtape@2.4.2)
@@ -384,12 +390,18 @@ importers:
       '@kumiai/hub-tunnel':
         specifier: workspace:^
         version: link:../hub-tunnel
+      '@kumiai/mls':
+        specifier: workspace:^
+        version: link:../mls
       '@kumiai/mls-rpc':
         specifier: workspace:^
         version: link:../mls-rpc
       '@kumiai/rpc':
         specifier: workspace:^
         version: link:../rpc
+      '@sozai/codec':
+        specifier: 'catalog:'
+        version: 0.5.1
       '@sozai/event':
         specifier: 'catalog:'
         version: 0.1.7(@logtape/logtape@2.4.2)
@@ -409,6 +421,12 @@ importers:
       '@kumiai/hub-conformance':
         specifier: workspace:^
         version: link:../hub-conformance
+      '@kumiai/hub-server':
+        specifier: workspace:^
+        version: link:../hub-server
+      '@kumiai/mls-rpc-testing':
+        specifier: workspace:^
+        version: link:../mls-rpc-testing
 
   packages/device-conformance:
     dependencies:
@@ -1233,6 +1251,9 @@ importers:
       '@kumiai/device':
         specifier: workspace:^
         version: link:../../packages/device
+      '@kumiai/device-testing':
+        specifier: workspace:^
+        version: link:../../packages/device-testing
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../../packages/hub-chain
