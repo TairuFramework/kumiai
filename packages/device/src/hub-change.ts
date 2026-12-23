@@ -18,15 +18,16 @@ import {
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime } from './group-runtime.js'
+import type { DeviceHubConnections } from './hub-connections.js'
 import type { HubMover } from './hub-move.js'
-import type { HubSwitch } from './hub-switch.js'
+import type { HubSwitch, RefusedSends } from './hub-switch.js'
 import type { GroupRecord } from './records.js'
 import type { TaskScope } from './tasks.js'
 
 export type DeviceHubChangeParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
-  hubs: HubSwitch<TScope, Protocols>
+  hubs: HubSwitch<TScope, Protocols> & Pick<DeviceHubConnections, 'during'>
   canonical(url: string): string
   mover: HubMover
   work: TaskScope
@@ -77,11 +78,13 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
       if (!isAlone((await registry.snapshot(groupID)).members))
         throw new HubChangeUnsupportedError(groupID)
       const release = groupCommits.hold(new HubChangingError(groupID))
+      let sends: RefusedSends | undefined
       try {
         await runtime.run((peer) => groupCommits.replay(peer))
+        sends = await hubs.refuseSends({ groupID, commits: groupCommits })
         await hubs.switchGroup({
           runtime,
-          commits: groupCommits,
+          reason: sends.reason,
           expected: record,
           hubURL,
           source,
@@ -97,6 +100,7 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
             emit('hubChanged', { groupID, previousURL: record.designatedHubURL, hubURL }),
         })
       } finally {
+        sends?.release()
         release()
       }
     })
@@ -140,7 +144,7 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
       return { kind: 'ledger', result }
     }
     let committed = false
-    const move = mover.expect({ groupID, membership, hubURL, hubStoreID })
+    const move = mover.expect({ groupID, hubURL, hubStoreID })
     try {
       await runtime
         .commit(async (peer) => {
@@ -159,7 +163,9 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
     work.run(async () => {
       const hubURL = canonical(hub)
       const record = await readChangeable(groupID)
-      if (record.designatedHubURL == null) await leaveLocalLog({ groupID, hubURL })
-      else await moves.run(groupID, () => moveGroup({ groupID, hubURL }))
+      await hubs.during(hubURL, async () => {
+        if (record.designatedHubURL == null) await leaveLocalLog({ groupID, hubURL })
+        else await moves.run(groupID, () => moveGroup({ groupID, hubURL }))
+      })
     })
 }

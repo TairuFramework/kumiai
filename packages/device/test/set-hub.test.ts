@@ -94,6 +94,7 @@ test('keeps an owed ledger entry and a message that was opened but not handled',
           if (!ready) throw new Error('not ready')
           handled()
         },
+        live: async () => {},
         note: async () => {},
       },
     }),

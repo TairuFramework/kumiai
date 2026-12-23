@@ -281,7 +281,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const setHub = createDeviceHubChange({
     device: params,
     registry,
-    hubs: hubSwitch,
+    hubs: { ...hubSwitch, during: hubs.during },
     canonical: hubs.canonical,
     mover,
     work,
@@ -398,7 +398,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
     createGroup: (input = {}) =>
       work.run(async () => {
-        const groupID = input.groupID
+        const { groupID } = input
+        const user = {}
         if (groupID != null) {
           if (creating.has(groupID)) throw new GroupRecordConflictError(groupID)
           creating.add(groupID)
@@ -409,10 +410,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             (await (await storage.device(storage.base)).groups.get(groupID)) != null
           )
             throw new GroupRecordConflictError(groupID)
-          const record = await create(input)
+          const record = await create(input, user)
           work.signal.throwIfAborted()
           return await load(record)
         } finally {
+          hubs.setUses(user, [])
           if (groupID != null) creating.delete(groupID)
         }
       }),

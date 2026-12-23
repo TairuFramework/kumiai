@@ -1112,6 +1112,60 @@ test('entries that a closed log returns after the membership changed are not wri
   await f.registry.registry.dispose()
 })
 
+test('entries that a closed log returned are kept when saving them fails', async () => {
+  const f = await fixture()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const receipts = async () =>
+    (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts
+  vi.spyOn(f.storage, 'withTransaction').mockRejectedValueOnce(new Error('disk full'))
+  const reenact = [['owed']]
+  const leaveLog = async () => ({ advanced: false, reenact: reenact.shift() })
+  await expect(commits.leave({ peer: { leaveLog }, read: true })).rejects.toThrow('disk full')
+  expect(await receipts()).toEqual([])
+  await commits.leave({ peer: { leaveLog }, read: true })
+  expect(await receipts()).toMatchObject([{ outcome: 'recovered', bodies: ['owed'] }])
+  await commits.leave({ peer: { leaveLog }, read: true })
+  expect(await receipts()).toHaveLength(1)
+  await f.registry.registry.dispose()
+})
+
+test.each(['first', 'second'] as const)(
+  'two holds are independent when the %s is released first',
+  async (order) => {
+    const f = await fixture()
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        runtime: f.runtime,
+        storage: f.storage,
+        protocols: {},
+        handlers: () => ({}),
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    const errors = { first: new Error('first'), second: new Error('second') }
+    const releases = { first: commits.hold(errors.first), second: commits.hold(errors.second) }
+    const last = order === 'first' ? 'second' : 'first'
+    releases[order]()
+    releases[order]()
+    expect(commits.refusal()).toBe(errors[last])
+    releases[last]()
+    expect(commits.refusal()).toBeUndefined()
+    await f.registry.registry.dispose()
+  },
+)
+
 test('a log that a move closed stays closed for its runtime', async () => {
   const f = await loadGroup()
   const { load } = f

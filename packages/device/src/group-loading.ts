@@ -78,12 +78,23 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   const { storage } = params
   const records = new Map<string, GroupRecord>()
   const notifications = new Map<string, () => void>()
+  const change = (record: GroupRecord, changes: Partial<GroupRecord>) => {
+    Object.assign(record, changes)
+    if (records.get(record.groupID) !== record) return
+    const { groupID, status, designatedHubURL, hubChange } = record
+    const urls = status === 'active' ? [designatedHubURL, hubChange?.hubURL] : []
+    hubs.setUses(
+      groupID,
+      urls.filter((url) => url != null),
+    )
+  }
   const refresh = (record: GroupRecord, latest: GroupRecord) => {
-    if (latest.revision >= record.revision) Object.assign(record, latest)
+    if (latest.revision >= record.revision) change(record, latest)
   }
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
     records.set(record.groupID, record)
+    change(record, {})
     const commits = createDeviceGroupCommits({
       device: params,
       registry,
@@ -151,6 +162,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           if (record.designatedHubURL != null) {
             const hubURL = record.designatedHubURL
             const hub = await hubs.acquire({
+              user: created,
               hubURL,
               hint: record.hubServerDIDHint,
               hubStoreID: record.source?.hubStoreID ?? record.hubStoreID ?? undefined,
@@ -214,6 +226,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           }
         },
         stopped: async () => {
+          hubs.setUses(created, [])
           await commits.drained()
           const current = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (current?.status === 'removed') await commits.settle()
@@ -239,6 +252,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             if (record.designatedHubURL != null) {
               const hubURL = record.designatedHubURL
               const hub = await hubs.acquire({
+                user: created,
                 hubURL,
                 hint: record.hubServerDIDHint,
                 hubStoreID: record.source?.hubStoreID ?? undefined,
@@ -489,14 +503,14 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   load.update = (groupID: string, changes: Partial<GroupRecord>) => {
     const record = records.get(groupID)
     if (record != null) {
-      Object.assign(record, changes)
+      change(record, changes)
       notifications.get(groupID)?.()
     }
   }
   load.hubChanged = ({ groupID, hubChange, revision }: SavedHubChange) => {
     const record = records.get(groupID)
     if (record == null) return
-    Object.assign(record, { hubChange, revision })
+    change(record, { hubChange, revision })
     runtimes.get(groupID)?.status()
     notifications.get(groupID)?.()
     mover.changed(groupID, hubChange)

@@ -34,16 +34,23 @@ export type CheckHubParams = {
 export type CheckedHub = { source: LogSource; serverDID: string }
 export type SwitchGroupParams<TScope, Protocols extends DeviceProtocols> = {
   runtime: GroupRuntime<Protocols>
-  commits: DeviceGroupCommits
+  reason: Error
   expected: GroupRecord
   hubURL: string
   source: LogSource
-  interrupt?: { error: Error; now: boolean }
   verify?(tx: TScope): Promise<void>
   onSwitched?(): void
 }
+export type RefuseSendsParams = {
+  groupID: string
+  commits: DeviceGroupCommits
+  interrupt?: { error: Error; now: boolean }
+  signal?: AbortSignal
+}
+export type RefusedSends = { reason: Error; release: () => void }
 export type HubSwitch<TScope, Protocols extends DeviceProtocols> = {
   checkHub(params: CheckHubParams): Promise<CheckedHub>
+  refuseSends(params: RefuseSendsParams): Promise<RefusedSends>
   switchGroup(params: SwitchGroupParams<TScope, Protocols>): Promise<void>
   restart(groupID: string): Promise<void>
 }
@@ -126,8 +133,9 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
       const limit = new AbortController()
       const signal = AbortSignal.any([work.signal, caller, limit.signal])
       return withTimeout({
-        work: (async () => {
+        work: hubs.during(hubURL, async (user) => {
           const hub = await hubs.acquire({
+            user,
             hubURL,
             ...(expected == null ? { resolveDID: true } : { hint: expected.serverDID }),
             signal,
@@ -144,7 +152,7 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
           }
           await hubs.confirm(hubURL)
           return { source, serverDID }
-        })(),
+        }),
         delay: 30_000,
         signal: AbortSignal.any([work.signal, caller]),
         error: () => {
@@ -154,33 +162,32 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
         },
       })
     },
-    switchGroup: async (params) => {
-      const { runtime, commits, expected, interrupt } = params
-      const { groupID } = expected
+    refuseSends: async ({ groupID, commits, interrupt, signal = work.signal }) => {
       const sends = commits.refuseSends(new HubChangingError(groupID))
+      let reason: Error = interrupt?.now === true ? interrupt.error : new HubChangingError(groupID)
       try {
-        let reason: Error =
-          interrupt?.now === true ? interrupt.error : new HubChangingError(groupID)
-        try {
-          await withTimeout({
-            work: sends.settled,
-            delay: 30_000,
-            signal: work.signal,
-            error: () => new Error('Group messages are still being sent'),
-          })
-        } catch (error) {
-          if (interrupt == null || work.signal.aborted) throw error
-          reason = interrupt.error
+        await withTimeout({
+          work: sends.settled,
+          delay: 30_000,
+          signal,
+          error: () => new Error('Group messages are still being sent'),
+        })
+      } catch (error) {
+        if (interrupt == null || signal.aborted) {
+          sends.release()
+          throw error
         }
-        try {
-          await stop(runtime, reason)
-          work.signal.throwIfAborted()
-          await switchSource(params)
-        } finally {
-          await restart(groupID)
-        }
+        reason = interrupt.error
+      }
+      return { reason, release: sends.release }
+    },
+    switchGroup: async (params) => {
+      try {
+        await stop(params.runtime, params.reason)
+        work.signal.throwIfAborted()
+        await switchSource(params)
       } finally {
-        sends.release()
+        await restart(params.expected.groupID)
       }
     },
   }

@@ -16,7 +16,7 @@ import {
 } from './errors.js'
 import type { GroupRuntime } from './group-runtime.js'
 import { closesLog, sameHubChange } from './hub-move-record.js'
-import type { HubSwitch } from './hub-switch.js'
+import type { HubSwitch, RefusedSends } from './hub-switch.js'
 import type { GroupRecord, HubChange } from './records.js'
 import type { TaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
@@ -25,7 +25,6 @@ const COMMANDS_LIMIT_MS = 30_000
 
 export type HubMoveTarget = {
   groupID: string
-  membership: number
   hubURL: string
   hubStoreID: string
 }
@@ -194,6 +193,7 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
     const hubURL = canonical(move.hubURL)
     const { source } = await hubs.checkHub({ groupID, hubURL, expected: move, signal })
     const release = closing ? undefined : groupCommits.hold(new HubChangingError(groupID))
+    let sends: RefusedSends | undefined
     let switched = false
     try {
       const commandsEnded =
@@ -208,24 +208,31 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
           return false
         }))
       enter({ groupID, state, move, step: 'switching' })
+      const refused = await hubs.refuseSends({
+        groupID,
+        commits: groupCommits,
+        interrupt: {
+          error: new HubUnavailableError(record.designatedHubURL ?? hubURL),
+          now: !commandsEnded,
+        },
+        signal,
+      })
+      sends = refused
       switched = await control(groupID, async () => {
         const latest = await readRecord(groupID)
         if (latest == null || signal.aborted || !isCurrent(latest, { record, runtime }))
           return false
         await hubs.switchGroup({
           runtime,
-          commits: groupCommits,
+          reason: refused.reason,
           expected: latest,
           hubURL,
           source,
-          interrupt: {
-            error: new HubUnavailableError(record.designatedHubURL ?? hubURL),
-            now: !commandsEnded,
-          },
         })
         return true
       })
     } finally {
+      sends?.release()
       release?.()
     }
     if (!switched) return

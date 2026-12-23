@@ -5,6 +5,7 @@
 
 Let `group.setHub({ hub })` move an unanchored group with members from one hub to another. An admin commits a signed entry, and every member follows by itself.
 A rejoin now takes the hub from the invite.
+A device now closes its connection to a hub address when no group uses it any more.
 
 Every member needs this release before the first move.
 

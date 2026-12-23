@@ -1,5 +1,7 @@
 import {
+  type CreateDeviceParams,
   createDevice,
+  createHubRegistry,
   type DeviceGroup,
   type DeviceProtocols,
   type DeviceStorage,
@@ -23,6 +25,15 @@ const newURL = 'https://new.example/'
 const aliasURL = 'https://alias.example/'
 const protocols = {
   app: {
+    live: {
+      type: 'event',
+      data: {
+        type: 'object',
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+        additionalProperties: false,
+      },
+    },
     note: {
       type: 'event',
       retain: 'log',
@@ -61,14 +72,22 @@ async function createMember(hubs: Hubs) {
   const received: Array<string> = []
   const changed: Array<string> = []
   const blocked = new Set<string>()
-  const open = async (from: DeviceStorage<MemoryScope> = storage) => {
+  const connected: Array<string> = []
+  const open = async (
+    from: DeviceStorage<MemoryScope> = storage,
+    hubRegistry?: CreateDeviceParams<MemoryScope, typeof protocols>['hubs'],
+  ) => {
     const device = await createDevice({
       identity,
       storage: from,
       runtime: hubs.runtime(),
       protocols,
+      hubs: hubRegistry,
       handlers: () => ({
         app: {
+          live: async ({ data }) => {
+            received.push(data.text)
+          },
           note: async ({ data }) => {
             received.push(data.text)
           },
@@ -77,7 +96,13 @@ async function createMember(hubs: Hubs) {
       createHubTransport: ({ dialURL }) => {
         if ([...blocked].some((url) => dialURL.startsWith(url)))
           throw new Error('connection refused')
-        return hubs.wireOf(dialURL).openTransport()
+        const transport = hubs.wireOf(dialURL).openTransport()
+        const { origin } = new URL(dialURL)
+        connected.push(`${origin}/`)
+        void transport.disposed.finally(() => {
+          connected.splice(connected.indexOf(`${origin}/`), 1)
+        })
+        return transport
       },
     })
     device.events.on('hubChanged', ({ hubURL }) => {
@@ -99,6 +124,7 @@ async function createMember(hubs: Hubs) {
     received,
     changed,
     blocked,
+    connected,
     open,
     record,
     sign,
@@ -479,4 +505,135 @@ test('a member keeps its log and position when only the address of the store cha
   await commitValue(bob, b, 'after')
   await together(groups)
   expect(await valuesOf(a)).toEqual(['after'])
+}, 120_000)
+
+test('two groups that move to a new address of their hub end with one connection', async () => {
+  const { members, opened } = await createTeam(2)
+  const [alice, bob] = [part(members, 0), part(members, 1)]
+  const [first, second] = [part(opened, 0), part(opened, 1)]
+  const other = await first.device.createGroup({ hub: oldURL, anchored: false })
+  const { request } = await second.device.prepareJoin()
+  const joined = await second.device.join(await other.invite(request, { permission: 'admin' }))
+  await together([other, joined])
+  await first.group.setHub({ hub: aliasURL })
+  await onHub([first.group, second.group], aliasURL)
+  await other.setHub({ hub: aliasURL })
+  await onHub([other, joined], aliasURL)
+  await waitFor(() => {
+    expect(alice.connected).toEqual([aliasURL])
+    expect(bob.connected).toEqual([aliasURL])
+  })
+  await together([first.group, second.group])
+  await together([other, joined])
+  for (const [index, [from, to]] of [
+    [first.group, second.group],
+    [other, joined],
+  ].entries()) {
+    if (from == null || to == null) throw new Error('Missing group')
+    await send(from, `logged ${index}`)
+    await from.protocol('app').dispatch('live', { data: { text: `live ${index}` } })
+    await to.protocol('app').dispatch('live', { data: { text: `answer ${index}` } })
+  }
+  await waitFor(() => {
+    expect(new Set(bob.received)).toEqual(new Set(['logged 0', 'live 0', 'logged 1', 'live 1']))
+    expect(new Set(alice.received)).toEqual(new Set(['answer 0', 'answer 1']))
+  })
+  expect(alice.connected).toEqual([aliasURL])
+  expect(bob.connected).toEqual([aliasURL])
+}, 120_000)
+
+test('a member that cannot recover on the old hub arrives with a new invite', async () => {
+  const { hubs, members, opened, groupID } = await createTeam(2)
+  const [alice, bob] = [part(members, 0), part(members, 1)]
+  const { group: a } = part(opened, 0)
+  await part(opened, 1).device.dispose()
+  await commitValue(alice, a, 'missed')
+  await a.setHub({ hub: newURL })
+  await prune(hubs, oldURL)
+  await commitValue(alice, a, 'ahead')
+  const device = await bob.open()
+  const b = groupOf(device, groupID)
+  await waitFor(() => expect(b.health()).toMatchObject({ recovery: 'stranded', move: null }))
+  await expect(commitValue(bob, b, 'refused')).rejects.toBeInstanceOf(Error)
+  expect(await bob.record(groupID)).toMatchObject({
+    designatedHubURL: oldURL,
+    hubChange: null,
+    source: { hubURL: oldURL },
+  })
+  expect(await valuesOf(b)).toEqual([])
+  expect(await valuesOf(a)).toEqual(['missed', 'ahead'])
+  expect(bob.changed).toEqual([])
+  const demotion = await alice.sign(ROLE_ENTRY_TYPE, {
+    groupID,
+    subject: bob.identity.id,
+    value: 'member',
+  })
+  await a.remove(bob.identity.id, { ledgerEntries: [demotion] })
+  const { request } = await device.prepareJoin()
+  const again = await device.join(await a.invite(request, { permission: 'admin' }))
+  await onHub([a, again], newURL)
+  await together([a, again])
+  expect(bob.changed).toEqual([newURL])
+  await waitFor(() => expect(bob.connected).toEqual([newURL]))
+  await commitValue(bob, again, 'returned')
+  await together([a, again])
+  expect(await valuesOf(a)).toEqual(['missed', 'ahead', 'returned'])
+}, 120_000)
+
+test('setHub ends when another member removes this device while it waits', async () => {
+  const { members, opened, groupID } = await createTeam(2)
+  const [alice, bob] = [part(members, 0), part(members, 1)]
+  const { group: a } = part(opened, 0)
+  await part(opened, 1).device.dispose()
+  alice.blocked.add(aliasURL)
+  const registry = createHubRegistry()
+  const gate = Promise.withResolvers<void>()
+  const waiting = Promise.withResolvers<void>()
+  let checks = 0
+  const device = await bob.open(bob.storage, {
+    acquire: (input) => {
+      const lease = registry.acquire(input)
+      if (input.hubURL !== aliasURL) return lease
+      return {
+        ...lease,
+        get connected() {
+          return lease.connected
+        },
+        get connectionGate() {
+          return lease.connectionGate
+        },
+        get chain() {
+          return lease.chain
+        },
+        info: async () => {
+          if (++checks > 1) {
+            waiting.resolve()
+            await gate.promise
+          }
+          if (lease.info == null) throw new Error('Missing info')
+          return lease.info()
+        },
+      }
+    },
+  })
+  const b = groupOf(device, groupID)
+  await together([a, b])
+  const ended = expect(b.setHub({ hub: aliasURL })).rejects.toThrow('Group is not active')
+  await waiting.promise
+  const demotion = await alice.sign(ROLE_ENTRY_TYPE, {
+    groupID,
+    subject: bob.identity.id,
+    value: 'member',
+  })
+  await waitFor(() => expect(a.health().move).toMatchObject({ hubURL: aliasURL }))
+  await a.remove(bob.identity.id, { ledgerEntries: [demotion] })
+  await ended
+  expect(await bob.record(groupID)).toMatchObject({
+    status: 'removed',
+    designatedHubURL: oldURL,
+    hubChange: null,
+  })
+  gate.resolve()
+  await waitFor(() => expect(bob.connected).toEqual([]))
+  expect(bob.changed).toEqual([])
 }, 120_000)

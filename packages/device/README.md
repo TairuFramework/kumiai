@@ -305,7 +305,7 @@ If only the start on the new hub fails, `setHub` still resolves, and the group i
 
 The device checks the new hub, then commits a signed `kumiai.hub` entry with the hub's URL, store ID and server DID on the old hub.
 Every member that reads this commit follows without help from the app. It leaves the old log, checks that the new hub matches the entry, and switches.
-`setHub` resolves when this device has switched. Members that are away follow when they return, also through several moves.
+`setHub` resolves when this device has switched. Members that are away follow when they return, also through several moves, if they can still read the commits they missed.
 
 Members notice this:
 
@@ -328,9 +328,12 @@ A member that cannot reach the new hub, or finds another server DID or store the
 `health().move.error` says why. It tries again after a wait that doubles up to one minute, and at once after `networkChanged()` or `retryHubs()`.
 
 Keep the old hub running until every member has followed. A member that has not read the move cannot follow without the old hub: invite it again, and its rejoin takes the new hub from the invite.
+The same is true for a member that needs another member's help to recover, for example because the old hub has deleted commits it missed. Once the others have left the old hub, nobody there can help: it stays on the old hub with `health().recovery` at `stranded` until it gets a new invite.
 
 An entry with the same store ID and another URL changes only the address. The log, its positions and open commits stay.
-A hub allows one receive connection per device. If a hub gets a new address, move all groups of that hub, or groups on the old and the new address compete for it.
+A hub allows one receive connection per device. While some groups of a hub use the old address and others the new one, the device has two connections, and each one interrupts the other.
+Groups may then miss live messages, and logged messages arrive later. This ends when all groups of that hub have moved, so move them together.
+The device closes the connection to an address when its last group has left it.
 
 ## Recovery and health
 

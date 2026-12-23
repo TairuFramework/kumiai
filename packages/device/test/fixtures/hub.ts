@@ -2,7 +2,12 @@ import { blake3B64U } from '@kokuin/crypto'
 import type { MultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
-import type { HubConnectionGate, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
+import type {
+  HubConnectionGate,
+  HubPublishParams,
+  HubReceiveSubscription,
+  LogHub,
+} from '@kumiai/hub-tunnel'
 import {
   commitInvite,
   createInvite,
@@ -13,6 +18,7 @@ import {
   signLedgerEntry,
 } from '@kumiai/mls'
 import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import type { ControllerSigner } from '@kumiai/rpc'
 import { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
@@ -32,6 +38,7 @@ import type { DeviceStorage } from '../../src/storage.js'
 export const protocols = {
   app: {
     ping: { type: 'event' as const, retain: 'log' as const },
+    live: { type: 'event' as const },
     note: {
       type: 'event' as const,
       retain: 'log' as const,
@@ -91,7 +98,7 @@ async function createHub(serverDID: string) {
   const store = (await storage.group(storage.base, 'hub')).localLog
   const open = noSubscriptions()
   const log = trackOpen(localLogModule.createLocalLogHub({ store }), open)
-  const events = new EventEmitter<{ status: HubLikeEvent }>()
+  const status = new EventEmitter<{ status: HubLikeEvent }>()
   const asked = Promise.withResolvers<void>()
   let back = Promise.withResolvers<void>()
   const hub = {
@@ -107,21 +114,27 @@ async function createHub(serverDID: string) {
     infoCalls: 0,
     asked: asked.promise,
     beforeInfo: async () => {},
+    beforeLive: async () => {},
     onOpen: () => {},
-    refuse: (error: Error) => events.fire('status', { type: 'disconnected', error }),
+    refuse: (error: Error) => status.fire('status', { type: 'disconnected', error }),
     lose: () => {
       hub.down = true
       back = Promise.withResolvers()
-      events.fire('status', { type: 'disconnected' })
+      status.fire('status', { type: 'disconnected' })
     },
     restore: () => {
       hub.down = false
       back.resolve()
-      events.fire('status', { type: 'connected' })
+      status.fire('status', { type: 'connected' })
     },
-    lease: (): ReconnectingDeviceHub => lease,
+    leases: [] as Array<string>,
+    released: [] as Array<string>,
+    beforeReleased: async () => {},
+    lease: (_url: string): ReconnectingDeviceHub => {
+      throw new Error('Hub is not ready')
+    },
   }
-  const online = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
+  const answer = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
     hub.calls++
     if (hub.down) await back.promise
     return fn()
@@ -129,70 +142,93 @@ async function createHub(serverDID: string) {
   const refuse = async () => {
     throw new Error('Unexpected chain call')
   }
-  let gate: HubConnectionGate | undefined
   let replyLost = false
-  const lease: ReconnectingDeviceHub = {
-    ...log,
-    get connected() {
-      return !hub.down
-    },
-    get connectionGate() {
-      return gate
-    },
-    events,
-    chain: {
-      get audience() {
-        return hub.serverDID
+  hub.lease = (url) => {
+    let gate: HubConnectionGate | undefined
+    let released = false
+    const events = new EventEmitter<{ status: HubLikeEvent }>()
+    const stopEvents = status.on('status', (event) => events.fire('status', event))
+    const subscriptions = new Set<HubReceiveSubscription>()
+    const online = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
+      if (released) throw new Error('Hub lease disposed')
+      return answer(fn)
+    }
+    hub.leases.push(url)
+    return {
+      ...log,
+      get connected() {
+        return !released && !hub.down
       },
-      register: refuse,
-      bind: refuse,
-      prove: refuse,
-      info: refuse,
-      control: refuse,
-    },
-    info: async () => {
-      hub.infoCalls++
-      asked.resolve()
-      await hub.beforeInfo()
-      if (hub.unreachable) throw new Error('hub connection refused')
-      return online(async () => ({ storeID: hub.storeID }))
-    },
-    publish: (params) =>
-      online(async () => {
-        const result = await log.publish(params)
-        replyLost = isCommit(params) && hub.repliesLost
-        if (replyLost) throw new Error('hub connection lost')
-        if (isCommit(params)) hub.commits++
-        else if ('retain' in params && params.retain === 'log') hub.messages++
-        return result
-      }),
-    fetchTopic: (params) =>
-      online(async () => {
-        if (hub.repliesLost && replyLost) throw new Error('hub connection lost')
-        return log.fetchTopic(params)
-      }),
-    subscribe: (params) =>
-      online(async () => {
+      get connectionGate() {
+        return gate
+      },
+      events,
+      chain: {
+        get audience() {
+          return hub.serverDID
+        },
+        register: refuse,
+        bind: refuse,
+        prove: refuse,
+        info: refuse,
+        control: refuse,
+      },
+      info: async () => {
+        hub.infoCalls++
+        asked.resolve()
+        await hub.beforeInfo()
+        if (hub.unreachable) throw new Error('hub connection refused')
+        return online(async () => ({ storeID: hub.storeID }))
+      },
+      publish: (params) =>
+        online(async () => {
+          if (!('retain' in params) || params.retain !== 'log') await hub.beforeLive()
+          const result = await log.publish(params)
+          replyLost = isCommit(params) && hub.repliesLost
+          if (replyLost) throw new Error('hub connection lost')
+          if (isCommit(params)) hub.commits++
+          else if ('retain' in params && params.retain === 'log') hub.messages++
+          return result
+        }),
+      fetchTopic: (params) =>
+        online(async () => {
+          if (hub.repliesLost && replyLost) throw new Error('hub connection lost')
+          return log.fetchTopic(params)
+        }),
+      subscribe: (params) =>
+        online(async () => {
+          hub.onOpen()
+          await log.subscribe(params)
+        }),
+      receive: (params) => {
+        if (released) throw new Error('Hub lease disposed')
+        hub.calls++
         hub.onOpen()
-        await log.subscribe(params)
-      }),
-    receive: (params) => {
-      hub.calls++
-      hub.onOpen()
-      return log.receive(params)
-    },
-    pinStoreID: (storeID) => {
-      if (storeID !== hub.storeID) throw new Error('Unexpected hub store')
-      if (gate?.expectedStoreID === storeID) return
-      gate = {
-        expectedStoreID: storeID,
-        ready: () => online(async () => {}),
-        drained: async () => {},
-      }
-    },
-    reconnect: async () => !hub.down,
-    retryNow: async () => !hub.down,
-    dispose: async () => {},
+        const subscription = log.receive(params)
+        subscriptions.add(subscription)
+        return subscription
+      },
+      pinStoreID: (storeID) => {
+        if (storeID !== hub.storeID) throw new Error('Unexpected hub store')
+        if (gate?.expectedStoreID === storeID) return
+        gate = {
+          expectedStoreID: storeID,
+          ready: () => online(async () => {}),
+          drained: async () => {},
+        }
+      },
+      reconnect: async () => !hub.down,
+      retryNow: async () => !hub.down,
+      dispose: async () => {
+        if (released) return
+        released = true
+        stopEvents()
+        for (const subscription of subscriptions) subscription.return?.()
+        hub.leases.splice(hub.leases.indexOf(url), 1)
+        hub.released.push(url)
+        await hub.beforeReleased()
+      },
+    }
   }
   return hub
 }
@@ -211,6 +247,7 @@ function observe() {
     stops,
     local,
     fail: (_error: Error) => {},
+    beforeStopped: async () => {},
     afterStop: async () => {},
     afterSettle: async () => {},
     afterCommit: async () => {},
@@ -226,6 +263,10 @@ function observe() {
   vi.spyOn(runtimeModule, 'createGroupRuntime').mockImplementation((params) => {
     const runtime = createRuntime({
       ...params,
+      stopped: async () => {
+        await observed.beforeStopped()
+        await params.stopped?.()
+      },
       settle: async (peer, signal) => {
         await params.settle?.(peer, signal)
         await observed.afterSettle()
@@ -277,6 +318,7 @@ type SetupParams = {
   handlers?: DeviceHandlers<Protocols>
   hooks?: DeviceHooks<MemoryScope>
   logger?: Logger
+  controllerSigner?: ControllerSigner
 }
 export async function setup(params: SetupParams = {}) {
   const base = params.storage ?? (await createMemoryDeviceWorld().open())
@@ -370,11 +412,14 @@ export async function setup(params: SetupParams = {}) {
       }),
       protocols,
       handlers:
-        params.handlers ?? (() => ({ app: { ping: async () => {}, note: async () => {} } })),
+        params.handlers ??
+        (() => ({ app: { ping: async () => {}, live: async () => {}, note: async () => {} } })),
       hooks: params.hooks,
       logger: params.logger,
+      controllerSigner: params.controllerSigner,
       hubs: {
-        acquire: (input) => (input.hubURL === hubURL || faults.alias ? hub.lease() : other.lease()),
+        acquire: (input) =>
+          (input.hubURL === hubURL || faults.alias ? hub : other).lease(input.hubURL),
       },
     })
     const events: { changed: Mock; failed: Mock } = { changed: vi.fn(), failed: vi.fn() }
@@ -397,6 +442,7 @@ export async function setup(params: SetupParams = {}) {
     faults,
     delivered,
     open,
+    leases: () => [...hub.leases, ...other.leases].sort(),
     read,
     write: async (groupID: string, changes: Partial<GroupRecord>) => {
       const records = (await base.device(base.base)).groups

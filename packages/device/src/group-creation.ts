@@ -35,7 +35,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
   onStatus,
 }: GroupCreationParams<TScope, Protocols>) {
   const { storage } = params
-  return async (input: CreateDeviceGroupParams): Promise<GroupRecord> => {
+  return async (input: CreateDeviceGroupParams, user: object): Promise<GroupRecord> => {
     const groupID = input.groupID ?? toB64U(params.runtime.getRandomValues(new Uint8Array(24)))
     const hubURL = input.hub == null ? null : hubs.canonical(input.hub)
     const anchored = hubURL != null && input.anchored !== false
@@ -43,6 +43,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
     let source: LogSource | null = null
     if (anchored && hubURL != null) {
       const hub = await hubs.acquire({
+        user,
         hubURL,
         resolveDID: true,
         signal: work.signal,

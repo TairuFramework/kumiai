@@ -76,6 +76,20 @@ const arrived = (group: DeviceGroup<Protocols>) =>
     expect(move(group)).toBeNull()
   })
 
+async function blockMessage(f: Setup, group: DeviceGroup<Protocols>) {
+  const entered = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  f.faults.put = async () => {
+    f.faults.put = async () => {}
+    entered.resolve()
+    await gate.promise
+  }
+  const sending = group.protocol('app').dispatch('note', { data: { text: 'slow' } })
+  sending.catch(() => {})
+  await entered.promise
+  return { gate, sending }
+}
+
 const groupRecord: GroupRecord = {
   groupID: 'group',
   revision: 3,
@@ -907,6 +921,196 @@ test('a rejoin takes the hub from the invite', async () => {
     membership: 1,
     hubServerDIDHint: f.other.serverDID,
   })
+  await active(group)
+  await onOther(f, group)
+}, 60_000)
+
+test('the connection to the old hub closes when its last group has moved', async () => {
+  const f = await setup()
+  const { device, group } = await openGroup(f)
+  const second = await device.createGroup({ hub: hubURL, anchored: false })
+  await active(second)
+  expect(f.leases()).toEqual([hubURL])
+  await group.setHub({ hub: otherURL })
+  await active(group)
+  expect(f.leases()).toEqual([hubURL, otherURL])
+  expect(f.other.released).toEqual([])
+  await onHub(f, second)
+  await second.setHub({ hub: otherURL })
+  await active(second)
+  expect(f.leases()).toEqual([otherURL])
+  expect(f.hub.released).toEqual([hubURL])
+  await onOther(f, group)
+  await onOther(f, second)
+  await group.setHub({ hub: hubURL })
+  await active(group)
+  await onHub(f, group)
+  expect(f.leases()).toEqual([hubURL, otherURL])
+}, 60_000)
+
+test('a hub connection stays open until the group that leaves it has stopped', async () => {
+  const f = await setup()
+  const { group } = await openGroup(f)
+  let atStop: Array<string> = []
+  f.observed.beforeStopped = async () => {
+    atStop = f.leases()
+  }
+  await group.forget()
+  expect(atStop).toEqual([hubURL])
+  expect(f.leases()).toEqual([])
+}, 60_000)
+
+test('a failed group and a move that waits keep their connections', async () => {
+  const f = await setup()
+  const { device, group, failed } = await openGroup(f)
+  f.observed.fail(new Error('broken'))
+  await waitFor(() => expect(failed).toHaveBeenCalledOnce())
+  await waitFor(() => expect(f.observed.stops).toHaveLength(1))
+  await device.retryHubs()
+  await active(group)
+  expect(f.hub.released).toEqual([])
+  await commitMove({ f, group, value: target(f, { hubStoreID: 'elsewhere' }) })
+  await waitForError(group, 'store')
+  expect(f.leases()).toEqual([hubURL, otherURL])
+  await device.networkChanged()
+  await waitFor(() => expect(f.other.infoCalls).toBeGreaterThan(1))
+  expect(f.other.released).toEqual([])
+  await group.forget()
+  await waitFor(() => expect(f.leases()).toEqual([]))
+}, 60_000)
+
+test('a rejoin to another hub closes the connection to the old one', async () => {
+  const f = await setup()
+  const { device, group } = await openGroup(f)
+  await device.join(await rejoinInvite({ f, device, group, url: otherURL }))
+  await active(group)
+  expect(f.leases()).toEqual([otherURL])
+  await onOther(f, group)
+}, 60_000)
+
+test('a hub that failed its check or lost its commit keeps no connection', async () => {
+  const f = await setup()
+  const { device, group } = await openGroup(f)
+  const local = await device.createGroup()
+  await active(local)
+  f.other.unreachable = true
+  for (const moving of [group, local]) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const calls = f.other.infoCalls
+    const refused = expect(moving.setHub({ hub: otherURL })).rejects.toMatchObject({
+      name: 'HubUnavailableError',
+    })
+    await waitFor(() => expect(f.other.infoCalls).toBeGreaterThan(calls))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await refused
+    vi.useRealTimers()
+    await waitFor(() => expect(f.leases()).toEqual([hubURL]))
+  }
+  f.other.unreachable = false
+  let after = 0
+  f.other.beforeInfo = async () => {
+    f.other.beforeInfo = async () => {}
+    after = f.other.infoCalls
+    await f.write(group.id, { membership: 1 })
+  }
+  await expect(group.setHub({ hub: otherURL })).rejects.toBeInstanceOf(Error)
+  expect(after).toBeGreaterThan(0)
+  await waitFor(() => expect(f.leases()).toEqual([hubURL]))
+}, 60_000)
+
+test('a group that cannot be created on a hub keeps no connection to it', async () => {
+  const f = await setup({
+    controllerSigner: {
+      controllerKey: async () => {
+        throw new Error('Unexpected key request')
+      },
+      signController: async () => null,
+    },
+  })
+  const { device } = await f.open()
+  await expect(device.createGroup({ hub: hubURL })).rejects.toThrow('chain')
+  expect(f.hub.released).toEqual([hubURL])
+  expect(f.leases()).toEqual([])
+}, 60_000)
+
+test('a hub used again while its connection closes gets a new one', async () => {
+  const f = await setup()
+  const { device, group } = await openGroup(f)
+  const closing = Promise.withResolvers<void>()
+  f.hub.beforeReleased = () => closing.promise
+  await group.forget()
+  expect(f.hub.released).toEqual([hubURL])
+  await device.retryHubs()
+  const next = await device.createGroup({ hub: hubURL, anchored: false })
+  expect(f.leases()).toEqual([])
+  closing.resolve()
+  await active(next)
+  expect(f.leases()).toEqual([hubURL])
+  await onHub(f, next)
+}, 60_000)
+
+for (const action of ['forget', 'rejoin'] as const) {
+  test(`${action} finishes while a move waits for a message`, async () => {
+    const f = await setup()
+    const { device, group } = await openGroup(f)
+    const invite = await rejoinInvite({ f, device, group, url: hubURL })
+    f.faults.alias = true
+    const checked = Promise.withResolvers<void>()
+    const checking = Promise.withResolvers<void>()
+    f.hub.beforeInfo = () => {
+      checking.resolve()
+      return checked.promise
+    }
+    await commitMove({ f, group, value: target(f, { hubStoreID: f.hub.storeID }) })
+    await checking.promise
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    f.hub.beforeLive = async () => {
+      f.hub.beforeLive = async () => {}
+      entered.resolve()
+      await gate.promise
+    }
+    const sending = expect(group.protocol('app').dispatch('live', {})).rejects.toThrow()
+    await entered.promise
+    checked.resolve()
+    await waitFor(() => expect(f.observed.refusals).toHaveLength(1))
+    expect(f.observed.stops).toEqual([])
+    if (action === 'forget') await group.forget()
+    else await device.join(invite)
+    await sending
+    gate.resolve()
+    expect(f.observed.stops[0]).toMatchObject({
+      message: expect.stringContaining(action === 'forget' ? 'forgotten' : 'rejoining'),
+    })
+    const record = await f.read(group.id)
+    if (action === 'forget') {
+      expect(record.status).toBe('forgotten')
+      return
+    }
+    expect(record).toMatchObject({ membership: 1, hubChange: null, designatedHubURL: hubURL })
+    await active(group)
+    await onHub(f, group)
+    await group.protocol('app').dispatch('note', { data: { text: 'later' } })
+    await waitFor(() => expect(f.delivered).toContain('later'))
+  }, 60_000)
+}
+
+test('a message that is never accepted delays a move for 30 seconds', async () => {
+  const f = await setup()
+  const { group } = await openGroup(f)
+  const { gate, sending } = await blockMessage(f, group)
+  const refused = expect(sending).rejects.toMatchObject({ name: 'HubUnavailableError' })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  await commitMove({ f, group })
+  await waitFor(() => expect(f.observed.refusals).toHaveLength(1))
+  await vi.advanceTimersByTimeAsync(29_000)
+  expect(f.observed.stops).toEqual([])
+  await vi.advanceTimersByTimeAsync(1000)
+  await waitFor(() => expect(f.observed.stops).toHaveLength(1))
+  vi.useRealTimers()
+  await refused
+  gate.resolve()
+  await arrived(group)
   await active(group)
   await onOther(f, group)
 }, 60_000)
