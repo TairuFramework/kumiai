@@ -8,6 +8,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
+import { HubClientErrors } from '@kumiai/hub-client'
 import {
   ChainExistsError,
   NodeUnknownError,
@@ -107,6 +108,18 @@ test('registration storage rejects conflicting writes and isolates retained byte
   await f.store.put(conflicting)
   conflicting.fill(0)
   expect(await f.store.get()).toEqual(expected)
+})
+
+test('a registration whose request was cut off has an unknown outcome', async () => {
+  const f = await fixture()
+  const lost = HubClientErrors.create('HUB_REQUEST_INTERRUPTED')
+  vi.mocked(f.chain.register).mockRejectedValueOnce(lost)
+  await expect(createRegistrationCoordinator(f.params).verify()).rejects.toMatchObject({
+    reason: 'HUB_ACTIVATION_OUTCOME_UNKNOWN',
+    category: 'outcomeUnknown',
+    cause: lost,
+  })
+  expect(await f.store.get()).toEqual(f.bytes)
 })
 
 test('registration replays the original genesis before any group use', async () => {

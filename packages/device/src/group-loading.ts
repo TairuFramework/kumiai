@@ -235,7 +235,15 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             signal,
             onError: ({ error }) => {
               if (signal.aborted) return
-              if (PeerErrors.isDirect(error, 'HUB_ACTIVATION_FAILED', 'HUB_ACTIVATION_INTERRUPTED'))
+              if (
+                PeerErrors.isDirect(
+                  error,
+                  'HUB_ACTIVATION_FAILED',
+                  'HUB_ACTIVATION_INTERRUPTED',
+                  'HUB_ACTIVATION_OUTCOME_UNKNOWN',
+                  'HUB_ACTIVATION_UNAVAILABLE',
+                )
+              )
                 refused = true
               notify()
             },

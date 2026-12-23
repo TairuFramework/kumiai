@@ -19,7 +19,7 @@ import {
 } from './commit.js'
 import { encodeCommitFrame } from './commit-frame.js'
 import { asLogPosition } from './cursor.js'
-import { asUnknownOutcome, HubActivationError, PeerDisposedError } from './errors.js'
+import { asDisposed, asUnknownOutcome, HubActivationError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import { type HostBoundary, wrapCommitBuild, wrapPendingCommit } from './host-boundary.js'
@@ -542,10 +542,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
             current.accepted = true
             assertLive()
           } catch (error) {
-            if (state.disposed)
-              throw new PeerDisposedError('Peer is disposed', {
-                cause: asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN'),
-              })
+            if (state.disposed) throw asDisposed(error, 'COMMIT_OUTCOME_UNKNOWN')
             if (!isHeadMismatch(error)) {
               throw error
             }

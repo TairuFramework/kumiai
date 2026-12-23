@@ -1,3 +1,6 @@
+import { RequestTimeoutError } from '@enkaku/client'
+import { HubClientErrors } from '@kumiai/hub-client'
+import { HubErrors } from '@kumiai/hub-protocol'
 import { CodedError, isPublicError } from '@sozai/error'
 import { expect, test } from 'vitest'
 
@@ -62,5 +65,30 @@ test.each([
       cause,
     })
     expect(isPublicError(error)).toBe(false)
+  },
+)
+
+test.each([
+  ['an interrupted request', HubClientErrors.create('HUB_REQUEST_INTERRUPTED'), 'UNKNOWN'],
+  ['a request timeout', new RequestTimeoutError('register', 1), 'UNKNOWN'],
+  ['a request that was not sent', HubClientErrors.create('HUB_CONNECTION_REPLACED'), 'UNAVAILABLE'],
+  ['a refused statement', HubErrors.create('INVALID_STATEMENT'), 'FAILED'],
+  ['a local failure', 'missing', 'FAILED'],
+] as const)(
+  'a hub activation error after %s takes its outcome from the cause',
+  (_name, cause, outcome) => {
+    const expected = {
+      UNKNOWN: { reason: 'HUB_ACTIVATION_OUTCOME_UNKNOWN', category: 'outcomeUnknown' },
+      UNAVAILABLE: { reason: 'HUB_ACTIVATION_UNAVAILABLE', category: 'unavailable' },
+      FAILED: { reason: 'HUB_ACTIVATION_FAILED', category: 'internal' },
+    }[outcome]
+    expect(new HubActivationError({ phase: 'registration', cause })).toMatchObject({
+      ...expected,
+      cause,
+      phase: 'registration',
+    })
+    expect(
+      new HubActivationError({ phase: 'registration', cause, interrupted: true }),
+    ).toMatchObject({ reason: 'HUB_ACTIVATION_INTERRUPTED', category: 'conflict' })
   },
 )

@@ -7,7 +7,7 @@ import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import { isHeadMismatch } from './commit.js'
 import type { AppliedRecovery, GroupMLS } from './crypto.js'
 import { asLogPosition } from './cursor.js'
-import { asUnknownOutcome, PeerDisposedError } from './errors.js'
+import { asDisposed, asUnknownOutcome, PeerDisposedError } from './errors.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import { type HostBoundary, wrapPendingRecovery } from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
@@ -597,10 +597,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               try {
                 record.position = (await publish()).sequenceID
               } catch (error) {
-                if (state.disposed)
-                  throw new PeerDisposedError('Peer is disposed', {
-                    cause: asUnknownOutcome(error, 'RECOVERY_INTERRUPTED'),
-                  })
+                if (state.disposed) throw asDisposed(error, 'RECOVERY_INTERRUPTED')
                 if (!isHeadMismatch(error)) throw error
                 const successor = await recoveryRecord.lookupRecordSuccessor({ record, commits })
                 if (successor.kind === 'lost' || successor.kind === 'trimmed') {

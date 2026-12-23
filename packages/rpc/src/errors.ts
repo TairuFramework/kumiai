@@ -2,10 +2,9 @@ import { CodedError, hasCategory } from '@sozai/error'
 
 import { PeerErrors } from './error-registry.js'
 
-export function asUnknownOutcome(
-  error: unknown,
-  reason: 'COMMIT_OUTCOME_UNKNOWN' | 'RECOVERY_INTERRUPTED',
-): unknown {
+export type UnknownOutcomeReason = 'COMMIT_OUTCOME_UNKNOWN' | 'RECOVERY_INTERRUPTED'
+
+export function asUnknownOutcome(error: unknown, reason: UnknownOutcomeReason): unknown {
   return hasCategory(error, 'unavailable')
     ? PeerErrors.create(reason, {
         message: error instanceof Error ? error.message : String(error),
@@ -16,6 +15,10 @@ export function asUnknownOutcome(
 
 export class PeerDisposedError extends Error {
   override name = 'PeerDisposedError'
+}
+
+export function asDisposed(error: unknown, reason: UnknownOutcomeReason): PeerDisposedError {
+  return new PeerDisposedError('Peer is disposed', { cause: asUnknownOutcome(error, reason) })
 }
 
 export class LogClosedError extends CodedError {
@@ -76,20 +79,23 @@ export type HubActivationErrorParams = {
   interrupted?: boolean
 }
 
+function activationReason({ cause, interrupted }: HubActivationErrorParams) {
+  if (interrupted) return 'HUB_ACTIVATION_INTERRUPTED'
+  if (hasCategory(cause, 'outcomeUnknown')) return 'HUB_ACTIVATION_OUTCOME_UNKNOWN'
+  return hasCategory(cause, 'unavailable') ? 'HUB_ACTIVATION_UNAVAILABLE' : 'HUB_ACTIVATION_FAILED'
+}
+
 export class HubActivationError extends CodedError {
   override name = 'HubActivationError'
   #phase: HubActivationErrorParams['phase']
 
   constructor(params: HubActivationErrorParams) {
     super(
-      PeerErrors.params(
-        params.interrupted ? 'HUB_ACTIVATION_INTERRUPTED' : 'HUB_ACTIVATION_FAILED',
-        {
-          message: `Hub activation failed during ${params.phase}: ${String(params.cause)}`,
-          data: { phase: params.phase },
-          cause: params.cause,
-        },
-      ),
+      PeerErrors.params(activationReason(params), {
+        message: `Hub activation failed during ${params.phase}: ${String(params.cause)}`,
+        data: { phase: params.phase },
+        cause: params.cause,
+      }),
     )
     this.#phase = params.phase
   }

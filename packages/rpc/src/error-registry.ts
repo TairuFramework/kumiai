@@ -14,6 +14,8 @@ export const PeerErrors = defineErrors('KM', {
   COMMIT_OUTCOME_UNKNOWN: 'outcomeUnknown',
   HUB_ACTIVATION_FAILED: 'internal',
   HUB_ACTIVATION_INTERRUPTED: 'conflict',
+  HUB_ACTIVATION_OUTCOME_UNKNOWN: 'outcomeUnknown',
+  HUB_ACTIVATION_UNAVAILABLE: 'unavailable',
   RECOVERY_POSITION_MISSING: 'internal',
   LOG_CLOSED: 'conflict',
   LOG_NOT_CLOSED: 'invalid',
