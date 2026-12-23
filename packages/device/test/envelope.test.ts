@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { blake3B64U } from '@kokuin/crypto'
 import { createMultiKeyIdentity, stringifyToken } from '@kokuin/token'
 import { createKeyPackageBundle } from '@kumiai/mls'
 import { expect, test } from 'vitest'
@@ -6,7 +7,6 @@ import { expect, test } from 'vitest'
 import {
   decodePendingBundle,
   decodeRequest,
-  digest,
   encodePendingBundle,
   encodeRequest,
   signInvite,
@@ -171,7 +171,7 @@ test('invite tokens require their domain and the write signing purpose', async (
       type: authority ? 'kumiai.device.invite.v1' : 'different.type',
       recipient: recipient.id,
       requestDigest: 'digest',
-      bodyDigest: await digest(raw),
+      bodyDigest: await blake3B64U({ input: raw }),
     }
     const token = authority
       ? await inviter.signAuthorityToken({ payload, embedLongForm: true })
