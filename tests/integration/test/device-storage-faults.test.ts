@@ -6,6 +6,7 @@ import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
+import { hasCategory } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -218,5 +219,122 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
       }
     },
     180_000,
+  )
+}
+
+const HUB_URLS = ['https://hub.example/', 'https://next.example/'] as const
+
+for (const role of ['admin', 'member'] as const) {
+  test.each<StorageFault>([
+    'not sent',
+    'not applied',
+    'applied',
+    'applied without a commit callback',
+  ])(
+    `a hub move ends once on every device when a storage write of the ${role} is %s`,
+    async (fault) => {
+      const wires = HUB_URLS.map((url) => ({
+        url,
+        wire: wireFixture(cleanup, { chains: false, authorize: () => true }),
+      }))
+      const wireOf = (address: string) => {
+        const found = wires.find(({ url }) => address.startsWith(url))
+        if (found == null) throw new Error(`Unknown hub ${address}`)
+        return found.wire
+      }
+      const common = {
+        runtime: createRuntime({
+          fetch: async (input) =>
+            Response.json({
+              did: wireOf(input instanceof Request ? input.url : String(input)).identity.id,
+              protocols: {},
+            }),
+        }),
+        protocols: {},
+        handlers: () => ({}),
+        createHubTransport: ({ dialURL }: { dialURL: string }) => wireOf(dialURL).openTransport(),
+      }
+      const faulty = createFaultyStorage(await createMemoryDeviceWorld().open())
+      const { storage, failWrite, failed } = faulty
+      const healthy = await createMemoryDeviceWorld().open()
+      const identity = await deviceIdentity()
+      const alice = await createDevice({
+        ...common,
+        identity,
+        storage: role === 'admin' ? storage : healthy,
+      })
+      cleanup.push(() => alice.dispose())
+      const bob = await createDevice({
+        ...common,
+        identity: await deviceIdentity(),
+        storage: role === 'member' ? storage : healthy,
+      })
+      cleanup.push(() => bob.dispose())
+      const moves = { alice: [] as Array<string>, bob: [] as Array<string> }
+      alice.events.on('hubChanged', ({ hubURL }) => moves.alice.push(hubURL))
+      bob.events.on('hubChanged', ({ hubURL }) => moves.bob.push(hubURL))
+      const a = await alice.createGroup({ hub: HUB_URLS[0], anchored: false })
+      const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+      const settled = (position: number) =>
+        vi.waitFor(
+          async () => {
+            const epochs = await Promise.all(
+              [a, b].map(async (group) => (await group.snapshot()).epoch),
+            )
+            expect(epochs[0], `epochs at ${position}`).toBe(epochs[1])
+            for (const { base, group } of [storage, healthy])
+              expect(
+                await (await group(base, a.id)).commitJournal.get(),
+                `journal at ${position}`,
+              ).toBeNull()
+            expect(a.hubURL, `hubs at ${position}`).toBe(b.hubURL)
+            for (const group of [a, b])
+              expect(group.health(), `health at ${position}`).toMatchObject({
+                activation: 'active',
+                blocked: null,
+                move: null,
+                running: true,
+              })
+          },
+          { timeout: 20_000 },
+        )
+      await settled(0)
+
+      const expected: Array<string> = []
+      let position = 0
+      let reached = true
+      while (reached && position < 80) {
+        position++
+        const from = a.hubURL
+        const target = from === HUB_URLS[0] ? HUB_URLS[1] : HUB_URLS[0]
+        failWrite(position, fault)
+        const outcome: unknown = await a.setHub({ hub: target }).then(
+          () => 'moved',
+          (error: unknown) => error,
+        )
+        await settled(position)
+        reached = failed()
+        failWrite(0, fault)
+        if (outcome === 'moved') expect(a.hubURL).toBe(target)
+        if (hasCategory(outcome, 'unavailable'))
+          expect(a.hubURL, `refused at ${position}`).toBe(from)
+        await a.setHub({ hub: target })
+        await settled(position)
+        expect(a.hubURL, `hub at ${position}`).toBe(target)
+        const record = await (await storage.device(storage.base)).groups.get(a.id)
+        expect(record, `record at ${position}`).toMatchObject({
+          designatedHubURL: target,
+          hubChange: null,
+          source: { hubURL: target },
+          receipts: [],
+        })
+        expected.push(target)
+        expect(moves, `events at ${position}`).toEqual({ alice: expected, bob: expected })
+      }
+      expect(position).toBeGreaterThan(5)
+      expect(reached).toBe(false)
+      expect([...alice.failedGroups(), ...bob.failedGroups()]).toEqual([])
+    },
+    300_000,
   )
 }

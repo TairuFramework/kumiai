@@ -10,7 +10,7 @@ import { requestedNodes, validateInfo } from './adoption-validation.js'
 import { createAnchorSlotQueue } from './anchor-slot.js'
 import type { AppliedCommit } from './classify.js'
 import { createClosedLog, createLogClosure } from './closed-log.js'
-import { HubActivationError, PeerDisposedError } from './errors.js'
+import { HubActivationError, LogClosedError, PeerDisposedError } from './errors.js'
 import { createHostBoundary, wrapAnchoredHub, wrapPeerHost } from './host-boundary.js'
 import { assertPeerAnchorConfiguration, readHubIdentity } from './hub-activation.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
@@ -86,6 +86,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   const state = createPeerState({ epoch: crypto.epoch() })
   const closure = createLogClosure({ state, isLogClosed: params.isLogClosed })
   const isLogClosed = closure.isClosed
+  const logClosed = new AbortController()
   const assertMemberPublishing = () => {
     if (state.walker?.isStranded())
       throw new HubActivationError({ phase: 'proof', cause: 'Anchored publication is stranded' })
@@ -205,7 +206,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     host: params,
     recoveryBlock: () => recovery.recoveryBlock(),
     healIfRequested: () => recovery.healIfRequested(),
-    onOperationEnd: () => closedLog.notice(),
+    onOperationEnd: () => {
+      closedLog.notice()
+      appDelivery.requestOwedRead()
+    },
   })
 
   const appDelivery = createAppDelivery({
@@ -231,6 +235,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     logSubmissions: () => commitLane.logSubmissions,
     isStranded: () => isStranded(),
     isLogClosed,
+    logClosed: logClosed.signal,
   })
   const { appLane } = appDelivery
 
@@ -564,6 +569,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     rebuildEpoch,
     assertLive,
     stopLogUse: () => {
+      logClosed.abort(new LogClosedError('The log of this peer is closed'))
       recovery.clearRecoveryRetry()
       ledgerBootstrap.clearRetry()
       appDelivery.clearAppPullTimer()

@@ -25,6 +25,7 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
     activated: boolean
     error?: unknown
     stopped: boolean
+    closed: boolean
   }
   refusal(): unknown
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
@@ -40,6 +41,7 @@ export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
   onChange?(): void
   stopped?(): Promise<void>
   retry?(error: unknown): boolean
+  isLogClosed?(): boolean
   onFailure?(error: unknown): void
   settle?(peer: GroupPeer<Protocols>, signal: AbortSignal): Promise<void>
   source(signal: AbortSignal): Promise<GroupSource>
@@ -106,6 +108,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       activated: peer?.isActivated() ?? false,
       error: failure ?? settlementError,
       stopped: work.signal.aborted,
+      closed: params.isLogClosed?.() === true,
     }),
     refusal: () => refusal,
     run: (fn) => call(fn),
@@ -169,7 +172,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       return current
     },
     reconcile: () => {
-      if (stopping != null) return
+      if (stopping != null || (settled && params.isLogClosed?.() === true)) return
       if (reconciling) {
         again = true
         return

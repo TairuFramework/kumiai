@@ -104,7 +104,7 @@ export class HubChangeUnsupportedError extends CodedError {
   constructor(groupID: string) {
     super(
       DeviceErrors.params('HUB_CHANGE_UNSUPPORTED', {
-        message: `Group already has another hub or other members: ${groupID}`,
+        message: `Group has a controller, or no hub and other members: ${groupID}`,
       }),
     )
     this.name = 'HubChangeUnsupportedError'
@@ -136,16 +136,52 @@ export class HubChangingError extends CodedError {
   }
 }
 
-export type HubUnavailableErrorOptions = ErrorOptions & { outcomeUnknown?: boolean }
+export type HubMovePendingErrorParams = {
+  groupID: string
+  hubURL: string
+  committed?: boolean
+  cause?: unknown
+}
+
+export class HubMovePendingError extends CodedError {
+  #groupID: string
+  #hubURL: string
+
+  constructor({ groupID, hubURL, committed, cause }: HubMovePendingErrorParams) {
+    super(
+      DeviceErrors.params(committed ? 'HUB_MOVE_PENDING' : 'HUB_MOVE_ACTIVE', {
+        message: `Group ${groupID} is still moving to ${hubURL}`,
+        ...(cause == null ? {} : { cause }),
+      }),
+    )
+    this.name = 'HubMovePendingError'
+    this.#groupID = groupID
+    this.#hubURL = hubURL
+  }
+
+  get groupID(): string {
+    return this.#groupID
+  }
+
+  get hubURL(): string {
+    return this.#hubURL
+  }
+}
+
+export type HubUnavailableErrorOptions = ErrorOptions &
+  StoppedCallOptions & { outcomeUnknown?: boolean }
 
 export class HubUnavailableError extends CodedError {
   constructor(hubURL: string, options: HubUnavailableErrorOptions = {}) {
-    const { outcomeUnknown, ...rest } = options
+    const { outcomeUnknown, interrupted, ...rest } = options
     const message = `Hub unavailable: ${hubURL}`
     super(
       outcomeUnknown
         ? PeerErrors.params('COMMIT_OUTCOME_UNKNOWN', { ...rest, message })
-        : DeviceErrors.params('HUB_UNAVAILABLE', { ...rest, message }),
+        : DeviceErrors.params(interrupted ? 'HUB_CALL_INTERRUPTED' : 'HUB_UNAVAILABLE', {
+            ...rest,
+            message,
+          }),
     )
     this.name = 'HubUnavailableError'
   }

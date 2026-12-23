@@ -9,6 +9,7 @@ export type GroupHealthFacts = {
   running: boolean
   settled: boolean
   recovery: RecoveryState
+  move?: GroupHealth['move']
   failed?: unknown
   settlementError?: unknown
 }
@@ -41,6 +42,7 @@ export function groupHealth(facts: GroupHealthFacts): GroupHealth {
     recovery: facts.recovery.recovery,
     running: facts.running,
     blocked,
+    move: facts.move ?? null,
   }
 }
 export function equalHealth(left: GroupHealth, right: GroupHealth): boolean {
@@ -50,6 +52,9 @@ export function equalHealth(left: GroupHealth, right: GroupHealth): boolean {
     left.recovery === right.recovery &&
     left.running === right.running &&
     left.blocked?.reason === right.blocked?.reason &&
-    left.blocked?.error === right.blocked?.error
+    left.blocked?.error === right.blocked?.error &&
+    left.move?.hubURL === right.move?.hubURL &&
+    left.move?.step === right.move?.step &&
+    left.move?.error === right.move?.error
   )
 }

@@ -78,6 +78,11 @@ export type MuxPublishParams = {
   proof?: HubProofFactory
 }
 
+export type FetchGuard = {
+  assert: () => void
+  signal: AbortSignal
+}
+
 export type MuxFetchTopicParams = {
   requireBound?: string
   node?: string
@@ -87,6 +92,7 @@ export type MuxFetchTopicParams = {
   proof?: HubProofFactory
   liveHead?: true
   bound?: true
+  guard?: FetchGuard
 }
 
 export type OnInboundParams = {
@@ -108,6 +114,7 @@ export type HubMux = {
   }
   publish: (params: MuxPublishParams) => Promise<{ sequenceID: string }>
   retainTopic: (topicID: string, options?: HubSubscribeOptions) => void
+  waitForSubscription: (topicID: string) => Promise<void> | undefined
   rearmTopic: (topicID: string) => void
   rearmRefusedTopics: () => void
   fetchTopic: (params: MuxFetchTopicParams) => Promise<HubFetchTopicResult>
@@ -325,6 +332,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
       if (state.kind === 'refused' && !state.proofFailed) refused.push(topicID)
     }
     for (const topicID of refused) rearmTopic(topicID)
+  }
+
+  const waitForSubscription = (topicID: string): Promise<void> | undefined => {
+    const state = subscriptions.get(topicID)
+    if (disposed || state?.kind !== 'asking') return
+    return state.ready.then(() => waitForSubscription(topicID))
   }
 
   const assertSubscribable = (topicID: string): void => {
@@ -603,7 +616,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
 
   const fetchTopic = async (params: MuxFetchTopicParams): Promise<HubFetchTopicResult> => {
     const state = subscriptions.get(params.topicID)
-    if (state?.kind === 'asking') await state.ready
+    if (state?.kind === 'asking') {
+      const ready = raceSignal(state.ready, suspended.signal)
+      await (params.guard == null ? ready : raceSignal(ready, params.guard.signal))
+    }
+    if (suspended.signal.aborted) throw new PeerDisposedError('mux: fetch after dispose')
+    params.guard?.assert()
     assertSubscribable(params.topicID)
     return await raceSignal(
       Promise.resolve(
@@ -634,6 +652,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     retainTopic: (topicID, options) => {
       retain(topicID, options)
     },
+    waitForSubscription,
     rearmTopic,
     rearmRefusedTopics,
     fetchTopic,

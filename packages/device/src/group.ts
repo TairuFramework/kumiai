@@ -1,9 +1,14 @@
-import type { AppDeliveryStalled, GroupProtocolDefinition, ProtocolSurface } from '@kumiai/rpc'
+import type {
+  AppDeliveryStalled,
+  GroupPeer,
+  GroupProtocolDefinition,
+  ProtocolSurface,
+} from '@kumiai/rpc'
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { DeviceGroup, DeviceProtocols, GroupHealth, GroupPresence } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
-import { GroupForgottenError } from './errors.js'
+import { GroupForgottenError, HubChangingError } from './errors.js'
 import type { GroupRuntime } from './group-runtime.js'
 import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
@@ -41,12 +46,21 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     check()
     return runtime()
   }
+  const command = async <TValue>(
+    fn: (peer: GroupPeer<Protocols>) => Promise<TValue>,
+  ): Promise<TValue> => {
+    const current = active()
+    const refused = commits.refusal()
+    if (refused != null) throw refused
+    return current.commit(fn)
+  }
   return {
     members,
     health,
     recover: async () => {
       check()
       if (runtime().status().stopped) throw runtime().refusal()
+      if (runtime().status().closed) throw new HubChangingError(record().groupID)
       return recover()
     },
     get status() {
@@ -87,12 +101,10 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
         send: commits.send,
       })
     },
-    invite: async (request, input) =>
-      active().commit((peer) => commits.invite(peer, request, input)),
-    commit: async (input) => active().commit((peer) => commits.commit(peer, input)),
-    commitLedger: async (input) => active().commit((peer) => commits.commitLedger(peer, input)),
-    remove: async (memberDID, input) =>
-      active().commit((peer) => commits.remove(peer, memberDID, input)),
+    invite: (request, input) => command((peer) => commits.invite(peer, request, input)),
+    commit: (input) => command((peer) => commits.commit(peer, input)),
+    commitLedger: (input) => command((peer) => commits.commitLedger(peer, input)),
+    remove: (memberDID, input) => command((peer) => commits.remove(peer, memberDID, input)),
     stalledFrames: () => {
       check()
       return structuredClone([...stalled.values()])

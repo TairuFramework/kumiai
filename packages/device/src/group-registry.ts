@@ -17,6 +17,9 @@ import type { DeviceControllerChains } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { AnchorMismatchError, GroupRecordConflictError, HubStoreMismatchError } from './errors.js'
 import { settlementHook } from './hook-errors.js'
+import { type HubMoveCause, nextHubChange, sameHubChange } from './hub-move-record.js'
+import { createHubAddresses, type HubAddresses } from './hub-url.js'
+import type { GroupRecord, HubChange } from './records.js'
 import {
   compareSnapshots,
   type GroupSnapshot,
@@ -46,7 +49,11 @@ export type DeviceGroupRegistryParams<TScope> = {
   runtime: Runtime
   crypto?: CryptoProvider
   hooks?: RegistryDeviceHooks<TScope>
+  addresses?: Pick<HubAddresses, 'canonical'>
+  onHubChange?(change: SavedHubChange): void
+  onUnconfirmedWrite?(groupID: string): void
 }
+export type SavedHubChange = { groupID: string; hubChange: HubChange | null; revision: number }
 export type InstallGroupParams<TScope> = {
   groupID: string
   handle: GroupHandle
@@ -102,6 +109,14 @@ type InstallWithOriginParams<TScope> = {
 }
 type SetInstallOriginParams<TScope> = { tx: TScope; groupID: string; value: InstallOrigin }
 type CompareInstallParams<TScope> = { tx: TScope; handle: GroupHandle; seed: boolean }
+type CommittedState = { snapshot: GroupSnapshot; complete: boolean }
+type SaveMoveParams<TScope> = {
+  tx: TScope
+  record: GroupRecord
+  entry: GroupSnapshot['hub']
+  previous: GroupSnapshot['hub']
+  cause: HubMoveCause
+}
 type InstallOrigin = {
   cause: StateChangeCause
   appData?: Uint8Array
@@ -113,7 +128,20 @@ export function createDeviceGroupRegistry<TScope>(
   params: DeviceGroupRegistryParams<TScope>,
 ): DeviceGroupRegistry<TScope> {
   const { storage } = params
-  const committed = new Map<string, GroupSnapshot>()
+  const addresses = params.addresses ?? createHubAddresses()
+  const canonical = (url: string): string | null => {
+    try {
+      return addresses.canonical(url)
+    } catch {
+      return null
+    }
+  }
+  const stateOf = async (handle: GroupHandle): Promise<CommittedState> => ({
+    snapshot: snapshotOf(handle),
+    complete: await handle.isLedgerComplete(),
+  })
+  const committed = new Map<string, CommittedState>()
+  const transactions = new Map<TScope, Map<string, CommittedState>>()
   const written = new Map<TScope, Set<string>>()
   const withTransaction: DeviceStorage<TScope>['withTransaction'] = async (scope, fn) => {
     if (storage.isTransactionBound(scope)) return storage.withTransaction(scope, fn)
@@ -133,15 +161,15 @@ export function createDeviceGroupRegistry<TScope>(
     } catch (error) {
       if (finished)
         await Promise.all(
-          [...touched].map((groupID) => {
+          [...touched].map(async (groupID) => {
             committed.delete(groupID)
-            return registry.reload(groupID)
+            await registry.reload(groupID)
+            params.onUnconfirmedWrite?.(groupID)
           }),
         )
       throw error
     }
   }
-  const transactions = new Map<TScope, Map<string, GroupSnapshot>>()
   const origins = new Map<TScope, Map<string, InstallOrigin>>()
   const frames = (tx: TScope) => {
     if (!storage.isTransactionBound(tx))
@@ -151,15 +179,15 @@ export function createDeviceGroupRegistry<TScope>(
     let value = transactions.get(tx)
     if (value == null) {
       value = new Map()
-      const snapshots = value
-      transactions.set(tx, snapshots)
+      const states = value
+      transactions.set(tx, states)
       storage.onCommit(tx, () => {
-        for (const [groupID, snapshot] of snapshots) committed.set(groupID, snapshot)
+        for (const [groupID, state] of states) committed.set(groupID, state)
         transactions.delete(tx)
         origins.delete(tx)
       })
       storage.onRollback(tx, () => {
-        for (const groupID of snapshots.keys()) committed.delete(groupID)
+        for (const groupID of states.keys()) committed.delete(groupID)
         transactions.delete(tx)
         origins.delete(tx)
       })
@@ -174,6 +202,14 @@ export function createDeviceGroupRegistry<TScope>(
       origins.set(tx, entries)
     }
     entries.set(groupID, value)
+  }
+  const saveMove = async ({ tx, record, entry, previous, cause }: SaveMoveParams<TScope>) => {
+    const hubChange = nextHubChange({ record, entry, previous, cause, canonical })
+    if (sameHubChange(hubChange, record.hubChange)) return
+    const { groupID, revision } = record
+    if (!(await (await storage.device(tx)).groups.replace({ ...record, hubChange })))
+      throw new GroupRecordConflictError(groupID)
+    storage.onCommit(tx, () => params.onHubChange?.({ groupID, hubChange, revision: revision + 1 }))
   }
   const validate = async ({ tx, handle, hubStoreID }: ValidateGroupParams<TScope>) => {
     const record = await (await storage.device(tx)).groups.get(handle.groupID)
@@ -191,22 +227,33 @@ export function createDeviceGroupRegistry<TScope>(
         (record.source != null && record.source.hubStoreID !== record.hubStoreID))
     )
       throw new HubStoreMismatchError(handle.groupID)
+    return record
   }
   const compare = async ({ tx, handle, seed }: CompareInstallParams<TScope>) => {
-    await validate({ tx, handle })
+    const saved = await validate({ tx, handle })
     const local = frames(tx)
-    const before = local.get(handle.groupID) ?? committed.get(handle.groupID)
-    const after = snapshotOf(handle)
-    if (!seed && before == null)
+    const held = local.get(handle.groupID) ?? committed.get(handle.groupID)
+    const next = await stateOf(handle)
+    if (!seed && held == null)
       throw DeviceErrors.create('GROUP_SNAPSHOT_MISSING', {
         message: 'Group snapshot is missing before install',
       })
-    if (!seed && before != null) {
+    if (!seed && held != null) {
+      const before = held.snapshot
+      const after = next.snapshot
       const delta = compareSnapshots({ before, after })
+      const source = origins.get(tx)?.get(handle.groupID) ?? {
+        cause: before.epoch === after.epoch ? 'ledgerBootstrap' : 'remoteCommit',
+      }
+      if (next.complete && delta?.selfRemoved !== true)
+        await saveMove({
+          tx,
+          record: saved,
+          entry: after.hub,
+          previous: held.complete ? before.hub : null,
+          cause: source.cause,
+        })
       if (delta != null) {
-        const source = origins.get(tx)?.get(handle.groupID) ?? {
-          cause: before.epoch === after.epoch ? 'ledgerBootstrap' : 'remoteCommit',
-        }
         const change: StateChange = {
           ...delta,
           ...source,
@@ -217,13 +264,16 @@ export function createDeviceGroupRegistry<TScope>(
         if (delta.selfRemoved) {
           const device = await storage.device(tx)
           const record = await device.groups.get(handle.groupID)
-          if (record == null || !(await device.groups.replace({ ...record, status: 'removed' })))
+          if (
+            record == null ||
+            !(await device.groups.replace({ ...record, status: 'removed', hubChange: null }))
+          )
             throw new GroupRecordConflictError(handle.groupID)
           await (await storage.group(tx, handle.groupID)).appOutbox.clear()
         }
       }
     }
-    local.set(handle.groupID, after)
+    local.set(handle.groupID, next)
   }
   const stateHooks: GroupStateHooks<TScope> = {
     saveNeedsTransaction: (_scope, info) => info.epochAdvanced || info.ledgerChanged,
@@ -239,7 +289,7 @@ export function createDeviceGroupRegistry<TScope>(
       if (!local.has(info.groupID)) {
         const before =
           committed.get(info.groupID) ??
-          (await registry.readHandle({ groupID: info.groupID, scope: tx, fn: snapshotOf }))
+          (await registry.readHandle({ groupID: info.groupID, scope: tx, fn: stateOf }))
         local.set(info.groupID, structuredClone(before))
       }
     },
@@ -367,10 +417,9 @@ export function createDeviceGroupRegistry<TScope>(
       }
     },
     snapshot: async (groupID) => {
-      const value =
-        committed.get(groupID) ?? (await registry.readHandle({ groupID, fn: snapshotOf }))
+      const value = committed.get(groupID) ?? (await registry.readHandle({ groupID, fn: stateOf }))
       committed.set(groupID, value)
-      return structuredClone(value)
+      return structuredClone(value.snapshot)
     },
     seed: async (input) => {
       if (input.groupID !== input.handle.groupID)
@@ -378,9 +427,18 @@ export function createDeviceGroupRegistry<TScope>(
       await withTransaction(input.scope ?? storage.base, async (tx) => {
         await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
         await registry.seed({ ...input, scope: tx, replace: input.cause === 'rejoin' })
+        const { snapshot, complete } = await stateOf(input.handle)
+        if (complete)
+          await saveMove({
+            tx,
+            record: await validate({ tx, handle: input.handle }),
+            entry: snapshot.hub,
+            previous: null,
+            cause: input.cause,
+          })
         await params.hooks?.joined?.(tx, {
           cause: input.cause,
-          snapshot: snapshotOf(input.handle),
+          snapshot,
           ...(input.appData == null ? {} : { appData: input.appData.slice() }),
         })
       })

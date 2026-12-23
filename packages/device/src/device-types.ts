@@ -106,6 +106,7 @@ export type DeviceFrameRef = {
   topicID: string
   position: string
 }
+export type GroupMoveStep = 'leaving' | 'checking' | 'switching'
 export type GroupHealth = {
   hub: 'connected' | 'connecting' | 'unavailable' | 'none'
   activation: 'active' | 'pending' | 'refused'
@@ -115,6 +116,7 @@ export type GroupHealth = {
     reason: 'hub' | 'settlement' | 'hook' | 'recoveryRefused' | 'failed'
     error?: unknown
   }
+  move: null | { hubURL: string; step: GroupMoveStep; error?: unknown }
 }
 export type DeviceGroup<Protocols extends DeviceProtocols> = {
   members: GroupPresence

@@ -21,12 +21,15 @@ import { copyDeviceEvent } from './events.js'
 import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
-import type { GroupRuntime } from './group-runtime.js'
+import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
+import { createHubMover } from './hub-move.js'
+import { createHubSwitch } from './hub-switch.js'
 import { createDeviceJoins } from './joins.js'
 import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
+import type { GroupRecord } from './records.js'
 import { createTaskScope } from './tasks.js'
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
@@ -60,6 +63,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   }
   const registry = createDeviceGroupRegistry({
     ...params,
+    onHubChange: (change): void => load.hubChanged(change),
+    onUnconfirmedWrite: (groupID): void => mover.wake(groupID),
     hooks: {
       joined: async (tx, event) => {
         joining.add(event.snapshot.groupID)
@@ -85,7 +90,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           if (change.removed.length > 0) load.prunePresence(change.after.groupID)
           if (change.added.length > 0) runtimes.get(change.after.groupID)?.presence?.trigger()
           if (change.selfRemoved) {
-            load.update(change.after.groupID, { status: 'removed' })
+            load.update(change.after.groupID, { status: 'removed', hubChange: null })
+            mover.drop(
+              change.after.groupID,
+              DeviceErrors.create('GROUP_REMOVED', { message: 'Group is not active' }),
+            )
             failures.delete(change.after.groupID)
             emitter.fire('groupLeft', { groupID: change.after.groupID })
             emitter.fire('outboxCleared', { groupID: change.after.groupID })
@@ -150,6 +159,12 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       params.logger?.warn('Group shutdown failed', { groupID, error })
     }
   }
+  const broken = new WeakSet<GroupRuntime<Protocols>>()
+  const interrupt = async (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => {
+    if (!runtime.status().closed) return await fail(groupID, runtime, error)
+    broken.add(runtime)
+    params.logger?.warn('Old hub failed while the group moves', { groupID, error })
+  }
   const hubs = createDeviceHubConnections(
     { ...params, onHubIdentityChanged: (change) => emitter.fire('securityNotice', change) },
     async (hubURL, error) => {
@@ -159,7 +174,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           .filter(([, view]) => view.hubURL === hubURL)
           .map(async ([groupID]) => {
             const runtime = runtimes.get(groupID)
-            if (runtime != null) await fail(groupID, runtime, error)
+            if (runtime != null) await interrupt(groupID, runtime, error)
           }),
       )
     },
@@ -179,7 +194,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             runtimes.get(groupID) !== runtime
           )
             return
-          await fail(groupID, runtime, error)
+          if (load.readsOldHub(groupID)) await interrupt(groupID, runtime, error)
+          else await fail(groupID, runtime, error)
         }
       })
       .catch(() => {})
@@ -224,7 +240,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             throw new GroupRecordConflictError(groupID)
           await params.hooks?.forgotten?.(tx, groupID)
           storage.onCommit(tx, () => {
-            load.update(groupID, { status: 'forgotten' })
+            load.update(groupID, { status: 'forgotten', hubChange: null })
+            mover.drop(groupID, new GroupForgottenError({ interrupted: true }))
             views.delete(groupID)
             failures.delete(groupID)
             runtimes.delete(groupID)
@@ -244,26 +261,54 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
     )
-  const setHub = createDeviceHubChange({
+  const stop = (runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions) => {
+    terminalRuntimes.add(runtime)
+    return runtime.stop(error, options)
+  }
+  const emit = <Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]) =>
+    emitter.fire(name, event)
+  const update = (groupID: string, changes: Partial<GroupRecord>) => load.update(groupID, changes)
+  const hubSwitch = createHubSwitch({
     device: params,
-    registry,
     hubs,
     work,
-    control,
-    commits,
-    runtimes,
     restarts,
-    emit: (name, event) => emitter.fire(name, event),
-    update: (groupID, changes) => load.update(groupID, changes),
-    stop: (runtime, error, options) => {
-      terminalRuntimes.add(runtime)
-      return runtime.stop(error, options)
-    },
+    emit,
+    update,
+    stop,
     failed: (groupID, error) => {
       failures.set(groupID, error)
       load.update(groupID, {})
       emitter.fire('groupFailed', { groupID, error })
     },
+  })
+  const mover = createHubMover({
+    device: params,
+    hubs: hubSwitch,
+    work,
+    control,
+    canonical: hubs.canonical,
+    commits,
+    runtimes,
+    isBroken: (groupID, runtime) =>
+      failures.has(groupID) || broken.has(runtime) || runtime.status().stopped,
+    emit,
+    update,
+    notify: (groupID) => load.notify(groupID),
+    refresh: (record) => load.refresh(record),
+    stop,
+  })
+  const setHub = createDeviceHubChange({
+    device: params,
+    registry,
+    hubs: { ...hubSwitch, during: hubs.during },
+    canonical: hubs.canonical,
+    mover,
+    work,
+    control,
+    commits,
+    runtimes,
+    emit,
   })
   const load = createDeviceGroupLoader({
     params,
@@ -271,10 +316,12 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     localPresence,
     registry,
     hubs,
+    mover,
     work,
-    emit: (name, event) => emitter.fire(name, event),
+    emit,
     start,
     fail,
+    interrupt,
     runtimes,
     views,
     restarts,
@@ -318,11 +365,29 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } catch (error) {
           params.logger?.warn('Group shutdown failed before rejoining', { groupID, error })
         }
+        let moved: DeviceEventMap['hubChanged'] | undefined
         try {
           work.signal.throwIfAborted()
-          return await install()
+          const before = await (await storage.device(storage.base)).groups.get(groupID)
+          const installed = await install()
+          if (before != null && installed.membership !== before.membership) {
+            mover.drop(
+              groupID,
+              DeviceErrors.create('GROUP_REJOIN_INTERRUPTED', { message: 'Group is rejoining' }),
+            )
+            if (installed.hubChange != null) mover.wake(groupID)
+            const { designatedHubURL: hubURL } = installed
+            if (
+              before.status !== 'forgotten' &&
+              hubURL != null &&
+              hubURL !== before.designatedHubURL
+            )
+              moved = { groupID, previousURL: before.designatedHubURL, hubURL }
+          }
+          return installed
         } finally {
           if (!work.signal.aborted) await restarts.get(groupID)?.()
+          if (moved != null) emit('hubChanged', moved)
         }
       }),
   })
@@ -363,7 +428,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
     createGroup: (input = {}) =>
       work.run(async () => {
-        const groupID = input.groupID
+        const { groupID } = input
+        const user = {}
         if (groupID != null) {
           if (creating.has(groupID)) throw new GroupRecordConflictError(groupID)
           creating.add(groupID)
@@ -374,10 +440,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             (await (await storage.device(storage.base)).groups.get(groupID)) != null
           )
             throw new GroupRecordConflictError(groupID)
-          const record = await create(input)
+          const record = await create(input, user)
           work.signal.throwIfAborted()
           return await load(record)
         } finally {
+          hubs.setUses(user, [])
           if (groupID != null) creating.delete(groupID)
         }
       }),
@@ -406,7 +473,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       changing = (async () => {
         for (let round = 0; round < 2; round++) {
           changeAgain = false
-          await raceSignal(hubs.networkChanged(signal), signal)
+          const checked = hubs.networkChanged(signal)
+          mover.retry()
+          await raceSignal(checked, signal)
           if (signal.aborted) return
           void work.run(prepareRestarts()).catch((error) => {
             if (!work.signal.aborted) params.logger?.warn('Network restart failed', { error })
@@ -427,7 +496,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         retrying ??= raceSignal(
           (async () => {
             const restart = prepareRestarts()
-            await hubs.retry()
+            const retried = hubs.retry()
+            mover.retry()
+            await retried
             await restart()
           })(),
           work.signal,
@@ -502,6 +573,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       const runtime = runtimes.get(record.groupID)
       if (runtime != null && record.status === 'active' && !failures.has(record.groupID))
         start(record.groupID, runtime)
+      if (record.status === 'active' && record.hubChange != null) mover.wake(record.groupID)
     }
     return device
   } catch (error) {

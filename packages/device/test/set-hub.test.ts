@@ -1,30 +1,11 @@
-import { blake3B64U } from '@kokuin/crypto'
-import type { MultiKeyIdentity } from '@kokuin/token'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
-import type { HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
-import type { HubConnectionGate, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
-import {
-  commitInvite,
-  commitLedgerEntries,
-  createInvite,
-  createKeyPackageBundle,
-  processWelcome,
-  ROLE_ENTRY_TYPE,
-  removeMember,
-  signLedgerEntry,
-} from '@kumiai/mls'
-import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import { commitLedgerEntries } from '@kumiai/mls'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { getErrorDetails } from '@sozai/error'
-import { EventEmitter } from '@sozai/event'
-import { getLogger, type Logger } from '@sozai/log'
-import { createRuntime } from '@sozai/runtime'
-import { afterEach, expect, test, vi } from 'vitest'
+import { getLogger } from '@sozai/log'
+import { expect, test, vi } from 'vitest'
 
-import { encodeCommitRecord } from '../src/commit-record.js'
-import * as commitsModule from '../src/commits.js'
-import { createDevice } from '../src/device.js'
-import type { Device, DeviceGroup, DeviceHandlers, DeviceHooks } from '../src/device-types.js'
-import { decodeRequest, signInvite } from '../src/envelope.js'
+import type { DeviceGroup } from '../src/device-types.js'
 import {
   AnchoredHubChangeError,
   GroupForgottenError,
@@ -34,438 +15,24 @@ import {
   HubUnavailableError,
   ShutdownError,
 } from '../src/errors.js'
-import * as runtimeModule from '../src/group-runtime.js'
-import * as localLogModule from '../src/local-log-hub.js'
 import type { GroupRecord } from '../src/records.js'
-import type { DeviceStorage } from '../src/storage.js'
-
-const protocols = {
-  app: {
-    ping: { type: 'event' as const, retain: 'log' as const },
-    note: {
-      type: 'event' as const,
-      retain: 'log' as const,
-      data: {
-        type: 'object' as const,
-        properties: { text: { type: 'string' as const } },
-        required: ['text'] as const,
-        additionalProperties: false as const,
-      },
-    },
-  },
-}
-type Protocols = typeof protocols
-type Storage = Awaited<ReturnType<ReturnType<typeof createMemoryDeviceWorld>['open']>>
-
-const hubURL = 'https://hub.example/'
-const otherURL = 'https://other.example/'
-const cleanup: Array<() => unknown> = []
-afterEach(async () => {
-  vi.useRealTimers()
-  for (const close of cleanup.splice(0).reverse()) await close()
-  vi.restoreAllMocks()
-})
-const waitFor = (callback: () => unknown) => vi.waitFor(callback, { timeout: 20_000 })
-const isCommit = (params: HubPublishParams) => 'expectedHead' in params
-
-const noteText = (data: Uint8Array): string | undefined =>
-  JSON.parse(new TextDecoder().decode(data)).payload.data?.text
-
-type OpenSubscriptions = { receiving: number; owners: Array<AbortSignal | undefined> }
-const noSubscriptions = (): OpenSubscriptions => ({ receiving: 0, owners: [] })
-const countOpen = ({ receiving, owners }: OpenSubscriptions) =>
-  receiving + owners.filter((signal) => signal?.aborted !== true).length
-const trackOpen = (log: LogHub, open: OpenSubscriptions): LogHub => ({
-  ...log,
-  subscribe: async (params) => {
-    open.owners.push(params.ownerSignal)
-    await log.subscribe(params)
-  },
-  receive: (params) => {
-    const subscription = log.receive(params)
-    open.receiving++
-    let closed = false
-    return {
-      ...subscription,
-      return: () => {
-        if (!closed) open.receiving--
-        closed = true
-        subscription.return?.()
-      },
-    }
-  },
-})
-
-async function createHub(serverDID: string) {
-  const storage = await createMemoryDeviceWorld().open()
-  const store = (await storage.group(storage.base, 'hub')).localLog
-  const open = noSubscriptions()
-  const log = trackOpen(localLogModule.createLocalLogHub({ store }), open)
-  const events = new EventEmitter<{ status: HubLikeEvent }>()
-  const asked = Promise.withResolvers<void>()
-  let back = Promise.withResolvers<void>()
-  const hub = {
-    storeID: await store.storeID(),
-    open,
-    down: false,
-    unreachable: false,
-    commits: 0,
-    messages: 0,
-    infoCalls: 0,
-    asked: asked.promise,
-    beforeInfo: async () => {},
-    onOpen: () => {},
-    onDispose: () => {},
-    lose: () => {
-      hub.down = true
-      back = Promise.withResolvers()
-      events.fire('status', { type: 'disconnected' })
-    },
-    restore: () => {
-      hub.down = false
-      back.resolve()
-      events.fire('status', { type: 'connected' })
-    },
-    lease: (): ReconnectingDeviceHub => lease,
-  }
-  const online = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
-    if (hub.down) await back.promise
-    return fn()
-  }
-  const refuse = async () => {
-    throw new Error('Unexpected chain call')
-  }
-  let gate: HubConnectionGate | undefined
-  const lease: ReconnectingDeviceHub = {
-    ...log,
-    get connected() {
-      return !hub.down
-    },
-    get connectionGate() {
-      return gate
-    },
-    events,
-    chain: {
-      audience: serverDID,
-      register: refuse,
-      bind: refuse,
-      prove: refuse,
-      info: refuse,
-      control: refuse,
-    },
-    info: async () => {
-      hub.infoCalls++
-      asked.resolve()
-      await hub.beforeInfo()
-      if (hub.unreachable) throw new Error('hub connection refused')
-      return online(async () => ({ storeID: hub.storeID }))
-    },
-    publish: (params) =>
-      online(async () => {
-        const result = await log.publish(params)
-        if (isCommit(params)) hub.commits++
-        else if ('retain' in params && params.retain === 'log') hub.messages++
-        return result
-      }),
-    fetchTopic: (params) => online(() => log.fetchTopic(params)),
-    subscribe: (params) =>
-      online(async () => {
-        hub.onOpen()
-        await log.subscribe(params)
-      }),
-    receive: (params) => {
-      hub.onOpen()
-      return log.receive(params)
-    },
-    pinStoreID: (storeID) => {
-      if (storeID !== hub.storeID) throw new Error('Unexpected hub store')
-      gate ??= {
-        expectedStoreID: storeID,
-        ready: () => online(async () => {}),
-        drained: async () => {},
-      }
-    },
-    reconnect: async () => !hub.down,
-    retryNow: async () => !hub.down,
-    dispose: async () => hub.onDispose(),
-  }
-  return hub
-}
-
-function observe() {
-  const runtimes: Array<Pick<runtimeModule.GroupRuntime<Protocols>, 'status'>> = []
-  const holds: Array<Error> = []
-  const refusals: Array<Error> = []
-  const stops: Array<unknown> = []
-  const local = noSubscriptions()
-  const observed = {
-    runtimes,
-    holds,
-    refusals,
-    stops,
-    local,
-    fail: (_error: Error) => {},
-    afterStop: async () => {},
-    afterSettle: async () => {},
-    beforeStopped: async () => {},
-    running: () => runtimes.filter((runtime) => !runtime.status().stopped),
-  }
-  const createLog = localLogModule.createLocalLogHub
-  vi.spyOn(localLogModule, 'createLocalLogHub').mockImplementation((params) =>
-    trackOpen(createLog(params), local),
-  )
-  const createRuntime = runtimeModule.createGroupRuntime
-  vi.spyOn(runtimeModule, 'createGroupRuntime').mockImplementation((params) => {
-    const runtime = createRuntime({
-      ...params,
-      settle: async (peer, signal) => {
-        await params.settle?.(peer, signal)
-        await observed.afterSettle()
-      },
-      stopped: async () => {
-        await params.stopped?.()
-        await observed.beforeStopped()
-      },
-    })
-    observed.fail = (error) => params.onFailure?.(error)
-    const stop = runtime.stop
-    runtime.stop = async (error, options) => {
-      stops.push(error)
-      await stop(error, options)
-      if (error instanceof HubChangingError) await observed.afterStop()
-    }
-    runtimes.push(runtime)
-    return runtime
-  })
-  const createCommits = commitsModule.createDeviceGroupCommits
-  vi.spyOn(commitsModule, 'createDeviceGroupCommits').mockImplementation((params) => {
-    const commits = createCommits(params)
-    return {
-      ...commits,
-      hold: (error) => {
-        const release = commits.hold(error)
-        holds.push(error)
-        return release
-      },
-      refuseSends: (error) => {
-        const refusal = commits.refuseSends(error)
-        refusals.push(error)
-        return refusal
-      },
-    }
-  })
-  return observed
-}
-
-type SetupParams = {
-  storage?: Storage
-  handlers?: DeviceHandlers<Protocols>
-  hooks?: DeviceHooks<MemoryScope>
-  logger?: Logger
-}
-async function setup(params: SetupParams = {}) {
-  const base = params.storage ?? (await createMemoryDeviceWorld().open())
-  const identity = await randomDeviceIdentity()
-  const serverDID = (await randomDeviceIdentity()).id
-  const hub = await createHub(serverDID)
-  const other = await createHub(serverDID)
-  const observed = observe()
-  const faults = {
-    messages: false,
-    commitReply: false,
-    records: false,
-    put: async () => {},
-    detach: async () => {},
-  }
-  const delivered: Array<string> = []
-  let lost = false
-  const wrap = (storage: Storage): DeviceStorage<MemoryScope> => ({
-    ...storage,
-    device: async (scope) => {
-      if (faults.records && scope === storage.base) throw new Error('record read failed')
-      return storage.device(scope)
-    },
-    group: async (scope, groupID) => {
-      const ports = await storage.group(scope, groupID)
-      return {
-        ...ports,
-        appOutbox: {
-          ...ports.appOutbox,
-          put: async (entry) => {
-            await faults.put()
-            await ports.appOutbox.put(entry)
-          },
-          remove: async (seq) => {
-            const entry = (await ports.appOutbox.list()).find((entry) => entry.seq === seq)
-            await ports.appOutbox.remove(seq)
-            const text = entry?.protocol === 'app' ? noteText(entry.data) : undefined
-            if (text != null) delivered.push(text)
-          },
-        },
-        localLog: {
-          ...ports.localLog,
-          publish: async (input) => {
-            if (faults.messages && !('expectedHead' in input))
-              throw new Error('local connection lost')
-            const result = await ports.localLog.publish(input)
-            lost = faults.commitReply && 'expectedHead' in input
-            if (lost) throw new Error('local connection lost')
-            return result
-          },
-          fetchTopic: async (input) => {
-            if (faults.commitReply && lost) throw new Error('local connection lost')
-            return ports.localLog.fetchTopic(input)
-          },
-        },
-      }
-    },
-    detachSource: async (tx, groupID) => {
-      await faults.detach()
-      await storage.detachSource(tx, groupID)
-    },
-  })
-  const open = async (storage: Storage = base) => {
-    const device = await createDevice({
-      identity,
-      storage: wrap(storage),
-      runtime: createRuntime({
-        fetch: async () => Response.json({ did: serverDID, protocols: {} }),
-      }),
-      protocols,
-      handlers:
-        params.handlers ?? (() => ({ app: { ping: async () => {}, note: async () => {} } })),
-      hooks: params.hooks,
-      logger: params.logger,
-      hubs: { acquire: (input) => (input.hubURL === hubURL ? hub.lease() : other.lease()) },
-    })
-    const events = { changed: vi.fn(), failed: vi.fn() }
-    device.events.on('hubChanged', events.changed)
-    device.events.on('groupFailed', events.failed)
-    if (storage === base) cleanup.push(() => device.dispose())
-    return { device, ...events }
-  }
-  const read = async (groupID: string): Promise<GroupRecord> => {
-    const record = await (await base.device(base.base)).groups.get(groupID)
-    if (record == null) throw new Error('Missing record')
-    return record
-  }
-  return {
-    base,
-    identity,
-    hub,
-    other,
-    observed,
-    faults,
-    delivered,
-    open,
-    read,
-    write: async (groupID: string, changes: Partial<GroupRecord>) => {
-      const records = (await base.device(base.base)).groups
-      expect(await records.replace({ ...(await read(groupID)), ...changes })).toBe(true)
-    },
-    ports: (groupID: string) => base.group(base.base, groupID),
-    unsent: async (groupID: string) =>
-      (await (await base.group(base.base, groupID)).appOutbox.list())
-        .filter((entry) => entry.protocol === 'app')
-        .map((entry) => noteText(entry.data)),
-    token: (groupID: string, value: string) =>
-      signLedgerEntry({
-        identity,
-        entry: { type: 'app.value', groupID, subject: identity.id, value },
-      }),
-  }
-}
-type Setup = Awaited<ReturnType<typeof setup>>
-
-const active = (group: DeviceGroup<Protocols>) =>
-  waitFor(() => expect(group.health()).toMatchObject({ running: true, activation: 'active' }))
-const values = async (group: DeviceGroup<Protocols>) =>
-  (await group.snapshot()).ledger
-    .filter((entry) => entry.verified.entry.type === 'app.value')
-    .map((entry) => entry.verified.entry.value)
-const commitValue = async (f: Setup, group: DeviceGroup<Protocols>, value: string) =>
-  group.commitLedger({ tokens: [await f.token(group.id, value)] })
-
-async function onLocalLog(f: Setup, group: DeviceGroup<Protocols>) {
-  expect(group.hubURL).toBeNull()
-  expect(await f.read(group.id)).toMatchObject({
-    designatedHubURL: null,
-    source: { hubURL: null, hubStoreID: null },
-  })
-  const commits = f.hub.commits
-  await commitValue(f, group, `local-${crypto.randomUUID()}`)
-  expect(f.hub.commits).toBe(commits)
-}
-async function onHub(f: Setup, group: DeviceGroup<Protocols>) {
-  expect(group.hubURL).toBe(hubURL)
-  expect(await f.read(group.id)).toMatchObject({
-    designatedHubURL: hubURL,
-    source: { hubURL, hubStoreID: f.hub.storeID, logSource: `hub:${f.hub.storeID}` },
-  })
-  const commits = f.hub.commits
-  await commitValue(f, group, `hub-${crypto.randomUUID()}`)
-  expect(f.hub.commits).toBeGreaterThan(commits)
-}
-
-async function addReceipt(f: Setup, groupID: string, input: { token?: string; removed?: string }) {
-  const state = await (await f.base.store(f.base.base)).get(groupID)
-  if (state == null || state.deleted) throw new Error('Missing state')
-  const kind = input.token == null ? ('remove' as const) : ('ledger' as const)
-  await f.write(groupID, {
-    receipts: [
-      {
-        publishID: 'owed',
-        outcome: 'recovered',
-        kind,
-        bodies: input.token == null ? [] : [input.token],
-        journal: encodeCommitRecord({
-          kind,
-          candidate: state.serialized,
-          added: [],
-          removed: input.removed == null ? [] : [input.removed],
-        }),
-      },
-    ],
-  })
-}
-
-type AddMemberParams = {
-  group: DeviceGroup<Protocols>
-  identity: MultiKeyIdentity
-  before?: Promise<void>
-}
-async function addMember({ group, identity, before }: AddMemberParams) {
-  const member = await randomDeviceIdentity()
-  const keyPackageBundle = await createKeyPackageBundle({ identity: member, now: Date.now })
-  let added: Awaited<ReturnType<typeof commitInvite>> | undefined
-  await group.commit({
-    build: async ({ group }) => {
-      await before
-      const { invite } = await createInvite({
-        group,
-        identity,
-        recipientDID: member.id,
-        permission: 'admin',
-      })
-      added = await commitInvite({
-        group,
-        identity,
-        invite,
-        keyPackage: keyPackageBundle.publicPackage,
-        now: Date.now,
-      })
-      return { kind: 'invite', result: added, invite: new Uint8Array([1]) }
-    },
-  })
-  if (added == null) throw new Error('Missing invite')
-  const { group: handle } = await processWelcome({
-    identity: member,
-    invite: added.invite,
-    welcome: added.welcomeMessage,
-    keyPackageBundle,
-  })
-  return { member, handle }
-}
+import {
+  active,
+  addMember,
+  addReceipt,
+  cleanup,
+  commitValue,
+  countOpen,
+  hubURL,
+  onHub,
+  onLocalLog,
+  otherURL,
+  type Protocols,
+  rejoinInvite,
+  setup,
+  values,
+  waitFor,
+} from './fixtures/hub.js'
 
 test('moves kept state to the hub and keeps messages that were not sent', async () => {
   const f = await setup()
@@ -532,6 +99,7 @@ test('keeps an owed ledger entry and a message that was opened but not handled',
           if (!ready) throw new Error('not ready')
           handled()
         },
+        live: async () => {},
         note: async () => {},
       },
     }),
@@ -619,79 +187,24 @@ test('a storage error in the restart is reported and retryHubs starts the group'
   await waitFor(async () => expect(await (await f.ports(group.id)).appOutbox.list()).toEqual([]))
 }, 60_000)
 
-type RejoinParams = {
-  f: Setup
-  device: Device<Protocols>
-  group: DeviceGroup<Protocols>
-}
-async function signRejoin({ f, device, group }: RejoinParams): Promise<Uint8Array> {
-  const { member, handle } = await addMember({ group, identity: f.identity })
-  const leafIndex = handle.findMemberLeafIndex(f.identity.id)
-  if (leafIndex == null) throw new Error('Missing leaf')
-  const { newGroup } = await removeMember({
-    group: handle,
-    identity: member,
-    leafIndex,
-    ledgerEntries: [
-      await signLedgerEntry({
-        identity: member,
-        entry: {
-          type: ROLE_ENTRY_TYPE,
-          groupID: group.id,
-          subject: f.identity.id,
-          value: 'member',
-        },
-      }),
-    ],
-  })
-  const { request } = await device.prepareJoin()
-  const { invite } = await createInvite({
-    group: newGroup,
-    identity: member,
-    recipientDID: f.identity.id,
-    permission: 'admin',
-  })
-  const added = await commitInvite({
-    group: newGroup,
-    identity: member,
-    invite,
-    keyPackage: decodeRequest(request),
-    now: Date.now,
-  })
-  return signInvite({
-    identity: member,
-    recipient: f.identity.id,
-    requestDigest: await blake3B64U({ input: request }),
-    body: {
-      groupID: group.id,
-      anchored: false,
-      hubURL,
-      hubServerDID: member.id,
-      hubStoreID: 'store',
-      inviter: member.id,
-      invite: added.invite,
-      welcome: added.welcomeMessage,
-    },
-  })
-}
-
 test('an invite used to rejoin while the hub is checked is respected', async () => {
   const f = await setup()
-  const { device } = await f.open()
+  const { device, changed } = await f.open()
   const group = await device.createGroup()
-  const bytes = await signRejoin({ f, device, group })
+  const bytes = await rejoinInvite({ f, device, group, url: hubURL })
   const gate = Promise.withResolvers<void>()
   f.hub.beforeInfo = () => gate.promise
   const changing = group.setHub({ hub: hubURL })
-  const refused = expect(changing).rejects.toBeInstanceOf(HubChangeUnsupportedError)
   await f.hub.asked
   await device.join(bytes)
+  expect(changed.mock.calls).toEqual([[{ groupID: group.id, previousURL: null, hubURL }]])
   gate.resolve()
-  await refused
+  await changing
+  expect(changed).toHaveBeenCalledOnce()
   expect((await f.read(group.id)).membership).toBe(1)
   expect(f.observed.running()).toHaveLength(1)
   await active(group)
-  await onLocalLog(f, group)
+  await onHub(f, group)
 }, 60_000)
 
 test('network events and retries during the change leave one peer on the saved source', async () => {
@@ -887,7 +400,7 @@ test('calls made while a group rejoins are refused, and a running call reports a
   const { device } = await f.open()
   const group = await device.createGroup()
   await active(group)
-  const invite = await signRejoin({ f, device, group })
+  const invite = await rejoinInvite({ f, device, group, url: hubURL })
   const entered = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
   const running = group
@@ -912,7 +425,7 @@ test('calls made while a group rejoins are refused, and a running call reports a
     category: 'outcomeUnknown',
   })
   await active(group)
-  await onLocalLog(f, group)
+  await onHub(f, group)
 }, 60_000)
 
 test('a message that is never accepted ends the change before the group stops', async () => {
@@ -1019,7 +532,6 @@ test('refuses other states without a write and with the same runtime', async () 
     await f.write(group.id, kept)
   }
   await refused({ anchored: true }, { name: AnchoredHubChangeError.name, groupID: group.id })
-  await refused({ designatedHubURL: otherURL }, { name: HubChangeUnsupportedError.name })
   await refused({ designatedHubURL: hubURL }, null)
   await refused({ status: 'removed' }, { message: 'Group is not active' })
   await refused({ status: 'forgotten' }, { name: GroupForgottenError.name })

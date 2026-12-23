@@ -96,13 +96,16 @@ Retained group and protocol objects reject calls with `GroupForgottenError` afte
 A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
 The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
 
+To bring back a member that the group still lists, an admin first calls `group.remove(did)`, which also demotes an admin, and then `group.invite(request, …)` with the role the member should have.
+Without the removal, `invite` rejects with `signature keys not unique` and changes nothing.
 A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
 The transaction consumes the request, clears membership stores, retains loss receipts, and runs `joined` with `cause: 'rejoin'`.
-The saved log source stays the same. Existing group and protocol surfaces use the new runtime.
+The group takes its hub from the invite, and `hubChanged` fires if that is another one. An anchored group rejects with `HubStoreMismatchError` if the store differs.
+Existing group and protocol surfaces use the new runtime.
 If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
-Moving a group from one hub to another and tunnels are not implemented yet.
+Tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Errors
@@ -114,8 +117,11 @@ Existing error classes keep their names. Some have two reasons, because the call
 | --- | --- | --- | --- |
 | `HubUnavailableError` | `HUB_UNAVAILABLE` | `KM08` | The call was not made. Try again later |
 | `HubUnavailableError` | `COMMIT_OUTCOME_UNKNOWN` (`PeerErrors`) | `KM09` | The commit was sent and may take effect |
-| `HubChangingError` | `HUB_CHANGING` | `KM08` | The call was refused during `setHub()` |
-| `HubChangingError` | `HUB_CHANGE_INTERRUPTED` | `KM09` | `setHub()` cut off a call that may have been handled |
+| `HubUnavailableError` | `HUB_CALL_INTERRUPTED` | `KM09` | A move left a hub that had not answered. The call may have been handled |
+| `HubChangingError` | `HUB_CHANGING` | `KM08` | The call was refused while the group changes its hub |
+| `HubChangingError` | `HUB_CHANGE_INTERRUPTED` | `KM09` | A hub change cut off a call that may have been handled, or another move replaced a committed one |
+| `HubMovePendingError` | `HUB_MOVE_ACTIVE` | `KM08` | `setHub()` was refused because an earlier move is still under way |
+| `HubMovePendingError` | `HUB_MOVE_PENDING` | `KM09` | The move is committed and continues in the background |
 | Rejoin | `GROUP_REJOINING` | `KM08` | The call was refused while the group rejoins |
 | Rejoin | `GROUP_REJOIN_INTERRUPTED` | `KM09` | A rejoin cut off a call that may have been handled |
 | Removal | `GROUP_NOT_ACTIVE` | `KM02` | The call was refused because the device is not in the group |
@@ -178,7 +184,7 @@ lower segments first, so these frames stay ahead of the new log. A second change
 position. `listDetached()` returns the original source and position.
 
 In a group record, `source` is the log in use, `designatedHubURL` the hub chosen for the group, and `hubStoreID` the
-permanent store of an anchored group. The device keeps them consistent. An adapter only stores them.
+permanent store of an anchored group. `hubChange` is a move that is not finished. The device keeps them consistent. An adapter only stores them.
 
 The device writes commit receipts into the group record from the journal outcome. An adapter only stores them.
 
@@ -324,7 +330,7 @@ transaction, and starts the group again. Unsent messages, owed ledger entries an
 | Error | Meaning |
 | --- | --- |
 | `AnchoredHubChangeError` | The group is anchored |
-| `HubChangeUnsupportedError` | The group already has another hub, or has other members |
+| `HubChangeUnsupportedError` | The group has other members |
 | `HubUnavailableError` | The hub did not answer in time |
 | `HubChangingError` | Rejects other calls on the group, not `setHub` itself: a commit or `dispatch` made during the change, or another call that the stop cut off |
 
@@ -334,6 +340,45 @@ A `request`, `gather` or `to` that the stop cuts off also rejects with `HubChang
 A handler or hook must not await `setHub` for its own group, because the change waits for that handler or hook to finish.
 A rejected call normally leaves the group on the log it had, and `group.hubURL` tells which one is saved. After a failure or a crash, the app calls it again.
 If only the start on the new hub fails, `setHub` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.
+
+## Moving a group to another hub
+
+`await group.setHub({ hub })` also moves an unanchored group with members from one hub to another. Only an admin may call it.
+**Every member needs a release with this feature before the first move.** An older device refuses the commit that moves the group and stays behind.
+
+The device checks the new hub, then commits a signed `kumiai.hub` entry with the hub's URL, store ID and server DID on the old hub.
+Every member that reads this commit follows without help from the app. It leaves the old log, checks that the new hub matches the entry, and switches.
+`setHub` resolves when this device has switched. Members that are away follow when they return, also through several moves, if they can still read the commits they missed.
+
+Members notice this:
+
+- `hubChanged` fires on each device when it has switched and started again. `group.health().move` is set until then.
+- Commits, invites and removals reject with `HubChangingError` (`HUB_CHANGING`). Nothing was accepted: call again after `hubChanged`.
+- A running call that the move cuts off rejects with a `KM09` error, because it may have been handled. This is `HUB_CHANGE_INTERRUPTED`, or `HUB_CALL_INTERRUPTED` if the old hub did not answer within 30 seconds.
+- Logged messages wait in the outbox and are sent on the new hub. A handler may see a message twice.
+- `group.recover()` rejects with `HubChangingError`, and presence pauses. The reason is `HUB_CHANGE_INTERRUPTED` if the recovery had already started.
+
+| Error of `setHub` | Meaning |
+| --- | --- |
+| `AnchoredHubChangeError` | The group is anchored |
+| `HubChangeUnsupportedError` | The group has a controller |
+| `HubUnavailableError` | The new hub did not answer in time. Nothing has changed |
+| `HubChangingError` | `HUB_CHANGING`: another move was accepted first, and this one was not. `HUB_CHANGE_INTERRUPTED`: this move was committed, and another one replaced it |
+| `HubMovePendingError` | `HUB_MOVE_PENDING`: the move is committed but not finished, and `cause` has the last failure. The device keeps trying. `HUB_MOVE_ACTIVE`: an earlier move is still under way, and this call did nothing |
+| `HUB_CHANGE_DENIED` | This device is not an admin |
+
+An error of category `09` means that the move may still happen. If its commit was accepted, the group moves and `hubChanged` fires.
+
+A member that cannot reach the new hub, or finds another server DID or store there, stays where it is and writes to neither hub.
+`health().move.error` says why. It tries again after a wait that doubles up to one minute, and at once after `networkChanged()` or `retryHubs()`.
+
+Keep the old hub running until every member has followed. A member that has not read the move cannot follow without the old hub: remove it from the group, then invite it again. Its rejoin takes the new hub from the invite.
+The same is true for a member that needs another member's help to recover, for example because the old hub has deleted commits it missed. Once the others have left the old hub, nobody there can help: it stays on the old hub with `health().recovery` at `stranded` until an admin removes it and invites it again.
+
+An entry with the same store ID and another URL changes only the address. The log, its positions and open commits stay.
+A hub allows one receive connection per device. While some groups of a hub use the old address and others the new one, the device has two connections, and each one interrupts the other.
+Groups may then miss live messages, and logged messages arrive later. This ends when all groups of that hub have moved, so move them together.
+The device closes the connection to an address when its last group has left it.
 
 ## Recovery and health
 
@@ -350,6 +395,7 @@ Its independent fields report:
 - `recovery`: `idle`, `running`, `stranded` or `renewalRequired`.
 - `running`: whether this group currently has a usable peer.
 - `blocked`: `null`, or a reason of `hub`, `settlement`, `hook`, `recoveryRefused` or `failed`, with an optional error. Settling without an error is not a block.
+- `move`: `null`, or a move to another hub with its `hubURL`, `step` (`leaving`, `checking` or `switching`) and the `error` of the last attempt.
 
 Local and unanchored groups are active after replay. An anchored group is active once the hub has accepted its proof for the current epoch. A commit that still waits for a controller signature does not change this.
 A group without a running peer reports activation as `pending`, unless activation was refused.

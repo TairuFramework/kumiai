@@ -40,6 +40,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   const terminal = new Map<string, unknown>()
   const pins = new Map<string, string>()
   const verified = new Map<string, string>()
+  const users = new Map<object | string, Set<string>>()
   const writes = createKeyedQueue<string>()
   const confirm = (hubURL: string): Promise<void> => {
     return writes.run(hubURL, async () => {
@@ -221,9 +222,42 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     lease.pinStoreID(storeID)
     return { hubURL, logSource: `hub:${storeID}`, hubStoreID: storeID }
   }
+  const isUsed = (hubURL: string) => [...users.values()].some((urls) => urls.has(hubURL))
+  const closeUnused = (hubURL: string) => {
+    const lease = leases.get(hubURL)
+    if (lease == null || lifetime.signal.aborted || isUsed(hubURL)) return
+    leases.delete(hubURL)
+    const closing = Promise.resolve()
+      .then(() => lease.dispose())
+      .catch((error) => params.logger?.warn('Hub shutdown failed', { error }))
+      .finally(() => {
+        if (releasing.get(hubURL) === closing) releasing.delete(hubURL)
+      })
+    releasing.set(hubURL, closing)
+  }
+  const setUses = (user: object | string, hubURLs: Array<string>) => {
+    const before = users.get(user) ?? []
+    if (hubURLs.length === 0) users.delete(user)
+    else users.set(user, new Set(hubURLs))
+    for (const hubURL of before) closeUnused(hubURL)
+  }
   return {
     canonical: addresses.canonical,
+    setUses,
+    during: async <TValue>(
+      hubURL: string,
+      fn: (user: object) => Promise<TValue>,
+    ): Promise<TValue> => {
+      const user = {}
+      setUses(user, [hubURL])
+      try {
+        return await fn(user)
+      } finally {
+        setUses(user, [])
+      }
+    },
     acquire: async (input: {
+      user: object
       hubURL: string
       hint?: string
       resolveDID?: boolean
@@ -232,8 +266,9 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       onStatus: (status: HubLikeEvent) => void
     }) => {
       const hubURL = addresses.canonical(input.hubURL)
-      await releasing.get(hubURL)
       input.signal.throwIfAborted()
+      setUses(input.user, [hubURL])
+      await raceSignal(Promise.resolve(releasing.get(hubURL)), input.signal)
       lifetime.signal.throwIfAborted()
       const saved = await (await params.storage.device(params.storage.base)).hubs.getServerDID(
         hubURL,
@@ -430,7 +465,9 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       )
     },
     retry: async () => {
-      await Promise.all([...releasing.values()])
+      await Promise.all(
+        [...releasing].map(([hubURL, closing]) => (terminal.has(hubURL) ? closing : undefined)),
+      )
       const results = await Promise.allSettled(
         [...leases.values()].map((lease) => lease.retryNow()),
       )
@@ -452,7 +489,10 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
 
 export type DeviceHubConnections = {
   canonical: (url: string) => string
+  setUses: (user: object | string, hubURLs: Array<string>) => void
+  during: <TValue>(hubURL: string, fn: (user: object) => Promise<TValue>) => Promise<TValue>
   acquire: (input: {
+    user: object
     hubURL: string
     hubStoreID?: string
     hint?: string
