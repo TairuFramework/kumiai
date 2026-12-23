@@ -1,10 +1,14 @@
+import { HubAddressMissingError } from './errors.js'
+
 export type HubAddressesParams = {
   allowPrivateHTTP?: boolean
-  resolveHubURL?: (storedURL: string) => string | Promise<string>
+  resolveHubURL?: (storedURL: string) => string | Array<string> | Promise<string | Array<string>>
 }
 
 export type HubAddresses = {
+  hasResolver?: boolean
   canonical(url: string): string
+  dialAll(storedURL: string): Promise<Array<string>>
   dial(storedURL: string): Promise<string>
 }
 
@@ -47,6 +51,13 @@ function isPrivateHost(hostname: string): boolean {
   return hostname.length > '.local'.length && hostname.endsWith('.local')
 }
 
+export function assertHubDialAddress(address: string): string {
+  const hostname = new URL(address).hostname.replace(/\.+$/, '')
+  if (hostname === 'invalid' || hostname.endsWith('.invalid'))
+    throw new HubAddressMissingError(address)
+  return address
+}
+
 export function createHubAddresses(params: HubAddressesParams = {}): HubAddresses {
   const canonical = (input: string): string => {
     const url = new URL(input)
@@ -58,11 +69,30 @@ export function createHubAddresses(params: HubAddressesParams = {}): HubAddresse
       throw new Error('Hub URL requires HTTPS')
     return url.toString()
   }
+  const dialAll = async (storedURL: string): Promise<Array<string>> => {
+    const stored = canonical(storedURL)
+    const mapped = params.resolveHubURL == null ? stored : await params.resolveHubURL(stored)
+    const values = [
+      ...new Set((typeof mapped === 'string' ? [mapped] : mapped).map(canonical)),
+    ].filter((address) => {
+      try {
+        assertHubDialAddress(address)
+        return true
+      } catch {
+        return false
+      }
+    })
+    if (values.length === 0) throw new HubAddressMissingError(stored)
+    return values
+  }
   return {
+    hasResolver: params.resolveHubURL != null,
     canonical,
+    dialAll,
     dial: async (storedURL) => {
-      const stored = canonical(storedURL)
-      return canonical(params.resolveHubURL == null ? stored : await params.resolveHubURL(stored))
+      const first = (await dialAll(storedURL))[0]
+      if (first == null) throw new HubAddressMissingError(storedURL)
+      return first
     },
   }
 }

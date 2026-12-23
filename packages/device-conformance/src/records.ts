@@ -76,6 +76,8 @@ export type ConformancePresenceStore = {
   deleteAnnouncement(params: { groupID: string; memberDID: string }): Promise<void>
 }
 export type ConformanceHubRecordStore = {
+  getAddress(hubURL: string): Promise<string | null>
+  setAddress(params: { hubURL: string; address: string }): Promise<void>
   getServerDID(hubURL: string): Promise<string | null>
   setServerDID(params: {
     hubURL: string

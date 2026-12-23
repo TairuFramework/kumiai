@@ -16,6 +16,7 @@ Every lifecycle peer must run the same release. Older peers ignore these fields 
 
 The immutable `0xf100` genesis anchor optionally carries `hubGenesis` and `hubInitialController` as base64url 32-byte Ed25519 public keys.
 Decoding rejects malformed keys and `hubInitialController` without `hubGenesis`, including on future-version anchors.
+Without hub keys, the anchor `createGroup` builds carries a random 32-byte base64url `salt` instead. Decoding rejects a malformed salt.
 The current controller key is the head of the handover chain in `0xf104`, rooted at `hubInitialController`.
 A handover commit appends one verified entry and never changes the anchor.
 In a controlled group every member leaf counts as admin for a controller change; the lifecycle

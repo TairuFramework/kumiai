@@ -36,6 +36,7 @@ export function testAtomicity<TScope>(
       clock: '1',
       profile,
     })
+    await d.hubs.setAddress({ hubURL: 'https://hub.example', address: 'https://home.example/' })
     await d.hubs.setServerDID({
       hubURL: 'https://hub.example',
       expected: null,
@@ -120,6 +121,7 @@ export function testAtomicity<TScope>(
       local: await d.presence.getLocal(),
       announcements: await d.presence.listAnnouncements(id),
       hub: await d.hubs.getServerDID('https://hub.example'),
+      address: await d.hubs.getAddress('https://hub.example'),
       journal: await g.commitJournal.get(),
       recovery: await g.recoveryJournal.get(),
       abandoned: await g.recoveryJournal.abandoned(),
