@@ -1,4 +1,4 @@
-import { RequestTimeoutError } from '@enkaku/client'
+import { RequestTimeoutError, ServerAuthenticationError } from '@enkaku/client'
 import { HubClientErrors } from '@kumiai/hub-client'
 import { HubErrors } from '@kumiai/hub-protocol'
 import { CodedError, isPublicError } from '@sozai/error'
@@ -71,9 +71,15 @@ test.each([
 test.each([
   ['an interrupted request', HubClientErrors.create('HUB_REQUEST_INTERRUPTED'), 'UNKNOWN'],
   ['a request timeout', new RequestTimeoutError('register', 1), 'UNKNOWN'],
+  [
+    'an unauthenticated reply',
+    new ServerAuthenticationError({ reason: 'REPLY_IDENTITY_MISMATCH' }),
+    'UNKNOWN',
+  ],
   ['a request that was not sent', HubClientErrors.create('HUB_CONNECTION_REPLACED'), 'UNAVAILABLE'],
   ['a refused statement', HubErrors.create('INVALID_STATEMENT'), 'FAILED'],
   ['a local failure', 'missing', 'FAILED'],
+  ['a failed local store', new Error('disk full'), 'FAILED'],
 ] as const)(
   'a hub activation error after %s takes its outcome from the cause',
   (_name, cause, outcome) => {
