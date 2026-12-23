@@ -92,6 +92,7 @@ Decoding requires the body's canonical re-encoding to match its stored bytes.
 - `commitLedgerEntries` - an admin promotes or demotes by committing signed `kumiai.role` entries, or records the group's hub with a `kumiai.hub` entry
 - `GroupHandle.hub` - the hub the group's ledger records, or `null` (see [Recording the group's hub](#recording-the-groups-hub))
 - `removeMember` - an admin evicts a leaf and rotates keys
+- `GroupHandle.removedDIDs` - the devices with a removal note in the ledger (see [Groups managed by their creator](#groups-managed-by-their-creator))
 - `restoreGroup` - rehydrate a `GroupHandle` from persisted `ClientState` and the stored ledger tokens
 - `GroupHandle.processMessage(message, { persist? })` and `bootstrapLedger(tokens, { persist? })` - persist accepted commits, proposals, or a ledger bootstrap before notifications; a rejected persist restores the prior in-memory state. Application-message receive ratchets are not persisted by this option. Persist runs under the handle mutex, so it must not call back into that handle. Writes must be atomic: rejection must leave storage unchanged.
 - `encodeKeyPackage` + `decodeKeyPackage` - convert a key package to and from the opaque string a hub stores; decode is strict and returns `null` rather than throwing
@@ -106,7 +107,8 @@ Decoding requires the body's canonical re-encoding to match its stored bytes.
   authenticated leaf has no nameable sender, so `senderDID` is always a string
 - `foldAdminRoster({ entries, anchor, groupID, throughPosition })` + `selectRoleEntries(ledger)` -
   the admin set folded from a handle's ledger, optionally as it stood at a ledger position.
-  Positions index the whole ledger, so they compare with non-role entries
+  Positions index the whole ledger, so they compare with non-role entries.
+  `selectRoleEntries` also returns removal notes, because a note refuses later roles for its device
 
 ## Persisting a staged app open
 
@@ -149,6 +151,46 @@ type HubValue = { hubURL: string; hubStoreID: string; serverDID: string }
 - The last valid entry wins. `GroupHandle.hub` returns a copy of it.
 - An invalid entry refuses the whole commit. Groups with a controller refuse the type, and so do members on a release without it.
 - `mls` only records the hub: it does not connect to it, and leaves it to the host whether plain HTTP is allowed. `onLedgerEntries` does not report the entry.
+
+## Groups managed by their creator
+
+A group without a controller can leave its membership to its creator. The setting is part of the group anchor, so it is fixed when the group is created:
+
+```ts
+const { group } = await createGroup({
+  identity,
+  groupID,
+  now,
+  extensions: [
+    buildCurrentGroupAnchorExtension({ creatorDID: identity.id, creatorManaged: true }),
+  ],
+})
+```
+
+Every member checks these rules for each change, and again when it replays the ledger:
+
+- Only the creator can sign `kumiai.role` and `kumiai.hub` entries. `kumiai.device` entries are refused.
+- Only the creator can add members, use `psk` and `reinit` proposals, or hand over the hub controller. `createInvite` throws for anyone else.
+- The creator stays an admin and a member. Nobody can demote or remove it, and it cannot leave.
+- Another admin can remove an ordinary member only with a removal note in the same commit: an entry of type `REMOVAL_ENTRY_TYPE` (`kumiai.removal`), signed by that admin, whose `subject` is the removed DID and whose value is `'removed'`. A removal without its note, or a note without its removal, refuses the commit.
+- A removal of someone else, sent as a proposal outside a commit, is accepted only from the creator.
+- A member can leave by itself, and a current member can rejoin with an external commit. Neither needs a note.
+
+```ts
+const note = await signLedgerEntry({
+  identity,
+  entry: { type: REMOVAL_ENTRY_TYPE, groupID: group.groupID, subject: memberDID, value: 'removed' },
+})
+await removeMember({ group, identity, leafIndex, ledgerEntries: [note] })
+```
+
+A removal by the creator writes no note and bans nobody: the creator can invite the same DID again. A removal by another admin is final: nobody, not even the creator, can add that DID to the group again. The device needs a new identity to come back.
+
+`processWelcome` and `joinGroupExternal` throw `RemovedMemberError` when the joining device itself has a note. They also refuse a group that its creator is not in, and one that still holds a device with a note, and a ledger in which the creator gave the joining device no role. `joinGroupExternal` reads the notes from `ledgerEntries`. Without them, `bootstrapLedger` makes the same checks later, and a removed device gets a general error from the join because it has no leaf to replace. In these groups, `sealGroupInfo` puts the ledger in its reply, so a recovering member can pass it on.
+
+A `commitPolicy` can refuse more, but it cannot skip these rules. A refused commit throws `CommitRejectedError` with the reason `policy`.
+
+All members must run a version that knows the note. An older version ignores the setting and refuses every commit that carries a note, so update every member before creating such a group.
 
 ## Management tier
 

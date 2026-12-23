@@ -249,6 +249,7 @@ describe('commit-policy admin resolution honors revoked status (Fix 2 residual)'
       candidateRoster: handle.roster,
       entryIDs: [] as Array<string>,
       enactedDeviceEntries: [] as Array<{ subject: string; op: DeviceValue['op'] }>,
+      enactedRemovals: [],
     }
   }
 

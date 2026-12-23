@@ -10,6 +10,7 @@ import {
   encodeCapabilityTokens,
   tokenSetOf,
 } from './capability-tokens.js'
+import { isGroupCreator } from './creator-rule.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import {
@@ -42,11 +43,12 @@ import {
 import { treeView } from './engine/tree.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
-import { LeafBindingError } from './errors.js'
+import { LeafBindingError, RemovedMemberError } from './errors.js'
 import type { FoldInput } from './fold.js'
 import { withJudging } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import {
+  assertCreatorManagedChange,
   buildCommitPolicyContext,
   CommitRejectedError,
   deriveGroup,
@@ -77,6 +79,7 @@ import {
   validateEntry,
 } from './lifecycle.js'
 import { authority, controllerOf, DEVICE_ENTRY_TYPE, type DeviceValue } from './registry.js'
+import { enactedRemovalsIn } from './removal-entry.js'
 import { type GroupPermission, ROLE_ENTRY_TYPE } from './roster.js'
 import { staleLeafIndex } from './stale-leaf.js'
 import type { GroupExtension, Invite, YieldOptions } from './types.js'
@@ -180,6 +183,13 @@ export async function createInvite(params: CreateInviteParams): Promise<CreateIn
       'admin'
     ) {
       throw new Error('createInvite: the inviter must be an admin in the group roster')
+    }
+    if (group.anchor.creatorManaged === true) {
+      if (!isGroupCreator(group.anchor, identity.id))
+        throw new Error('createInvite: only the creator can invite to this group')
+      const memberDID = normalizeDID(recipientDID)
+      if (group.removedDIDs.has(memberDID))
+        throw new RemovedMemberError({ groupID: group.groupID, memberDID })
     }
     appended = [
       await signLedgerEntry({
@@ -375,6 +385,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     candidateRoster: fold.roster,
     entryIDs,
     enactedDeviceEntries,
+    enactedRemovals: enactedRemovalsIn(inputs.map(({ verified }) => verified)),
   })
   const commitState = stateWithPending(
     params.commitState ?? engineStateFor(group),
@@ -422,6 +433,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     error.cause = cause
     throw error
   }
+  assertCreatorManagedChange(incoming, gateContext)
   for (const proposal of proposals) {
     if (isAddProposal(proposal)) {
       const leaf = packageLeaf(proposal.keyPackage)

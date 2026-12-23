@@ -18,6 +18,7 @@ import {
   type TokenSet,
   tokenSetOf,
 } from './capability-tokens.js'
+import { assertCreatorManagedMembers } from './creator-managed-join.js'
 import type { ResolveControllerChain } from './credential.js'
 import {
   type GroupMember,
@@ -132,6 +133,8 @@ import {
 import type { ProofRef } from './member-root.js'
 import {
   type CommitPolicyContext,
+  checkCreatorManagedChange,
+  creatorManagedRefusal,
   defaultCommitPolicy,
   MissingLedgerEntriesError,
 } from './policy.js'
@@ -150,6 +153,7 @@ import {
   recordedLogOf,
   revocationOf,
 } from './registry.js'
+import { type EnactedRemoval, enactedRemovalsIn } from './removal-entry.js'
 import type { RosterState } from './roster.js'
 import type {
   CommitPolicy,
@@ -320,6 +324,7 @@ type CommitCapture = {
   rejected?: RejectedCommit
   proofError?: RevokeProofError
   bindingError?: LeafBindingError
+  ruleError?: Error
   reason?: CommitRejectionReason
 }
 
@@ -1153,6 +1158,15 @@ export class GroupHandle {
             yield: opts?.yield,
           },
         }))
+      assertCreatorManagedMembers({
+        anchor: this.#anchor,
+        groupID: this.groupID,
+        ownDID: this.#credential.id,
+        members: this.#iterateMembers(),
+        roster: folded.roster,
+        removed: folded.removed,
+        ledgerComplete: true,
+      })
       const registry = await registryWithTreeBindings({
         registry: folded.registry,
         tree: stateLeafTree(this.#checkpoint.state),
@@ -1289,20 +1303,24 @@ export class GroupHandle {
   ): Promise<{ frame: Uint8Array; epoch: bigint }> {
     if (options?.persist == null) throw new Error('Self-removal requires persistence')
     return mutexFor(this).run(async () => {
+      const context = buildCommitPolicyContext(this, {
+        baseRoster: this.#roster,
+        candidateRoster: this.#roster,
+        entryIDs: [],
+        enactedDeviceEntries: [],
+        enactedRemovals: [],
+      })
       const gate = await prepareLifecycleGate({
         controllerHeadCache: createControllerHeadCache(),
         group: this,
         yield: options?.yield,
         entries: [],
         candidateRegistry: this.#registry,
-        context: buildCommitPolicyContext(this, {
-          baseRoster: this.#roster,
-          candidateRoster: this.#roster,
-          entryIDs: [],
-          enactedDeviceEntries: [],
-        }),
+        context,
       })
-      await gate.check(selfRemovalFacts(this.#checkpoint.state))
+      const incoming = selfRemovalFacts(this.#checkpoint.state)
+      await gate.check(incoming)
+      assertCreatorManagedChange(incoming, context)
       const prior = this.#checkpoint
       const transition = await reserveHandshake({ ...prior, context: this.#context })
       this.#checkpoint = { state: transition.next, reservation: transition.reservation }
@@ -1634,6 +1652,7 @@ export class GroupHandle {
       candidateRoster,
       entryIDs: envelopeIDs,
       enactedDeviceEntries,
+      enactedRemovals: enactedRemovalsIn(acceptedEntries.map(({ verified }) => verified)),
       ...(externalCommitDID !== undefined && { externalCommitDID }),
     })
 
@@ -1707,6 +1726,10 @@ export class GroupHandle {
         return 'reject'
       }
       const projected = toIncomingChange(incoming)
+      if (checkCreatorManagedChange({ incoming: projected, context }) === 'reject') {
+        capture.ruleError = creatorManagedRefusal()
+        return 'reject'
+      }
       if (callerPolicy != null) return callerPolicy(projected, context)
       return this.#anchor.controller == null
         ? defaultCommitPolicy({ incoming: projected, context })
@@ -1973,7 +1996,7 @@ export class GroupHandle {
           senderLeafIndex: capture.rejected?.senderLeafIndex,
           reason: capture.reason ?? 'policy',
         })
-        const cause = capture.proofError ?? capture.bindingError
+        const cause = capture.proofError ?? capture.bindingError ?? capture.ruleError
         if (cause != null) rejection.cause = cause
         throw rejection
       }
@@ -2051,6 +2074,7 @@ export function buildCommitPolicyContext(
     candidateRoster: RosterState
     entryIDs: Array<string>
     enactedDeviceEntries: Array<{ subject: string; op: DeviceOp }>
+    enactedRemovals: Array<EnactedRemoval>
     externalCommitDID?: string
   },
 ): CommitPolicyContext {
@@ -2078,8 +2102,27 @@ export function buildCommitPolicyContext(
     enactedDeviceEntries: args.enactedDeviceEntries,
     enactsOnlyDeviceEntries:
       args.entryIDs.length > 0 && args.enactedDeviceEntries.length === args.entryIDs.length,
+    removedDIDs: handle.removedDIDs,
+    enactedRemovals: args.enactedRemovals,
+    ...(handle.anchor.creatorManaged === true && { creatorDID: handle.anchor.creatorDID }),
     ...(args.externalCommitDID !== undefined && { externalCommitDID: args.externalCommitDID }),
   }
+}
+
+export function assertCreatorManagedChange(
+  facts: IncomingFacts,
+  context: CommitPolicyContext,
+): void {
+  if (context.creatorDID == null) return
+  const incoming = toIncomingChange(facts)
+  if (checkCreatorManagedChange({ incoming, context }) === 'accept') return
+  const committer = incoming.kind === 'commit' ? incoming.committer : incoming.proposal.sender
+  const rejection = new CommitRejectedError({
+    proposals: incoming.kind === 'commit' ? incoming.proposals : [incoming.proposal],
+    senderLeafIndex: committer?.kind === 'member' ? committer.leafIndex : undefined,
+  })
+  rejection.cause = creatorManagedRefusal()
+  throw rejection
 }
 
 export type DeriveGroupParams = {

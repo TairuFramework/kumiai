@@ -1088,6 +1088,7 @@ test.each([
           candidateRoster: group.roster,
           entryIDs: [],
           enactedDeviceEntries: [],
+          enactedRemovals: [],
         }),
       })
       await gate.check(

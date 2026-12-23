@@ -15,6 +15,7 @@ import {
   verifyHubControllerChain,
 } from './hub-controller.js'
 import type { DeviceOp } from './registry.js'
+import type { EnactedRemoval } from './removal-entry.js'
 import type { RosterState } from './roster.js'
 import type { GroupExtension, IncomingChange, IncomingProposal } from './types.js'
 
@@ -30,6 +31,9 @@ export type CommitPolicyContext = {
   enactedDeviceEntries: ReadonlyArray<{ subject: string; op: DeviceOp }>
   enactsOnlyDeviceEntries: boolean
   externalCommitDID?: string
+  creatorDID?: string
+  removedDIDs: ReadonlySet<string>
+  enactedRemovals: ReadonlyArray<EnactedRemoval>
 }
 
 export function isAdminLeaf(context: CommitPolicyContext, leafIndex: number | undefined): boolean {
@@ -136,6 +140,23 @@ export function evaluateGroupContextExtensions(
     }
   }
   return 'accept'
+}
+
+export type ChangesHubControllerParams = {
+  current: Array<GroupExtension>
+  next: Array<GroupExtension>
+}
+
+export function changesHubController({ current, next }: ChangesHubControllerParams): boolean {
+  const before = current.filter((ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE)
+  const after = next.filter((ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE)
+  return (
+    before.length !== after.length ||
+    before.some((ext, i) => {
+      const candidate = after[i]
+      return candidate == null || !equalBytes(ext.data, candidate.data)
+    })
+  )
 }
 
 type EvaluateProposalParams = {
@@ -266,6 +287,93 @@ export function defaultCommitPolicy({
     }
   }
   return 'accept'
+}
+
+export type CheckCreatorManagedChangeParams = {
+  incoming: IncomingChange
+  context: CommitPolicyContext
+}
+
+export function checkCreatorManagedChange({
+  incoming,
+  context,
+}: CheckCreatorManagedChangeParams): 'accept' | 'reject' {
+  if (context.creatorDID == null) return 'accept'
+  const creator = normalizeDID(context.creatorDID)
+  const { enactedRemovals, removedDIDs } = context
+  const memberAt = (leafIndex: number | undefined): string | undefined => {
+    const did = leafIndex == null ? undefined : context.didOfLeaf(leafIndex)
+    return did == null ? undefined : normalizeDID(did)
+  }
+  const proposals = incoming.kind === 'commit' ? incoming.proposals : [incoming.proposal]
+
+  if (proposals.some(({ kind }) => kind === 'externalInit')) {
+    const joiner =
+      context.externalCommitDID == null ? undefined : normalizeDID(context.externalCommitDID)
+    const replaced = proposals.filter((proposal) => proposal.kind === 'remove')
+    return incoming.kind === 'commit' &&
+      joiner != null &&
+      !removedDIDs.has(joiner) &&
+      enactedRemovals.length === 0 &&
+      proposals.length === 2 &&
+      replaced.length === 1 &&
+      memberAt(replaced[0]?.removed) === joiner
+      ? 'accept'
+      : 'reject'
+  }
+
+  const committer =
+    incoming.kind === 'commit' && incoming.committer?.kind === 'member'
+      ? incoming.committer.leafIndex
+      : undefined
+  let notedRemovals = 0
+  for (const proposal of proposals) {
+    const sender = memberAt(
+      proposal.sender.kind === 'member' ? proposal.sender.leafIndex : committer,
+    )
+    switch (proposal.kind) {
+      case 'add': {
+        const added = didFromCredential({ credentialType: 1, identity: proposal.identity })
+        if (sender !== creator || added == null) return 'reject'
+        const subject = normalizeDID(added)
+        if (removedDIDs.has(subject) || enactedRemovals.some((note) => note.subject === subject))
+          return 'reject'
+        break
+      }
+      case 'psk':
+      case 'reinit':
+        if (sender !== creator) return 'reject'
+        break
+      case 'groupContextExtensions':
+        if (
+          sender !== creator &&
+          changesHubController({ current: context.currentExtensions, next: proposal.extensions })
+        )
+          return 'reject'
+        break
+      case 'remove': {
+        const subject = memberAt(proposal.removed)
+        if (sender == null || subject == null || subject === creator) return 'reject'
+        if (sender === creator || sender === subject) break
+        const notes = enactedRemovals.filter(
+          (note) => note.subject === subject && note.issuer === sender,
+        )
+        if (
+          incoming.kind !== 'commit' ||
+          context.baseRoster.roles.get(sender) !== 'admin' ||
+          notes.length !== 1
+        )
+          return 'reject'
+        notedRemovals++
+        break
+      }
+    }
+  }
+  return notedRemovals === enactedRemovals.length ? 'accept' : 'reject'
+}
+
+export function creatorManagedRefusal(): Error {
+  return new Error('the change breaks a rule of a group managed by its creator')
 }
 
 export class MissingLedgerEntriesError extends Error {

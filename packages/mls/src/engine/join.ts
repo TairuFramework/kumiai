@@ -25,6 +25,7 @@ import {
   GROUP_ANCHOR_EXTENSION_TYPE,
 } from '../anchor.js'
 import { decodeCapabilityTokens, tokenClosure, tokenSetOf } from '../capability-tokens.js'
+import { assertNotRemoved } from '../creator-managed-join.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
 import type { ControllerHeadResolutionOptions } from '../embedded-resolver.js'
 import { LeafBindingError, UnsupportedCiphersuiteError } from '../errors.js'
@@ -156,6 +157,16 @@ export async function joinEngineExternal(
       ? decodeGroupAnchor(anchorExtension.extensionData)
       : null
   if (anchor == null) throw new Error('joinGroupExternal: the group has no valid anchor')
+  if (params.ledgerEntries != null)
+    await assertNotRemoved({
+      anchor,
+      groupID: offeredGroupID,
+      ownDID: identity.id,
+      extensions: fromEngineExtensionList(groupInfo.groupContext.extensions),
+      ledgerEntries: params.ledgerEntries,
+      crypto: options?.crypto,
+      yield: params.yield,
+    })
   const context = await resolveMLSContext(options, anchor)
   const originalCredentials: Array<{ credential: Credential; signaturePublicKey: Uint8Array }> = []
   const joinContext = {

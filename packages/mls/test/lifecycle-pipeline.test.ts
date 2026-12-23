@@ -170,6 +170,7 @@ test.each(['author', 'receiver'] as const)(
         candidateRoster: fold.roster,
         entryIDs: [entryID],
         enactedDeviceEntries: [{ subject: target.id, op: 'revoke' }],
+        enactedRemovals: [],
       })
       const gate = await prepareLifecycleGate({
         group: author,
@@ -1200,6 +1201,7 @@ function policyContext(group: GroupHandle) {
     candidateRoster: group.roster,
     entryIDs: [],
     enactedDeviceEntries: [],
+    enactedRemovals: [],
   })
 }
 

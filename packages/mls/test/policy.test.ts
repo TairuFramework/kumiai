@@ -6,11 +6,13 @@ import { describe, expect, test } from 'vitest'
 
 import {
   GROUP_ANCHOR_EXTENSION_TYPE,
+  HUB_CONTROLLER_EXTENSION_TYPE,
   LEDGER_HEAD_EXTENSION_TYPE,
   RESERVED_EXTENSION_TYPE,
 } from '../src/anchor.js'
 import {
   type CommitPolicyContext,
+  checkCreatorManagedChange,
   defaultCommitPolicy,
   MissingLedgerEntriesError,
 } from '../src/policy.js'
@@ -59,6 +61,8 @@ function context(overrides: Partial<CommitPolicyContext> = {}): CommitPolicyCont
     commitEnactsEntries: false,
     enactedDeviceEntries: [],
     enactsOnlyDeviceEntries: false,
+    removedDIDs: new Set(),
+    enactedRemovals: [],
     controllerOf: () => undefined,
     ...overrides,
   }
@@ -991,4 +995,250 @@ test('members refuse every hub-controller change but one valid append', async ()
     data: concatBytes([Uint8Array.of(65), ...entries.map(encodeSignedHubStatement)]),
   }
   expect(evaluate([...current, oversized], before)).toBe('reject')
+})
+
+const CREATOR = 0
+const MANAGER = 1
+const MANAGER_2 = 2
+const MEMBER = 3
+const MEMBER_2 = 4
+const DIDS = [
+  'did:key:zCreator',
+  'did:key:zManager',
+  'did:key:zManagerTwo',
+  'did:key:zMember',
+  'did:key:zMemberTwo',
+] as const
+
+describe('checkCreatorManagedChange', () => {
+  type Note = CommitPolicyContext['enactedRemovals'][number]
+
+  function managed(overrides: Partial<CommitPolicyContext> = {}): CommitPolicyContext {
+    const baseRoster = roster([
+      [DIDS[CREATOR], 'admin'],
+      [DIDS[MANAGER], 'admin'],
+      [DIDS[MANAGER_2], 'admin'],
+      [DIDS[MEMBER], 'member'],
+      [DIDS[MEMBER_2], 'member'],
+    ])
+    return context({
+      creatorDID: DIDS[CREATOR],
+      baseRoster,
+      candidateRoster: baseRoster,
+      didOfLeaf: (leafIndex) => DIDS[leafIndex],
+      ...overrides,
+    })
+  }
+
+  function note(subject: number, issuer: number): Note {
+    return { subject: DIDS[subject] ?? '', issuer: DIDS[issuer] ?? '' }
+  }
+
+  type CheckParams = {
+    committer: number
+    proposals: Array<IncomingProposal>
+    overrides?: Partial<CommitPolicyContext>
+  }
+
+  function check({ committer, proposals, overrides }: CheckParams) {
+    return checkCreatorManagedChange({
+      incoming: commit(committer, proposals),
+      context: managed(overrides),
+    })
+  }
+
+  const inline = (proposal: ProposalInput) => withSender(proposal, undefined)
+
+  test('does nothing in a group without the setting', () => {
+    expect(
+      check({
+        committer: MANAGER,
+        proposals: [inline(addProposal(OUTSIDER_DID)), inline(removeProposal(CREATOR))],
+        overrides: { creatorDID: undefined },
+      }),
+    ).toBe('accept')
+  })
+
+  test.each([
+    ['add', addProposal(OUTSIDER_DID)],
+    ['psk', taggedProposal(defaultProposalTypes.psk)],
+    ['reinit', taggedProposal(defaultProposalTypes.reinit)],
+  ] as const)('%s comes only from the creator', (_kind, proposal) => {
+    expect(check({ committer: CREATOR, proposals: [inline(proposal)] })).toBe('accept')
+    expect(check({ committer: MANAGER, proposals: [inline(proposal)] })).toBe('reject')
+    expect(check({ committer: MEMBER, proposals: [inline(proposal)] })).toBe('reject')
+  })
+
+  test('a proposal counts for its own sender, not for the committer', () => {
+    const add = addProposal(OUTSIDER_DID)
+    expect(check({ committer: MANAGER, proposals: [withSender(add, CREATOR)] })).toBe('accept')
+    expect(check({ committer: CREATOR, proposals: [withSender(add, MANAGER)] })).toBe('reject')
+  })
+
+  test('a device with a note is not added, not even by the creator', () => {
+    const proposals = [inline(addProposal(OUTSIDER_DID))]
+    expect(
+      check({
+        committer: CREATOR,
+        proposals,
+        overrides: { removedDIDs: new Set([OUTSIDER_DID]) },
+      }),
+    ).toBe('reject')
+    expect(
+      check({
+        committer: CREATOR,
+        proposals: [withSender(removeProposal(MEMBER), MANAGER)],
+        overrides: { enactedRemovals: [note(MEMBER, MANAGER)] },
+      }),
+    ).toBe('accept')
+    expect(
+      check({
+        committer: CREATOR,
+        proposals: [withSender(removeProposal(MEMBER), MANAGER), inline(addProposal(DIDS[MEMBER]))],
+        overrides: { enactedRemovals: [note(MEMBER, MANAGER)] },
+      }),
+    ).toBe('reject')
+  })
+
+  test('only the creator changes the hub controller', () => {
+    const changed = gceProposal([
+      ...controlExtensions(HEAD_BYTES.slice()),
+      { type: HUB_CONTROLLER_EXTENSION_TYPE, data: new Uint8Array([1]) },
+    ])
+    const unchanged = gceProposal(controlExtensions(HEAD_BYTES.slice()))
+    expect(check({ committer: CREATOR, proposals: [inline(changed)] })).toBe('accept')
+    expect(check({ committer: MANAGER, proposals: [inline(changed)] })).toBe('reject')
+    expect(check({ committer: MANAGER, proposals: [inline(unchanged)] })).toBe('accept')
+  })
+
+  test('nobody removes the creator, and the creator does not leave', () => {
+    const proposals = [inline(removeProposal(CREATOR))]
+    expect(check({ committer: CREATOR, proposals })).toBe('reject')
+    expect(
+      check({
+        committer: MANAGER,
+        proposals,
+        overrides: { enactedRemovals: [note(CREATOR, MANAGER)] },
+      }),
+    ).toBe('reject')
+  })
+
+  test('the creator removes and a member leaves without a note', () => {
+    expect(check({ committer: CREATOR, proposals: [inline(removeProposal(MEMBER))] })).toBe(
+      'accept',
+    )
+    expect(
+      check({ committer: MANAGER, proposals: [withSender(removeProposal(MEMBER), MEMBER)] }),
+    ).toBe('accept')
+  })
+
+  test.each([
+    ['no note', 'reject', []],
+    ['its own note', 'accept', [note(MEMBER, MANAGER)]],
+    ['a note about someone else', 'reject', [note(MEMBER_2, MANAGER)]],
+    ['a note from another manager', 'reject', [note(MEMBER, MANAGER_2)]],
+    ['two notes', 'reject', [note(MEMBER, MANAGER), note(MEMBER, MANAGER)]],
+    ['one note too many', 'reject', [note(MEMBER, MANAGER), note(MEMBER_2, MANAGER)]],
+  ] as const)('a manager removes a member with %s: %s', (_label, expected, enactedRemovals) => {
+    expect(
+      check({
+        committer: MANAGER,
+        proposals: [inline(removeProposal(MEMBER))],
+        overrides: { enactedRemovals },
+      }),
+    ).toBe(expected)
+  })
+
+  test('each of several removals needs its own note', () => {
+    const proposals = [inline(removeProposal(MEMBER)), inline(removeProposal(MEMBER_2))]
+    expect(
+      check({
+        committer: MANAGER,
+        proposals,
+        overrides: { enactedRemovals: [note(MEMBER, MANAGER)] },
+      }),
+    ).toBe('reject')
+    expect(
+      check({
+        committer: MANAGER,
+        proposals,
+        overrides: { enactedRemovals: [note(MEMBER, MANAGER), note(MEMBER_2, MANAGER)] },
+      }),
+    ).toBe('accept')
+  })
+
+  test('a member does not remove another one, not even with a note', () => {
+    expect(
+      check({
+        committer: MEMBER_2,
+        proposals: [inline(removeProposal(MEMBER))],
+        overrides: { enactedRemovals: [note(MEMBER, MEMBER_2)] },
+      }),
+    ).toBe('reject')
+  })
+
+  test.each([
+    ['no removal', []],
+    ['a removal by the creator', [withSender(removeProposal(MEMBER), CREATOR)]],
+    ['a member that leaves', [withSender(removeProposal(MEMBER), MEMBER)]],
+  ])('a note with %s is refused', (_label, proposals) => {
+    const overrides = { enactedRemovals: [note(MEMBER, MANAGER)] }
+    expect(check({ committer: MANAGER, proposals })).toBe('accept')
+    expect(check({ committer: MANAGER, proposals, overrides })).toBe('reject')
+  })
+
+  test('the removal of an empty leaf is refused', () => {
+    expect(check({ committer: CREATOR, proposals: [inline(removeProposal(9))] })).toBe('reject')
+  })
+
+  test.each([
+    ['the creator', 'accept', removeProposal(MEMBER), CREATOR],
+    ['the member itself', 'accept', removeProposal(MEMBER), MEMBER],
+    ['the creator about itself', 'reject', removeProposal(CREATOR), CREATOR],
+    ['a manager', 'reject', removeProposal(MEMBER), MANAGER],
+    ['someone outside the group', 'reject', removeProposal(MEMBER), undefined],
+  ] as const)('a removal proposed on its own by %s: %s', (_label, expected, proposal, sender) => {
+    expect(
+      checkCreatorManagedChange({
+        incoming: { kind: 'proposal', proposal: withSender(proposal, sender) },
+        context: managed(),
+      }),
+    ).toBe(expected)
+  })
+
+  describe('an external commit', () => {
+    const init = inline(taggedProposal(defaultProposalTypes.external_init))
+
+    function rejoin(leaf: number, overrides: Partial<CommitPolicyContext> = {}) {
+      return checkCreatorManagedChange({
+        incoming: commit(undefined, [init, inline(removeProposal(leaf))]),
+        context: managed({ externalCommitDID: DIDS[leaf], ...overrides }),
+      })
+    }
+
+    test.each([CREATOR, MANAGER, MEMBER])('replaces the own leaf of member %i', (leaf) => {
+      expect(rejoin(leaf)).toBe('accept')
+    })
+
+    test('does not replace the leaf of someone else', () => {
+      expect(rejoin(MEMBER, { externalCommitDID: DIDS[MANAGER] })).toBe('reject')
+      expect(rejoin(CREATOR, { externalCommitDID: DIDS[MANAGER] })).toBe('reject')
+    })
+
+    test('is refused for a device with a note', () => {
+      expect(rejoin(MEMBER, { removedDIDs: new Set([DIDS[MEMBER]]) })).toBe('reject')
+    })
+
+    test('carries nothing else, and always replaces a leaf', () => {
+      const params = { context: managed({ externalCommitDID: DIDS[CREATOR] }) }
+      const own = inline(removeProposal(CREATOR))
+      const psk = inline(taggedProposal(defaultProposalTypes.psk))
+      expect(
+        checkCreatorManagedChange({ ...params, incoming: commit(undefined, [init, own, psk]) }),
+      ).toBe('reject')
+      expect(checkCreatorManagedChange({ ...params, incoming: commit(undefined, [init]) })).toBe(
+        'reject',
+      )
+    })
+  })
 })

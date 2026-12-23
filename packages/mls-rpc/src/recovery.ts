@@ -13,6 +13,7 @@ import {
   LeafBindingError,
   LeafLapsedError,
   parseMLSCredentialIdentity,
+  RemovedMemberError,
   RevokeProofError,
   recoverySignerEligible,
   type TreeView,
@@ -214,7 +215,9 @@ export function createRecoveryBindingState({
             resolveLedgerEntries: group.resolveLedgerEntries,
             onLedgerEntries: group.onLedgerEntries,
           },
-          ...(group.anchor.controller == null ? {} : { ledgerEntries: reply.ledger }),
+          ...(group.anchor.controller == null && group.anchor.creatorManaged !== true
+            ? {}
+            : { ledgerEntries: reply.ledger }),
         })
       }
       const candidate = async (binding?: RecoveryBindingResult) => {
@@ -226,7 +229,8 @@ export function createRecoveryBindingState({
       try {
         return await candidate(binding)
       } catch (error) {
-        if (error instanceof ControllerHeadUnavailableError) throw error
+        if (error instanceof ControllerHeadUnavailableError || error instanceof RemovedMemberError)
+          throw error
         if (
           !signerEligible ||
           group.anchor.controller == null ||

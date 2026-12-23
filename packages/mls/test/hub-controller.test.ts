@@ -523,6 +523,7 @@ test.each([
         candidateRoster: group.roster,
         entryIDs: [],
         enactedDeviceEntries: [],
+        enactedRemovals: [],
       }),
     })
     const proposal = {

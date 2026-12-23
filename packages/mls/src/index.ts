@@ -133,6 +133,8 @@ export {
   type LeafLapsedReason,
   RecoveryKnowledgeError,
   type RecoveryKnowledgeReason,
+  RemovedMemberError,
+  type RemovedMemberErrorParams,
   RevokeProofError,
   type RevokeProofReason,
   StandaloneProposalRefusedError,
@@ -378,9 +380,10 @@ export {
   type RemovedEffect,
   type RemovedMember,
 } from './member-root.js'
-export type { DefaultCommitPolicyParams } from './policy.js'
+export type { CheckCreatorManagedChangeParams, DefaultCommitPolicyParams } from './policy.js'
 export {
   type CommitPolicyContext,
+  checkCreatorManagedChange,
   defaultCommitPolicy,
   MissingLedgerEntriesError,
 } from './policy.js'
@@ -465,7 +468,12 @@ export {
   registrySeed,
   revocationOf,
 } from './registry.js'
-export { isRemovalValue, REMOVAL_ENTRY_TYPE, type RemovalValue } from './removal-entry.js'
+export {
+  type EnactedRemoval,
+  isRemovalValue,
+  REMOVAL_ENTRY_TYPE,
+  type RemovalValue,
+} from './removal-entry.js'
 export type { FoldAdminRosterParams, FoldRosterParams } from './roster.js'
 export {
   type AdminRosterState,
