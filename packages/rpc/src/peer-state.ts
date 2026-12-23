@@ -51,6 +51,7 @@ export type PeerState = {
   releaseSealBarrier: (() => void) | undefined
   anchorPending: NonNullable<AnchorSlot['pending']> | undefined
   anchorRecoveryPending: boolean
+  anchorReadOwed: boolean
   sealError: Error | undefined
   capturedAdvance: string | undefined
   appPullNeeded: boolean
@@ -120,6 +121,7 @@ export function createPeerState(params: { epoch: number }): PeerState {
     releaseSealBarrier: undefined,
     anchorPending: undefined,
     anchorRecoveryPending: false,
+    anchorReadOwed: false,
     sealError: undefined,
     capturedAdvance: undefined,
     appPullNeeded: false,

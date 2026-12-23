@@ -433,7 +433,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
         await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
       if (state.disposed) return STOPPED
       if (isLogClosed()) return { advanced, atHead }
-      await appLane.deliver()
+      await appLane.deliver({ onlyOpen: true })
       if (state.disposed) return STOPPED
       return { advanced, atHead }
     } catch (error) {

@@ -65,6 +65,7 @@ export type AppDeliveryParams = {
   logSubmissions: () => Set<Promise<unknown>>
   isStranded: () => boolean
   isLogClosed: () => boolean
+  logClosed: AbortSignal
 }
 
 export type AppDelivery = {
@@ -72,6 +73,7 @@ export type AppDelivery = {
   pendingRestoreAborted: Promise<void>
   armAppPull: (delay: number) => void
   requestAppPull: () => void
+  requestOwedRead: () => void
   retryAppPull: () => void
   awaitAppPull: () => Promise<void>
   isAppPullActive: () => boolean
@@ -108,6 +110,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     logSubmissions,
     isStranded,
     isLogClosed,
+    logClosed,
   } = params
   const { crypto, mls, protocols, handlers, suppress, appCursorStore } = host
   const onAppWindowPruned = host.onAppWindowPruned
@@ -157,6 +160,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     anchor: () => state.anchor,
     groupID: () => state.commitTopicID,
     isLogClosed,
+    logClosed,
     ...(appCursorStore != null ? { appCursorStore } : {}),
     ...(onAppWindowPruned != null ? { onAppWindowPruned } : {}),
     ...(host.onAppDeliveryStalled != null
@@ -266,6 +270,16 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     state.appPullNeeded = true
     cancelWalkRetry()
     armAppPull(0)
+  }
+  const requestOwedRead = (): void => {
+    if (
+      !state.anchorReadOwed ||
+      state.awaitingBootstrap != null ||
+      state.lifecycle?.isPublishing() === false
+    )
+      return
+    state.anchorReadOwed = false
+    if (!appLane.isAnchorRead()) requestAppPull()
   }
   const retryAppPull = (): void => {
     if (state.disposed) return
@@ -448,6 +462,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     pendingRestoreAborted,
     armAppPull,
     requestAppPull,
+    requestOwedRead,
     retryAppPull,
     awaitAppPull,
     isAppPullActive: () => appPullActive,
