@@ -15,7 +15,14 @@ import type { Runtime } from '@sozai/runtime'
 
 import type { RequestPacer } from './request-pacer.js'
 
+export type HubCandidate = {
+  address: string
+  createTransport: (signal: AbortSignal) => Promise<ClientTransportOf<HubProtocol>>
+}
+
 export type AuthenticatedHubParams = {
+  candidates?: (signal: AbortSignal) => Promise<Array<HubCandidate>>
+  onCandidate?: (address: string) => void
   identity: SigningIdentity
   getHubDID: () => string | undefined
   resolveHubDID?: (signal: AbortSignal) => Promise<string>
@@ -26,7 +33,7 @@ export type AuthenticatedHubParams = {
   requestTimeoutMs?: number
 }
 
-export type HubAccessDenial = { refusedDID?: string }
+export type HubAccessDenial = { refusedDID?: string; address?: string }
 
 type HubLikeBaseParams = {
   hubStoreID?: string
@@ -104,6 +111,7 @@ export type ReconnectingDeviceHub = Omit<LogHub & DeviceHub, 'events'> & {
   readonly connected: boolean
   readonly events?: HubLikeEvents
   pinStoreID: (storeID: string) => void
+  reconnect: () => Promise<boolean>
   retryNow: () => Promise<boolean>
   dispose: () => Promise<void>
 }

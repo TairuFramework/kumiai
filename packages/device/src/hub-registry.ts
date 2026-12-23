@@ -36,6 +36,7 @@ type Dialer = HubParams
 
 type Entry = {
   hub: ReconnectingDeviceHub
+  reconnect?: Promise<boolean>
   dialers: Array<Dialer>
 }
 
@@ -307,6 +308,18 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
         pinStoreID: (storeID) => {
           assertLive()
           hub.pinStoreID(storeID)
+        },
+        reconnect: async () => {
+          assertLive()
+          if (owned.reconnect != null) return owned.reconnect
+          const task = Promise.resolve().then(() => hub.reconnect())
+          owned.reconnect = task
+          void task
+            .finally(() => {
+              if (owned.reconnect === task) owned.reconnect = undefined
+            })
+            .catch(() => {})
+          return task
         },
         retryNow: async () => {
           assertLive()
