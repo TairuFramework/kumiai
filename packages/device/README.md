@@ -102,7 +102,7 @@ The saved log source stays the same. Existing group and protocol surfaces use th
 If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
-Hub changes and tunnels are not implemented yet.
+Moving a group from one hub to another and tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage
@@ -274,6 +274,28 @@ The app decodes and stores them so the base scope resolver can open the Welcome.
 `createLocalLogHub({ store })` is a `LogHub` over the storage's `localLog`, for a group with no hub. It does not support
 chains, so it cannot hold an anchored group. It may keep messages without a limit: its only reader
 is this device, and trimming could drop a commit it has not read.
+
+## Moving a local group to a hub
+
+`await group.setHub({ hub })` moves a group from the local log to a hub, so that other members can be invited.
+It is for unanchored groups that have no hub and no other member. Calling it again with the same hub does nothing.
+The device first checks the hub for up to 30 seconds. It then settles open commits on the local log, stops the group, saves the new hub in one
+transaction, and starts the group again. Unsent messages, owed ledger entries and messages waiting for a handler are kept.
+`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once the choice is saved. The hub may still be connecting then: see `group.health()`.
+
+| Error | Meaning |
+| --- | --- |
+| `AnchoredHubChangeError` | The group is anchored |
+| `HubChangeUnsupportedError` | The group already has another hub, or has other members |
+| `HubUnavailableError` | The hub did not answer in time |
+| `HubChangingError` | Rejects other calls on the group, not `setHub` itself: a commit or `dispatch` made during the change, or another call that the stop cut off |
+
+A `dispatch` in the short moment while the group switches rejects with `HubChangingError`. It was not accepted, so it is safe to send it again afterwards.
+The group stops only when earlier dispatches have settled. If that takes more than 30 seconds, `setHub` rejects and the group keeps running.
+A `request`, `gather` or `to` that the stop cuts off also rejects with `HubChangingError`, but its result is unknown: the other side may have handled it.
+A handler or hook must not await `setHub` for its own group, because the change waits for that handler or hook to finish.
+A rejected call normally leaves the group on the log it had, and `group.hubURL` tells which one is saved. After a failure or a crash, the app calls it again.
+If only the start on the new hub fails, `setHub` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.
 
 ## Recovery and health
 

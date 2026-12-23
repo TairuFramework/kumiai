@@ -29,6 +29,7 @@ import type {
   RecoveryDriverPeer,
 } from '@kumiai/rpc'
 import { CommitDeadlineError, commitThroughPeer, recoverThroughPeer } from '@kumiai/rpc'
+import { createMutex } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 
@@ -54,6 +55,8 @@ import type { DeviceGroupRegistry } from './group-registry.js'
 import { settlementHook } from './hook-errors.js'
 import type { CommitReceipt } from './records.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
+import { createTaskScope } from './tasks.js'
+import { withTimeout } from './timeout.js'
 
 class SettlementPendingError extends Error {
   override name = 'SettlementPendingError'
@@ -62,6 +65,9 @@ class SettlementPendingError extends Error {
 export type DeviceGroupCommits = {
   journal: CommitJournal
   drained(): Promise<void>
+  hold(error: Error): () => void
+  send<TValue>(fn: () => Promise<TValue>): Promise<TValue>
+  refuseSends(error: Error): { settled: Promise<unknown>; release(): void }
   recover(peer: RecoveryDriverPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
   replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
@@ -86,8 +92,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
 }: DeviceGroupCommitsParams<TScope, Protocols>): DeviceGroupCommits {
   const { storage } = device
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks })
-  let settling: Promise<unknown> = Promise.resolve()
+  const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
+  let held: Error | undefined
+  let sends = createTaskScope()
   const readTokens = () =>
     registry.registry.readHandle({ groupID, fn: (group) => [...group.ledgerTokens] })
   const adoptJournalled = async (blob: Uint8Array) =>
@@ -228,100 +236,90 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     peer?: CommitDriverPeer,
     caller?: (blob: Uint8Array) => boolean,
   ): Promise<boolean> => {
-    const run = settling
-      .catch(() => {})
-      .then(async () => {
-        let lost = false
-        for (;;) {
-          const group = await (await storage.device(storage.base)).groups.get(groupID)
-          const receipt = group?.receipts[0]
-          if (receipt == null) return lost
-          const record = decodeCommitRecord(receipt.journal)
-          if (peer != null && record.kind === 'ledger' && receipt.bodies.length > 0) {
-            for (let attempt = 0; attempt < 3; attempt++) {
+    return settling.run(async () => {
+      let lost = false
+      for (;;) {
+        const group = await (await storage.device(storage.base)).groups.get(groupID)
+        const receipt = group?.receipts[0]
+        if (receipt == null) return lost
+        const record = decodeCommitRecord(receipt.journal)
+        if (peer != null && record.kind === 'ledger' && receipt.bodies.length > 0) {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const held = new Set((await readTokens()).map(ledgerEntryDigest))
+            if (receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))) break
+            let buildFailed = false
+            try {
+              const result = await peer.commit({
+                build: async () => {
+                  try {
+                    return await ledgerBuild({
+                      tokens: receipt.bodies,
+                      appData: record.appData,
+                      controllerChains: record.controllerChains,
+                    })()
+                  } catch (error) {
+                    buildFailed = true
+                    throw error
+                  }
+                },
+              })
+              await retainReenact(result)
               const held = new Set((await readTokens()).map(ledgerEntryDigest))
-              if (receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))) break
-              let buildFailed = false
-              try {
-                const result = await peer.commit({
-                  build: async () => {
-                    try {
-                      return await ledgerBuild({
-                        tokens: receipt.bodies,
-                        appData: record.appData,
-                        controllerChains: record.controllerChains,
-                      })()
-                    } catch (error) {
-                      buildFailed = true
-                      throw error
-                    }
-                  },
-                })
-                await retainReenact(result)
-                const held = new Set((await readTokens()).map(ledgerEntryDigest))
-                if (
-                  attempt === 2 &&
-                  !receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))
-                )
-                  throw new SettlementPendingError('Ledger settlement made no progress')
-              } catch (error) {
-                if (!buildFailed && !(error instanceof CommitDeadlineError)) throw error
-                break
-              }
+              if (
+                attempt === 2 &&
+                !receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))
+              )
+                throw new SettlementPendingError('Ledger settlement made no progress')
+            } catch (error) {
+              if (!buildFailed && !(error instanceof CommitDeadlineError)) throw error
+              break
             }
           }
-          let missing = false
-          await storage.withTransaction(storage.base, async (tx) => {
-            const records = (await storage.device(tx)).groups
-            const current = await records.get(groupID)
-            if (current == null) throw new Error('Group record missing')
-            if (!current.receipts.some((item) => item.publishID === receipt.publishID)) return
-            missing = !(await registry.registry.readHandle({
-              groupID,
-              scope: tx,
-              fn: (handle) => effective(receipt, handle),
-            }))
-            const waiting = caller?.(receipt.journal) === true
-            if (missing && !waiting)
-              await settlementHook(() =>
-                device.hooks?.commitLost?.(tx, {
-                  groupID,
-                  publishID: receipt.publishID,
-                  kind: record.kind,
-                  appData: record.appData,
-                  invite: record.invite,
-                  added: record.added,
-                  removed: record.removed,
-                }),
-              )
-            if (
-              !(await records.replace({
-                ...current,
-                receipts: current.receipts.filter((item) => item.publishID !== receipt.publishID),
-              }))
-            )
-              throw new GroupRecordConflictError(groupID)
-          })
-          lost ||= missing && caller?.(receipt.journal) === true
         }
-      })
-    settling = run
-    return run
+        let missing = false
+        await storage.withTransaction(storage.base, async (tx) => {
+          const records = (await storage.device(tx)).groups
+          const current = await records.get(groupID)
+          if (current == null) throw new Error('Group record missing')
+          if (!current.receipts.some((item) => item.publishID === receipt.publishID)) return
+          missing = !(await registry.registry.readHandle({
+            groupID,
+            scope: tx,
+            fn: (handle) => effective(receipt, handle),
+          }))
+          const waiting = caller?.(receipt.journal) === true
+          if (missing && !waiting)
+            await settlementHook(() =>
+              device.hooks?.commitLost?.(tx, {
+                groupID,
+                publishID: receipt.publishID,
+                kind: record.kind,
+                appData: record.appData,
+                invite: record.invite,
+                added: record.added,
+                removed: record.removed,
+              }),
+            )
+          if (
+            !(await records.replace({
+              ...current,
+              receipts: current.receipts.filter((item) => item.publishID !== receipt.publishID),
+            }))
+          )
+            throw new GroupRecordConflictError(groupID)
+        })
+        lost ||= missing && caller?.(receipt.journal) === true
+      }
+    })
   }
-  const waitSettlement = async (result: Promise<boolean>) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      return await Promise.race([
-        result,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new HubUnavailableError(groupID)), 30_000)
-        }),
-      ])
-    } finally {
-      clearTimeout(timer)
-    }
-  }
+  const waitSettlement = (result: Promise<boolean>) =>
+    withTimeout({
+      work: result,
+      delay: 30_000,
+      error: () => new HubUnavailableError(groupID),
+    })
   const commit = (peer: CommitDriverPeer, input: DeviceCommitParams): Promise<void> => {
+    if (held != null) return Promise.reject(held)
     const run = commands
       .catch(() => {})
       .then(async () => {
@@ -440,6 +438,25 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         })
       commands = run
       return run
+    },
+    hold: (error) => {
+      held = error
+      return () => {
+        if (held === error) held = undefined
+      }
+    },
+    send: (fn) => sends.run(fn),
+    refuseSends: (error) => {
+      const refused = sends
+      refused.close(error)
+      const settled = refused.settled()
+      return {
+        settled,
+        release: () => {
+          sends = createTaskScope()
+          void sends.run(() => settled)
+        },
+      }
     },
     drained: () =>
       commands.then(

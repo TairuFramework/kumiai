@@ -1,3 +1,5 @@
+import { isLoopbackHost, parseIPv4, parseIPv6 } from '@sozai/http-util'
+
 import { HubAddressMissingError } from './errors.js'
 
 export type HubAddressesParams = {
@@ -13,29 +15,21 @@ export type HubAddresses = {
 }
 
 function ipv4Address(hostname: string): number | undefined {
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) return undefined
-  return hostname.split('.').reduce((value, part) => value * 256 + Number(part), 0)
-}
-
-function mappedIPv4(hostname: string): number | undefined {
-  const match = /^\[::ffff:([\da-f]+):([\da-f]+)\]$/.exec(hostname)
-  const high = match?.[1]
-  const low = match?.[2]
-  if (high == null || low == null) return undefined
-  return Number.parseInt(high, 16) * 65536 + Number.parseInt(low, 16)
+  const bytes =
+    parseIPv4(hostname) ??
+    (/^\[::ffff:[\da-f]+:[\da-f]+\]$/.test(hostname) ? parseIPv6(hostname)?.subarray(12) : null)
+  return bytes == null
+    ? undefined
+    : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0)
 }
 
 export function isLoopbackHubURL(url: URL): boolean {
-  const address = ipv4Address(url.hostname) ?? mappedIPv4(url.hostname)
-  return (
-    url.hostname === 'localhost' ||
-    url.hostname === '[::1]' ||
-    (address != null && Math.floor(address / 16777216) === 127)
-  )
+  const address = ipv4Address(url.hostname)
+  return isLoopbackHost(url.hostname) || (address != null && Math.floor(address / 16777216) === 127)
 }
 
 function isPrivateHost(hostname: string): boolean {
-  const address = ipv4Address(hostname) ?? mappedIPv4(hostname)
+  const address = ipv4Address(hostname)
   if (address != null) {
     return (
       Math.floor(address / 16777216) === 10 ||

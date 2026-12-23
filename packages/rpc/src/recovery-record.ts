@@ -1,4 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js'
+import { equalBytes } from '@sozai/bytes'
 import { fromB64U, fromUTF, toB64U } from '@sozai/codec'
 
 import type { OwedEntriesIntent, RecoveryRecord } from './recovery-journal.js'
@@ -169,7 +170,7 @@ export function openRecoveryRecord(record: RecoveryRecord): OpenRecoveryRecord {
       throw new Error('Invalid recovery outcome')
     const attempt = decodeAttempt(record.content)
     const identity = recoveryIdentity(attempt.commit)
-    if (!record.identity.every((byte, index) => byte === identity[index]))
+    if (!equalBytes(record.identity, identity))
       throw new Error('Recovery identity differs from commit')
     return { ...record, attempt }
   } catch (cause) {

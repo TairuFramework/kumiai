@@ -47,6 +47,48 @@ export class GroupRecordConflictError extends Error {
   }
 }
 
+export class AnchoredHubChangeError extends Error {
+  #groupID: string
+
+  constructor(groupID: string) {
+    super(`Cannot change the hub of an anchored group: ${groupID}`)
+    this.name = 'AnchoredHubChangeError'
+    this.#groupID = groupID
+  }
+
+  get groupID(): string {
+    return this.#groupID
+  }
+}
+
+export class HubChangeUnsupportedError extends Error {
+  #groupID: string
+
+  constructor(groupID: string) {
+    super(`Group already has another hub or other members: ${groupID}`)
+    this.name = 'HubChangeUnsupportedError'
+    this.#groupID = groupID
+  }
+
+  get groupID(): string {
+    return this.#groupID
+  }
+}
+
+export class HubChangingError extends Error {
+  #groupID: string
+
+  constructor(groupID: string) {
+    super(`Group hub is changing: ${groupID}`)
+    this.name = 'HubChangingError'
+    this.#groupID = groupID
+  }
+
+  get groupID(): string {
+    return this.#groupID
+  }
+}
+
 export class HubUnavailableError extends Error {
   constructor(hubURL: string, options?: ErrorOptions) {
     super(`Hub unavailable: ${hubURL}`, options)

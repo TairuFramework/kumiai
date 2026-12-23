@@ -5,9 +5,9 @@ import type {
   HubReceiveSubscription,
   LogHub,
 } from '@kumiai/hub-tunnel'
+import { raceSignal } from '@sozai/async'
 
 import { DeviceDisposedError } from './errors.js'
-import { awaitSourceWork } from './hub-source.js'
 
 export type GroupHub = { hub: LogHub; close(error?: unknown): void }
 
@@ -20,13 +20,13 @@ export function createGroupHub(hub: LogHub): GroupHub {
   const chains = new WeakMap<HubChainCapability, HubChainCapability>()
   const run = async <T>(fn: () => T | Promise<T>): Promise<T> => {
     signal.throwIfAborted()
-    return await awaitSourceWork({
-      work: Promise.resolve().then(() => {
+    return await raceSignal(
+      Promise.resolve().then(() => {
         signal.throwIfAborted()
         return fn()
       }),
       signal,
-    })
+    )
   }
   const proof = (factory?: HubProofFactory): HubProofFactory | undefined => {
     if (factory == null) return undefined

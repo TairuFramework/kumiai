@@ -3,9 +3,10 @@ import { HubError } from '@kumiai/hub-protocol'
 import { isRatchetWindowExceeded } from '@kumiai/mls'
 import type { DecryptFailure } from '@kumiai/mls-rpc'
 import type { AppDeliveryStalled, ProtocolSurface } from '@kumiai/rpc'
+import { raceSignal } from '@sozai/async'
 
 import { decodeCommitRecord } from './commit-record.js'
-import { createDeviceGroupCommits } from './commits.js'
+import { createDeviceGroupCommits, type DeviceGroupCommits } from './commits.js'
 import type {
   CreateDeviceParams,
   DeviceEventMap,
@@ -22,7 +23,6 @@ import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
 import { equalHealth, groupHealth } from './health.js'
 import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
-import { awaitSourceWork } from './hub-source.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import { createDevicePresence } from './presence.js'
 import type { LocalPresence } from './presence-local.js'
@@ -46,7 +46,9 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   views: Map<string, DeviceGroup<Protocols>>
   restarts: Map<string, () => Promise<void>>
   failures: Map<string, unknown>
+  commits: Map<string, DeviceGroupCommits>
   forget?(groupID: string): Promise<void>
+  setHub?(groupID: string, hub: string): Promise<void>
 }
 export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
   params,
@@ -62,7 +64,9 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   views,
   restarts,
   failures,
+  commits: groupCommits,
   forget,
+  setHub,
 }: GroupLoaderParams<TScope, Protocols>) {
   const { storage } = params
   const records = new Map<string, GroupRecord>()
@@ -314,11 +318,12 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       return created
     }
     let runtime = buildRuntime()
+    groupCommits.set(record.groupID, commits)
     restarts.set(record.groupID, async () => {
-      const current = await awaitSourceWork({
-        work: (async () => (await storage.device(storage.base)).groups.get(record.groupID))(),
-        signal: work.signal,
-      })
+      const current = await raceSignal(
+        (async () => (await storage.device(storage.base)).groups.get(record.groupID))(),
+        work.signal,
+      )
       work.signal.throwIfAborted()
       if (current?.status !== 'active') {
         failures.delete(record.groupID)
@@ -393,6 +398,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       },
       record: () => record,
       forget: forget == null ? undefined : () => forget(record.groupID),
+      setHub: setHub == null ? undefined : (hub) => setHub(record.groupID, hub),
       commits,
       runtime: () => runtime,
       stalled,

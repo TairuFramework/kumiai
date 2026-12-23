@@ -4,6 +4,7 @@ import type {
   ConformanceRecoveryJournal,
   ConformanceRecoveryRecord,
 } from '@kumiai/rpc-conformance'
+import { equalBytes } from '@sozai/bytes'
 
 export type RecoveryJournalMethod =
   | 'get'
@@ -104,10 +105,8 @@ export function createMemoryRecoveryJournal(
         }
         if (record?.publishID === next.publishID) {
           if (
-            record.identity.length !== next.identity.length ||
-            !record.identity.every((byte, index) => byte === next.identity[index]) ||
-            record.content.length !== next.content.length ||
-            !record.content.every((byte, index) => byte === next.content[index])
+            !equalBytes(record.identity, next.identity) ||
+            !equalBytes(record.content, next.content)
           )
             throw new Error('Recovery publication payload differs')
           return
@@ -141,9 +140,7 @@ export function createMemoryRecoveryJournal(
         if (
           !abandoned.some(
             (entry) =>
-              entry.position === identity.position &&
-              entry.identity.length === identity.identity.length &&
-              entry.identity.every((byte, index) => byte === identity.identity[index]),
+              entry.position === identity.position && equalBytes(entry.identity, identity.identity),
           )
         ) {
           abandoned.push(identity)

@@ -1,4 +1,5 @@
 import { encodeHubStatement, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
+import { equalBytes } from '@sozai/bytes'
 import { describe, expect, test } from 'vitest'
 
 import type { ConformanceControllerKey } from './adoption-obligations.js'
@@ -110,11 +111,7 @@ export function testControllerSignerConformance(params: ControllerSignerConforma
       const first = keys[0]
       if (first == null) throw new Error('Missing controller key')
       expect(
-        keys.every(
-          (value) =>
-            value.alg === first.alg &&
-            value.bytes.every((byte, index) => byte === first.bytes[index]),
-        ),
+        keys.every((value) => value.alg === first.alg && equalBytes(value.bytes, first.bytes)),
       ).toBe(true)
       const restarted = await fixture.restart()
       expect(await restarted.controllerKey({ genesisKey })).toEqual(first)

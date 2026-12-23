@@ -905,6 +905,7 @@ test('decrypt reports require a ratchet failure in the current or unknown epoch 
     views: new Map(),
     restarts: new Map(),
     failures: new Map(),
+    commits: new Map(),
     emit: () => {},
     start: async () => {},
     fail: async () => {},
