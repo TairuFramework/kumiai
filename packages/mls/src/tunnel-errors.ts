@@ -5,6 +5,7 @@ export type TunnelMessageErrorCode =
   | 'seal'
   | 'sender'
   | 'recipient'
+  | 'kem'
   | 'signature'
   | 'lapsed'
   | 'mismatch'

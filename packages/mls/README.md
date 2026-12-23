@@ -163,8 +163,21 @@ The functions make and read messages. They do not send them, wait for them or re
 A session has one topic and one key for each direction. `seal(plaintext)` numbers each frame. `open(frame)` returns the number and the plaintext, or `null`.
 It does not check for repeated or missing numbers: the caller does.
 
-A message that fails a check throws `TunnelMessageError` with a `code`. `TunnelEpochChangedError` means that the group has moved on since `readTunnelEpoch`: read a new epoch and start again.
+A message that fails a check throws `TunnelMessageError` with a `code`. The code `kem` means that the key encapsulation failed, with the reason in `cause`: either this device's crypto provider failed or the peer sent a bad key, and the two cannot be told apart safely. Do not blame the peer for it. `TunnelEpochChangedError` means that the group has moved on since `readTunnelEpoch`: read a new epoch and start again.
 `dispose()` overwrites the keys of an epoch, opening, request or session, and later calls throw `TunnelDisposedError`.
+
+`verify()`, `readAnswer()` and `checkTunnelPeer()` can also throw other errors, such as `LeafBindingError`, when they cannot decide whether the peer has lapsed. The request then stays unverified, and the peer must not be trusted.
+
+The caller must:
+
+- pass the publisher that the hub authenticated as `senderDID`, not the name in the message
+- remember `openDigest`, and answer a repeated opening with the bytes already sent
+- start the application only after frame 0 of the opener has opened: `verify()` proves who signed, not that they are there now
+- take a fresh handle from the registry after every wait, check that the epoch is still the current one before publishing, and call `checkTunnelPeer` after `readAnswer`, before use and during the session
+- end a session when its peer is in `removed`, `rejoined` or `rekeyed`, when the changes are `null`, and on `onHandleDisplaced`: a rejoin with the same key is not visible to `checkTunnelPeer`
+- never encrypt a frame twice for a repeat, limit the age of a session, and never copy or restore a session, for example from a memory snapshot
+
+The hub can see the size of an opening, which depends on the lengths of the protocol name, the DIDs and the group ID.
 
 These functions need a hub, topics, timers and limits around them. `@kumiai/device` will provide those.
 

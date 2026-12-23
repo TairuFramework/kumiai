@@ -99,6 +99,20 @@ function createSession({ peer, sendDirection, ...input }: CreateSessionParams): 
   }
 }
 
+type RunKEMParams<T> = {
+  run: () => Promise<T>
+  assertLive: () => void
+}
+
+async function runKEM<T>({ run, assertLive }: RunKEMParams<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (cause) {
+    assertLive()
+    throw new TunnelMessageError('kem', { cause })
+  }
+}
+
 type SignStatementParams = {
   group: GroupHandle
   binding: TunnelBinding
@@ -172,7 +186,10 @@ export async function openTunnel({
     const sessionSalt = scope.own(secrets.sessionSalt.slice())
     const topicSecret = scope.own(secrets.topicSecret.slice())
     const privateKey = scope.own(engineRandomBytes(context, XWING_SEED_LENGTH))
-    const publicKey = await XWING_KEM.publicKeyFromPrivate(privateKey, group.crypto)
+    const publicKey = await runKEM({
+      run: () => XWING_KEM.publicKeyFromPrivate(privateKey, group.crypto),
+      assertLive: () => scope.assertLive(),
+    })
     const { signed, target, tokens } = await mutexFor(group).run(async () => {
       assertTunnelBinding(group, binding)
       const target = findPeerLeaf({ group, binding, did: canonicalDID(peerDID) })
@@ -245,17 +262,15 @@ export async function openTunnel({
           scope.wipe()
           return { kind: 'refuse', reason: statement.reason }
         }
-        let sharedSecret: Uint8Array
-        try {
-          sharedSecret = await XWING_KEM.decap({
-            enc: statement.encapsulation,
-            recipientPrivateKey: privateKey,
-            crypto: group.crypto,
-          })
-        } catch (cause) {
-          assertUnanswered()
-          throw new TunnelMessageError('format', { cause })
-        }
+        const sharedSecret = await runKEM({
+          run: () =>
+            XWING_KEM.decap({
+              enc: statement.encapsulation,
+              recipientPrivateKey: privateKey,
+              crypto: group.crypto,
+            }),
+          assertLive: assertUnanswered,
+        })
         try {
           assertUnanswered()
           const session = createSession({
@@ -348,13 +363,19 @@ export async function readTunnelOpen({
   let verified = false
   let answered = false
 
-  const answer = async <T>(build: () => Promise<T>): Promise<T> => {
+  const answer = async <T>(build: () => Promise<T>, discard?: (result: T) => void): Promise<T> => {
     scope.assertLive()
     if (!verified) throw new Error('The tunnel opening message is not verified')
     if (answered) throw new Error('The tunnel opening message already has an answer')
     answered = true
     try {
       const result = await build()
+      try {
+        scope.assertLive()
+      } catch (error) {
+        discard?.(result)
+        throw error
+      }
       scope.wipe()
       return result
     } catch (error) {
@@ -382,18 +403,19 @@ export async function readTunnelOpen({
   const encapsulate = async () => {
     const scratch: Array<Uint8Array> = []
     try {
-      return await XWING_KEM.encap({
-        recipientPublicKey: statement.publicKey,
-        randomBytes: (length) => {
-          const bytes = engineRandomBytes(context, length)
-          scratch.push(bytes)
-          return bytes
-        },
-        crypto: group.crypto,
+      return await runKEM({
+        run: () =>
+          XWING_KEM.encap({
+            recipientPublicKey: statement.publicKey,
+            randomBytes: (length) => {
+              const bytes = engineRandomBytes(context, length)
+              scratch.push(bytes)
+              return bytes
+            },
+            crypto: group.crypto,
+          }),
+        assertLive: () => scope.assertLive(),
       })
-    } catch (cause) {
-      scope.assertLive()
-      throw new TunnelMessageError('format', { cause })
     } finally {
       for (const bytes of scratch) bytes.fill(0)
     }
@@ -415,25 +437,28 @@ export async function readTunnelOpen({
       }
     },
     accept: () =>
-      answer(async () => {
-        const { sharedSecret, enc } = await encapsulate()
-        try {
-          scope.assertLive()
-          const accepted = await sign({ ...answerFields, kind: 'accept', encapsulation: enc })
-          const sealedAnswer = seal(accepted)
-          const session = createSession({
-            peer: sender.peer,
-            sendDirection: 1,
-            sessionSalt,
-            sharedSecret,
-            openDigest,
-            acceptDigest: sha256(accepted),
-          })
-          return { message: sealedAnswer, session }
-        } finally {
-          sharedSecret.fill(0)
-        }
-      }),
+      answer(
+        async () => {
+          const { sharedSecret, enc } = await encapsulate()
+          try {
+            scope.assertLive()
+            const accepted = await sign({ ...answerFields, kind: 'accept', encapsulation: enc })
+            const sealedAnswer = seal(accepted)
+            const session = createSession({
+              peer: sender.peer,
+              sendDirection: 1,
+              sessionSalt,
+              sharedSecret,
+              openDigest,
+              acceptDigest: sha256(accepted),
+            })
+            return { message: sealedAnswer, session }
+          } finally {
+            sharedSecret.fill(0)
+          }
+        },
+        ({ session }) => session.dispose(),
+      ),
     refuse: (reason) =>
       answer(async () => seal(await sign({ ...answerFields, kind: 'refuse', reason }))),
     dispose: () => scope.dispose(),

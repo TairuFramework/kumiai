@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { nativeContext, nativeState } from '../src/engine/native-state.js'
 import { signTunnelStatement } from '../src/engine/tunnel.js'
 import { XWING_KEM } from '../src/engine/xwing.js'
+import { LeafBindingError } from '../src/errors.js'
 import {
   engineContextFor,
   engineStateFor,
@@ -16,6 +17,8 @@ import {
   mutexFor,
 } from '../src/group-handle.js'
 import { removeMember } from '../src/group-membership.js'
+import * as lifecycle from '../src/lifecycle.js'
+import { TunnelCipher } from '../src/tunnel-cipher.js'
 import {
   decodeSealedMessage,
   decodeSignedStatement,
@@ -432,7 +435,7 @@ describe('opening checks', () => {
     await expectCode(read({ at: bob, from: alice, message }), 'format')
   })
 
-  test('a malformed public key fails as a format error, and leaves no answer', async () => {
+  test('a malformed public key fails as a KEM error, and leaves no answer', async () => {
     const { alice, bob } = await sides()
     const opening = await open(alice, bob)
     const statement = openStatementOf(opening, bob.epoch)
@@ -446,7 +449,7 @@ describe('opening checks', () => {
       }),
     })
     const request = await verified({ at: bob, from: alice, message })
-    await expectCode(request.accept(), 'format')
+    await expectCode(request.accept(), 'kem')
     await expect(request.refuse('unsupported')).resolves.toBeInstanceOf(Uint8Array)
   })
 
@@ -783,6 +786,31 @@ describe('peer status', () => {
     await expect(checkTunnelPeer({ group: newGroup, peer })).resolves.toBe('gone')
   })
 
+  test('a request is unverified while the lapse check itself fails', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(150_000)
+    const { group } = await pipelineGroup()
+    const added = await addTestMember({ author: group, member: await delegatedMember() })
+    const alice = await side(added.newGroup)
+    const bob = await side(added.joined)
+    const { message } = await open(bob, alice)
+    const tokens = vi.spyOn(alice.group, 'capabilityTokens', 'get').mockReturnValue(new Map())
+    const request = await read({ at: alice, from: bob, message })
+    const expectFailure = async () => {
+      await expect(request.verify()).rejects.toBeInstanceOf(LeafBindingError)
+      await expect(request.accept()).rejects.toThrow('not verified')
+      await expect(request.refuse('busy')).rejects.toThrow('not verified')
+    }
+    await expectFailure()
+    await expect(
+      checkTunnelPeer({ group: alice.group, peer: request.peer }),
+    ).rejects.toBeInstanceOf(LeafBindingError)
+    tokens.mockRestore()
+    await request.verify()
+    vi.spyOn(alice.group, 'capabilityTokens', 'get').mockReturnValue(new Map())
+    await expectFailure()
+  })
+
   test('a lapsed peer can neither open nor accept', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(150_000)
@@ -854,6 +882,19 @@ function captureKem(name: 'publicKeyFromPrivate' | 'encap' | 'decap') {
   return { secrets, reached: reached.promise, release: () => release.resolve() }
 }
 
+function captureVerify(group: GroupHandle) {
+  const reached = defer<void>()
+  const release = defer<void>()
+  const { signature } = nativeContext(engineContextFor(group)).cipherSuite
+  const original = signature.verify
+  vi.spyOn(signature, 'verify').mockImplementationOnce(async (...params) => {
+    reached.resolve()
+    await release.promise
+    return await original(...params)
+  })
+  return { reached: reached.promise, release: () => release.resolve() }
+}
+
 describe('disposal', () => {
   test('an epoch overwrites its secrets and is no longer usable', async () => {
     const { alice, bob } = await sides()
@@ -881,6 +922,26 @@ describe('disposal', () => {
     kem.release()
     const { message } = await pending
     await expect(read({ at: bob, from: alice, message })).resolves.toBeDefined()
+  })
+
+  test('a KEM failure has its own code, keeps the cause and overwrites the one-time key', async () => {
+    const { alice, bob } = await sides()
+    const cause = new Error('No key pair')
+    const keys: Array<Uint8Array> = []
+    vi.spyOn(XWING_KEM, 'publicKeyFromPrivate').mockImplementationOnce(async (privateKey) => {
+      keys.push(privateKey)
+      throw cause
+    })
+    const failed = open(alice, bob)
+    await expect(failed).rejects.toBeInstanceOf(TunnelMessageError)
+    await expect(failed).rejects.toMatchObject({ code: 'kem', cause })
+    expect(keys).toEqual([ZERO])
+    const opening = await open(alice, bob)
+    const request = await verified({ at: bob, from: alice, message: opening.message })
+    const encapsulation = new Error('No encapsulation')
+    vi.spyOn(XWING_KEM, 'encap').mockRejectedValueOnce(encapsulation)
+    await expect(request.accept()).rejects.toMatchObject({ code: 'kem', cause: encapsulation })
+    await expect(request.accept()).resolves.toBeDefined()
   })
 
   test('a failed opening overwrites its one-time key', async () => {
@@ -935,8 +996,9 @@ describe('disposal', () => {
     const opening = await open(alice, bob)
     const request = await verified({ at: bob, from: alice, message: opening.message })
     const { message, session } = await request.accept()
-    vi.spyOn(XWING_KEM, 'decap').mockRejectedValueOnce(new Error('No decapsulation'))
-    await expectCode(opening.readAnswer(message), 'format')
+    const cause = new Error('No decapsulation')
+    vi.spyOn(XWING_KEM, 'decap').mockRejectedValueOnce(cause)
+    await expect(opening.readAnswer(message)).rejects.toMatchObject({ code: 'kem', cause })
     expectConnected(acceptedSession(await opening.readAnswer(message)), session)
   })
 
@@ -987,6 +1049,80 @@ describe('disposal', () => {
     await held
     await expect(pending).rejects.toBeInstanceOf(TunnelDisposedError)
     expect(sign).not.toHaveBeenCalled()
+  })
+
+  test.each(['accept', 'refuse'] as const)(
+    'a request disposed as its %s ends gives no answer and leaves no session',
+    async (kind) => {
+      const { alice, bob } = await sides()
+      const opening = await open(alice, bob)
+      const request = await verified({ at: bob, from: alice, message: opening.message })
+      const { rng } = nativeContext(engineContextFor(bob.group)).cipherSuite
+      const original = rng.randomBytes
+      const nonces: Array<number> = []
+      vi.spyOn(rng, 'randomBytes').mockImplementation((length) => {
+        if (length === 24) {
+          nonces.push(length)
+          queueMicrotask(() => request.dispose())
+        }
+        return original(length)
+      })
+      const disposed = vi.spyOn(TunnelCipher.prototype, 'dispose')
+      const pending = kind === 'accept' ? request.accept() : request.refuse('busy')
+      await expect(pending).rejects.toBeInstanceOf(TunnelDisposedError)
+      expect(nonces).toHaveLength(1)
+      expect(disposed).toHaveBeenCalledTimes(kind === 'accept' ? 1 : 0)
+    },
+  )
+
+  test('a request disposed while a signature is checked stays unverified', async () => {
+    const { alice, bob } = await sides()
+    const opening = await open(alice, bob)
+    const request = await read({ at: bob, from: alice, message: opening.message })
+    const check = captureVerify(bob.group)
+    const lapse = vi.spyOn(lifecycle, 'isLapsed')
+    const pending = request.verify()
+    await check.reached
+    request.dispose()
+    check.release()
+    await expect(pending).rejects.toBeInstanceOf(TunnelDisposedError)
+    expect(lapse).not.toHaveBeenCalled()
+    await expect(request.accept()).rejects.toBeInstanceOf(TunnelDisposedError)
+  })
+
+  test('an opening disposed while a signature is checked gives no session', async () => {
+    const { alice, bob } = await sides()
+    const opening = await open(alice, bob)
+    const request = await verified({ at: bob, from: alice, message: opening.message })
+    const { message } = await request.accept()
+    const check = captureVerify(alice.group)
+    const lapse = vi.spyOn(lifecycle, 'isLapsed')
+    const decap = vi.spyOn(XWING_KEM, 'decap')
+    const pending = opening.readAnswer(message)
+    await check.reached
+    opening.dispose()
+    check.release()
+    await expect(pending).rejects.toBeInstanceOf(TunnelDisposedError)
+    expect(lapse).not.toHaveBeenCalled()
+    expect(decap).not.toHaveBeenCalled()
+  })
+
+  test('a KEM that fails after disposal reports the disposal', async () => {
+    const { alice, bob } = await sides()
+    const opening = await open(alice, bob)
+    const request = await verified({ at: bob, from: alice, message: opening.message })
+    const accepted = await request.accept()
+    const second = await verified({ at: bob, from: alice, message: opening.message })
+    vi.spyOn(XWING_KEM, 'encap').mockImplementationOnce(async () => {
+      second.dispose()
+      throw new Error('No encapsulation')
+    })
+    await expect(second.accept()).rejects.toBeInstanceOf(TunnelDisposedError)
+    vi.spyOn(XWING_KEM, 'decap').mockImplementationOnce(async () => {
+      opening.dispose()
+      throw new Error('No decapsulation')
+    })
+    await expect(opening.readAnswer(accepted.message)).rejects.toBeInstanceOf(TunnelDisposedError)
   })
 
   test('a request disposed during its signature gives no answer', async () => {
