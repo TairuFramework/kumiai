@@ -3,7 +3,6 @@ import { getBackoffDelay, onAbort, raceSignal } from '@sozai/async'
 import type { DeviceGroupCommits } from './commits.js'
 import type {
   CreateDeviceParams,
-  DeviceEventMap,
   DeviceProtocols,
   GroupHealth,
   GroupMoveStep,
@@ -36,6 +35,7 @@ export type HubMoveWait = {
 export type HubMover = {
   wake(groupID: string): void
   changed(groupID: string, hubChange: HubChange | null): void
+  settled(record: GroupRecord): void
   retry(): void
   drop(groupID: string, error: Error): void
   expect(target: HubMoveTarget): HubMoveWait
@@ -50,7 +50,6 @@ export type HubMoverParams<TScope, Protocols extends DeviceProtocols> = {
   commits: Map<string, DeviceGroupCommits>
   runtimes: Map<string, GroupRuntime<Protocols>>
   isBroken(groupID: string, runtime: GroupRuntime<Protocols>): boolean
-  emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   update(groupID: string, changes: Partial<GroupRecord>): void
   notify(groupID: string): void
   refresh(record: GroupRecord): void
@@ -97,7 +96,6 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
   commits,
   runtimes,
   isBroken,
-  emit,
   update,
   notify,
   refresh,
@@ -123,10 +121,10 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
   const resolve = (record: GroupRecord) => {
     const { groupID, hubChange, designatedHubURL, source } = record
     for (const waiter of waiting(groupID)) {
-      if (!waiter.armed || matches(waiter, hubChange)) continue
       const { hubURL, hubStoreID } = waiter.target
-      const arrived = designatedHubURL === hubURL && source?.hubStoreID === hubStoreID
-      settle(waiter, arrived ? undefined : new HubChangingError(groupID, { interrupted: true }))
+      if (designatedHubURL === hubURL && source?.hubStoreID === hubStoreID) settle(waiter)
+      else if (waiter.armed && !matches(waiter, hubChange))
+        settle(waiter, new HubChangingError(groupID, { interrupted: true }))
     }
   }
   const readRecord = async (groupID: string) =>
@@ -213,7 +211,6 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
     const { source } = await hubs.checkHub({ groupID, hubURL, expected: move, signal })
     const release = closing ? undefined : groupCommits.hold(new HubChangingError(groupID))
     let sends: RefusedSends | undefined
-    let switched = false
     try {
       const commandsEnded =
         closing ||
@@ -240,10 +237,9 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
         signal,
       })
       sends = refused
-      switched = await control(groupID, async () => {
+      await control(groupID, async () => {
         const latest = await readRecord(groupID)
-        if (latest == null || signal.aborted || !isCurrent(latest, { record, runtime }))
-          return false
+        if (latest == null || signal.aborted || !isCurrent(latest, { record, runtime })) return
         await hubs.switchGroup({
           runtime,
           reason: refused.reason,
@@ -251,16 +247,11 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
           hubURL,
           source,
         })
-        return true
       })
     } finally {
       sends?.release()
       release?.()
     }
-    if (!switched) return
-    emit('hubChanged', { groupID, previousURL: record.designatedHubURL, hubURL })
-    for (const waiter of waiting(groupID)) if (matches(waiter, move)) settle(waiter)
-    replaced(groupID, null)
   }
   const run = async (groupID: string, state: MoveState) => {
     const ended = () => state.owner.signal.aborted || work.signal.aborted
@@ -350,6 +341,7 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
       state?.attempt?.abort(new HubChangingError(groupID))
       mover.wake(groupID)
     },
+    settled: resolve,
     retry: () => {
       for (const [groupID, state] of states) {
         state.failures = 0
@@ -377,10 +369,19 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
         },
         committed: async () => {
           waiter.armed = true
-          const { groupID } = target
-          const record = await control(groupID, () => readRecord(groupID))
-          if (record != null) resolve(record)
-          else settle(waiter, new HubChangingError(groupID, { interrupted: true }))
+          const { groupID, hubURL } = target
+          if (waiters.has(waiter)) {
+            try {
+              const record = await control(groupID, () => readRecord(groupID))
+              if (record != null) resolve(record)
+              else settle(waiter, new HubChangingError(groupID, { interrupted: true }))
+            } catch (error) {
+              settle(
+                waiter,
+                new HubMovePendingError({ groupID, hubURL, committed: true, cause: error }),
+              )
+            }
+          }
           await waiter.result.promise
         },
       }

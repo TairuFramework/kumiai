@@ -338,7 +338,9 @@ export async function setup(params: SetupParams = {}) {
   const faults = {
     messages: false,
     commitReply: false,
-    records: false,
+    records: false as boolean | Error,
+    markAccepted: null as Error | null,
+    switchReply: null as Error | null,
     put: async () => {},
     detach: async () => {},
     moveCallbacks: true,
@@ -347,15 +349,31 @@ export async function setup(params: SetupParams = {}) {
   const delivered: Array<string> = []
   let lost = false
   const silent = new Set<MemoryScope>()
+  const switching = new Set<MemoryScope>()
   const wrap = (storage: Storage): DeviceStorage<MemoryScope> => ({
     ...storage,
+    withTransaction: async (scope, fn) => {
+      let current: MemoryScope | undefined
+      const result = await storage.withTransaction(scope, async (tx) => {
+        current = tx
+        return fn(tx)
+      })
+      if (current != null && switching.delete(current) && faults.switchReply != null) {
+        const error = faults.switchReply
+        faults.switchReply = null
+        faults.records = error
+        throw error
+      }
+      return result
+    },
     onCommit: (scope, callback) => {
       storage.onCommit(scope, () => {
         if (!silent.has(scope)) callback()
       })
     },
     device: async (scope) => {
-      if (faults.records && scope === storage.base) throw new Error('record read failed')
+      if (faults.records !== false && scope === storage.base)
+        throw faults.records === true ? new Error('record read failed') : faults.records
       const device = await storage.device(scope)
       return {
         ...device,
@@ -363,6 +381,15 @@ export async function setup(params: SetupParams = {}) {
           ...device.groups,
           replace: async (record) => {
             if (record.hubChange != null && !faults.moveCallbacks) silent.add(scope)
+            const before = await device.groups.get(record.groupID)
+            if (
+              faults.switchReply != null &&
+              before != null &&
+              before.designatedHubURL !== record.designatedHubURL
+            ) {
+              silent.add(scope)
+              switching.add(scope)
+            }
             return device.groups.replace(record)
           },
         },
@@ -372,6 +399,13 @@ export async function setup(params: SetupParams = {}) {
       const ports = await storage.group(scope, groupID)
       return {
         ...ports,
+        commitJournal: {
+          ...ports.commitJournal,
+          markAccepted: async (input) => {
+            if (faults.markAccepted != null) throw faults.markAccepted
+            await ports.commitJournal.markAccepted(input)
+          },
+        },
         appOutbox: {
           ...ports.appOutbox,
           put: async (entry) => {

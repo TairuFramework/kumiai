@@ -13,7 +13,12 @@ import {
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
-import { buildLedgerCommit, createLedgerEntrySlot, GroupHandleConflictError } from '@kumiai/mls-rpc'
+import {
+  buildLedgerCommit,
+  createLedgerEntrySlot,
+  GroupHandleConflictError,
+  type GroupHandleRegistry,
+} from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'

@@ -294,7 +294,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     runtimes,
     isBroken: (groupID, runtime) =>
       failures.has(groupID) || broken.has(runtime) || runtime.status().stopped,
-    emit,
     update,
     notify: (groupID) => load.notify(groupID),
     refresh: (record) => load.refresh(record),
@@ -310,7 +309,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     control,
     commits,
     runtimes,
-    emit,
   })
   const load = createDeviceGroupLoader({
     params,
@@ -367,7 +365,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } catch (error) {
           params.logger?.warn('Group shutdown failed before rejoining', { groupID, error })
         }
-        let moved: DeviceEventMap['hubChanged'] | undefined
         try {
           work.signal.throwIfAborted()
           const before = await (await storage.device(storage.base)).groups.get(groupID)
@@ -378,18 +375,10 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
               DeviceErrors.create('GROUP_REJOIN_INTERRUPTED', { message: 'Group is rejoining' }),
             )
             if (installed.hubChange != null) mover.wake(groupID)
-            const { designatedHubURL: hubURL } = installed
-            if (
-              before.status !== 'forgotten' &&
-              hubURL != null &&
-              hubURL !== before.designatedHubURL
-            )
-              moved = { groupID, previousURL: before.designatedHubURL, hubURL }
           }
           return installed
         } finally {
           if (!work.signal.aborted) await restarts.get(groupID)?.()
-          if (moved != null) emit('hubChanged', moved)
         }
       }),
   })

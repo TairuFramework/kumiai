@@ -12,6 +12,7 @@ export type StorageFault =
 export type FaultyStorage<TScope> = {
   storage: DeviceStorage<TScope>
   failWrite(position: number, fault: StorageFault): void
+  failRead(position: number): void
   failed(): boolean
 }
 
@@ -22,11 +23,17 @@ export function createFaultyStorage<TScope>(base: DeviceStorage<TScope>): Faulty
   let remaining = 0
   let fault: StorageFault = 'not sent'
   let failed = false
+  let reads = 0
   const unreported = new Set<TScope>()
   const take = (): StorageFault | undefined => {
     if (remaining === 0 || --remaining > 0) return
     failed = true
     return fault
+  }
+  const readFails = (): boolean => {
+    if (reads === 0 || --reads > 0) return false
+    failed = true
+    return true
   }
   const failure = (current: StorageFault): Error =>
     FaultyStorageErrors.create(current === 'not sent' ? 'CONNECTION_DOWN' : 'WRITE_INTERRUPTED')
@@ -37,8 +44,9 @@ export function createFaultyStorage<TScope>(base: DeviceStorage<TScope>): Faulty
         if (typeof value === 'object' && value != null) return wrap(scope, value)
         if (typeof value !== 'function') return value
         return async (...args: Array<unknown>) => {
-          const write = !READS.test(String(key)) && !base.isTransactionBound(scope)
-          const current = write ? take() : undefined
+          const read = READS.test(String(key))
+          if (read && readFails()) throw failure('not sent')
+          const current = read || base.isTransactionBound(scope) ? undefined : take()
           if (current === 'not sent' || current === 'not applied') throw failure(current)
           const result: unknown = await Reflect.apply(value, target, args)
           if (current != null) throw failure(current)
@@ -80,6 +88,10 @@ export function createFaultyStorage<TScope>(base: DeviceStorage<TScope>): Faulty
     failWrite: (position, next) => {
       remaining = position
       fault = next
+      failed = false
+    },
+    failRead: (position) => {
+      reads = position
       failed = false
     },
     failed: () => failed,

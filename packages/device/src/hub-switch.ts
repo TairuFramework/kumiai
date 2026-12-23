@@ -40,7 +40,6 @@ export type SwitchGroupParams<TScope, Protocols extends DeviceProtocols> = {
   hubURL: string
   source: LogSource
   verify?(tx: TScope): Promise<void>
-  onSwitched?(): void
 }
 export type RefuseSendsParams = {
   groupID: string
@@ -72,7 +71,6 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
     hubURL,
     source,
     verify,
-    onSwitched,
   }: SwitchGroupParams<TScope, Protocols>) =>
     storage.withTransaction(storage.base, async (tx) => {
       const { groupID } = expected
@@ -109,21 +107,22 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
       }
       if (!(await store.groups.replace({ ...record, ...changes })))
         throw new GroupRecordConflictError(groupID)
-      storage.onCommit(tx, () => {
-        update(groupID, { ...changes, revision: record.revision + 1 })
-        onSwitched?.()
-      })
+      storage.onCommit(tx, () => update(groupID, { ...changes, revision: record.revision + 1 }))
     })
-  const isSwitched = async ({ expected, hubURL, source }: SwitchGroupParams<TScope, Protocols>) => {
+  const readSwitched = async ({
+    expected,
+    hubURL,
+    source,
+  }: SwitchGroupParams<TScope, Protocols>): Promise<GroupRecord | null> => {
     const record = await (await storage.device(storage.base)).groups.get(expected.groupID)
-    return (
-      record?.status === 'active' &&
+    return record?.status === 'active' &&
       record.revision > expected.revision &&
       record.membership === expected.membership &&
       record.designatedHubURL === hubURL &&
       record.source?.hubStoreID === source.hubStoreID &&
       record.hubChange == null
-    )
+      ? record
+      : null
   }
   const restart = async (groupID: string) => {
     if (work.signal.aborted) return
@@ -210,17 +209,12 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
           refusal: new HubChangingError(params.expected.groupID),
         })
         work.signal.throwIfAborted()
-        let reported = false
-        const report = () => {
-          if (reported) return
-          reported = true
-          params.onSwitched?.()
-        }
         try {
-          await switchSource({ ...params, onSwitched: report })
+          await switchSource(params)
         } catch (error) {
-          if (!(await isSwitched(params).catch(() => false))) throw error
-          report()
+          const switched = await readSwitched(params).catch(() => null)
+          if (switched == null) throw error
+          update(params.expected.groupID, switched)
         }
       } finally {
         await restart(params.expected.groupID)

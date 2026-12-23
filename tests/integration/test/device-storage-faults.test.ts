@@ -1,6 +1,6 @@
 import { RequestError } from '@enkaku/client'
 import { EnkakuErrors } from '@enkaku/protocol'
-import { normalizeDID } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import { type CreateDeviceParams, createDevice } from '@kumiai/device'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
@@ -225,14 +225,15 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
 const HUB_URLS = ['https://hub.example/', 'https://next.example/'] as const
 
 for (const role of ['admin', 'member'] as const) {
-  test.each<StorageFault>([
-    'not sent',
-    'not applied',
-    'applied',
-    'applied without a commit callback',
+  test.each<{ operation: 'read' | 'write'; fault: StorageFault }>([
+    { operation: 'read', fault: 'not sent' },
+    { operation: 'write', fault: 'not sent' },
+    { operation: 'write', fault: 'not applied' },
+    { operation: 'write', fault: 'applied' },
+    { operation: 'write', fault: 'applied without a commit callback' },
   ])(
-    `a hub move ends once on every device when a storage write of the ${role} is %s`,
-    async (fault) => {
+    `a hub move ends once on every device when a storage $operation of the ${role} is $fault`,
+    async ({ operation, fault }) => {
       const wires = HUB_URLS.map((url) => ({
         url,
         wire: wireFixture(cleanup, { chains: false, authorize: () => true }),
@@ -254,27 +255,56 @@ for (const role of ['admin', 'member'] as const) {
         handlers: () => ({}),
         createHubTransport: ({ dialURL }: { dialURL: string }) => wireOf(dialURL).openTransport(),
       }
-      const faulty = createFaultyStorage(await createMemoryDeviceWorld().open())
-      const { storage, failWrite, failed } = faulty
+      const base = await createMemoryDeviceWorld().open()
+      const faulty = createFaultyStorage(base)
+      const { storage, failed } = faulty
+      const failAt = (position: number) =>
+        operation === 'read' ? faulty.failRead(position) : faulty.failWrite(position, fault)
       const healthy = await createMemoryDeviceWorld().open()
-      const identity = await deviceIdentity()
-      const alice = await createDevice({
-        ...common,
-        identity,
-        storage: role === 'admin' ? storage : healthy,
-      })
-      cleanup.push(() => alice.dispose())
-      const bob = await createDevice({
-        ...common,
-        identity: await deviceIdentity(),
-        storage: role === 'member' ? storage : healthy,
-      })
-      cleanup.push(() => bob.dispose())
       const moves = { alice: [] as Array<string>, bob: [] as Array<string> }
-      alice.events.on('hubChanged', ({ hubURL }) => moves.alice.push(hubURL))
-      bob.events.on('hubChanged', ({ hubURL }) => moves.bob.push(hubURL))
-      const a = await alice.createGroup({ hub: HUB_URLS[0], anchored: false })
-      const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+      const openDevice = async (name: 'alice' | 'bob', identity: MultiKeyIdentity) => {
+        const device = await createDevice({
+          ...common,
+          identity,
+          storage: (name === 'alice') === (role === 'admin') ? storage : healthy,
+        })
+        cleanup.push(() => device.dispose())
+        device.events.on('hubChanged', ({ hubURL }) => moves[name].push(hubURL))
+        return device
+      }
+      const identities = { alice: await deviceIdentity(), bob: await deviceIdentity() }
+      let alice = await openDevice('alice', identities.alice)
+      let bob = await openDevice('bob', identities.bob)
+      let a = await alice.createGroup({ hub: HUB_URLS[0], anchored: false })
+      let b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+      const reopen = async (groupID: string) => {
+        const name = role === 'admin' ? 'alice' : 'bob'
+        await (role === 'admin' ? alice : bob).dispose().catch(() => {})
+        const device = await openDevice(name, identities[name])
+        const group = device.group(groupID)
+        if (group == null) throw new Error('Missing group')
+        if (role === 'admin') {
+          alice = device
+          a = group
+        } else {
+          bob = device
+          b = group
+        }
+      }
+      const failedOrMoved = (target: string) =>
+        vi.waitFor(
+          async () => {
+            if (failed()) return
+            const record = await (await base.device(base.base)).groups.get(a.id)
+            expect(record).toMatchObject({ designatedHubURL: target, hubChange: null })
+            expect((role === 'admin' ? a : b).health()).toMatchObject({
+              activation: 'active',
+              move: null,
+              running: true,
+            })
+          },
+          { timeout: 20_000 },
+        )
       const settled = (position: number) =>
         vi.waitFor(
           async () => {
@@ -303,18 +333,23 @@ for (const role of ['admin', 'member'] as const) {
       const expected: Array<string> = []
       let position = 0
       let reached = true
-      while (reached && position < 80) {
+      while (reached && position < 300) {
         position++
         const from = a.hubURL
         const target = from === HUB_URLS[0] ? HUB_URLS[1] : HUB_URLS[0]
-        failWrite(position, fault)
+        failAt(position)
         const outcome: unknown = await a.setHub({ hub: target }).then(
           () => 'moved',
           (error: unknown) => error,
         )
-        await settled(position)
+        if (operation === 'read') await failedOrMoved(target)
+        else await settled(position)
         reached = failed()
-        failWrite(0, fault)
+        failAt(0)
+        if (operation === 'read' && reached) {
+          await reopen(a.id)
+          await settled(position)
+        }
         if (outcome === 'moved') expect(a.hubURL).toBe(target)
         if (hasCategory(outcome, 'unavailable'))
           expect(a.hubURL, `refused at ${position}`).toBe(from)

@@ -3,12 +3,7 @@ import { commitLedgerEntries, HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/ml
 import { createKeyedQueue } from '@sozai/async'
 
 import type { DeviceGroupCommits } from './commits.js'
-import type {
-  CreateDeviceParams,
-  DeviceCommitParams,
-  DeviceEventMap,
-  DeviceProtocols,
-} from './device-types.js'
+import type { CreateDeviceParams, DeviceCommitParams, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import {
   AnchoredHubChangeError,
@@ -35,7 +30,6 @@ export type DeviceHubChangeParams<TScope, Protocols extends DeviceProtocols> = {
   control<TValue>(groupID: string, fn: () => Promise<TValue>): Promise<TValue>
   commits: Map<string, DeviceGroupCommits>
   runtimes: Map<string, GroupRuntime<Protocols>>
-  emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
 }
 type HubTarget = { groupID: string; hubURL: string }
 
@@ -49,7 +43,6 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
   control,
   commits,
   runtimes,
-  emit,
 }: DeviceHubChangeParams<TScope, Protocols>) {
   const { storage } = device
   const did = normalizeDID(device.identity.id)
@@ -99,8 +92,6 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
             })
             if (!alone) throw new HubChangeUnsupportedError(groupID)
           },
-          onSwitched: () =>
-            emit('hubChanged', { groupID, previousURL: record.designatedHubURL, hubURL }),
         })
       } finally {
         sends?.release()

@@ -55,6 +55,16 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   forget?(groupID: string): Promise<void>
   setHub?(groupID: string, hub: string): Promise<void>
 }
+type HubLocation = Pick<GroupRecord, 'membership'> & {
+  hubURL: string | null
+  hubStoreID: string | null
+}
+const locationOf = ({ membership, designatedHubURL, source }: GroupRecord): HubLocation => ({
+  membership,
+  hubURL: designatedHubURL,
+  hubStoreID: source?.hubStoreID ?? null,
+})
+
 export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
   params,
   presenceRecords,
@@ -77,9 +87,17 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
 }: GroupLoaderParams<TScope, Protocols>) {
   const { storage } = params
   const records = new Map<string, GroupRecord>()
+  const locations = new Map<string, HubLocation>()
   const notifications = new Map<string, () => void>()
   const change = (record: GroupRecord, changes: Partial<GroupRecord>) => {
     Object.assign(record, changes)
+    const reported = locations.get(record.groupID)
+    if (
+      reported?.hubStoreID === null &&
+      reported.hubURL === record.designatedHubURL &&
+      reported.membership === record.membership
+    )
+      reported.hubStoreID = record.source?.hubStoreID ?? null
     if (records.get(record.groupID) !== record) return
     const { groupID, status, designatedHubURL, hubChange } = record
     const urls = status === 'active' ? [designatedHubURL, hubChange?.hubURL] : []
@@ -88,12 +106,29 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       urls.filter((url) => url != null),
     )
   }
+  const reportHub = (record: GroupRecord) => {
+    const { groupID, status } = record
+    const reported = locations.get(groupID)
+    if (status !== 'active' || reported == null || records.get(groupID) !== record) return
+    const current = locationOf(record)
+    locations.set(groupID, current)
+    const moved =
+      current.hubURL !== reported.hubURL ||
+      (current.membership === reported.membership &&
+        reported.hubStoreID != null &&
+        current.hubStoreID != null &&
+        current.hubStoreID !== reported.hubStoreID)
+    if (moved && current.hubURL != null)
+      emit('hubChanged', { groupID, previousURL: reported.hubURL, hubURL: current.hubURL })
+    mover.settled(record)
+  }
   const refresh = (record: GroupRecord, latest: GroupRecord) => {
     if (latest.revision >= record.revision) change(record, latest)
   }
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
     records.set(record.groupID, record)
+    locations.set(record.groupID, locationOf(record))
     change(record, {})
     const commits = createDeviceGroupCommits({
       device: params,
@@ -391,7 +426,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     }
     let runtime = buildRuntime()
     groupCommits.set(record.groupID, commits)
-    restarts.set(record.groupID, async () => {
+    const restart = async () => {
       const current = await raceSignal(
         (async () => (await storage.device(storage.base)).groups.get(record.groupID))(),
         work.signal,
@@ -417,6 +452,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       failures.delete(record.groupID)
       notify()
       void start(record.groupID, runtime)
+    }
+    restarts.set(record.groupID, async () => {
+      try {
+        await restart()
+      } finally {
+        if (!work.signal.aborted) reportHub(record)
+      }
     })
     const active = (status: ReturnType<typeof runtime.status>): boolean =>
       record.anchored
@@ -538,10 +580,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   }
   load.refresh = (latest: GroupRecord) => {
     const record = records.get(latest.groupID)
-    if (record == null || latest.revision <= record.revision) return
-    change(record, latest)
-    runtimes.get(latest.groupID)?.status()
-    notifications.get(latest.groupID)?.()
+    if (record == null) return
+    if (latest.revision > record.revision) {
+      change(record, latest)
+      runtimes.get(latest.groupID)?.status()
+      notifications.get(latest.groupID)?.()
+    }
+    reportHub(record)
   }
   load.readsOldHub = (groupID: string) => {
     const record = records.get(groupID)

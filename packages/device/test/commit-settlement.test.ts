@@ -1019,6 +1019,7 @@ async function loadGroup() {
       retry: () => {},
       drop: () => {},
       expect: () => ({ committed: async () => {}, cancel: () => {} }),
+      settled: () => {},
       health: () => null,
     },
     presenceRecords: createPresenceRecords({
