@@ -1,6 +1,7 @@
 import { createGroupMLS, createLedgerEntrySlot, createRegistryGroupCrypto } from '@kumiai/mls-rpc'
 import { createGroupPeer, type GroupPeer, type GroupPeerParams } from '@kumiai/rpc'
 
+import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
@@ -10,9 +11,11 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   registry: DeviceGroupRegistry<TScope>
   group: DeviceGroup<Protocols>
   signal: AbortSignal
+  commits: DeviceGroupCommits
   source: GroupSource
 } & DevicePeerNotices
 export type DevicePeerNotices = {
+  onReconcile?: () => void
   onFailure: (error: unknown) => void
   onAppDeliveryStalled: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryStalled']>
   onAppDeliveryResumed: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryResumed']>
@@ -36,7 +39,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       complete: (id) => ports.pendingFrames.complete(id),
     },
   })
-  return createGroupPeer({
+  const peer = createGroupPeer({
     ...source,
     crypto,
     localDID: device.identity.id,
@@ -44,21 +47,30 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     handlers: device.handlers({ group, signal: params.signal }),
     controllerSigner: device.controllerSigner,
     runtime: device.runtime,
-    mls: createGroupMLS({ access, identity: device.identity, entrySlot, runtime: device.runtime }),
+    mls: createGroupMLS({
+      access,
+      identity: device.identity,
+      entrySlot,
+      runtime: device.runtime,
+      onControllerChains: access.controllerChains,
+    }),
     appOutbox: ports.appOutbox,
     appOutboxLimit: 1024,
-    journal: ports.commitJournal,
+    journal: params.commits.journal,
     recoveryJournal: ports.recoveryJournal,
     anchorStore: ports.anchor,
     appCursorStore: ports.appCursor,
     registrationStore: ports.registration,
     adoptionObligations: ports.adoptionObligations,
-    adoptJournalled: async () => {
-      throw new Error('Local groups have no commit journal codec')
+    adoptJournalled: params.commits.adoptJournalled,
+    onRecovery: (event) => {
+      if (event.phase === 'succeeded' || event.phase === 'bootstrapped')
+        queueMicrotask(() => params.onReconcile?.())
     },
     onSubscribeFailed: ({ error }) => params.onFailure(error),
     onReceiveEnded: ({ error }) => params.onFailure(error ?? new Error('Hub receive lane ended')),
     onAppDeliveryStalled: params.onAppDeliveryStalled,
     onAppDeliveryResumed: params.onAppDeliveryResumed,
   })
+  return peer
 }

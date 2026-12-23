@@ -269,7 +269,16 @@ for (const anchored of [false, true]) {
       }
       if (anchored) {
         const registration = await (await reopened.group(reopened.base, 'crash')).registration.get()
-        expect(registration != null).toBe(record != null)
+        if (registration != null) expect(record).not.toBeNull()
+        if (record != null && registration == null) {
+          if (state == null || state.deleted) throw new Error('Missing registered group state')
+          const restored = await restoreGroupState({ serialized: state.serialized })
+          const keys = readHubAnchorKeys(restored.anchor)
+          if (keys == null) throw new Error('Missing hub anchor')
+          expect(
+            await wire.store.getChain({ chainID: toB64U(deriveChainID(keys.genesisKey)) }),
+          ).not.toBeNull()
+        }
       }
       if (state != null && !state.deleted) {
         const restored = await restoreGroupState({ serialized: state.serialized })
@@ -1224,6 +1233,101 @@ test('a group failing during retry is rebuilt by a later call', async () => {
   await second.protocol('app').dispatch('ping')
   expect(device.failedGroups()).toEqual([])
 }, 30_000)
+
+for (const anchored of [false, true]) {
+  for (const receipt of [false, true]) {
+    test(`offline restart queues messages with ${receipt ? 'receipt' : 'open journal'} and settles after reconnect, anchored ${anchored}`, async () => {
+      const { wire, params } = await setup({ chains: anchored, authorize: !anchored })
+      const world = createMemoryDeviceWorld()
+      const storage = await world.open()
+      const crash = createCrashingStorage(storage)
+      let arm = false
+      const original = await createDevice({
+        ...params,
+        storage: crash.storage,
+        hooks: {
+          admitCommit: async () => {
+            if (arm) crash.crashAfter(1)
+          },
+        },
+      })
+      const group = await original.createGroup({ hub: hubURL, anchored })
+      const token = await signLedgerEntry({
+        identity: params.identity,
+        entry: {
+          type: 'app.value',
+          groupID: group.id,
+          subject: params.identity.id,
+          value: 'ready',
+        },
+      })
+      await group.commitLedger({ tokens: [token] })
+      const owed = await signLedgerEntry({
+        identity: params.identity,
+        entry: { type: 'app.value', groupID: group.id, subject: params.identity.id, value: 'owed' },
+      })
+      arm = true
+      await group.commitLedger({ tokens: [owed] }).catch(() => {})
+      const reopened = await world.open()
+      const ports = await reopened.group(reopened.base, group.id)
+      const entry = await ports.commitJournal.get()
+      expect(entry).not.toBeNull()
+      if (receipt && entry != null) {
+        await reopened.withTransaction(reopened.base, async (tx) => {
+          const records = (await reopened.device(tx)).groups
+          const record = await records.get(group.id)
+          if (record == null) throw new Error('Missing record')
+          expect(
+            await records.replace({
+              ...record,
+              receipts: [
+                {
+                  publishID: entry.publishID,
+                  kind: entry.kind,
+                  bodies: entry.bodies,
+                  journal: entry.journal,
+                  outcome: 'recovered',
+                },
+              ],
+            }),
+          ).toBe(true)
+          await (await reopened.group(tx, group.id)).commitJournal.clear({
+            publishID: entry.publishID,
+            outcome: 'recovered',
+          })
+        })
+      }
+      await original.dispose().catch(() => {})
+      let offline = true
+      const restored = await createDevice({
+        ...params,
+        storage: reopened,
+        createHubTransport: () => {
+          if (offline) throw new Error('offline transport')
+          return wire.openTransport()
+        },
+      })
+      cleanup.push(() => restored.dispose())
+      const current = restored.group(group.id)
+      if (current == null) throw new Error('Missing group')
+      await current.protocol('app').dispatch('ping')
+      expect(restored.failedGroups()).toEqual([])
+      expect(offline).toBe(true)
+      offline = false
+      await restored.retryHubs()
+      await vi.waitFor(
+        async () => {
+          expect(await ports.commitJournal.get()).toBeNull()
+          expect(
+            (await (await reopened.device(reopened.base)).groups.get(group.id))?.receipts,
+          ).toEqual([])
+          expect((await current.snapshot()).ledger.some((entry) => entry.token === owed)).toBe(true)
+        },
+        { timeout: 20_000 },
+      )
+    }, 60_000)
+  }
+}
 
 for (const anchored of [false, true]) {
   for (const mode of ['throws', 'hangs'] as const) {

@@ -155,6 +155,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     canonical: addresses.canonical,
     acquire: async (input: {
       hubURL: string
+      hint?: string
       resolveDID?: boolean
       hubStoreID?: string
       signal: AbortSignal
@@ -181,7 +182,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
             crypto: params.crypto,
             getHubDID: () => pins.get(hubURL),
             resolveHubDID: async (signal) => {
-              const did = await resolver.resolve({ hubURL, signal })
+              const did = await resolver.resolve({ hubURL, hint: input.hint, signal })
               pins.set(hubURL, did)
               return did
             },
@@ -304,6 +305,7 @@ export type DeviceHubConnections = {
   acquire: (input: {
     hubURL: string
     hubStoreID?: string
+    hint?: string
     resolveDID?: boolean
     signal: AbortSignal
     onStatus: (status: HubLikeEvent) => void

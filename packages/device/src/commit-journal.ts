@@ -1,0 +1,94 @@
+import type { CommitJournal, CommitKind } from '@kumiai/rpc'
+
+import { decodeCommitRecord } from './commit-record.js'
+import { GroupRecordConflictError } from './errors.js'
+import type { DeviceStorage } from './storage.js'
+
+export type DeviceCommitNotice = {
+  groupID: string
+  publishID: string
+  kind: CommitKind
+  appData?: Uint8Array
+  invite?: Uint8Array
+  added: Array<string>
+  removed: Array<string>
+}
+export type CommitHooks<TScope> = {
+  admitCommit?(tx: TScope, commit: DeviceCommitNotice): Promise<void>
+  commitLost?(tx: TScope, commit: DeviceCommitNotice): Promise<void>
+}
+export type DeviceCommitJournalParams<TScope> = {
+  storage: DeviceStorage<TScope>
+  groupID: string
+  hooks?: CommitHooks<TScope>
+}
+export function createDeviceCommitJournal<TScope>({
+  storage,
+  groupID,
+  hooks,
+}: DeviceCommitJournalParams<TScope>): CommitJournal {
+  return {
+    get: async () => {
+      const entry = await (await storage.group(storage.base, groupID)).commitJournal.get()
+      if (entry != null) decodeCommitRecord(entry.journal)
+      return entry
+    },
+    put: async (entry) => {
+      const record = decodeCommitRecord(entry.journal)
+      if (record.kind !== entry.kind) throw new Error('Commit journal kind differs')
+      await storage.withTransaction(storage.base, async (tx) => {
+        const existing = await (await storage.group(tx, groupID)).commitJournal.get()
+        if (existing != null) decodeCommitRecord(existing.journal)
+        const current = await (await storage.device(tx)).groups.get(groupID)
+        for (const receipt of current?.receipts ?? []) decodeCommitRecord(receipt.journal)
+        await hooks?.admitCommit?.(tx, {
+          groupID,
+          publishID: entry.publishID,
+          kind: record.kind,
+          appData: record.appData,
+          invite: record.invite,
+          added: record.added,
+          removed: record.removed,
+        })
+        const records = (await storage.device(tx)).groups
+        const group = await records.get(groupID)
+        if (group == null) throw new Error('Group record missing')
+        if (
+          group.receipts.some((receipt) => receipt.outcome === 'rebuilding') &&
+          !(await records.replace({
+            ...group,
+            receipts: group.receipts.filter((receipt) => receipt.outcome !== 'rebuilding'),
+          }))
+        )
+          throw new GroupRecordConflictError(groupID)
+        await (await storage.group(tx, groupID)).commitJournal.put(entry)
+      })
+    },
+    markAccepted: async (params) =>
+      (await storage.group(storage.base, groupID)).commitJournal.markAccepted(params),
+    clear: async (params) => {
+      await storage.withTransaction(storage.base, async (tx) => {
+        const journal = (await storage.group(tx, groupID)).commitJournal
+        const entry = await journal.get()
+        if (entry == null || entry.publishID !== params.publishID) return
+        decodeCommitRecord(entry.journal)
+        const records = (await storage.device(tx)).groups
+        const group = await records.get(groupID)
+        if (group == null) throw new Error('Group record missing')
+        if (params.outcome !== 'installed' && group.installedPublishID !== entry.publishID) {
+          const receipts = group.receipts.filter((receipt) => receipt.publishID !== entry.publishID)
+          receipts.push({
+            publishID: entry.publishID,
+            outcome: params.outcome,
+            kind: entry.kind,
+            bodies: entry.bodies,
+            journal: entry.journal,
+          })
+          if (!(await records.replace({ ...group, receipts })))
+            throw new GroupRecordConflictError(groupID)
+        }
+        await journal.clear(params)
+      })
+    },
+  }
+}

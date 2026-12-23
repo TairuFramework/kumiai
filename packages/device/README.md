@@ -45,7 +45,64 @@ Events run after commit and are not durable. Listener failures are isolated.
 `handlers({ group, signal })` builds the handlers of one group. `signal` aborts when that group stops. `dispose()` waits for
 running handlers and hooks without a limit, so a handler that waits for something must stop on that signal.
 
-Membership commands, joining, rejoining, forgetting, receipt settlement, hub changes, presence, tunnels and health APIs are not implemented yet.
+A handler must not await `group.forget()` for its own group, because forgetting waits for that handler to finish.
+
+`group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
+Removing an admin also demotes them in the same commit, because other members refuse it otherwise. A custom build must add that role entry itself.
+`group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
+Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind.
+All commands require an admin and resolve after log acceptance and installation, including on the local log.
+Builders can run again after an epoch change.
+
+`admitCommit` runs with journal insertion before publication. A throw rolls back the journal and rejects the command.
+`admitCommit` receives the only copy of the encoded invite that survives a crash.
+The app must store it durably and send it only after the commit is installed.
+A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice.
+`stateChanged` with cause `ownCommit` carries the `publishID` that was installed.
+Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
+Lost ledger entries are reissued. A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
+After restart, unresolved losses run `commitLost` with receipt deletion in one transaction.
+The hook also receives custom commits whose outcome cannot be known because they have no comparable bodies, additions or removals.
+A throwing loss hook preserves its receipt and retries with backoff. An unreadable journal blocks the group and keeps the stored bytes.
+When this device is removed, its outbox is cleared and `outboxCleared` fires after commit.
+
+`prepareJoin()` stores a private key package and returns `{ requestID, request }` for manual exchange.
+An admin calls `group.invite(request, { permission, ledgerEntries, appData })` and returns the signed bytes.
+The recipient can inspect `readInvite(bytes)`, then accept with `join(bytes)` or cancel with `cancelJoin(requestID)`.
+Welcome opening uses the base scope resolver before the storage transaction, allowing network chain lookup without holding a transaction.
+The transaction rechecks the request, expiry, group record, epoch and anchor before installing state, consuming the request and running `joined`.
+Repeating the same invite returns the existing group without another hook. Cancelled or expired requests reject with `UnknownJoinError`.
+Requests expire at the key package's expiry. Joining at that instant is refused.
+Joining works offline. The invite's saved hub store ID remains the expected source when the hub returns.
+Hub identity hints become saved hub identities only after authentication. Inviting a local group rejects with `NoHubError`.
+The device checks the envelope issuer, invite metadata and admin roster.
+Comparing that issuer with the authenticated Welcome signer requires an MLS contract addition: `processWelcome` currently exposes no signer.
+
+Messages, requests and delivery use the peer as soon as it exists, even with an unresolved commit.
+Commit methods wait up to 30 seconds for replay and settlement, then reject with `HubUnavailableError`, or with the app's error if its hook is what fails, while settlement continues. Unreachable hubs retry with backoff without failing the group.
+Unreadable journals and receipts retain their bytes and block the group.
+Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
+Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
+A ledger receipt that this device cannot commit is also reported lost.
+If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
+An open journal means that the commit may still take effect: the command rejects, for example after a lost reply, a refusal by the hub or a throwing `stateChanged` hook.
+The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
+
+Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
+`group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
+`device.forget(groupID)` also works for groups listed in `failedGroups()`.
+A failed hook rolls back deletion and restarts the previous membership. Calling `forget` again retries deletion.
+Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
+A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
+The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
+
+A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
+The transaction consumes the request, clears membership stores, retains loss receipts, and runs `joined` with `cause: 'rejoin'`.
+The saved log source stays the same. Existing group and protocol surfaces use the new runtime.
+If installation fails, the device rebuilds the previous membership's peer.
+Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
+
+Hub changes, presence, tunnels and health APIs are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage
@@ -150,7 +207,20 @@ Forward live properties through getters so reconnects update `chain`, `connected
 Dropping `refusedDID` disables identity refresh. Dropping status events prevents terminal failure handling.
 Connection settings come from the first shared lease, including its transport and authentication configuration.
 
-Registry handle replacement currently reports `recovery`. Own-commit adoption needs an explicit origin when membership commands are added.
+Own commits report `ownCommit`, including after journal replay. Other handle replacements report `recovery`.
+
+`InviteParams`, `DeviceCommitParams`, `DeviceLedgerCommitParams` and `RemoveParams` accept optional `controllerChains`.
+These signed controller chains travel with the commit and remain in its RPC journal for replay.
+`stateChanged(tx, change)` receives them as `change.controllerChains` for own commits and verified chains for remote commits.
+The app must store those chains using `tx`, together with any roster and ledger projections it needs.
+`storage.resolveControllerChain(scope)` must resolve stored controller heads after restart, including historical heads still referenced by members.
+A hook failure rolls back both the chains and group state.
+Verified remote chains only accompany an epoch advance, which always triggers `stateChanged`.
+
+The inviter can include controller chains in its application-defined `appData` encoding.
+`readInvite(bytes)` exposes that signed `appData` before `join`, giving the recipient everything needed to store those chains first.
+The app decodes and stores them so the base scope resolver can open the Welcome.
+`controllerChains` on commit parameters does not automatically populate invite `appData`.
 
 ## Local log
 

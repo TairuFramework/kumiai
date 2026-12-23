@@ -328,7 +328,9 @@ adoption throws, storage already holds the new handle and a restart loads it.
 
 ## Applying a commit inside a host transaction
 
-`processCommit` is `applyCommit` inside `access.mutate`, plus entry resolution before the lock. A host
+`processCommit` is `applyCommit` inside `access.mutate`, plus entry resolution before the lock.
+`createGroupMLS({ ..., onControllerChains })` calls the optional hook with verified chains before that mutation returns.
+Transactional hosts can retain those chains with the installing state. A throwing callback rejects the mutation. A host
 that records commit results in its own storage calls `applyCommit` inside its own transaction instead, from
 its own `GroupMLS.processCommit`, so the peer still sees each result and rotates its anchor:
 

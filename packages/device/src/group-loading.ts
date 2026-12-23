@@ -1,5 +1,9 @@
+import { RequestError } from '@enkaku/client'
+import { HubError } from '@kumiai/hub-protocol'
 import type { AppDeliveryStalled } from '@kumiai/rpc'
 
+import { decodeCommitRecord } from './commit-record.js'
+import { createDeviceGroupCommits } from './commits.js'
 import type {
   CreateDeviceParams,
   DeviceEventMap,
@@ -11,6 +15,7 @@ import { createDeviceGroupView } from './group.js'
 import { buildDeviceGroupPeer } from './group-peer.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
+import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import type { GroupRecord } from './records.js'
@@ -28,6 +33,7 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   views: Map<string, DeviceGroup<Protocols>>
   restarts: Map<string, () => Promise<void>>
   failures: Map<string, unknown>
+  forget?(groupID: string): Promise<void>
 }
 export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
   params,
@@ -41,10 +47,19 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   views,
   restarts,
   failures,
+  forget,
 }: GroupLoaderParams<TScope, Protocols>) {
   const { storage } = params
+  const records = new Map<string, GroupRecord>()
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
+    records.set(record.groupID, record)
+    const commits = createDeviceGroupCommits({
+      device: params,
+      registry,
+      groupID: record.groupID,
+      onReconcile: (): void => runtime.reconcile(),
+    })
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () => {
       const created = createGroupRuntime<Protocols>({
@@ -53,6 +68,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         logger: params.logger,
         source: async (signal) => {
           await registry.snapshot(record.groupID)
+          await commits.journal.get()
+          for (const receipt of record.receipts) decodeCommitRecord(receipt.journal)
           const latest = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (latest == null) throw new Error('Group record missing')
           Object.assign(record, latest)
@@ -60,10 +77,18 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             const hubURL = record.designatedHubURL
             const hub = await hubs.acquire({
               hubURL,
+              hint: record.hubServerDIDHint,
               hubStoreID: record.source?.hubStoreID ?? record.hubStoreID ?? undefined,
               signal,
-              onStatus: (status) => emit('hubStatus', { hubURL, status }),
+              onStatus: (status) => {
+                emit('hubStatus', { hubURL, status })
+              },
             })
+            const stopStatus = hub.events?.on('status', (status) => {
+              if (status.type === 'connected') created.reconcile()
+            })
+            signal.addEventListener('abort', () => stopStatus?.(), { once: true })
+            if (signal.aborted) stopStatus?.()
             if (record.source != null)
               return {
                 hub,
@@ -97,13 +122,49 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             logSource: record.source.logSource,
           }
         },
+        stopped: async () => {
+          const current = await (await storage.device(storage.base)).groups.get(record.groupID)
+          if (current?.status === 'removed') await commits.settle()
+        },
+        retry: (error) =>
+          error instanceof SettlementHookError ||
+          error instanceof HubError ||
+          error instanceof RequestError ||
+          (error instanceof Error &&
+            (error.name === 'SettlementPendingError' ||
+              error.name === 'RecoveryRequiredError' ||
+              error.name === 'RequestTimeoutError' ||
+              error.name === 'HubUnavailableError' ||
+              error.name === 'TypeError' ||
+              error.message.includes('connection') ||
+              error.message.includes('transport'))),
+        onFailure: (error) => {
+          void fail(record.groupID, created, error)
+        },
+        settle: async (peer, signal) => {
+          if (record.designatedHubURL != null) {
+            const hubURL = record.designatedHubURL
+            const hub = await hubs.acquire({
+              hubURL,
+              hint: record.hubServerDIDHint,
+              hubStoreID: record.source?.hubStoreID ?? undefined,
+              signal,
+              onStatus: () => {},
+            })
+            await hubs.source(hubURL, hub, signal)
+            await hubs.confirm(hubURL)
+          }
+          await commits.replay(peer)
+        },
         build: (source, signal) =>
           buildDeviceGroupPeer({
             device: params,
+            commits,
             registry,
             group: view,
             source,
             signal,
+            onReconcile: () => created.reconcile(),
             onFailure: (error) => {
               if (!signal.aborted)
                 void fail(record.groupID, created, error).catch((error) =>
@@ -136,6 +197,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         params.logger?.warn('Group shutdown failed', { groupID: record.groupID, error })
       }
       work.signal.throwIfAborted()
+      stalled.clear()
       runtime = buildRuntime()
       runtimes.set(record.groupID, runtime)
       failures.delete(record.groupID)
@@ -143,6 +205,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     })
     const view: DeviceGroup<Protocols> = createDeviceGroupView({
       record: () => record,
+      forget: forget == null ? undefined : () => forget(record.groupID),
+      commits,
       runtime: () => runtime,
       stalled,
       currentRecord: async () => {
@@ -161,8 +225,20 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     runtimes.set(record.groupID, runtime)
     views.set(record.groupID, view)
     if (!background) await registry.snapshot(record.groupID)
+    if (record.status === 'removed') {
+      try {
+        await runtime.stop(new Error('Group has no active peer'))
+      } catch (error) {
+        params.logger?.warn('Removed group settlement failed', { groupID: record.groupID, error })
+        throw error
+      }
+    }
     if (background && record.status === 'active') void start(record.groupID, runtime)
     return view
+  }
+  load.update = (groupID: string, changes: Partial<GroupRecord>) => {
+    const record = records.get(groupID)
+    if (record != null) Object.assign(record, changes)
   }
   return load
 }

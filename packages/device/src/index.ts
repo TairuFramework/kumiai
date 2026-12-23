@@ -1,3 +1,4 @@
+export type { DeviceCommitNotice } from './commit-journal.js'
 export { createDevice } from './device.js'
 export * from './device-types.js'
 export * from './errors.js'

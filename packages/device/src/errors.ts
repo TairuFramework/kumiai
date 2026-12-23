@@ -48,8 +48,8 @@ export class GroupRecordConflictError extends Error {
 }
 
 export class HubUnavailableError extends Error {
-  constructor(hubURL: string) {
-    super(`Hub unavailable: ${hubURL}`)
+  constructor(hubURL: string, options?: ErrorOptions) {
+    super(`Hub unavailable: ${hubURL}`, options)
     this.name = 'HubUnavailableError'
   }
 }
@@ -65,5 +65,31 @@ export class ControllerSignerMissingError extends Error {
   constructor() {
     super('Anchored groups require controllerSigner; use anchored: false')
     this.name = 'ControllerSignerMissingError'
+  }
+}
+
+export class CommitLostError extends Error {
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(`Commit lost: ${groupID}`, options)
+    this.name = 'CommitLostError'
+  }
+}
+
+export class NoHubError extends Error {
+  override name = 'NoHubError'
+  constructor() {
+    super('Inviting requires a hub')
+  }
+}
+export class UnknownJoinError extends Error {
+  override name = 'UnknownJoinError'
+  constructor() {
+    super('Unknown, consumed, cancelled or expired join request')
+  }
+}
+export class GroupForgottenError extends Error {
+  override name = 'GroupForgottenError'
+  constructor() {
+    super('Group was forgotten')
   }
 }
