@@ -137,3 +137,22 @@ for (const operation of ['saveOpened', 'reserveSenderGenerations', 'localLog'] a
     await expect(group.appOutbox.clear()).rejects.toThrow('crash')
   })
 }
+
+test('address writes crash durably and retained address methods reject after a crash', async () => {
+  const world = createMemoryDeviceWorld()
+  const base = await world.open()
+  const crash = createCrashingStorage(base)
+  const hubs = (await crash.storage.device(base.base)).hubs
+  crash.crashAfter(1)
+  await expect(
+    hubs.setAddress({ hubURL: 'hub', address: 'https://home.example/' }),
+  ).rejects.toThrow('crash')
+  await expect(hubs.getAddress('hub')).rejects.toThrow('crash')
+  await expect(
+    hubs.setAddress({ hubURL: 'hub', address: 'https://work.example/' }),
+  ).rejects.toThrow('crash')
+  const reopened = await world.open()
+  expect(await (await reopened.device(reopened.base)).hubs.getAddress('hub')).toBe(
+    'https://home.example/',
+  )
+})

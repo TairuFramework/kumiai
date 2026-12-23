@@ -1,13 +1,14 @@
 import { RequestError, RequestTimeoutError } from '@enkaku/client'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
-import type { ReconnectingDeviceHub } from '@kumiai/hub-client'
+import type { CreateAuthenticatedHubLikeParams, ReconnectingDeviceHub } from '@kumiai/hub-client'
 import { NodeUnknownError } from '@kumiai/hub-protocol'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { HubChainsUnsupportedError } from '../src/errors.js'
 import { createDeviceHubConnections } from '../src/hub-connections.js'
+import { createHubAddresses } from '../src/hub-url.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 
 async function fixture(error: unknown) {
@@ -74,4 +75,191 @@ test('an answered unknown chain proves support', async () => {
     connections.checkChains('https://hub.example/', hub, new AbortController().signal),
   ).resolves.toBeUndefined()
   await connections.dispose()
+})
+
+test.each([true, false])(
+  'candidate preference follows valid stored hints with a known identity: %s',
+  async (known) => {
+    const identity = await randomDeviceIdentity()
+    const storage = await createMemoryDeviceWorld().open()
+    const records = (await storage.device(storage.base)).hubs
+    const hubURL = 'https://hub.example/'
+    if (known) await records.setServerDID({ hubURL, expected: null, serverDID: identity.id })
+    await records.setAddress({ hubURL, address: 'https://work.example/' })
+    let list = ['https://home.example/', 'https://work.example/']
+    let adapter: CreateAuthenticatedHubLikeParams | undefined
+    const local = createLocalLogHub({
+      store: (await storage.group(storage.base, 'addresses')).localLog,
+    })
+    const connections = createDeviceHubConnections({
+      identity,
+      storage,
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      addresses: createHubAddresses({ resolveHubURL: () => list }),
+      hubs: {
+        acquire: (params) => {
+          if (params.authenticatedHub == null) throw new Error('Expected authenticated hub')
+          adapter = params
+          return {
+            ...local,
+            connected: false,
+            pinStoreID: () => {},
+            reconnect: async () => true,
+            retryNow: async () => true,
+            dispose: async () => {},
+          }
+        },
+      },
+    })
+    const signal = new AbortController().signal
+    const input = { hubURL, signal, resolveDID: true, onStatus: () => {} }
+    const first = await connections.acquire(input)
+    const second = await connections.acquire(input)
+    expect(second).toBe(first)
+    if (adapter == null) throw new Error('Missing adapter')
+    const auth = adapter.authenticatedHub
+    await auth.resolveHubDID?.(signal)
+    expect((await auth.candidates?.(signal))?.map((c) => c.address)).toEqual(
+      known ? ['https://work.example/', 'https://home.example/'] : ['https://home.example/'],
+    )
+    list = ['https://home.example/']
+    expect((await auth.candidates?.(signal))?.map((c) => c.address)).toEqual(list)
+    auth.onCandidate?.('https://home.example/')
+    await expect.poll(() => records.getAddress(hubURL)).toBe('https://home.example/')
+    await connections.dispose()
+  },
+)
+
+test('disposal during storage lookup cannot create a late lease', async () => {
+  const identity = await randomDeviceIdentity()
+  const base = await createMemoryDeviceWorld().open()
+  const held = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const storage = {
+    ...base,
+    device: async (scope: typeof base.base) => {
+      const port = await base.device(scope)
+      return {
+        ...port,
+        hubs: {
+          ...port.hubs,
+          getServerDID: async () => {
+            started.resolve()
+            await held.promise
+            return identity.id
+          },
+        },
+      }
+    },
+  }
+  const acquire = vi.fn(() => {
+    throw new Error('Unexpected lease')
+  })
+  const connections = createDeviceHubConnections({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+    hubs: { acquire },
+  })
+  const pending = connections.acquire({
+    hubURL: 'https://hub.example/',
+    signal: new AbortController().signal,
+    onStatus: () => {},
+  })
+  await started.promise
+  await connections.dispose()
+  held.resolve()
+  await expect(pending).rejects.toThrow()
+  expect(acquire).not.toHaveBeenCalled()
+})
+
+test('an unmapped single address keeps the legacy adapter path', async () => {
+  const identity = await randomDeviceIdentity()
+  const storage = await createMemoryDeviceWorld().open()
+  const hubURL = 'https://hub.example/'
+  await (await storage.device(storage.base)).hubs.setServerDID({
+    hubURL,
+    expected: null,
+    serverDID: identity.id,
+  })
+  const local = createLocalLogHub({ store: (await storage.group(storage.base, 'single')).localLog })
+  let adapter: CreateAuthenticatedHubLikeParams | undefined
+  const connections = createDeviceHubConnections({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+    addresses: createHubAddresses(),
+    hubs: {
+      acquire: (params) => {
+        if (params.authenticatedHub == null) throw new Error('Expected authenticated hub')
+        adapter = params
+        return {
+          ...local,
+          connected: false,
+          pinStoreID: () => {},
+          reconnect: async () => true,
+          retryNow: async () => true,
+          dispose: async () => {},
+        }
+      },
+    },
+  })
+  await connections.acquire({ hubURL, signal: new AbortController().signal, onStatus: () => {} })
+  if (adapter == null) throw new Error('Missing adapter')
+  expect(adapter.authenticatedHub.candidates).toBeUndefined()
+  await connections.dispose()
+})
+
+test('an invalid stored address cannot regain preference through a candidate list', async () => {
+  const identity = await randomDeviceIdentity()
+  const storage = await createMemoryDeviceWorld().open()
+  const hubURL = 'https://hub.invalid/'
+  const records = (await storage.device(storage.base)).hubs
+  await records.setServerDID({ hubURL, expected: null, serverDID: identity.id })
+  await records.setAddress({ hubURL, address: hubURL })
+  let adapter: CreateAuthenticatedHubLikeParams | undefined
+  const local = createLocalLogHub({
+    store: (await storage.group(storage.base, 'invalid')).localLog,
+  })
+  const connections = createDeviceHubConnections({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+    addresses: createHubAddresses({ resolveHubURL: () => [hubURL, 'https://work.example/relay'] }),
+    hubs: {
+      acquire: (params) => {
+        if (params.authenticatedHub == null) throw new Error('Expected authenticated hub')
+        adapter = params
+        return {
+          ...local,
+          connected: false,
+          pinStoreID: () => {},
+          reconnect: async () => true,
+          retryNow: async () => true,
+          dispose: async () => {},
+        }
+      },
+    },
+  })
+  try {
+    await connections.acquire({ hubURL, signal: new AbortController().signal, onStatus: () => {} })
+    if (adapter == null) throw new Error('Missing adapter')
+    const signal = new AbortController().signal
+    await adapter.authenticatedHub.resolveHubDID?.(signal)
+    expect(
+      (await adapter.authenticatedHub.candidates?.(signal))?.map((candidate) => candidate.address),
+    ).toEqual(['https://work.example/relay'])
+  } finally {
+    await connections.dispose()
+  }
 })

@@ -199,6 +199,9 @@ for (const anchored of [false, true]) {
           (await b.snapshot()).ledger.filter((entry) => entry.token === retained),
         ).toHaveLength(1)
         expect(await (await f.storage.group(f.storage.base, b.id)).appOutbox.list()).toEqual([])
+        expect((await (await f.storage.device(f.storage.base)).groups.get(b.id))?.receipts).toEqual(
+          [],
+        )
       },
       { timeout: 25_000 },
     )

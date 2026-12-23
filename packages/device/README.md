@@ -102,7 +102,7 @@ The saved log source stays the same. Existing group and protocol surfaces use th
 If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
-Hub changes, presence, tunnels and health APIs are not implemented yet.
+Hub changes, presence and tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage
@@ -161,13 +161,13 @@ All device leases use the `authenticatedHub` form, including unanchored groups.
 
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
-refuses every call, and is never used to connect again. Connection settings come from the first lease.
+refuses every call, and is never used to connect again. Each opening takes its identity, addresses and callbacks from one live lease. A refused connection is handled by a lease that is still live.
 Anchored groups need a lease acquired with `authenticatedHub`. Leases on one hub must use the same form.
 A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
 
 `createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is checked against the expected store ID when the caller has one.
 Without one, a fresh HTTPS lookup is trusted. The relay must use the dialled origin.
-`readStoreID` receives the stored hub URL, so its connection must go through `dialURL`.
+`readStoreID` receives the stored hub URL and an optional refused `address`. Pass that address to `dialURL` for the store check.
 `discoverHubSource` reads the log source from an authenticated connection.
 
 Hub URLs require HTTPS, except on loopback addresses. `createHubAddresses({ allowPrivateHTTP: true })` also allows HTTP on
@@ -177,7 +177,54 @@ Pass the same `addresses` to `createDevice` and a caller-supplied `createHubRegi
 Also pass them to any separately used `createHubIdentityResolver` and `discoverHubSource`.
 `canonicalHubURL` keeps the default strict rules.
 
-`resolveHubURL` maps a stored hub URL to the address this device dials, synchronously or asynchronously.
+## Hubs on several networks
+
+Call `await device.networkChanged()` from platform network events.
+It clears cached lookups, checks hubs concurrently, keeps healthy connections, and replaces connections that fail a three-second information check.
+Closed connections retry immediately. Failed groups are scheduled to restart, provided their records remain active.
+The call finishes within five seconds without waiting for reconnection or storage. Overlapping calls share a run with one follow-up check. A call during the follow-up starts a new run afterwards.
+Events received after disposal do nothing. Interrupted publishes can have reached the hub and are never replayed by this layer.
+
+`hubAliasURL(serverDID)` produces a stable `https://<label>.kumiai-hub.invalid/` name from the normalised DID.
+Store this alias once and share it with every device using that hub.
+Keep it after a server DID change. Recomputing it would give the same hub two stored names and competing receive connections.
+The alias names the hub. Authenticated identity and the pinned store ID still decide which addresses are accepted.
+Canonicalisation accepts aliases. Dialling filters `.invalid` addresses, including list entries and stored hints, before any request.
+Without a usable mapping, dialling throws `HubAddressMissingError`.
+
+For example, both devices store the same alias while using home and work addresses:
+
+```ts
+const hubURL = hubAliasURL(serverDID)
+const addresses = createHubAddresses({
+  resolveHubURL: (storedURL) => storedURL === hubURL
+    ? ['https://home.example/relay', 'https://work.example/relay']
+    : storedURL,
+})
+const device = await createDevice({ ...params, addresses })
+await device.createGroup({ hub: hubURL })
+await device.networkChanged()
+```
+
+`resolveHubURL` returns a string or an ordered list of strings, synchronously or asynchronously.
+For example, home and work can use different addresses for the same stored hub URL:
+
+```ts
+const addresses = createHubAddresses({
+  resolveHubURL: () => ['https://home.example/relay', 'https://work.example/relay'],
+})
+```
+
+`dialAll()` canonicalises and deduplicates the list. An empty list throws `HubAddressMissingError`.
+With a known DID, the device tries its last working address first, provided it remains in the list.
+Without a known DID, it uses only the first address.
+Only an address with a verified reply and the expected store ID receives group traffic.
+The device saves the selected address independently of the server DID. Save failures are logged.
+A changed DID is checked at the refused address, including its store check and replacement connection.
+An accepted identity change emits `securityNotice` with `hubURL`, `previousDID` and `serverDID`.
+Without a resolver, the device keeps the existing single-address connection behaviour.
+
+`resolveHubURL` maps a stored hub URL to the address this device dials.
 For example, one device can map `http://127.0.0.1:7439/` to `http://192.168.1.2:7439/`.
 Both URLs must pass the address rules. Records, registry keys, lookup caches and `LogSource.hubURL` keep the canonical stored URL.
 Use the resolver's `dialURL` when creating a lease's connection. A bare dialled origin uses the advertised relay path.

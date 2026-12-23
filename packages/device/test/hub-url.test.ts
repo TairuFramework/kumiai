@@ -123,3 +123,24 @@ test('default mapping stays strict and validates stored URL before mapping', asy
   )
   expect(resolveHubURL).not.toHaveBeenCalled()
 })
+
+test('address lists canonicalise, deduplicate and preserve preference order', async () => {
+  const addresses = createHubAddresses({
+    resolveHubURL: () => [
+      'https://home.example#one',
+      'https://work.example/',
+      'https://home.example/',
+    ],
+  })
+  expect(await addresses.dialAll('https://stored.example')).toEqual([
+    'https://home.example/',
+    'https://work.example/',
+  ])
+  expect(await addresses.dial('https://stored.example')).toBe('https://home.example/')
+})
+
+test('empty address lists fail before dialling', async () => {
+  await expect(
+    createHubAddresses({ resolveHubURL: () => [] }).dialAll('https://stored.example'),
+  ).rejects.toThrow('No address')
+})

@@ -21,6 +21,7 @@ import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
 import { equalHealth, groupHealth } from './health.js'
 import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
+import { awaitSourceWork } from './hub-source.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import type { GroupRecord } from './records.js'
 import { createDeviceRecovery, type RecoveryReason } from './recovery.js'
@@ -263,7 +264,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     }
     let runtime = buildRuntime()
     restarts.set(record.groupID, async () => {
-      const current = await (await storage.device(storage.base)).groups.get(record.groupID)
+      const current = await awaitSourceWork({
+        work: (async () => (await storage.device(storage.base)).groups.get(record.groupID))(),
+        signal: work.signal,
+      })
+      work.signal.throwIfAborted()
       if (current?.status !== 'active') {
         failures.delete(record.groupID)
         return

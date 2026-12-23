@@ -61,6 +61,89 @@ export function testRecords<TScope>(
       expect(await d.hubs.getServerDID('https://hub.example')).toBe('did:key:rotated')
       expect(await d.hubs.getServerDID('https://second.example')).toBe('did:key:second')
     })
+    test.each([true, false])(
+      'address hints survive reopening independently of identity: address first %s',
+      async (addressFirst) => {
+        const world = await params.createWorld()
+        const s = await world.open()
+        const hubURL = 'https://hub.example'
+        const hubs = (await s.device(s.base)).hubs
+        expect(await hubs.getAddress(hubURL)).toBeNull()
+        const address = 'https://home.example/'
+        const set = async (tx: TScope) => {
+          const h = (await s.device(tx)).hubs
+          const saveAddress = () => h.setAddress({ hubURL, address })
+          const saveDID = () => h.setServerDID({ hubURL, expected: null, serverDID: 'did:key:hub' })
+          if (addressFirst) {
+            await saveAddress()
+            await saveDID()
+          } else {
+            await saveDID()
+            await saveAddress()
+          }
+        }
+        await s.withTransaction(s.base, set)
+        await expect(
+          s.withTransaction(s.base, async (tx) => {
+            await (await s.device(tx)).hubs.setAddress({
+              hubURL,
+              address: 'https://rollback.example/',
+            })
+            throw new Error('Rollback')
+          }),
+        ).rejects.toThrow('Rollback')
+        expect(await hubs.getAddress(hubURL)).toBe(address)
+        const other = 'https://second.example'
+        expect(await hubs.getAddress(other)).toBeNull()
+        await hubs.setAddress({ hubURL: other, address: 'https://other.example/' })
+        expect(await hubs.getAddress(hubURL)).toBe(address)
+        expect(await hubs.getAddress(other)).toBe('https://other.example/')
+        await s.withTransaction(s.base, async (tx) => {
+          await (await s.device(tx)).hubs.setAddress({ hubURL, address: 'https://work.example/' })
+        })
+        await s.withTransaction(s.base, async (tx) => {
+          await (await s.device(tx)).hubs.setServerDID({
+            hubURL,
+            expected: 'did:key:hub',
+            serverDID: 'did:key:new',
+          })
+        })
+        const reopened = await world.open()
+        const h = (await reopened.device(reopened.base)).hubs
+        expect(await h.getAddress(hubURL)).toBe('https://work.example/')
+        expect(await h.getServerDID(hubURL)).toBe('did:key:new')
+        await world.close?.()
+      },
+    )
+    test.each([true, false])(
+      'address and identity writes in separate transactions remain independent: address first %s',
+      async (addressFirst) => {
+        const s = await open()
+        const hubURL = 'https://hub.example'
+        const saveAddress = () =>
+          s.withTransaction(s.base, async (tx) => {
+            await (await s.device(tx)).hubs.setAddress({ hubURL, address: 'https://home.example/' })
+          })
+        const saveDID = () =>
+          s.withTransaction(s.base, async (tx) => {
+            await (await s.device(tx)).hubs.setServerDID({
+              hubURL,
+              expected: null,
+              serverDID: 'did:key:hub',
+            })
+          })
+        if (addressFirst) {
+          await saveAddress()
+          await saveDID()
+        } else {
+          await saveDID()
+          await saveAddress()
+        }
+        const hubs = (await s.device(s.base)).hubs
+        expect(await hubs.getAddress(hubURL)).toBe('https://home.example/')
+        expect(await hubs.getServerDID(hubURL)).toBe('did:key:hub')
+      },
+    )
     test('lists all groups including inactive records', async () => {
       const s = await open()
       const { groups } = await s.device(s.base)

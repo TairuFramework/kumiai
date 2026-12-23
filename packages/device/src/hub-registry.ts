@@ -40,6 +40,54 @@ type Entry = {
   dialers: Array<Dialer>
 }
 
+const checkTargets = new WeakMap<ReconnectingDeviceHub, ReconnectingDeviceHub>()
+const checks = new WeakMap<ReconnectingDeviceHub, Promise<void>>()
+const checkOwners = new WeakMap<ReconnectingDeviceHub, Set<AbortSignal>>()
+
+export async function checkHubConnection(
+  lease: ReconnectingDeviceHub,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted()
+  const hub = checkTargets.get(lease) ?? lease
+  let owners = checkOwners.get(hub)
+  if (owners == null) {
+    owners = new Set()
+    checkOwners.set(hub, owners)
+  }
+  owners.add(signal)
+  const active = owners
+  let task = checks.get(hub)
+  if (task == null) {
+    task = (async () => {
+      if (!hub.connected) {
+        void hub.retryNow().catch(() => {})
+        return
+      }
+      const limit = new AbortController()
+      const timer = setTimeout(() => limit.abort(), 3000)
+      try {
+        if (hub.info == null) throw new Error('Hub info unavailable')
+        await awaitSourceWork({ work: hub.info(), signal: limit.signal })
+      } catch {
+        if ([...active].some((owner) => !owner.aborted)) void hub.reconnect().catch(() => {})
+      } finally {
+        clearTimeout(timer)
+      }
+    })()
+    checks.set(hub, task)
+    void task
+      .finally(() => {
+        if (checks.get(hub) === task) {
+          checks.delete(hub)
+          checkOwners.delete(hub)
+        }
+      })
+      .catch(() => {})
+  }
+  await awaitSourceWork({ work: task, signal })
+}
+
 export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
   const create = options.create ?? createHubLike
   const addresses = options.addresses ?? createHubAddresses()
@@ -66,25 +114,29 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           return latest
         }
         const previous = disposing.get(key)
+        let closed: Promise<void> | undefined
         const waitForPrevious = async (signal: AbortSignal) => {
           if (previous != null) {
-            let timer: ReturnType<typeof setTimeout> | undefined
-            const timeout = new Promise<void>((resolve) => {
-              timer = setTimeout(() => {
+            closed ??= new Promise((resolve) => {
+              const timer = setTimeout(() => {
                 params.logger?.warn('Previous hub connection did not close within five seconds')
                 resolve()
               }, 5000)
+              void previous.then(() => {
+                clearTimeout(timer)
+                resolve()
+              })
             })
-            try {
-              await awaitSourceWork({ work: Promise.race([previous, timeout]), signal })
-            } finally {
-              clearTimeout(timer)
-            }
+            await awaitSourceWork({ work: closed, signal })
           }
           signal.throwIfAborted()
         }
+        let opening: Dialer | undefined
         const onAccessDenied = async (denial: HubAccessDenial) =>
-          (await current().onAccessDenied?.(denial)) ?? false
+          (await (opening != null && dialers.includes(opening)
+            ? opening
+            : current()
+          ).onAccessDenied?.(denial)) ?? false
         const shared: HubParams =
           adapterParams.authenticatedHub != null
             ? {
@@ -92,12 +144,13 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                 authenticatedHub: {
                   ...adapterParams.authenticatedHub,
                   getHubDID: () => {
-                    const live = current().authenticatedHub
+                    const live = (opening ?? current()).authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     return live.getHubDID()
                   },
                   resolveHubDID: async (signal) => {
-                    const live = current().authenticatedHub
+                    opening = current()
+                    const live = opening.authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     const did =
                       live.resolveHubDID == null
@@ -106,9 +159,23 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                     if (did == null) throw new Error('Hub DID is unavailable before connection')
                     return did
                   },
+                  get candidates() {
+                    const live = (opening ?? current()).authenticatedHub
+                    if (live?.candidates == null) return undefined
+                    return async (signal: AbortSignal) => {
+                      await waitForPrevious(signal)
+                      const live = (opening ?? current()).authenticatedHub
+                      if (live?.candidates == null) throw new Error('Expected candidate lease')
+                      return live.candidates(signal)
+                    }
+                  },
+                  onCandidate: (address: string) => {
+                    const live = (opening ?? current()).authenticatedHub
+                    live?.onCandidate?.(address)
+                  },
                   createTransport: async (signal) => {
                     await waitForPrevious(signal)
-                    const live = current().authenticatedHub
+                    const live = (opening ?? current()).authenticatedHub
                     if (live == null) throw new Error('Expected authenticated lease')
                     return live.createTransport(signal)
                   },
@@ -118,8 +185,9 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
             : {
                 ...adapterParams,
                 createClient: async (signal) => {
+                  opening = current()
                   await waitForPrevious(signal)
-                  const live = current().createClient
+                  const live = opening.createClient
                   if (live == null) throw new Error('Expected client lease')
                   return live(signal)
                 },
@@ -161,7 +229,7 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
       const owner = new AbortController()
       const bindings = new Map<string, { original?: AbortSignal; signal: AbortSignal }>()
       const subscriptions = new Set<HubReceiveSubscription>()
-      return {
+      const lease: ReconnectingDeviceHub = {
         get connected() {
           return !released && hub.connected
         },
@@ -349,6 +417,8 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           await work
         },
       }
+      checkTargets.set(lease, hub)
+      return lease
     },
   }
 }
