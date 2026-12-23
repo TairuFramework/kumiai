@@ -84,6 +84,7 @@ test.each([
   ['a group stopped by a rejoin', DeviceErrors.create('GROUP_REJOIN_INTERRUPTED')],
   ['a group that is changing its hub', new HubChangingError('hub')],
   ['a group stopped by a hub change', new HubChangingError('hub', { interrupted: true })],
+  ['a group that left an unanswering hub', new HubUnavailableError('hub', { interrupted: true })],
   ['an ended receive lane', DeviceErrors.create('HUB_RECEIVE_ENDED')],
   ['an interrupted recovery', PeerErrors.create('RECOVERY_INTERRUPTED')],
   ['a missing group record', DeviceErrors.create('GROUP_RECORD_MISSING')],

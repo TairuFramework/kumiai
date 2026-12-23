@@ -15,6 +15,7 @@ import {
   type PendingAppFrame,
 } from './crypto.js'
 import { asLogPosition, assertForwardPage, type LogPosition } from './cursor.js'
+import { PeerErrors } from './error-registry.js'
 import { LogClosedError } from './errors.js'
 import type { BusHandlerMaps } from './handlers.js'
 import { notifyHost } from './host-notice.js'
@@ -805,7 +806,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
       try {
         await runAppLane(() => drain(onlyOpen ? openLog : undefined))
       } catch (error) {
-        if (!onlyOpen || !(error instanceof LogClosedError)) throw error
+        if (!onlyOpen || !PeerErrors.isDirect(error, 'LOG_CLOSED')) throw error
       } finally {
         if (crypto.pending != null && !disposed) {
           for (const record of pendingRecords) reportUnknown(record)

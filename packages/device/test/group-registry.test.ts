@@ -905,3 +905,20 @@ test('work holding the old handle cannot replace a state whose commit was unconf
   expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
   await f.device.registry.dispose()
 })
+
+test('a snapshot read while an unconfirmed state reloads is not kept', async () => {
+  const f = await fixture()
+  const { groupID } = f.group
+  const { registry } = f.device
+  const reload = registry.reload.bind(registry)
+  let during: number | undefined
+  vi.spyOn(registry, 'reload').mockImplementation(async (id) => {
+    during = (await f.device.snapshot(id)).epoch
+    return reload(id)
+  })
+  f.failCommit('applied', new Error('closed'))
+  await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+  expect(during).toBe(Number(f.group.epoch))
+  expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+  await registry.dispose()
+})

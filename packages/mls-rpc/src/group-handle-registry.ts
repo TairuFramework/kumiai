@@ -18,6 +18,7 @@ import {
   MissingGroupMLSStateError,
   MUTEX_ACQUIRE_TIMEOUT_MS,
   type OpenStagedFn,
+  RECEIVE_FLUSH_MS,
   type ReadHandleParams,
   type RegistryHandleEvents,
   type ReplaceHandleParams,
@@ -55,6 +56,8 @@ export {
   type WithHandleReplacingInTransactionParams,
   type WithHandleReplacingParams,
 } from './registry-types.js'
+
+export type GroupReload = { dropped: Promise<void> }
 
 export class GroupHandleRegistry<TScope> {
   #snapshots: RegistrySnapshots<TScope>
@@ -367,17 +370,30 @@ export class GroupHandleRegistry<TScope> {
     this.#snapshots.invalidate(groupID)
   }
 
-  async reload(groupID: string): Promise<void> {
-    if (this.#reloadAfterIntent(groupID)) return
-    await this.flushReceives(groupID).catch(() => {})
-    if (!this.#reloadAfterIntent(groupID)) this.invalidate(groupID)
+  async reload(groupID: string): Promise<GroupReload> {
+    const dropped = Promise.withResolvers<void>()
+    await this.#dropWhenSaved(groupID, dropped.resolve)
+    return { dropped: dropped.promise }
   }
 
-  #reloadAfterIntent(groupID: string): boolean {
-    const intent = this.#core.entries.get(groupID)?.intent
-    if (intent == null) return false
-    void intent.settled.then(() => this.reload(groupID))
-    return true
+  async #dropWhenSaved(groupID: string, done: () => void): Promise<void> {
+    if (this.#core.disposed) return done()
+    if (this.#core.entries.get(groupID)?.intent == null)
+      await this.flushReceives(groupID).catch(() => {})
+    const entry = this.#core.entries.get(groupID)
+    if (entry?.intent != null) {
+      void entry.intent.settled.then(() => this.#dropWhenSaved(groupID, done))
+      return
+    }
+    if (entry != null && entry.receiverDirty > 0) {
+      this.#receive.scheduleReceiveFlushTask(
+        () => this.#dropWhenSaved(groupID, done),
+        RECEIVE_FLUSH_MS,
+      )
+      return
+    }
+    this.invalidate(groupID)
+    done()
   }
 
   replaceHandle(params: ReplaceHandleParams<TScope>): Promise<boolean> {

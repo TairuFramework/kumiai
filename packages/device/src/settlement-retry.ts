@@ -12,6 +12,7 @@ function isTerminal(error: unknown): boolean {
       'GROUP_REJOIN_INTERRUPTED',
       'HUB_CHANGING',
       'HUB_CHANGE_INTERRUPTED',
+      'HUB_CALL_INTERRUPTED',
       'HUB_RECEIVE_ENDED',
     ) || PeerErrors.is(error, 'RECOVERY_INTERRUPTED')
   )

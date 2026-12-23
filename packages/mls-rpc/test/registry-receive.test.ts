@@ -860,3 +860,31 @@ test('a reload keeps frames spent that no write has stored yet', async () => {
   await expect((await crypto(bobRegistry)).unwrap({ bytes: frame })).rejects.toThrow()
   await expect((await crypto(s.restart())).unwrap({ bytes: frame })).rejects.toThrow()
 })
+
+test('a reload keeps the cached state until a failed receiver write has been saved', async () => {
+  const s = await setup()
+  const { groupID, aliceRegistry, bobRegistry } = s
+  const crypto = async (registry: typeof bobRegistry) =>
+    createRegistryGroupCrypto({
+      registry,
+      groupID,
+      initialEpoch: await currentEpoch(registry, groupID),
+      runtime: createRuntime(),
+    })
+  const bobCrypto = await crypto(bobRegistry)
+  const frame = await (await crypto(aliceRegistry)).wrap({ bytes: new Uint8Array([7]) })
+  await bobCrypto.unwrap({ bytes: frame })
+  let down = true
+  s.bobMember.store.intercept('save', (save) => async (params) => {
+    if (down) throw new Error('connection lost')
+    return await save(params)
+  })
+  const { dropped } = await bobRegistry.reload(groupID)
+  await expect(bobCrypto.unwrap({ bytes: frame })).rejects.toThrow()
+  down = false
+  await s.scheduler.runNext()
+  await s.scheduler.runNext()
+  await dropped
+  await expect(bobCrypto.unwrap({ bytes: frame })).rejects.toThrow()
+  await expect((await crypto(s.restart())).unwrap({ bytes: frame })).rejects.toThrow()
+})

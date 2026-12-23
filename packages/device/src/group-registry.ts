@@ -142,6 +142,7 @@ export function createDeviceGroupRegistry<TScope>(
   })
   const committed = new Map<string, CommittedState>()
   const transactions = new Map<TScope, Map<string, CommittedState>>()
+  const uncertain = new Set<string>()
   const written = new Map<TScope, Set<string>>()
   const withTransaction: DeviceStorage<TScope>['withTransaction'] = async (scope, fn) => {
     if (storage.isTransactionBound(scope)) return storage.withTransaction(scope, fn)
@@ -160,11 +161,15 @@ export function createDeviceGroupRegistry<TScope>(
       })
     } catch (error) {
       if (finished)
-        await Promise.all(
+        await Promise.allSettled(
           [...touched].map(async (groupID) => {
+            uncertain.add(groupID)
             committed.delete(groupID)
-            await registry.reload(groupID)
-            params.onUnconfirmedWrite?.(groupID)
+            const { dropped } = await registry.reload(groupID)
+            void dropped.then(() => {
+              uncertain.delete(groupID)
+              params.onUnconfirmedWrite?.(groupID)
+            })
           }),
         )
       throw error
@@ -418,7 +423,7 @@ export function createDeviceGroupRegistry<TScope>(
     },
     snapshot: async (groupID) => {
       const value = committed.get(groupID) ?? (await registry.readHandle({ groupID, fn: stateOf }))
-      committed.set(groupID, value)
+      if (!uncertain.has(groupID)) committed.set(groupID, value)
       return structuredClone(value.snapshot)
     },
     seed: async (input) => {
