@@ -629,3 +629,34 @@ test('a denial after the opening lease was released reaches a live lease', async
   expect(released).not.toHaveBeenCalled()
   expect(live).toHaveBeenCalledOnce()
 })
+
+test('a custom create may copy the authenticated params', async () => {
+  const identity = await createMultiKeyIdentity({
+    writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+    authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+    agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+  })
+  let copied: CreateAuthenticatedHubLikeParams['authenticatedHub'] | undefined
+  const registry = createHubRegistry({
+    create: (params) => {
+      if (params.authenticatedHub == null) throw new Error('Expected authenticated params')
+      copied = { ...params.authenticatedHub }
+      return createHubLike({ ...params, authenticatedHub: copied })
+    },
+  })
+  const lease = registry.acquire({
+    hubURL: 'https://hub.example',
+    runtime: createRuntime(),
+    localDID: 'did:key:z6MkDevice',
+    authenticatedHub: {
+      identity,
+      getHubDID: () => 'did:key:z6MkHub',
+      candidates: async () => [],
+      createTransport: async () => {
+        throw new Error('Unexpected dial')
+      },
+    },
+  })
+  expect(copied?.candidates).toBeTypeOf('function')
+  await lease.dispose()
+})
