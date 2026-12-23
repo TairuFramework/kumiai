@@ -1,4 +1,6 @@
+import { normalizeDID } from '@kokuin/token'
 import { createGroupMLS, createLedgerEntrySlot, createRegistryGroupCrypto } from '@kumiai/mls-rpc'
+import type { GroupProcedureHandlers, ProtocolSurface } from '@kumiai/rpc'
 import {
   createGroupPeer,
   type GroupPeer,
@@ -10,8 +12,20 @@ import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
+import { acceptsPresenceClock } from './presence-clock.js'
+import type { LocalPresence } from './presence-local.js'
+import {
+  PRESENCE_PROTOCOL,
+  parsePresence,
+  presenceProtocol,
+  presenceProtocols,
+} from './presence-protocol.js'
+import type { PresenceRecords } from './presence-records.js'
 
 export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols> = {
+  presenceRecords: PresenceRecords
+  localPresence: LocalPresence
+  onPresenceSurface?(surface: ProtocolSurface<typeof presenceProtocol>): void
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   group: DeviceGroup<Protocols>
@@ -20,6 +34,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   source: GroupSource
 } & DevicePeerNotices
 export type DevicePeerNotices = {
+  onAppWindowPruned?: GroupPeerParams<DeviceProtocols>['onAppWindowPruned']
   onStrand?: GroupPeerParams<DeviceProtocols>['onStrand']
   onRecovery?: GroupPeerParams<DeviceProtocols>['onRecovery']
   onError?: GroupPeerMLSParams['onError']
@@ -49,12 +64,51 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       complete: (id) => ports.pendingFrames.complete(id),
     },
   })
+  const presenceHandlers: GroupProcedureHandlers<typeof presenceProtocol> = {
+    'presence/announce': async ({ data, message }) => {
+      const value = parsePresence(data)
+      const sender = 'iss' in message.payload ? message.payload.iss : undefined
+      if (
+        value == null ||
+        typeof sender !== 'string' ||
+        !acceptsPresenceClock({ clock: value.clock, memberDID: sender, now: device.runtime.now() })
+      ) {
+        device.logger?.debug('Dropped invalid presence announcement')
+        return
+      }
+      await params.presenceRecords.store({
+        ...value,
+        memberDID: normalizeDID(sender),
+        groupID: group.id,
+      })
+    },
+    'presence/query': async ({ param }) => {
+      const value = params.localPresence.get()
+      try {
+        if (param == null || typeof param !== 'object' || !('protocols' in param))
+          throw new Error('Invalid query')
+        const protocols = presenceProtocols(param.protocols)
+        if (
+          value != null &&
+          (protocols == null ||
+            value.profile.capabilities.some((capability) =>
+              protocols.includes(capability.protocol),
+            ))
+        )
+          return value
+      } catch {}
+      throw new Error('Presence unavailable')
+    },
+  }
   const peer = createGroupPeer({
     ...source,
     crypto,
     localDID: device.identity.id,
-    protocols: device.protocols,
-    handlers: device.handlers({ group, signal: params.signal }),
+    protocols: { ...device.protocols, [PRESENCE_PROTOCOL]: presenceProtocol },
+    handlers: {
+      ...device.handlers({ group, signal: params.signal }),
+      [PRESENCE_PROTOCOL]: presenceHandlers,
+    },
     controllerSigner: device.controllerSigner,
     runtime: device.runtime,
     mls: createGroupMLS({
@@ -73,6 +127,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     registrationStore: ports.registration,
     adoptionObligations: ports.adoptionObligations,
     adoptJournalled: params.commits.adoptJournalled,
+    onAppWindowPruned: params.onAppWindowPruned,
     onStrand: (event) => params.onStrand?.({ ...event, groupID: group.id }),
     onError: params.onError,
     onActivated: params.onActivated,
@@ -87,5 +142,6 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     onAppDeliveryStalled: params.onAppDeliveryStalled,
     onAppDeliveryResumed: params.onAppDeliveryResumed,
   })
+  params.onPresenceSurface?.(peer.protocol(PRESENCE_PROTOCOL))
   return peer
 }

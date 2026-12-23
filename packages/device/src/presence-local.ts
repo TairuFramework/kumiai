@@ -1,0 +1,58 @@
+import { HLC } from '@sozai/hlc'
+import type { Logger } from '@sozai/log'
+
+import { nextPresenceClock } from './presence-clock.js'
+import { assertPresenceProfile, type PresenceEnvelope } from './presence-protocol.js'
+import type { PresenceProfile } from './records.js'
+import type { DeviceStorage } from './storage.js'
+
+export type LocalPresence = {
+  get(): PresenceEnvelope | null
+  set(profile: PresenceProfile | null): Promise<void>
+}
+export function createLocalPresence<TScope>(params: {
+  storage: DeviceStorage<TScope>
+  did: string
+  changed(): void
+  now(): number
+  logger?: Logger
+}): LocalPresence {
+  let local: PresenceEnvelope | null = null
+  let queue: Promise<unknown> = Promise.resolve()
+  return {
+    get: () => (local == null ? null : structuredClone(local)),
+    set: (input) => {
+      const profile = input == null ? null : assertPresenceProfile(input)
+      const next = queue
+        .catch(() => {})
+        .then(async () => {
+          const stored = await (
+            await params.storage.device(params.storage.base)
+          ).presence.getLocal()
+          if (profile == null && stored.profile == null) {
+            local = null
+            return
+          }
+          const changed = JSON.stringify(stored.profile) !== JSON.stringify(profile)
+          let clock = stored.clock
+          if (clock == null || changed) {
+            clock = nextPresenceClock({ did: params.did, stored: clock, now: params.now() })
+            const savedClock = clock
+            await params.storage.withTransaction(params.storage.base, async (tx) => {
+              await (await params.storage.device(tx)).presence.putLocal({
+                profile,
+                clock: savedClock,
+              })
+            })
+            const parsed = HLC.tryParse(clock)
+            if (parsed != null && parsed.wallTime > params.now() + 300_000)
+              params.logger?.warn('Presence clock is ahead of local time')
+          }
+          local = profile == null ? null : { profile, clock }
+          if (changed) params.changed()
+        })
+      queue = next
+      return next
+    },
+  }
+}
