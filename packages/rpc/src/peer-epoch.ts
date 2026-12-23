@@ -438,12 +438,13 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         }
         await runtime.client.dispatch({ prc, data })
       },
-      request: (prc, config) =>
+      request: (prc, config, signal) =>
         runtime.client.request({
           prc,
           prm: config?.param,
           errorThreshold: config?.errorThreshold,
           timeoutMs: config?.timeoutMs,
+          signal,
         }),
       gather: (prc, config, signal = config?.signal) =>
         runtime.client.gather({

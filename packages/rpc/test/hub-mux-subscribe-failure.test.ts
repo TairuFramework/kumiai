@@ -443,6 +443,22 @@ describe('rearming a latched refusal', () => {
     await mux.dispose()
   })
 
+  test('the new request uses a proof that was added while the refused one was open', async () => {
+    const hub = new FakeHub({ maxRetention: 100 })
+    const requests: Array<{ proof: boolean; refuse: (error: Error) => void }> = []
+    hub.subscribe = (params) =>
+      new Promise((_, reject) => requests.push({ proof: params.proof != null, refuse: reject }))
+    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
+    mux.retainTopic('topic:proof', { retention: 50 })
+    mux.retainTopic('topic:proof', { retention: 50, proof: async () => 'proof' })
+    mux.rearmRefusedTopics()
+    requests[0]?.refuse(new TopicDeniedError('not yet a member'))
+    await flush()
+    expect(requests.map((request) => request.proof)).toEqual([false, true])
+    await mux.dispose()
+  })
+
   test('rearm after dispose is a no-op', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })

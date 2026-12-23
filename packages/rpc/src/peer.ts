@@ -8,7 +8,6 @@ import {
   type StoredMessage,
 } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
-import { raceSignal } from '@sozai/async'
 import { fromB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 
@@ -765,7 +764,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           const outcome = await epochOrAbort(expiry.signal)
           assertLive()
           if (outcome === 'aborted') throw expiry.signal.reason
-          return await raceSignal(surfaceFor(key).request(prc, config), expiry.signal)
+          return await surfaceFor(key).request(prc, config, expiry.signal)
         } finally {
           clearTimeout(timer)
         }

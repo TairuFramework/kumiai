@@ -266,7 +266,13 @@ export function createHubMux(params: HubMuxParams): HubMux {
       const delay = retryDelaysMs[attempt]
       if (permanent || delay === undefined) {
         if (asking.askAgain && !proofFailed) {
-          return attemptSubscribe({ topicID, options, attempt: 0, asking, rearmed: true })
+          return attemptSubscribe({
+            topicID,
+            options: topicOptions.get(topicID),
+            attempt: 0,
+            asking,
+            rearmed: true,
+          })
         }
         subscriptions.set(topicID, {
           kind: 'refused',

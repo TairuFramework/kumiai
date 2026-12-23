@@ -1,6 +1,6 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { FakeHub } from '@kumiai/rpc-testing'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createGroupPeer, type GroupPeer } from '../src/peer.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
@@ -41,6 +41,7 @@ function createStartingPeer() {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const release of releases.splice(0)) release()
   await Promise.all(peers.splice(0).map((peer) => peer.dispose()))
 })
@@ -51,6 +52,7 @@ describe('calls made while the peer starts', () => {
     const gathered = peer.protocol('chat').gather('chat/echo', { param: {}, timeoutMs: 20 })
     expect(await gathered).toEqual([])
     start()
+    await peer.resync()
     await settle()
     expect(hub.published).toEqual([])
   }, 2_000)
@@ -60,6 +62,7 @@ describe('calls made while the peer starts', () => {
     const requested = peer.protocol('chat').request('chat/echo', { param: {}, timeoutMs: 20 })
     await expect(requested).rejects.toThrow('timed out after 20ms')
     start()
+    await peer.resync()
     await settle()
     expect(hub.published).toEqual([])
   }, 2_000)
@@ -77,13 +80,47 @@ describe('calls made while the peer starts', () => {
   }, 2_000)
 
   test('the time spent starting counts against the timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { hub, peer, start } = createStartingPeer()
-    const began = performance.now()
-    const gathered = peer.protocol('chat').gather('chat/echo', { param: {}, timeoutMs: 600 })
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    const ended: Array<string> = []
+    const surface = peer.protocol('chat')
+    void surface
+      .gather('chat/echo', { param: {}, timeoutMs: 600 })
+      .then((replies) => ended.push(`gather ${replies.length}`))
+    void surface
+      .request('chat/echo', { param: {}, timeoutMs: 600 })
+      .catch((error: Error) => ended.push(error.message))
+    await vi.advanceTimersByTimeAsync(400)
     start()
-    expect(await gathered).toEqual([])
-    expect(hub.published).toHaveLength(1)
-    expect(performance.now() - began).toBeLessThan(950)
+    await vi.waitFor(() => expect(hub.published).toHaveLength(2))
+    expect(ended).toEqual([])
+    await vi.advanceTimersByTimeAsync(200)
+    expect(ended).toEqual(['gather 0', 'Broadcast request "chat/echo" timed out after 600ms'])
+  }, 5_000)
+
+  test('a request that ends while its subscription is open is not sent', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { hub, peer, start } = createStartingPeer()
+    const subscribe = hub.subscribe.bind(hub)
+    let acknowledge = (): void => {}
+    const acknowledged = new Promise<void>((resolve) => {
+      acknowledge = resolve
+    })
+    let asked = false
+    hub.subscribe = async (params) => {
+      asked = true
+      await acknowledged
+      await subscribe(params)
+    }
+    const requested = peer.protocol('chat').request('chat/echo', { param: {}, timeoutMs: 600 })
+    const timedOut = expect(requested).rejects.toThrow('timed out after 600ms')
+    await vi.advanceTimersByTimeAsync(400)
+    start()
+    await vi.waitFor(() => expect(asked).toBe(true))
+    await vi.advanceTimersByTimeAsync(200)
+    await timedOut
+    acknowledge()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(hub.published).toEqual([])
   }, 5_000)
 })
