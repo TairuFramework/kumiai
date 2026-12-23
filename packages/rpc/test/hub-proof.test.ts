@@ -1,6 +1,6 @@
 import { RequestError, RequestTimeoutError } from '@enkaku/client'
 import { EnkakuErrors } from '@enkaku/protocol'
-import { normalizeDID } from '@kokuin/token'
+import { normalizeDID, TokenErrors } from '@kokuin/token'
 import * as hubChain from '@kumiai/hub-chain'
 import {
   decodeHubStatement,
@@ -512,6 +512,7 @@ test.each([
     'denied access',
     () => new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Access denied' })),
   ],
+  ['an invalid token', () => TokenErrors.create('INVALID_TOKEN')],
   [
     'a changed store',
     () => new HubStoreChangedError({ expectedStoreID: 'store', observedStoreID: 'other' }),

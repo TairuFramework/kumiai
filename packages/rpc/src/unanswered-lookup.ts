@@ -1,6 +1,6 @@
-import { ServerAuthenticationError } from '@enkaku/client'
 import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { EnkakuErrors } from '@enkaku/protocol'
+import { TokenErrors } from '@kokuin/token'
 import { getHubErrorReason } from '@kumiai/hub-protocol'
 import { getErrorDetails } from '@sozai/error'
 
@@ -34,7 +34,6 @@ export function isUnansweredLookup(error: unknown): boolean {
   const reason = getHubErrorReason(error)
   if (reason !== null) return reason === 'RATE_LIMITED'
   if (
-    error instanceof ServerAuthenticationError ||
     isReplyAuthenticationFailure(error) ||
     EnkakuErrors.isDirect(error, 'REPLAY_DETECTED', 'INVALID_ERROR_REPLY')
   )
@@ -51,6 +50,7 @@ export function isUnansweredLookup(error: unknown): boolean {
       'cancelled',
       'unsupported',
     )
+  if (details?.namespace === 'KK') return TokenErrors.isDirect(error, 'ISSUER_RESOLUTION_FAILED')
   if (error instanceof Error && 'code' in error && !details) return false
   return isPlainError(error)
 }
