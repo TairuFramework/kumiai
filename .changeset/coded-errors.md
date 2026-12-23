@@ -61,7 +61,7 @@ Both `@kumiai/rpc` and `@kumiai/hub-client` now treat an HTTP failure from a pro
 - A failed settlement hook is `KM01 SETTLEMENT_HOOK_FAILED`. Read the code of the hook's own error from `cause`.
 - Shutdown failures are a `ShutdownError` (`KM01 SHUTDOWN_FAILED`) instead of an `AggregateError`. Read every failure from `errors`, which is one flat list.
 
-Settlement no longer retries an error because its text contains `connection` or `transport`. A storage adapter must throw an `08` error when a lost connection means the operation did not run, and an `09` error when it may have run. Settlement retries both, except an `09` while a commit is installed or lost ledger entries are stored: the group then fails with `KM09 SETTLEMENT_WRITE_INTERRUPTED`. A plain error is not retried. Custom hub registries must pass on the coded errors of `@kumiai/hub-client`.
+Settlement no longer retries an error because its text contains `connection` or `transport`. A storage adapter must throw an `08` error when a lost connection means the operation did not run, and an `09` error when it may have run. Settlement retries both, except an `09` while it installs a commit or stores lost ledger entries: the group then fails with `KM09 GROUP_WRITE_INTERRUPTED`, and opening the device again settles it. A plain error is not retried. Custom hub registries must pass on the coded errors of `@kumiai/hub-client`.
 
 ### MLS
 

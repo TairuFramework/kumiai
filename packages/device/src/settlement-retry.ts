@@ -8,7 +8,7 @@ function isTerminal(error: unknown): boolean {
   return (
     DeviceErrors.is(
       error,
-      'SETTLEMENT_WRITE_INTERRUPTED',
+      'GROUP_WRITE_INTERRUPTED',
       'GROUP_REJOINING',
       'GROUP_REJOIN_INTERRUPTED',
       'HUB_CHANGING',

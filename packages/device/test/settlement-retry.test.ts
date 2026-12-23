@@ -82,7 +82,7 @@ test.each([
   ['an unauthenticated reply', new second.ServerAuthenticationError({ reason: 'REPLY_UNSIGNED' })],
   [
     'a settlement write that may have been applied',
-    DeviceErrors.create('SETTLEMENT_WRITE_INTERRUPTED', {
+    DeviceErrors.create('GROUP_WRITE_INTERRUPTED', {
       cause: StorageErrors.create('WRITE_INTERRUPTED'),
     }),
   ],

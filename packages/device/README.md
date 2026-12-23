@@ -136,8 +136,10 @@ Shutdown failures reject with a `ShutdownError` (`SHUTDOWN_FAILED`). Its `errors
 Settlement retries hub refusals, request errors, failed fetches, and any error of category `08` (unavailable) or `09` (outcome unknown).
 The text of an error is not read, so a custom hub registry must keep the errors of `@kumiai/hub-client` intact.
 It does not retry errors that mean the group is being stopped or replaced, or a reply that failed authentication.
-A `09` from storage while a commit is installed, or while lost ledger entries are stored, is not retried either: the group fails with
-`SETTLEMENT_WRITE_INTERRUPTED` and is listed in `failedGroups()`. Opening the device again settles it from the stored state.
+A `09` from storage while settlement installs a commit or stores lost ledger entries is not retried either: the group fails with
+`GROUP_WRITE_INTERRUPTED` and is listed in `failedGroups()`. Open the device again to settle it from the stored state.
+Outside settlement, the same `09` during a commit or an incoming commit does not fail the group. If the write was applied, the group
+can read as one epoch behind until its next commit. Opening the device again also corrects this.
 
 ## Storage
 

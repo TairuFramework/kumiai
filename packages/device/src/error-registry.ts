@@ -64,7 +64,7 @@ export const DeviceErrors = defineErrors('KM', {
   MEMBER_UNKNOWN: 'notFound',
   SETTLEMENT_PENDING: 'outcomeUnknown',
   SETTLEMENT_HOOK_FAILED: 'internal',
-  SETTLEMENT_WRITE_INTERRUPTED: 'outcomeUnknown',
+  GROUP_WRITE_INTERRUPTED: 'outcomeUnknown',
   RECOVERY_UNAVAILABLE: 'unavailable',
 
   ENVELOPE_TOO_LARGE: 'invalid',

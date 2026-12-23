@@ -16,7 +16,7 @@ import type { Runtime } from '@sozai/runtime'
 import type { DeviceControllerChains } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { AnchorMismatchError, GroupRecordConflictError, HubStoreMismatchError } from './errors.js'
-import { settlementHook, settlementWrite } from './hook-errors.js'
+import { groupWrite, settlementHook } from './hook-errors.js'
 import {
   compareSnapshots,
   type GroupSnapshot,
@@ -291,7 +291,7 @@ export function createDeviceGroupRegistry<TScope>(
           })
         },
         mutate: (fn) =>
-          settlementWrite(() =>
+          groupWrite(() =>
             registry.withHandleReplacingInTransaction({
               groupID,
               options,
@@ -347,7 +347,7 @@ export function createDeviceGroupRegistry<TScope>(
       }),
     replaceRecovery: (input) => install({ input, source: { cause: 'recovery' } }),
     adoptJournalled: ({ groupID, blob, restore }) =>
-      settlementWrite(() =>
+      groupWrite(() =>
         storage.withTransaction(storage.base, async (tx) => {
           const entry = await (await storage.group(tx, groupID)).commitJournal.get()
           if (entry == null || !equalBytes(entry.journal, blob))

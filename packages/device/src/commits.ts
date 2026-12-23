@@ -54,7 +54,7 @@ import {
   NoHubError,
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
-import { settlementHook, settlementWrite } from './hook-errors.js'
+import { groupWrite, settlementHook } from './hook-errors.js'
 import type { CommitReceipt } from './records.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
@@ -219,7 +219,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     const candidate = await registry
       .access(groupID)
       .read(async (handle) => serializeGroupState(handle))
-    await settlementWrite(() =>
+    await groupWrite(() =>
       storage.withTransaction(storage.base, async (tx) => {
         const records = (await storage.device(tx)).groups
         const group = await records.get(groupID)

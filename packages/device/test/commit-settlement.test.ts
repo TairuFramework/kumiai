@@ -601,7 +601,7 @@ test('replay reports lost entries whose receipt may have been stored', async () 
   const error = await commits
     .replay({ replay: async () => ({ reenact: ['owed'] }), commit })
     .catch((error: unknown) => error)
-  expect(DeviceErrors.isDirect(error, 'SETTLEMENT_WRITE_INTERRUPTED')).toBe(true)
+  expect(DeviceErrors.isDirect(error, 'GROUP_WRITE_INTERRUPTED')).toBe(true)
   expect(isRetryableSettlementError(error)).toBe(false)
   expect(commit).not.toHaveBeenCalled()
   expect(

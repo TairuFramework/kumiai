@@ -65,7 +65,6 @@ test.each<StorageFault>(['not sent', 'not applied', 'applied'])(
     let position = 0
     do {
       position++
-      process.stderr.write(' \n')
       const { epoch } = await a.snapshot()
       failWrite(position, fault)
       const outcome = await commit(position).then(
@@ -214,7 +213,7 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
         const [failure] = alice.failedGroups()
         if (failure != null) {
           stopped++
-          expect(getErrorDetails(failure.error)?.reason).toBe('SETTLEMENT_WRITE_INTERRUPTED')
+          expect(getErrorDetails(failure.error)?.reason).toBe('GROUP_WRITE_INTERRUPTED')
           await alice.dispose()
           device = await createDevice({
             ...params,

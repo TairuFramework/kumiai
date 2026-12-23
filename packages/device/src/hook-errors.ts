@@ -9,13 +9,13 @@ export class SettlementHookError extends CodedError {
   }
 }
 
-export async function settlementWrite<TValue>(write: () => Promise<TValue>): Promise<TValue> {
+export async function groupWrite<TValue>(write: () => Promise<TValue>): Promise<TValue> {
   try {
     return await write()
   } catch (error) {
     if (!hasCategory(error, 'outcomeUnknown')) throw error
-    throw DeviceErrors.create('SETTLEMENT_WRITE_INTERRUPTED', {
-      message: 'A settlement write may have been applied',
+    throw DeviceErrors.create('GROUP_WRITE_INTERRUPTED', {
+      message: 'A group state write may have been applied',
       cause: error,
     })
   }
