@@ -13,7 +13,7 @@ import type {
   GroupHealth,
 } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
-import { asRefusal, GroupRecordConflictError, NoHubError } from './errors.js'
+import { GroupRecordConflictError, NoHubError } from './errors.js'
 import { createDeviceGroupView } from './group.js'
 import { createGroupPresence } from './group-members.js'
 import { buildDeviceGroupPeer } from './group-peer.js'
@@ -28,6 +28,7 @@ import { PRESENCE_PROTOCOL, type presenceProtocol } from './presence-protocol.js
 import type { PresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
 import { createDeviceRecovery, type RecoveryReason } from './recovery.js'
+import { asRefusal } from './refusal.js'
 import { isRetryableSettlementError } from './settlement-retry.js'
 import type { TaskScope } from './tasks.js'
 

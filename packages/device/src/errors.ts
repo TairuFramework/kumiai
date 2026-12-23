@@ -1,5 +1,5 @@
 import { PeerErrors } from '@kumiai/rpc'
-import { CodedError, hasCategory } from '@sozai/error'
+import { CodedError } from '@sozai/error'
 
 import { DeviceErrors } from './error-registry.js'
 
@@ -7,6 +7,28 @@ export class DeviceDisposedError extends CodedError {
   constructor() {
     super(DeviceErrors.params('DEVICE_DISPOSED', { message: 'Device is disposed' }))
     this.name = 'DeviceDisposedError'
+  }
+}
+
+function flattenFailures(errors: Array<unknown>): Array<unknown> {
+  return errors.flatMap((error) =>
+    error instanceof ShutdownError || error instanceof AggregateError
+      ? flattenFailures(error.errors)
+      : [error],
+  )
+}
+
+export class ShutdownError extends CodedError {
+  #errors: Array<unknown>
+
+  constructor(message: string, errors: Array<unknown>) {
+    super(DeviceErrors.params('SHUTDOWN_FAILED', { message }))
+    this.name = 'ShutdownError'
+    this.#errors = flattenFailures(errors)
+  }
+
+  get errors(): Array<unknown> {
+    return this.#errors
   }
 }
 
@@ -92,15 +114,6 @@ export class HubChangeUnsupportedError extends CodedError {
   get groupID(): string {
     return this.#groupID
   }
-}
-
-export function asRefusal(failure: unknown): unknown {
-  return hasCategory(failure, 'outcomeUnknown')
-    ? DeviceErrors.create('GROUP_PEER_MISSING', {
-        message: 'Group has no active peer',
-        cause: failure,
-      })
-    : failure
 }
 
 export type StoppedCallOptions = { interrupted?: boolean }

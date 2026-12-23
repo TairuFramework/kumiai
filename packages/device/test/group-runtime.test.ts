@@ -17,7 +17,7 @@ for (const stage of ['source', 'build'] as const) {
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const dispose = vi.fn(async () => {
-      throw new Error('dispose failed')
+      throw new AggregateError([new Error('epoch failed'), new Error('mux failed')])
     })
     const drained = vi.fn(async () => {})
     const peer: GroupPeer<Record<string, never>> = {
@@ -62,7 +62,10 @@ for (const stage of ['source', 'build'] as const) {
         ? expect(stopping).rejects.toMatchObject({
             reason: 'SHUTDOWN_FAILED',
             message: 'Group shutdown failed',
-            cause: { errors: [expect.objectContaining({ message: 'dispose failed' })] },
+            errors: [
+              expect.objectContaining({ message: 'epoch failed' }),
+              expect.objectContaining({ message: 'mux failed' }),
+            ],
           })
         : expect(stopping).resolves.toBeUndefined()
     release.resolve()

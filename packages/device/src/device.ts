@@ -11,7 +11,12 @@ import type {
   DeviceProtocols,
 } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
-import { DeviceDisposedError, GroupForgottenError, GroupRecordConflictError } from './errors.js'
+import {
+  DeviceDisposedError,
+  GroupForgottenError,
+  GroupRecordConflictError,
+  ShutdownError,
+} from './errors.js'
 import { copyDeviceEvent } from './events.js'
 import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
@@ -465,11 +470,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } catch (error) {
           errors.push(error)
         }
-        if (errors.length > 0)
-          throw DeviceErrors.create('SHUTDOWN_FAILED', {
-            message: 'Device shutdown failed',
-            cause: new AggregateError(errors),
-          })
+        if (errors.length > 0) throw new ShutdownError('Device shutdown failed', errors)
       })
       return disposing
     },

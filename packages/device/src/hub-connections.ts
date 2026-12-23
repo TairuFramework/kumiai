@@ -20,7 +20,7 @@ import { toB64U } from '@sozai/codec'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
-import { HubChainsUnsupportedError } from './errors.js'
+import { HubChainsUnsupportedError, ShutdownError } from './errors.js'
 import { createHubIdentityResolver } from './hub-identity.js'
 import { checkHubConnection, createHubRegistry } from './hub-registry.js'
 import { createHubAddresses } from './hub-url.js'
@@ -449,11 +449,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
       )
-      if (errors.length > 0)
-        throw DeviceErrors.create('SHUTDOWN_FAILED', {
-          message: 'Hub shutdown failed',
-          cause: new AggregateError(errors),
-        })
+      if (errors.length > 0) throw new ShutdownError('Hub shutdown failed', errors)
     },
   }
 }

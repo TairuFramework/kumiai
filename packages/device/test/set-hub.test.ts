@@ -32,6 +32,7 @@ import {
   HubChangeUnsupportedError,
   HubChangingError,
   HubUnavailableError,
+  ShutdownError,
 } from '../src/errors.js'
 import * as runtimeModule from '../src/group-runtime.js'
 import * as localLogModule from '../src/local-log-hub.js'
@@ -114,6 +115,7 @@ async function createHub(serverDID: string) {
     asked: asked.promise,
     beforeInfo: async () => {},
     onOpen: () => {},
+    onDispose: () => {},
     lose: () => {
       hub.down = true
       back = Promise.withResolvers()
@@ -185,7 +187,7 @@ async function createHub(serverDID: string) {
     },
     reconnect: async () => !hub.down,
     retryNow: async () => !hub.down,
-    dispose: async () => {},
+    dispose: async () => hub.onDispose(),
   }
   return hub
 }
@@ -205,6 +207,7 @@ function observe() {
     fail: (_error: Error) => {},
     afterStop: async () => {},
     afterSettle: async () => {},
+    beforeStopped: async () => {},
     running: () => runtimes.filter((runtime) => !runtime.status().stopped),
   }
   const createLog = localLogModule.createLocalLogHub
@@ -218,6 +221,10 @@ function observe() {
       settle: async (peer, signal) => {
         await params.settle?.(peer, signal)
         await observed.afterSettle()
+      },
+      stopped: async () => {
+        await params.stopped?.()
+        await observed.beforeStopped()
       },
     })
     observed.fail = (error) => params.onFailure?.(error)
@@ -1319,3 +1326,33 @@ test('a crash after any write leaves one log source and loses no message', async
   }
   expect(boundaries).toBeGreaterThan(2)
 }, 120_000)
+
+test('a failed device shutdown lists every group and hub failure in one place', async () => {
+  const f = await setup()
+  const { device } = await f.open()
+  const first = await device.createGroup()
+  const second = await device.createGroup()
+  await Promise.all([active(first), active(second)])
+  await first.setHub({ hub: hubURL })
+  await second.setHub({ hub: otherURL })
+  await Promise.all([active(first), active(second)])
+  const failures = ['hub', 'other', 'group'].map((name) => new Error(`${name} failed to close`))
+  const [hubFailure, otherFailure, groupFailure] = failures
+  f.hub.onDispose = () => {
+    throw hubFailure
+  }
+  f.other.onDispose = () => {
+    throw otherFailure
+  }
+  f.observed.beforeStopped = async () => {
+    f.observed.beforeStopped = async () => {}
+    throw groupFailure
+  }
+  cleanup.length = 0
+  const error = await device.dispose().catch((error: unknown) => error)
+  expect(error).toBeInstanceOf(ShutdownError)
+  if (!(error instanceof ShutdownError)) return
+  expect(getErrorDetails(error)).toMatchObject({ code: 'KM01', reason: 'SHUTDOWN_FAILED' })
+  expect(new Set(error.errors)).toEqual(new Set(failures))
+  expect(error.errors).toHaveLength(3)
+}, 60_000)

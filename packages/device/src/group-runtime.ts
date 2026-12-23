@@ -5,10 +5,11 @@ import type { Logger } from '@sozai/log'
 
 import type { DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
-import { asRefusal, DeviceDisposedError, HubUnavailableError } from './errors.js'
+import { DeviceDisposedError, HubUnavailableError, ShutdownError } from './errors.js'
 import { createGroupHub, type GroupHub } from './group-hub.js'
 import type { DevicePresence } from './presence.js'
 import type { DeviceRecovery } from './recovery.js'
+import { asRefusal } from './refusal.js'
 import { createTaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
 
@@ -238,11 +239,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           } catch (error) {
             errors.push(error)
           }
-          if (errors.length > 0)
-            throw DeviceErrors.create('SHUTDOWN_FAILED', {
-              message: 'Group shutdown failed',
-              cause: new AggregateError(errors),
-            })
+          if (errors.length > 0) throw new ShutdownError('Group shutdown failed', errors)
         } finally {
           clearTimeout(timer)
         }
