@@ -67,6 +67,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     onUnconfirmedWrite: (groupID): void => {
       if (runtimes.has(groupID)) mover.wake(groupID)
     },
+    onReloadFailed: (groupID, error): void => {
+      params.logger?.error('Group state reload failed', { groupID, error })
+      const runtime = runtimes.get(groupID)
+      if (runtime != null) void fail(groupID, runtime, error)
+    },
     hooks: {
       joined: async (tx, event) => {
         joining.add(event.snapshot.groupID)

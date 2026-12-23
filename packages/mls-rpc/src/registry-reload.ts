@@ -1,9 +1,16 @@
+import { hasCategory } from '@sozai/error'
+
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { RegistryCore } from './registry-core.js'
 import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryMutations } from './registry-mutations.js'
 import type { RegistryReceive } from './registry-receive.js'
-import { type Entry, RECEIVE_FLUSH_MS } from './registry-types.js'
+import {
+  type Entry,
+  GroupHandleConflictError,
+  GroupHandleLockedError,
+  RECEIVE_FLUSH_MS,
+} from './registry-types.js'
 
 export type GroupReload = { dropped: Promise<void> }
 
@@ -15,6 +22,14 @@ export type RegistryReloadParams<TScope> = {
   receive: RegistryReceive<TScope>
 }
 type RetireParams<TScope> = { groupID: string; entry: Entry<TScope> }
+
+function isRetryable(error: unknown): boolean {
+  return (
+    hasCategory(error, 'unavailable', 'outcomeUnknown') ||
+    error instanceof GroupHandleConflictError ||
+    error instanceof GroupHandleLockedError
+  )
+}
 
 export class RegistryReload<TScope> {
   #params: RegistryReloadParams<TScope>
@@ -34,7 +49,13 @@ export class RegistryReload<TScope> {
     if (entry == null) facade.invalidate(groupID)
     if (entry == null || core.disposed) return { dropped: Promise.resolve() }
     if (!entry.active && this.#drop({ groupID, entry })) return { dropped: Promise.resolve() }
-    entry.retirement ??= Promise.race([this.#retire({ groupID, entry }), this.#disposed.promise])
+    if (entry.retirement == null) {
+      const retirement = Promise.race([this.#retire({ groupID, entry }), this.#disposed.promise])
+      entry.retirement = retirement
+      retirement.catch(() => {
+        entry.retirement = null
+      })
+    }
     return { dropped: entry.retirement }
   }
 
@@ -63,13 +84,17 @@ export class RegistryReload<TScope> {
     while (this.#isCurrent(params)) {
       try {
         if (entry.intent != null) await entry.intent.settled
-        else if (entry.uncertainOpen != null) await this.#pause()
-        else if (durableOpen.openStaging.has(groupID)) await durableOpen.openTails.get(groupID)
+        else if (entry.uncertainOpen != null) {
+          if (entry.uncertainOpen.error != null) throw entry.uncertainOpen.error
+          await this.#pause()
+        } else if (durableOpen.openStaging.has(groupID)) await durableOpen.openTails.get(groupID)
         else if (entry.writeGate != null) await entry.writeGate
         else if (entry.receiverDirty > 0 || entry.receiverFlush != null)
           await facade.flushReceives(groupID)
         else await mutations.runLocked({ groupID, entry, fn: async () => this.#drop(params) })
-      } catch {
+      } catch (error) {
+        if (!this.#isCurrent(params)) return
+        if (!isRetryable(error)) throw error
         await this.#pause()
       }
     }

@@ -1,6 +1,7 @@
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import { createRegistryGroupCrypto, GroupHandleRegistryDisposedError } from '@kumiai/mls-rpc'
 import { APP_TOPIC_LABEL } from '@kumiai/rpc'
+import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -862,6 +863,8 @@ test('a reload keeps frames spent that no write has stored yet', async () => {
   await expect((await crypto(s.restart())).unwrap({ bytes: frame })).rejects.toThrow()
 })
 
+const StorageErrors = defineErrors('ST', { CONNECTION_DOWN: 'unavailable' })
+
 test('a reload keeps the cached state until a failed receiver write has been saved', async () => {
   const s = await setup()
   const { groupID, aliceRegistry, bobRegistry } = s
@@ -877,7 +880,7 @@ test('a reload keeps the cached state until a failed receiver write has been sav
   await bobCrypto.unwrap({ bytes: frame })
   let down = true
   s.bobMember.store.intercept('save', (save) => async (params) => {
-    if (down) throw new Error('connection lost')
+    if (down) throw StorageErrors.create('CONNECTION_DOWN')
     return await save(params)
   })
   const { dropped } = await bobRegistry.reload(groupID)

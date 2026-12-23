@@ -7,12 +7,12 @@ import {
   createInvite,
   createKeyPackageBundle,
   encodeGroupAnchor,
+  GroupHandle,
   processWelcome,
   removeMember,
   restoreGroupState,
   serializeGroupState,
   signLedgerEntry,
-  GroupHandle,
 } from '@kumiai/mls'
 import {
   buildLedgerCommit,

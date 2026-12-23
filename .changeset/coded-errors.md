@@ -79,7 +79,15 @@ For `CommitRejectedError`, `LeafBindingError`, `LeafLapsedError` and `RevokeProo
 
 `@kumiai/mls-rpc` exports `GroupStateErrors`. On `MissingGroupMLSStateError`, `.code` now holds a `KM` category and `.reason` holds the old code. The check `error.code === 'GROUP_MLS_STATE_MISSING'` still compiles but never matches. Use `GroupStateErrors.isDirect(error, 'GROUP_MLS_STATE_MISSING')` instead. A replacement that its precondition refuses now fails with `GROUP_STATE_PRECONDITION_REFUSED` instead of a plain error with the same message.
 
-`GroupHandleRegistry` has a new `reload(groupID)`. Call it after a transaction that wrote the group state rejects at its commit, because the write may have been applied. It returns `{ dropped }` at once. The promise resolves when reads take the state from storage. It waits for running sends and receives, for an open transaction of the group, and for received frames to be saved. A sender generation that was given out is never used again, also when the send failed or the cached state was dropped during the send.
+`GroupHandleRegistry` has a new `reload(groupID)`. Call it after a transaction that wrote the group state rejects at its commit, because the write may have been applied. It returns `{ dropped }` at once. The promise resolves when reads take the state from storage. It waits for running receives, for an open transaction of the group, and for received frames to be saved. It rejects if those frames cannot be saved with an error that is neither `08` nor `09`. `@kumiai/device` then fails the group with that error.
+
+The registry now allocates one sender generation per encryption. This changes the API:
+
+- `GroupHandleRegistry.encrypt({ groupID, plaintext, aad })` replaces `withSenderHandle`. Call it once for each message.
+- `HandleAccess` requires `encrypt(params)`. A custom access over a registry calls `registry.encrypt`.
+- `withHandle`, `withHandleReplacing` and `withHandleReplacingInTransaction` refuse a callback that encrypts an application message, before its state is saved.
+- `withReceiveHandle` passes a `ReceiveHandle`, which cannot encrypt or be cloned. Its callback runs again if the cached state was replaced meanwhile, and can return `{ finish }` for work that must happen once.
+- `MLSEncryptorRegistry` requires `encrypt` instead of `withSenderHandle`.
 
 Instances of `GroupHandleConflictError` now have `.name` set to `'GroupHandleConflictError'` instead of `'Error'`.
 

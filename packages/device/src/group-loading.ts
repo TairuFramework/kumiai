@@ -171,6 +171,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           notify()
         },
         source: async (signal) => {
+          await registry.retryReload(record.groupID)
           await registry.snapshot(record.groupID)
           load.prunePresence(record.groupID)
           await commits.journal.get()

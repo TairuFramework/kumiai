@@ -213,6 +213,7 @@ export class RegistryDurableOpen<TScope> {
         entry.uncertainOpenDelay = RECEIVE_FLUSH_MS
         this.#params.facade.invalidate(groupID)
       } catch (error) {
+        pending.error = error
         if (this.#params.core.entries.get(groupID) === entry && entry.uncertainOpen === pending) {
           entry.uncertainOpenDelay = Math.min(entry.uncertainOpenDelay * 2, 15_000)
           this.#params.receive.scheduleReceiveFlush(groupID, entry)

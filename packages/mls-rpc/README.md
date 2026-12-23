@@ -142,6 +142,26 @@ Cold transaction-scope reads publish restored state to the shared cache before c
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
 A newer epoch can revive a deleted group. A replayed old Welcome cannot.
 
+### Sending and receiving
+
+`encrypt({ groupID, plaintext, aad })` encrypts one message. It allocates one sender generation per encryption,
+and only from a range that this registry has reserved in the store. Call it once for each message.
+A generation is not returned when the encryption or the send fails.
+
+`withHandle`, `withHandleReplacing` and `withHandleReplacingInTransaction` callbacks must not encrypt application
+messages. A callback that moves the sender generation is refused before its state is saved.
+Do not encrypt with a handle passed by `readHandle` or with a clone of it either.
+
+`withReceiveHandle(groupID, fn)` passes a `ReceiveHandle`, which cannot encrypt or be cloned.
+`fn` runs again if the cached state was replaced while it ran, so it must have no side effects outside the handle.
+Return `{ result, accepted }`, or `{ finish }` to do such work once: `finish()` runs synchronously,
+only for the attempt that counts, and returns `{ result, accepted }`.
+
+`reload(groupID)` returns `{ dropped }`. The promise rejects if received frames cannot be saved with an error that is
+neither `08` nor `09`. The cached state stays in use then, and a later `reload` tries again.
+
+A custom `HandleAccess` must implement `encrypt(params)`. An access over a registry calls `registry.encrypt`.
+
 `dispose()` does not wait for host receive callbacks to finish.
 A `withReceiveHandle` callback that finishes after disposal starts rejects with the exported
 `GroupHandleRegistryDisposedError` (`Group handle registry is disposed`) and never returns its decrypt result.
@@ -149,7 +169,7 @@ That callback's consumed state is not persisted, so a restarted registry can ope
 
 ## `MLSEncryptor`
 
-The registry runs each `withSenderHandle` and `withReceiveHandle` callback under the group's mutex,
+The registry runs each `encrypt` and each `withReceiveHandle` callback under the group's mutex,
 shared by every encryptor of the group. Concurrent `decrypt` calls open in batches of up to 64 in
 one `withReceiveHandle` call, which reports how many frames advanced the ratchet.
 

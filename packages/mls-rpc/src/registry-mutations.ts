@@ -18,6 +18,7 @@ import {
   type DurableMutationParams,
   type Entry,
   GroupHandleConflictError,
+  GroupHandleLockedError,
   GroupStateUncertainError,
   MissingGroupMLSStateError,
   type RunLockedParams,
@@ -457,7 +458,9 @@ export class RegistryMutations<TScope> {
       }
       if ('retry' in outcome) {
         if (this.#params.core.runtime.monotonicNow() >= deadline) {
-          throw new Error(`Group ${groupID} handle could not be held after repeated invalidation`)
+          throw new GroupHandleLockedError(
+            `Group ${groupID} handle could not be held after repeated invalidation`,
+          )
         }
         continue
       }
@@ -603,7 +606,7 @@ export class RegistryMutations<TScope> {
     timer = this.#params.core.scheduleMutexTimeout.call(
       this.#params.facade,
       () => {
-        lockError = new Error(
+        lockError = new GroupHandleLockedError(
           `Group ${groupID} handle is locked: no operation released it within ${this.#params.core.mutexTimeoutMs}ms`,
         )
         controller.abort(lockError)

@@ -52,6 +52,7 @@ export type DeviceGroupRegistryParams<TScope> = {
   addresses?: Pick<HubAddresses, 'canonical'>
   onHubChange?(change: SavedHubChange): void
   onUnconfirmedWrite?(groupID: string): void
+  onReloadFailed?(groupID: string, error: unknown): void
 }
 export type SavedHubChange = { groupID: string; hubChange: HubChange | null; revision: number }
 export type InstallGroupParams<TScope> = {
@@ -96,6 +97,7 @@ export type DeviceGroupRegistry<TScope> = {
   stateHooks: GroupStateHooks<TScope>
   access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): DeviceHandleAccess
   snapshot(groupID: string): Promise<GroupSnapshot>
+  retryReload(groupID: string): Promise<void>
   seed(params: SeedDeviceGroupParams<TScope>): Promise<void>
   adoptOwn(params: AdoptOwnParams<TScope>): Promise<void>
   adoptJournalled(params: AdoptJournalledParams<TScope>): Promise<void>
@@ -153,6 +155,19 @@ export function createDeviceGroupRegistry<TScope>(
   }
   const transactions = new Map<TScope, Map<string, CommittedState>>()
   const uncertain = new Set<string>()
+  const failedReloads = new Set<string>()
+  const reload = async (groupID: string) => {
+    try {
+      await registry.reload(groupID).dropped
+    } catch (error) {
+      failedReloads.add(groupID)
+      throw error
+    }
+    failedReloads.delete(groupID)
+    uncertain.delete(groupID)
+    forgetCommitted(groupID)
+    params.onUnconfirmedWrite?.(groupID)
+  }
   const written = new Map<TScope, Set<string>>()
   const withTransaction: DeviceStorage<TScope>['withTransaction'] = async (scope, fn) => {
     if (storage.isTransactionBound(scope)) return storage.withTransaction(scope, fn)
@@ -173,11 +188,7 @@ export function createDeviceGroupRegistry<TScope>(
       for (const groupID of finished ? touched : []) {
         uncertain.add(groupID)
         forgetCommitted(groupID)
-        void registry.reload(groupID).dropped.then(() => {
-          uncertain.delete(groupID)
-          forgetCommitted(groupID)
-          params.onUnconfirmedWrite?.(groupID)
-        })
+        void reload(groupID).catch((error) => params.onReloadFailed?.(groupID, error))
       }
       throw error
     }
@@ -427,6 +438,9 @@ export function createDeviceGroupRegistry<TScope>(
             source: { cause: 'recovery' },
           }),
       }
+    },
+    retryReload: async (groupID) => {
+      if (failedReloads.has(groupID)) await reload(groupID)
     },
     snapshot: async (groupID) => {
       const held = committed.get(groupID)

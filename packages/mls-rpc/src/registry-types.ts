@@ -301,7 +301,7 @@ export type Entry<TScope> = {
   receiverFlushing: number
   receiverTimer: ScheduledTask | null
   receiverFlush: Promise<void> | null
-  uncertainOpen: { epoch: number; stateVersion: number } | null
+  uncertainOpen: { epoch: number; stateVersion: number; error?: unknown } | null
   uncertainOpenRead: Promise<void> | null
   uncertainOpenDelay: number
   mutations: number
@@ -333,6 +333,8 @@ export class GroupHandleRegistryDisposedError extends Error {
     this.name = 'GroupHandleRegistryDisposedError'
   }
 }
+
+export class GroupHandleLockedError extends Error {}
 
 export class GroupHandleConflictError extends CodedError {
   constructor(groupID: string, options?: ErrorOptions) {
