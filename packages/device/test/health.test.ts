@@ -1,5 +1,10 @@
-import { expect, test } from 'vitest'
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import { createRuntime } from '@sozai/runtime'
+import { expect, test, vi } from 'vitest'
 
+import { createDevice } from '../src/device.js'
+import { copyDeviceEvent } from '../src/events.js'
 import { equalHealth, type GroupHealthFacts, groupHealth } from '../src/health.js'
 
 const base: GroupHealthFacts = {
@@ -92,10 +97,6 @@ test('health equality compares error identity', () => {
 })
 
 test('device health follows replay and shutdown, and preserves event error identity', async () => {
-  const { createMemoryDeviceWorld } = await import('@kumiai/device-testing')
-  const { randomDeviceIdentity } = await import('@kumiai/mls-rpc-testing')
-  const { createRuntime } = await import('@sozai/runtime')
-  const { createDevice } = await import('../src/device.js')
   const device = await createDevice({
     identity: await randomDeviceIdentity(),
     storage: await createMemoryDeviceWorld().open(),
@@ -109,7 +110,6 @@ test('device health follows replay and shutdown, and preserves event error ident
   })
   const group = await device.createGroup()
   await expect(group.recover()).rejects.toMatchObject({ name: 'NoHubError' })
-  const { vi } = await import('vitest')
   await vi.waitFor(() =>
     expect(group.health()).toMatchObject({ running: true, activation: 'active', hub: 'none' }),
   )
@@ -122,7 +122,6 @@ test('device health follows replay and shutdown, and preserves event error ident
 })
 
 test('health event copying keeps the blocked error object', async () => {
-  const { copyDeviceEvent } = await import('../src/events.js')
   const error = new Error('hook failed')
   const event = { groupID: 'group', health: groupHealth({ ...base, settlementError: error }) }
   const copied = copyDeviceEvent(event)
@@ -132,11 +131,6 @@ test('health event copying keeps the blocked error object', async () => {
 })
 
 test('a failed group reports no peer and manual recovery rejects with its original failure', async () => {
-  const { createMemoryDeviceWorld } = await import('@kumiai/device-testing')
-  const { randomDeviceIdentity } = await import('@kumiai/mls-rpc-testing')
-  const { createRuntime } = await import('@sozai/runtime')
-  const { vi } = await import('vitest')
-  const { createDevice } = await import('../src/device.js')
   const error = new Error('handler factory failed')
   const device = await createDevice({
     identity: await randomDeviceIdentity(),
@@ -164,11 +158,6 @@ test('a failed group reports no peer and manual recovery rejects with its origin
 
 for (const action of ['forget', 'dispose', 'recover', 'throw'] as const) {
   test(`a health listener can ${action} without breaking the device`, async () => {
-    const { createMemoryDeviceWorld } = await import('@kumiai/device-testing')
-    const { randomDeviceIdentity } = await import('@kumiai/mls-rpc-testing')
-    const { createRuntime } = await import('@sozai/runtime')
-    const { vi } = await import('vitest')
-    const { createDevice } = await import('../src/device.js')
     const device = await createDevice({
       identity: await randomDeviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
