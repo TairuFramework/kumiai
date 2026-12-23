@@ -239,6 +239,7 @@ describe('createRegistryControllerResolver', () => {
       profile: 0,
       did: fixture.did,
       prior: fixture.inception.event,
+      state: fixture.head,
       snapshot: snapshotOf({ state: fixture.head }),
     }
     const rotation = await createRotate(chainParams)
