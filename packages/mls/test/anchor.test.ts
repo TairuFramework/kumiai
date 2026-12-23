@@ -1,8 +1,10 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { fromB64U, toB64U } from '@sozai/codec'
+import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test } from 'vitest'
 
 import {
+  buildCurrentGroupAnchorExtension,
   buildGroupAnchorExtension,
   controlCapabilities,
   decodeGroupAnchor,
@@ -892,4 +894,27 @@ test.each([SALT, undefined])('a supplied anchor keeps exactly its own salt: %j',
   expect(readGroupAnchorExtension(plain)?.data).toEqual(extension.data)
   expect(controlled.anchor.salt).toBe(salt)
   expect(controlled.anchor.controller).toBe(controller.id)
+})
+
+test('the supplied runtime provides the salt bytes', async () => {
+  const { identity, controller } = await suppliedAnchorFixture()
+  const runtime = createRuntime({
+    getRandomValues: (array) => {
+      new Uint8Array(array.buffer, array.byteOffset, array.byteLength).fill(7)
+      return array
+    },
+  })
+  const extension = buildCurrentGroupAnchorExtension({ creatorDID: identity.id, runtime })
+  expect(decodeGroupAnchor(extension.data as Uint8Array)?.salt).toBe(SALT)
+  const params = { now: Date.now, identity, groupID: 'runtime-salt', runtime }
+  const { group: plain } = await createGroup(fixtureOptions(params))
+  const { group: controlled } = await createGroup(
+    fixtureOptions({
+      ...params,
+      controller,
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
+    }),
+  )
+  expect(plain.anchor.salt).toBe(SALT)
+  expect(controlled.anchor.salt).toBe(SALT)
 })

@@ -1,7 +1,7 @@
 import { isControllerDID } from '@kokuin/token'
 import { assertHubPublicKey } from '@kumiai/hub-chain'
 import { fromB64U, toB64U } from '@sozai/codec'
-import { createRuntime } from '@sozai/runtime'
+import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import { MAX_LEAF_LIFETIME, MAX_TRUSTED_GRANT_LIFETIME } from './capability.js'
 import { defaultLeafCapabilities } from './engine/extensions.js'
@@ -71,8 +71,8 @@ export function readHubAnchorKeys(anchor: GroupAnchor): HubAnchorKeys | null {
   }
 }
 
-export function createAnchorSalt(): string {
-  return toB64U(createRuntime().getRandomValues(new Uint8Array(SALT_BYTES)))
+export function createAnchorSalt(runtime: Runtime = createRuntime()): string {
+  return toB64U(runtime.getRandomValues(new Uint8Array(SALT_BYTES)))
 }
 
 export function encodeGroupAnchor(anchor: GroupAnchor): Uint8Array {
@@ -144,18 +144,20 @@ export type BuildCurrentGroupAnchorExtensionParams = {
   creatorDID: string
   hub?: HubAnchorKeys
   app?: unknown
+  runtime?: Runtime
 }
 
 export function buildCurrentGroupAnchorExtension({
   creatorDID,
   hub,
   app,
+  runtime,
 }: BuildCurrentGroupAnchorExtensionParams): GroupExtension {
   return buildGroupAnchorExtension({
     creatorDID,
     version: CURRENT_VERSION,
     ...(hub == null
-      ? { salt: createAnchorSalt() }
+      ? { salt: createAnchorSalt(runtime) }
       : {
           hubGenesis: toB64U(hub.genesisKey),
           ...(hub.initialControllerKey === null

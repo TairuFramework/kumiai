@@ -366,9 +366,10 @@ already rendezvous on another secret passes `recoverySecret: (handle) => ...` fo
 those groups: both the commit and the rendezvous topic follow it. A result under 32 bytes or a throw
 is refused; the default is never tried as a fallback.
 
-The default covers the group ID and the whole genesis anchor. `createGroup` puts random bytes in every
-anchor it builds: the hub genesis key, or a `salt` without hub keys. Knowing the group ID and the
-creator is therefore not enough to compute the topics. A caller that supplies its own anchor extension
+The default covers the group ID and the whole genesis anchor. `createHubAnchoredGroup` puts a fresh hub
+genesis key in the anchor, and `createGroup` adds a random `salt` to an anchor it builds without hub
+keys. For these groups, knowing the group ID and the creator is not enough to compute the topics.
+Groups created without hub keys before the salt existed keep their anchor and their topics. A caller that supplies its own anchor extension
 without hub keys must put unpredictable bytes in it, such as a `salt`.
 
 ## Two seals, one exporter
@@ -399,8 +400,8 @@ one. The ones a host is most likely to trip on:
   gives different bytes.
 - **`exportRecoverySecret` is derived from the group's genesis anchor, which is not secret.** MLS has no
   lifelong group secret, so there is nothing confidential and epoch-independent to derive it from.
-  Anyone holding a `GroupInfo` for the group can compute the commit and rendezvous topics; the group ID
-  and creator alone are not enough. That is tolerable for what the topics are for - a stranded peer,
+  Anyone holding a `GroupInfo` for the group can compute the commit and rendezvous topics; for
+  an anchor with a hub genesis key or a `salt`, the group ID and creator alone are not enough. That is tolerable for what the topics are for - a stranded peer,
   and a removed one, must both be able to name them - but a host must put nothing on them that
   confidentiality depends on.
 

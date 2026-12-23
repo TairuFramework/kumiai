@@ -23,6 +23,7 @@ Groups carrying these fields require members that preserve them when decoding th
 Without hub keys, `createGroup` and `buildCurrentGroupAnchorExtension` add a `salt` to the anchor: 32 random bytes as unpadded base64url.
 It makes the recovery secret, and the topics derived from it, unpredictable from the group ID and creator alone.
 The decoder rejects a malformed salt.
+Both take an optional `runtime` whose `getRandomValues` supplies those bytes.
 `createGroup` never adds a salt to an anchor extension the caller supplies, and `buildGroupAnchorExtension` encodes exactly what it is given.
 A caller that supplies its own anchor without hub keys must put unpredictable bytes in it, such as a `salt`.
 
