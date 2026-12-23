@@ -72,11 +72,11 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
     registrationStore: ports.registration,
     adoptionObligations: ports.adoptionObligations,
     adoptJournalled: params.commits.adoptJournalled,
-    onStrand: params.onStrand,
+    onStrand: (event) => params.onStrand?.({ ...event, groupID: group.id }),
     onError: params.onError,
     onSecurityNotice: params.onSecurityNotice,
     onRecovery: (event) => {
-      params.onRecovery?.(event)
+      params.onRecovery?.({ ...event, groupID: group.id })
       if (event.phase === 'succeeded' || event.phase === 'bootstrapped')
         queueMicrotask(() => params.onReconcile?.())
     },

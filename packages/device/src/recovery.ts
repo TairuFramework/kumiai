@@ -17,6 +17,7 @@ export type DeviceRecovery = {
   recover(): Promise<{ advanced: boolean }>
   observe(event: RecoveryEvent): void
   strand(event: StrandObservation): void
+  caughtUp(): void
   epochChanged(): void
   state(): RecoveryState
   dispose(): void
@@ -86,7 +87,10 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
     const atStart = reports
     lastStart = params.runtime.monotonicNow()
     running = Promise.resolve()
-      .then(params.run)
+      .then(() => {
+        if (disposed || !params.eligible()) throw new Error('Group recovery is unavailable')
+        return params.run()
+      })
       .then((result) => {
         if (result.advanced && reports === atStart) pending = false
         if (!disposed && !held() && state.recovery === 'running')
@@ -143,6 +147,14 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
         return
       }
       if (state.recovery !== 'running' && !held()) update({ recovery: 'stranded', refused: false })
+    },
+    caughtUp: () => {
+      if (!disposed && !held() && state.recovery === 'stranded') {
+        pending = false
+        clearTimeout(timer)
+        timer = undefined
+        update({ recovery: 'idle', refused: false })
+      }
     },
     epochChanged: () => {
       held()

@@ -219,3 +219,63 @@ test('a renewal hold with no observable epoch remains held', async () => {
   await vi.advanceTimersByTimeAsync(60_000)
   expect(run).not.toHaveBeenCalled()
 })
+
+test('disposal from a running health notification prevents the deferred attempt', async () => {
+  const run = vi.fn(async () => ({ advanced: true }))
+  const control = createDeviceRecovery({
+    groupID: 'group',
+    runtime: createRuntime(),
+    eligible: () => true,
+    run,
+    onChange: () => {
+      if (control.state().recovery === 'running') control.dispose()
+    },
+  })
+  await expect(control.recover()).rejects.toThrow('unavailable')
+  expect(run).not.toHaveBeenCalled()
+})
+
+test('a caught-up cursor clears a strand without clearing the RPC refusal hold', () => {
+  const { control } = setup()
+  const observation = {
+    groupID: 'group',
+    confidence: 'observed' as const,
+    kind: 'retention-gap' as const,
+    position: '1',
+    localEpoch: 0,
+    claimedEpoch: null,
+    commitDigest: null,
+  }
+  control.strand(observation)
+  control.caughtUp()
+  expect(control.state()).toEqual({ recovery: 'idle', refused: false })
+  control.observe({
+    groupID: 'group',
+    attemptID: 'refusal',
+    trigger: 'automatic',
+    phase: 'failed',
+    reason: 'refused',
+  })
+  control.caughtUp()
+  expect(control.state()).toMatchObject({ recovery: 'stranded', refused: true })
+})
+
+test('an epoch advance and a caught-up cursor keep the refusal hold until manual recovery, as RPC does', async () => {
+  const { control, run, advance } = setup()
+  control.observe({
+    groupID: 'group',
+    attemptID: 'refused',
+    trigger: 'automatic',
+    phase: 'failed',
+    reason: 'refused',
+  })
+  advance()
+  control.epochChanged()
+  control.caughtUp()
+  control.report('stateMismatch')
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(control.state().refused).toBe(true)
+  expect(run).not.toHaveBeenCalled()
+  await control.recover()
+  expect(run).toHaveBeenCalledTimes(1)
+})

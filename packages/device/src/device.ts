@@ -209,15 +209,16 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     restarts,
     failures,
     forget,
-    control,
   })
   const stopDecrypt = registry.registry.onDecryptFailure((event) => load.decryptFailure(event))
   const stopMismatch = registry.registry.onStateMismatch(({ groupID }) =>
     load.report(groupID, 'stateMismatch'),
   )
-  const stopEpoch = registry.registry.onEpochChanged((groupID) =>
-    runtimes.get(groupID)?.recovery?.epochChanged(),
-  )
+  const stopEpoch = registry.registry.onEpochChanged((groupID) => {
+    const runtime = runtimes.get(groupID)
+    runtime?.recovery?.epochChanged()
+    if (runtime?.recovery?.state().recovery === 'stranded') runtime.reconcile(false)
+  })
   const create = createDeviceGroupCreator({
     params,
     registry,
@@ -320,7 +321,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       stopMismatch()
       stopEpoch()
       work.close()
-      disposing ??= (async () => {
+      disposing ??= Promise.resolve().then(async () => {
         const errors: Array<unknown> = []
         const stop = async (runtime: GroupRuntime<Protocols>) => {
           try {
@@ -350,7 +351,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           errors.push(error)
         }
         if (errors.length > 0) throw new AggregateError(errors, 'Device shutdown failed')
-      })()
+      })
       return disposing
     },
   }

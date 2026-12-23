@@ -173,3 +173,48 @@ for (const row of [
       }),
     ).toBe(row.expected)
   })
+
+for (const action of ['forget', 'dispose', 'recover', 'throw'] as const) {
+  test(`a health listener can ${action} without breaking the device`, async () => {
+    const { createMemoryDeviceWorld } = await import('@kumiai/device-testing')
+    const { randomDeviceIdentity } = await import('@kumiai/mls-rpc-testing')
+    const { createRuntime } = await import('@sozai/runtime')
+    const { vi } = await import('vitest')
+    const { createDevice } = await import('../src/device.js')
+    const device = await createDevice({
+      identity: await randomDeviceIdentity(),
+      storage: await createMemoryDeviceWorld().open(),
+      runtime: createRuntime(),
+      protocols: {},
+      handlers: () => ({}),
+    })
+    const called = Promise.withResolvers<void>()
+    let pending: Promise<unknown> | undefined
+    let once = false
+    device.events.on('healthChanged', ({ groupID, health }) => {
+      if (health.activation !== 'active' || once) return
+      once = true
+      called.resolve()
+      if (action === 'forget') pending = device.forget(groupID)
+      if (action === 'dispose') pending = device.dispose()
+      if (action === 'recover')
+        pending = device
+          .group(groupID)
+          ?.recover()
+          .catch((error: unknown) => error)
+      if (action === 'throw') throw new Error('listener failure')
+    })
+    try {
+      const group = await device.createGroup()
+      await called.promise
+      const outcome = await pending
+      if (action === 'forget') expect(device.group(group.id)).toBeUndefined()
+      if (action === 'dispose') expect(group.health().running).toBe(false)
+      if (action === 'recover') expect(outcome).toMatchObject({ name: 'NoHubError' })
+      if (action === 'throw')
+        await vi.waitFor(() => expect(group.health().activation).toBe('active'))
+    } finally {
+      await device.dispose()
+    }
+  })
+}

@@ -36,7 +36,6 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   views: Map<string, DeviceGroup<Protocols>>
   restarts: Map<string, () => Promise<void>>
   failures: Map<string, unknown>
-  control?<T>(groupID: string, fn: () => Promise<T>): Promise<T>
   forget?(groupID: string): Promise<void>
 }
 export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
@@ -52,7 +51,6 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   restarts,
   failures,
   forget,
-  control = (_groupID, fn) => fn(),
 }: GroupLoaderParams<TScope, Protocols>) {
   const { storage } = params
   const records = new Map<string, GroupRecord>()
@@ -180,6 +178,19 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           }
           await commits.replay(peer)
           signal.throwIfAborted()
+          const ports = await storage.group(storage.base, record.groupID)
+          const cursor = await ports.appOutbox.getCommitCursor()
+          signal.throwIfAborted()
+          if (
+            cursor != null &&
+            cursor.stranded !== true &&
+            cursor.epoch === registry.registry.groupEpoch(record.groupID)
+          )
+            created.recovery?.caughtUp()
+          if (!record.anchored) activation = 'active'
+          notify()
+        },
+        observe: async (peer, signal) => {
           if (record.anchored) {
             const revision = activationRevision
             const result = await peer.reconcileAdoptions()
@@ -187,13 +198,15 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             const ports = await storage.group(storage.base, record.groupID)
             const proof = await ports.anchor.load()
             signal.throwIfAborted()
-            if (activationRevision === revision)
-              activation = adoptionActivation({
-                result,
-                epoch: registry.registry.groupEpoch(record.groupID),
-                provedEpoch: proof?.proved?.epoch,
-              })
-          } else activation = 'active'
+            const next = adoptionActivation({
+              result,
+              epoch: registry.registry.groupEpoch(record.groupID),
+              provedEpoch: proof?.proved?.epoch,
+            })
+            if (activationRevision === revision && (next === 'active' || activation !== 'refused'))
+              activation = next
+            notify()
+          }
           notify()
         },
         build: (source, signal) =>
@@ -207,16 +220,18 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             onError: ({ error }) => {
               if (signal.aborted) return
               activationRevision++
-              activation =
+              const next =
                 error instanceof Error && error.name === 'HubActivationError'
                   ? 'refused'
                   : 'pending'
+              activation = next
               notify()
             },
             onSecurityNotice: (notice) => {
               if (signal.aborted) return
               activationRevision++
-              activation = notice.kind === 'controllerAdoptionPending' ? 'pending' : 'refused'
+              const next = notice.kind === 'controllerAdoptionPending' ? 'pending' : 'refused'
+              activation = next
               notify()
             },
             onStrand: (event) => created.recovery?.strand(event),
@@ -251,12 +266,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         eligible,
         run: () =>
           work.run(() =>
-            control(record.groupID, () =>
-              created.run(async (peer) => {
-                if (!eligible()) throw new Error('Group recovery is unavailable')
-                return commits.recover(peer)
-              }),
-            ),
+            created.run(async (peer) => {
+              if (!eligible()) throw new Error('Group recovery is unavailable')
+              return commits.recover(peer)
+            }),
           ),
         onChange: () => notify(),
         logger: params.logger,
