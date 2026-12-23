@@ -29,6 +29,7 @@ export type LedgerBootstrapParams = {
   healIfRequested: () => Promise<void>
   pullCommits: () => Promise<boolean>
   repairRejoin: () => Promise<void>
+  isLogClosed: () => boolean
   assertLive: () => void
   requestAppPull: () => void
 }
@@ -37,6 +38,7 @@ export type LedgerBootstrap = {
   inFlightBootstraps: Set<Promise<void>>
   armLedgerRetry: () => void
   finalizeBootstrap: (port: GroupMLS) => Promise<void>
+  finishBootstrap: (port: GroupMLS) => Promise<void>
   ensureLedger: (deadline: number) => Promise<boolean>
   clearRetry: () => void
   finishGathers: () => void
@@ -59,6 +61,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
     healIfRequested,
     pullCommits,
     repairRejoin,
+    isLogClosed,
     assertLive,
     requestAppPull,
   } = params
@@ -68,7 +71,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
 
   let ledgerRetryTimer: ReturnType<typeof setTimeout> | undefined
   const armLedgerRetry = (): void => {
-    if (state.disposed || ledgerRetryTimer != null) return
+    if (state.disposed || isLogClosed() || ledgerRetryTimer != null) return
     ledgerRetryTimer = setTimeout(() => {
       ledgerRetryTimer = undefined
       if (state.disposed) return
@@ -77,7 +80,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
         .then(() => {
           if (state.disposed) return
           return lane.runSerial(async () => {
-            if (state.disposed) return
+            if (state.disposed || isLogClosed()) return
             const replayed = await replayJournal()
             if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
               ledgerReady = true
@@ -96,6 +99,10 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
 
   const finalizeBootstrap = async (port: GroupMLS): Promise<void> => {
     assertLive()
+    if (!isLogClosed()) await finishBootstrap(port)
+  }
+
+  const finishBootstrap = async (port: GroupMLS): Promise<void> => {
     if (state.awaitingBootstrap == null) return
     if (
       state.awaitingBootstrap.publishID != null &&
@@ -131,6 +138,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
     const complete = await port.isLedgerComplete()
     if (state.disposed) return false
     if (complete) return true
+    if (isLogClosed()) return false
 
     const requestID = newPublishID()
     const request = await port.createRecoveryRequest({
@@ -198,6 +206,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
     inFlightBootstraps,
     armLedgerRetry,
     finalizeBootstrap,
+    finishBootstrap,
     ensureLedger,
     clearRetry: () => {
       if (ledgerRetryTimer != null) clearTimeout(ledgerRetryTimer)

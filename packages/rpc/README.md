@@ -235,7 +235,7 @@ peer's `localEpoch`, a `kind`, and a `confidence`. `claimedEpoch` comes from the
 `GroupPeerParams.onRecovery` reports `started` and exactly one terminal event (`succeeded` or
 `failed`) for each attempt. The event's `attemptID`, `groupID` and `trigger` (`automatic` or
 `consumer`) stay the same. A failure has reason `no-responder`, `deadline`, `bootstrap-failed`,
-`disposed` or `error`; `error` includes the thrown value. Success means both the rejoin and ledger
+`disposed`, `log-closed` or `error`; `error` includes the thrown value. Success means both the rejoin and ledger
 bootstrap completed. If a rejoin landed but bootstrap failed, a later lane operation can finish it
 and emit `bootstrapped` with that failed attempt's ID. This closes the stranded episode.
 
@@ -260,6 +260,33 @@ restart the same entries can come back: re-enact them idempotently.
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
 retains its existing behaviour.
+
+## Closing a log
+
+A host that moves a group to another hub closes the log of the running peer at one commit, then starts a new peer with the new `logSource`.
+`isLogClosed?: () => boolean` is an optional MLS peer parameter. Without it the log never closes. Three rules apply:
+
+- It returns `true` before the call that installed the closing state resolves, and on the first call after a restart in that state.
+- It never goes back to `false` during the life of a peer.
+- It reads memory only.
+
+The state that closes a log can come from a commit, journal replay, recovery or ledger bootstrap.
+From then on the peer applies no later commit and does not recover. `commit()` and `recover()` reject with `LogClosedError`.
+The commit that closes the log finishes normally.
+A recovery that installs the closing state and completes its ledger succeeds too, and `recover()` resolves.
+A recovery that the close interrupts, or that ends with an incomplete ledger, fails with reason `log-closed`.
+Logged messages stay in the outbox for the next peer. Unlogged calls keep working.
+The peer still answers ledger and confirmation requests, but no longer sends GroupInfo.
+A peer that starts closed settles its journals locally and reads nothing from the hub.
+
+`leaveLog({ read })` settles what is still open and returns `lost` and `reenact`, as `replay()` does.
+It settles first. With `read: true` it then reads the old app topics, which is needed when recovery or bootstrap installed the closing state, but not after an ordinary commit.
+`lost` is kept in memory only: after a restart, the outcome passed to the journal's `clear` is the durable record.
+With `read: false` it fetches and publishes nothing, but it waits for logged publications already under way.
+It rejects while the log is open, when storage fails and when a recovery record or intent cannot be read. It can be called again.
+Once it resolves, both journals are empty and the intent holds only owed entries. Handle the result, then dispose the peer.
+
+Hub-anchored groups do not support this option: the peer fails to start with `HubActivationError`, phase `configuration`.
 
 ## Recovery journal abandoned publications
 

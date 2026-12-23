@@ -27,6 +27,7 @@ export type LogDeliveryParams = {
   ready: () => Promise<void>
   floor: () => EpochFloor
   held: () => boolean
+  stopped?: () => boolean
   probe: () => Promise<CoveredFetchResult>
   pull: () => Promise<void>
   heal: () => Promise<void>
@@ -65,6 +66,8 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
   let retrying = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let backoff = 1000
+
+  const isStopped = (): boolean => !removed && params.stopped?.() === true
 
   const headPastFloor = (head: string | null, floor: EpochFloor): boolean =>
     head != null && (floor.position == null || head > floor.position)
@@ -120,7 +123,7 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
       if (!closed) params.cleared({ reason: 'removed', seqs })
       return
     }
-    if (!(await removeProven())) return
+    if (!(await removeProven()) || isStopped()) return
     while (resend.length > 0) {
       const next = resend[0]
       if (next == null || closed || params.held()) return
@@ -136,7 +139,7 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
     if (params.queue.entries().length === 0) return
     let count = 0
     for (const entry of params.queue.entries()) {
-      if (closed) return
+      if (closed || isStopped()) return
       const fence = params.queue.lowestUnresolvedSeq()
       if (fence != null && entry.seq >= fence) return
       if (count++ === 64) {
@@ -145,6 +148,7 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
       }
       if (proven.has(entry.seq)) continue
       const before = await params.probe()
+      if (isStopped()) return
       if (headPastFloor(before.head, params.floor())) await params.pull()
       if (closed || removed) {
         immediate = removed && params.queue.lowestUnresolvedSeq() == null
@@ -198,8 +202,9 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
         break
       }
     }
+    if (isStopped()) return
     const result = await params.probe()
-    if (closed) return
+    if (closed || isStopped()) return
     for (const [seq, publication] of publications) {
       if (result.head == null || (publication.floor != null && result.head <= publication.floor)) {
         proven.add(seq)
@@ -234,8 +239,10 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
         } finally {
           active = false
           if (!closed) {
-            retrying = failed
-            if (
+            retrying = failed && !isStopped()
+            if (isStopped()) {
+              if (needed) schedule(0)
+            } else if (
               failed ||
               params.queue.entries().length > 0 ||
               resend.length > 0 ||

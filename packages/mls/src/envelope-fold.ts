@@ -4,6 +4,7 @@ import type { TokenLookup } from './capability-tokens.js'
 import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
 import { RevokeProofError } from './errors.js'
 import type { FoldInput } from './fold.js'
+import { HUB_ENTRY_TYPE, type HubValue, readHubEntry } from './hub-entry.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import {
   authority,
@@ -29,6 +30,7 @@ export type EnvelopeFoldResult =
       ok: true
       roster: RosterState
       registry: DeviceRegistry
+      hub: HubValue | null
       surfaced: Array<VerifiedLedgerEntry>
     }
   | { ok: false; reason: string; entryID: string; error?: RevokeProofError }
@@ -46,6 +48,7 @@ export type FoldEnvelopeParams = ControllerHeadResolutionOptions &
     tokens: TokenLookup
     baseRoster: RosterState
     baseRegistry: DeviceRegistry
+    baseHub: HubValue | null
     entries: Array<FoldInput>
     groupID: string
     context?: FoldEnvelopeContext
@@ -62,6 +65,7 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
     devices: new Map(baseRegistry.devices),
     controllers: new Map(baseRegistry.controllers),
   }
+  let workingHub = params.baseHub
   const surfaced: Array<VerifiedLedgerEntry> = []
 
   for (const { verified, entryID } of entries) {
@@ -133,6 +137,15 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
       continue
     }
 
+    if (entry.type === HUB_ENTRY_TYPE) {
+      const read = readHubEntry(entry)
+      if (!read.ok) {
+        return { ok: false, reason: read.reason, entryID }
+      }
+      workingHub = read.hub
+      continue
+    }
+
     if (entry.type.startsWith(GROUP_TYPE_PREFIX)) {
       return { ok: false, reason: 'unknown kumiai.* type', entryID }
     }
@@ -140,5 +153,11 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
     surfaced.push(verified)
   }
 
-  return { ok: true, roster: workingRoster, registry: workingRegistry, surfaced }
+  return {
+    ok: true,
+    roster: workingRoster,
+    registry: workingRegistry,
+    hub: workingHub,
+    surfaced,
+  }
 }

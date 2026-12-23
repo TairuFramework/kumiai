@@ -87,6 +87,7 @@ export type MakeMLSPeerOptions = {
   onError?: (params: { error: unknown; trigger: AdoptionTrigger }) => void
   onSecurityNotice?: (notice: SecurityNotice) => void
   adoptJournalled?: (blob: Uint8Array) => void
+  isLogClosed?: () => boolean
   welcomes?: Array<string>
   handlers?: Record<string, unknown>
   commitDeadlineMs?: number
@@ -166,6 +167,7 @@ export function makeMLSPeer({
       }
       adoptJournalledBlob(mls, blob)
     },
+    ...(options.isLogClosed != null ? { isLogClosed: options.isLogClosed } : {}),
     localDID,
     protocols: { chat },
     handlers: { chat: options.handlers ?? {} } as never,

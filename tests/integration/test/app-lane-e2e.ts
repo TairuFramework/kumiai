@@ -180,6 +180,7 @@ export type Member = {
 }
 
 export type MakeMemberParams = {
+  isLogClosed?: () => boolean
   logSource?: string
   registrationStore?: RegistrationStore
   adoptionObligations?: AdoptionObligations
@@ -249,6 +250,7 @@ export function makeMember(params: MakeMemberParams): Member {
   const appOutbox = restartOf?.appOutbox ?? createMemoryAppOutbox()
   const peer = createGroupPeer<Protocols>({
     logSource: params.logSource ?? 'loopback:test',
+    isLogClosed: params.isLogClosed,
     registrationStore: params.registrationStore,
     adoptionObligations: params.adoptionObligations,
     appOutboxLimit: 128,

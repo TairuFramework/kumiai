@@ -14,6 +14,7 @@ import { createRuntime } from '@sozai/runtime'
 import { requestedNodes, validateInfo } from './adoption-validation.js'
 import { createAnchorSlotQueue } from './anchor-slot.js'
 import type { AppliedCommit } from './classify.js'
+import { createClosedLog, createLogClosure } from './closed-log.js'
 import { HubActivationError, PeerDisposedError } from './errors.js'
 import { createHostBoundary, wrapAnchoredHub, wrapPeerHost } from './host-boundary.js'
 import { assertPeerAnchorConfiguration, readHubIdentity } from './hub-activation.js'
@@ -88,6 +89,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   } = params
   const abort = new AbortController()
   const state = createPeerState({ epoch: crypto.epoch() })
+  const closure = createLogClosure({ state, isLogClosed: params.isLogClosed })
+  const isLogClosed = closure.isClosed
   const assertMemberPublishing = () => {
     if (state.walker?.isStranded())
       throw new HubActivationError({ phase: 'proof', cause: 'Anchored publication is stranded' })
@@ -208,6 +211,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     host: params,
     recoveryBlock: () => recovery.recoveryBlock(),
     healIfRequested: () => recovery.healIfRequested(),
+    onOperationEnd: () => closedLog.notice(),
   })
 
   const appDelivery = createAppDelivery({
@@ -232,6 +236,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     logSendsHeld: () => commitLane.logSendsHeld(),
     logSubmissions: () => commitLane.logSubmissions,
     isStranded: () => isStranded(),
+    isLogClosed,
   })
   const { appLane } = appDelivery
 
@@ -319,6 +324,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     rebuildEpoch,
     reconcileCommits: () => commitWalk.reconcileCommits(),
     isStranded,
+    isLogClosed,
   })
   const ledgerBootstrap = createLedgerBootstrap({
     state,
@@ -337,6 +343,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     healIfRequested: () => recovery.healIfRequested(),
     pullCommits: () => commitWalk.pullCommits(),
     repairRejoin: () => repairRejoin(),
+    isLogClosed,
     assertLive,
     requestAppPull: appDelivery.requestAppPull,
   })
@@ -351,6 +358,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     slots,
     localDID,
     appLogRetentionSeconds,
+    isLogClosed,
     assertLive,
   })
 
@@ -367,6 +375,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     appliedByEpoch,
     abandoned,
     localDID,
+    isLogClosed,
     rebuildEpoch,
     armLedgerRetry: ledgerBootstrap.armLedgerRetry,
     armAppPull: appDelivery.armAppPull,
@@ -380,7 +389,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       .then(() => {
         if (state.disposed) return
         return lane.runSerial(async () => {
-          if (state.disposed) return
+          if (state.disposed || isLogClosed()) return
           const replayed = await replayJournal()
           if (
             mls != null &&
@@ -430,6 +439,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     await lane
       .runSerial(async () => {
         if (state.disposed) return
+        if (isLogClosed()) return await closedLog.settle()
         await commitCursor.qualifyCommitCursor()
         if (state.disposed || state.anchorRecoveryPending) return
         if (await replayJournal()) await rebuildEpoch()
@@ -468,6 +478,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     assertLive,
     recoveryBlock: () => recovery.recoveryBlock(),
     isStranded,
+    isLogClosed,
+    assertLogOpen: closure.assertOpen,
+    settleClosed: () => closedLog.settle(),
   })
 
   const recoveryRecord = createRecoveryRecord({
@@ -487,8 +500,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   })
 
   const replayJournal = async (): Promise<boolean> => {
+    if (isLogClosed()) return false
     const replayed = await commitLane.replayCommitJournal()
-    if (state.disposed || mls == null || state.commitTopicID == null) return replayed
+    if (state.disposed || mls == null || state.commitTopicID == null || isLogClosed())
+      return replayed
     const adopted = await recoveryRecord.reconcileRecoveryRecord({
       port: mls,
       commits: state.commitTopicID,
@@ -537,6 +552,31 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     requestAppPull: appDelivery.requestAppPull,
     assertLive,
     isStranded,
+    isLogClosed,
+    assertLogOpen: closure.assertOpen,
+  })
+
+  const closedLog = createClosedLog({
+    state,
+    host: params,
+    isLogClosed,
+    lane,
+    appLane,
+    commitLane,
+    owed,
+    recoveryRecord,
+    ledgerBootstrap,
+    ready: () => ready,
+    rebuildEpoch,
+    assertLive,
+    stopLogUse: () => {
+      recovery.clearRecoveryRetry()
+      ledgerBootstrap.clearRetry()
+      appDelivery.clearAppPullTimer()
+      appDelivery.releaseAppPull()
+      ledgerBootstrap.finishGathers()
+      handshakes.closeLog()
+    },
   })
 
   const { composeAnchored } = createAnchored({
@@ -583,6 +623,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (mls != null) {
       state.hubIdentity = await readHubIdentity({ mls })
       if (state.hubIdentity != null) {
+        if (params.isLogClosed != null)
+          throw new HubActivationError({
+            phase: 'configuration',
+            cause: 'Anchored peers do not support isLogClosed',
+          })
         if (hub.chain == null || params.adoptionObligations == null)
           throw new HubActivationError({
             phase: 'configuration',
@@ -621,11 +666,12 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }
     await appDelivery.restorePending()
     if (state.disposed) return
+    if (isLogClosed()) appLane.retryDelivery()
     await initControlLanes()
     if (state.disposed) return
     await buildEpoch()
     if (state.disposed) return
-    if (state.anchorRecoveryPending) return
+    if (state.anchorRecoveryPending || isLogClosed()) return
     if (crypto.pending != null) {
       try {
         await lane.runSerial(async () => {
@@ -741,6 +787,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
     commit: commitLane.commit,
     replay: commitLane.replay,
+    leaveLog: closedLog.leaveLog,
     recover: recovery.recover,
     resync: async () => {
       await ready

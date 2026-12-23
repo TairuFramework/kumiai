@@ -28,6 +28,7 @@ import {
 import { RecoveryKnowledgeError, RevokeProofError } from './errors.js'
 import type { FoldDrop, FoldInput } from './fold.js'
 import type { GroupHandle } from './group-handle.js'
+import { HUB_ENTRY_TYPE, type HubValue, readHubEntry } from './hub-entry.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { authenticateLifecycleProof } from './lifecycle-proof.js'
 import {
@@ -731,6 +732,12 @@ export type FoldControlParams = {
   CryptoOptions &
   YieldOptions
 
+export type FoldControlResult = {
+  roster: RosterState
+  registry: DeviceRegistry
+  hub: HubValue | null
+}
+
 export async function foldControl({
   tokens,
   entries,
@@ -738,10 +745,11 @@ export async function foldControl({
   groupID,
   onDrop,
   ...options
-}: FoldControlParams): Promise<{ roster: RosterState; registry: DeviceRegistry }> {
+}: FoldControlParams): Promise<FoldControlResult> {
   options.controllerHeadCache ??= createControllerHeadCache()
   let roster = roleReducer.seed(anchor)
   let registry = registrySeed()
+  let hub: HubValue | null = null
   for (const [position, { verified, entryID }] of entries.entries()) {
     const { entry, issuer } = verified
     if (entry.groupID !== groupID) {
@@ -775,11 +783,19 @@ export async function foldControl({
       }
       continue
     }
-    if (anchor.controller != null || entry.type !== ROLE_ENTRY_TYPE) {
+    if (
+      anchor.controller != null ||
+      (entry.type !== ROLE_ENTRY_TYPE && entry.type !== HUB_ENTRY_TYPE)
+    ) {
       onDrop?.({ entryID, type: entry.type, reason: `unrelated type '${entry.type}'` })
       continue
     }
-    if (entry.value !== 'admin' && entry.value !== 'member') {
+    const hubEntry = entry.type === HUB_ENTRY_TYPE ? readHubEntry(entry) : undefined
+    if (hubEntry?.ok === false) {
+      onDrop?.({ entryID, type: entry.type, reason: hubEntry.reason })
+      continue
+    }
+    if (hubEntry == null && entry.value !== 'admin' && entry.value !== 'member') {
       onDrop?.({ entryID, type: entry.type, reason: 'invalid role value' })
       continue
     }
@@ -792,6 +808,10 @@ export async function foldControl({
       })
       continue
     }
+    if (hubEntry != null) {
+      hub = hubEntry.hub
+      continue
+    }
     const next = roleReducer.apply({
       verified: { issuer, entry: { ...entry, value: entry.value as RoleValue } },
       stateSoFar: roster,
@@ -802,7 +822,7 @@ export async function foldControl({
     }
     roster = next
   }
-  return { roster, registry }
+  return { roster, registry, hub }
 }
 
 export type RevocationOfParams = {

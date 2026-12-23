@@ -84,6 +84,8 @@ export type RecoveryParams = {
   requestAppPull: () => void
   assertLive: () => void
   isStranded: () => boolean
+  isLogClosed: () => boolean
+  assertLogOpen: () => void
 }
 
 export type Recovery = {
@@ -129,6 +131,8 @@ export function createRecovery(params: RecoveryParams): Recovery {
     requestAppPull,
     assertLive,
     isStranded,
+    isLogClosed,
+    assertLogOpen,
   } = params
   const { crypto, mls, recoveryJournal } = params.host
   const lastRecoveryConfirmation = (): ConfirmationOutcome | undefined => state.recoveryConfirmation
@@ -213,7 +217,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
   }
   const retryRecovery = (): void => {
     if (queuedFresh != null && !state.healRequested) queuedFresh = { ...queuedFresh, heal: false }
-    if (state.disposed || renewalHeld() || refusalHeld) return
+    if (state.disposed || isLogClosed() || renewalHeld() || refusalHeld) return
     if (recoveryBlock() != null) {
       state.healRequested = true
       return
@@ -276,6 +280,11 @@ export function createRecovery(params: RecoveryParams): Recovery {
       return { advanced: false }
     }
     const owner: { discard: (() => void) | null } = { discard: null }
+    const endClosed = (): { advanced: false } => {
+      owner.discard?.()
+      owner.discard = null
+      return failed('log-closed')
+    }
     let refusals = 0
     try {
       const anchored = (await port.hubAnchor()) != null
@@ -283,7 +292,12 @@ export function createRecovery(params: RecoveryParams): Recovery {
       state.recoveryFreshRequested = false
       queuedFresh = null
       const started = await lane.runSerial(async () => {
-        if (state.recoveryGeneration !== generation && !isStranded() && !state.healRequested)
+        if (
+          !isLogClosed() &&
+          state.recoveryGeneration !== generation &&
+          !isStranded() &&
+          !state.healRequested
+        )
           return 'advanced'
         queueMicrotask(() =>
           notifyHost<RecoveryEvent>((value) => host.onRecovery?.(value), {
@@ -292,6 +306,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
           }),
         )
         if (await replayJournal()) await rebuildEpoch()
+        if (isLogClosed()) return 'log-closed'
         if (state.recoveryResumed) return 'advanced'
         if (state.recoveryFreshRequested) return 'waiting'
         assertLive()
@@ -301,8 +316,10 @@ export function createRecovery(params: RecoveryParams): Recovery {
         if (await ledgerBootstrap.ensureLedger(monotonicNow() + recoveryTimeoutMs))
           await ledgerBootstrap.finalizeBootstrap(port)
         assertLive()
+        if (isLogClosed()) return 'log-closed'
         return 'continue'
       })
+      if (started === 'log-closed') return endClosed()
       if (started === 'advanced') return { advanced: true }
       if (started === 'waiting') return failed('unconfirmed', { advisory: [] })
       if (anchored && mux.chain == null)
@@ -313,12 +330,14 @@ export function createRecovery(params: RecoveryParams): Recovery {
       while (monotonicNow() < deadline) {
         const publication = await lane.runSerial(async () => {
           if (await replayJournal()) await rebuildEpoch()
+          if (isLogClosed()) return endClosed()
           if (recoveryBlock() != null) throw recoveryBlock()
           if (!state.anchorRecoveryPending) {
             state.healRequested = false
             if (!anchored) await commitWalk.reconcileCommits()
           }
           assertLive()
+          if (isLogClosed()) return endClosed()
 
           let candidate = state.pendingRecovery
           if (candidate == null) {
@@ -333,6 +352,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             ) {
               return failed('unconfirmed', { advisory: [] })
             }
+            if (isLogClosed()) return endClosed()
             let expectedHead: string | null = anchored
               ? null
               : await recoveryRecord.readCommitHead(commits)
@@ -373,6 +393,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 )
             }
             assertLive()
+            if (isLogClosed()) return endClosed()
             const outcome = await handshakes.requestGroupInfo({
               request,
               requestID,
@@ -381,6 +402,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             })
             if (outcome.kind === 'disposed' || state.disposed)
               throw new PeerDisposedError('Peer is disposed')
+            if (outcome.kind === 'log-closed' || isLogClosed()) return endClosed()
             if (outcome.kind === 'publish-failed') throw outcome.error
             if (outcome.kind === 'timeout') {
               discardRequest()
@@ -390,6 +412,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
 
             if (!anchored) await commitWalk.reconcileCommits()
             assertLive()
+            if (isLogClosed()) return endClosed()
             let pending: AppliedRecovery
             try {
               pending = await port.applyRecovery({ sealed: outcome.sealed, requestID })
@@ -527,6 +550,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 },
               }
             }
+            if (isLogClosed()) return endClosed()
             await recoveryJournal.put({
               publishID,
               identity: record.identity,
@@ -551,6 +575,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
           const { record, pending } = candidate
           if (record.position == null) {
             const publish = await recoveryRecord.recoveryPublish(record, commits)
+            if (isLogClosed()) return endClosed()
             const delegated = record.attempt.delegated
             if (delegated != null) {
               const chain = mux.chain
@@ -621,6 +646,10 @@ export function createRecovery(params: RecoveryParams): Recovery {
           headBeforeRejoin,
           inFlight,
         } = publication
+        if (isLogClosed()) {
+          key.fill(0)
+          return endClosed()
+        }
         const confirmation = await waitForRecoveryConfirmation({
           monotonicNow,
           port,
@@ -648,9 +677,11 @@ export function createRecovery(params: RecoveryParams): Recovery {
             }),
         })
         assertLive()
+        if (confirmation.kind === 'log-closed' || isLogClosed()) return endClosed()
         if (confirmation.kind !== 'confirmed') {
           if (confirmation.kind === 'superseded' || confirmation.kind === 'refused') {
             await lane.runSerial(async () => {
+              if (isLogClosed()) return
               await recoveryJournal.markAbandoned({
                 publishID: record.publishID,
                 position: sequenceID,
@@ -660,6 +691,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               publication.discard()
               state.pendingRecovery = null
             })
+            if (isLogClosed()) return endClosed()
           }
           if (
             confirmation.kind === 'refused' &&
@@ -685,6 +717,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             monotonicNow() >= publication.requestKeyExpiresAt
           ) {
             await lane.runSerial(async () => {
+              if (isLogClosed()) return
               if (state.retryRecoveryAdoption != null || state.pendingRecovery?.record !== record)
                 return
               try {
@@ -701,12 +734,14 @@ export function createRecovery(params: RecoveryParams): Recovery {
               publication.discard()
               state.pendingRecovery = null
             })
+            if (isLogClosed()) return endClosed()
           }
           if (confirmation.kind === 'error') throw confirmation.error
           if (confirmation.kind === 'disposed') throw new PeerDisposedError('Peer is disposed')
           return failed('unconfirmed', { advisory: confirmation.advisory })
         }
         return await lane.runSerial(async () => {
+          if (isLogClosed()) return endClosed()
           if (
             recoveryBlock() != null ||
             state.pendingRecovery?.record !== record ||
@@ -785,6 +820,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
 
           if (!(await ledgerBootstrap.ensureLedger(deadline))) {
             assertLive()
+            if (isLogClosed()) return endClosed()
             state.healRequested = true
             state.bootstrapHealRequested = true
             return failed('bootstrap-failed')
@@ -834,6 +870,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
   }
 
   const runRecovery = (trigger: RecoveryTrigger): Promise<{ advanced: boolean }> => {
+    if (isLogClosed()) return Promise.resolve({ advanced: false })
     if (trigger === 'automatic' && (recoveryBlock() != null || renewalHeld() || refusalHeld))
       return Promise.resolve({ advanced: false })
     if (state.activeRecovery != null) return state.activeRecovery
@@ -842,6 +879,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     attempt = (async (): Promise<{ advanced: boolean }> => {
       await ready()
       assertLive()
+      if (isLogClosed()) return { advanced: false }
       if (mls == null || state.commitTopicID == null || state.rendezvousTopicID == null) {
         return { advanced: false }
       }
@@ -875,6 +913,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
   }
 
   const recover = async (): Promise<{ advanced: boolean; reenact: Array<string> }> => {
+    assertLogOpen()
     state.consistencyBlock = null
     reportedBlocks.delete('consistency')
     renewalRequiredEpoch = null
@@ -882,6 +921,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     if (recoveryRetryTimer != null) state.healRequested = true
     clearRecoveryRetry()
     const { advanced } = await runRecovery('consumer')
+    if (!advanced) assertLogOpen()
     const reenact = await owed.drainOwed()
     return { advanced, reenact }
   }
@@ -889,6 +929,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
   const healIfRequested = async (): Promise<void> => {
     if (
       state.disposed ||
+      isLogClosed() ||
       !state.healRequested ||
       state.activeRecovery != null ||
       recoveryBlock() != null ||

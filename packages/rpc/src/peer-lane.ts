@@ -25,6 +25,7 @@ export type PeerLaneParams = {
   host: PeerLaneHost
   recoveryBlock: () => PeerState['recordBlock'] | PeerState['consistencyBlock']
   healIfRequested: () => Promise<void>
+  onOperationEnd: () => void
 }
 
 export type PeerLane = {
@@ -39,7 +40,7 @@ export type PeerLane = {
 }
 
 export function createPeerLane(params: PeerLaneParams): PeerLane {
-  const { state, host, recoveryBlock, healIfRequested } = params
+  const { state, host, recoveryBlock, healIfRequested, onOperationEnd } = params
   let appNoticeInSerial = false
   let episode: { strongest: StrandConfidence } | null = null
   let hostOutbox: Array<() => void> = []
@@ -86,6 +87,7 @@ export function createPeerLane(params: PeerLaneParams): PeerLane {
         if (state.retryRecoveryAdoption != null) await state.retryRecoveryAdoption()
         return await fn()
       } finally {
+        onOperationEnd()
         appNoticeInSerial = false
       }
     })

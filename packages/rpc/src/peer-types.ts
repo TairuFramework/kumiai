@@ -68,6 +68,7 @@ export type GroupPeerMLSParams = {
   anchorStore: AnchorStore
   appCursorStore: AppCursorStore
   adoptJournalled: (journal: Uint8Array) => Promise<void>
+  isLogClosed?: () => boolean
 }
 
 export type StrandKind =
@@ -91,6 +92,7 @@ export type RecoveryFailureReason =
   | 'unconfirmed'
   | 'bootstrap-failed'
   | 'deadline'
+  | 'log-closed'
   | 'disposed'
   | 'error'
 
@@ -143,6 +145,7 @@ export type GroupPeerParams<Protocols extends Record<string, GroupProtocolDefini
       journal?: undefined
       recoveryJournal?: undefined
       adoptJournalled?: undefined
+      isLogClosed?: undefined
       anchorStore?: undefined
       appCursorStore?: AppCursorStore
     }
@@ -208,6 +211,10 @@ export type GroupPeerCommitParams = {
   holdLogSends?: true
 }
 
+export type GroupPeerLeaveLogParams = {
+  read: boolean
+}
+
 export type GroupPeerAdoptionMethods = {
   reconcileAdoptions(): Promise<AdoptionResult>
   isActivated(): boolean
@@ -222,6 +229,7 @@ export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>>
     retryAppDelivery: (topicID?: string) => Promise<void>
     commit: (params: GroupPeerCommitParams) => Promise<LaneResult>
     replay: () => Promise<LaneResult>
+    leaveLog: (params: GroupPeerLeaveLogParams) => Promise<LaneResult>
     recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
     resync: () => Promise<void>
     anchorEpoch: () => number

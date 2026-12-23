@@ -132,6 +132,7 @@ export const peerHostFields = {
   appOutboxLimit: 'data',
   onAppOutboxCleared: 'callback',
   adoptJournalled: 'callback',
+  isLogClosed: 'callback',
   handlers: 'handlers',
   recovery: 'recovery',
   localDID: 'data',
