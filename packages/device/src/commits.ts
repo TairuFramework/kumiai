@@ -102,6 +102,21 @@ function asUnknownOutcome(
     : error
 }
 
+function isTransient(error: unknown): boolean {
+  return hasCategory(error, 'unavailable', 'outcomeUnknown', 'limited', 'cancelled')
+}
+
+function isCommitRefusal(error: unknown): boolean {
+  return DeviceErrors.isDirect(
+    error,
+    'ANCHOR_MISMATCH',
+    'COMMIT_ADMIN_REMOVAL',
+    'COMMIT_CANDIDATE_MISMATCH',
+    'COMMIT_DENIED',
+    'COMMIT_ENTRIES_REFUSED',
+  )
+}
+
 type LedgerLoss = Pick<CommitReceipt, 'publishID' | 'bodies'>
 
 export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtocols>({
@@ -213,19 +228,36 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         },
       })
     })
-  const ledgerBuild = (input: DeviceLedgerCommitParams) => () =>
-    pending({
-      appData: input.appData,
-      controllerChains: input.controllerChains,
-      build: async ({ group }) => {
-        const tokens = input.tokens
-        const result = await commitLedgerEntries({ group, identity: device.identity, tokens })
-        const held = new Set(result.newGroup.ledgerTokens.map(ledgerEntryDigest))
-        if (!tokens.every((token) => held.has(ledgerEntryDigest(token))))
-          throw DeviceErrors.create('COMMIT_ENTRIES_REFUSED', { message: 'Ledger entries refused' })
-        return { kind: 'ledger', result }
-      },
-    })
+  const reissue = async (
+    input: DeviceLedgerCommitParams,
+    onRefused: () => void,
+  ): Promise<PendingCommit> => {
+    const build: DeviceCommitParams['build'] = async ({ group }) => {
+      const tokens = input.tokens
+      const result = await commitLedgerEntries({
+        group,
+        identity: device.identity,
+        tokens,
+      }).catch((error) => {
+        if (!isTransient(error)) onRefused()
+        throw error
+      })
+      const held = new Set(result.newGroup.ledgerTokens.map(ledgerEntryDigest))
+      if (!tokens.every((token) => held.has(ledgerEntryDigest(token))))
+        throw DeviceErrors.create('COMMIT_ENTRIES_REFUSED', { message: 'Ledger entries refused' })
+      return { kind: 'ledger', result }
+    }
+    try {
+      return await pending({
+        appData: input.appData,
+        controllerChains: input.controllerChains,
+        build,
+      })
+    } catch (error) {
+      if (isCommitRefusal(error)) onRefused()
+      throw error
+    }
+  }
   const losses: Array<LedgerLoss> = []
   const recordLoss = ({ reenact = [] }: LaneResult) => {
     const recorded = new Set(losses.flatMap((loss) => loss.bodies))
@@ -253,8 +285,18 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         throw new GroupRecordConflictError(groupID)
       }
       const stored = new Set(group.receipts.map((receipt) => receipt.publishID))
+      const outstanding = new Set(
+        group.receipts
+          .filter((receipt) => receipt.kind === 'ledger' && receipt.outcome !== 'rebuilding')
+          .flatMap((receipt) => receipt.bodies),
+      )
       const receipts = pending
         .filter((loss) => !stored.has(loss.publishID))
+        .map((loss) => ({
+          publishID: loss.publishID,
+          bodies: loss.bodies.filter((body) => !outstanding.has(body)),
+        }))
+        .filter((loss) => loss.bodies.length > 0)
         .map((loss) => ({
           ...loss,
           outcome: 'recovered' as const,
@@ -301,20 +343,21 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           for (let attempt = 0; attempt < 3; attempt++) {
             const held = new Set((await readTokens()).map(ledgerEntryDigest))
             if (receipt.bodies.every((body) => held.has(ledgerEntryDigest(body)))) break
-            let buildFailed = false
+            let refused = false
             try {
               const result = await peer.commit({
-                build: async () => {
-                  try {
-                    return await ledgerBuild({
+                build: () => {
+                  refused = false
+                  return reissue(
+                    {
                       tokens: receipt.bodies,
                       appData: record.appData,
                       controllerChains: record.controllerChains,
-                    })()
-                  } catch (error) {
-                    buildFailed = true
-                    throw error
-                  }
+                    },
+                    () => {
+                      refused = true
+                    },
+                  )
                 },
               })
               await retainReenact(result)
@@ -328,7 +371,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 })
             } catch (error) {
               if (PeerErrors.isDirect(error, 'LOG_CLOSED') || isLogClosed()) return lost
-              if (!buildFailed && !PeerErrors.isDirect(error, 'COMMIT_DEADLINE')) throw error
+              if (!refused) throw error
               break
             }
           }
@@ -429,6 +472,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               try {
                 built = await pending(input)
               } catch (error) {
+                if (hasCategory(error, 'unavailable')) throw error
                 const current = await (await storage.device(storage.base)).groups.get(groupID)
                 if (
                   current?.receipts.some(
