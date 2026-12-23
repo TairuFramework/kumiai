@@ -308,7 +308,7 @@ The stored profile survives restarts. Call `device.setPresence(null)` to turn it
 
 `group.members.list()` returns stored announcements of current members, excluding this device.
 `group.members.query({ protocols, timeoutMs, signal })` asks members who answers now.
-The default deadline is five seconds, with a maximum of thirty seconds, including startup.
+The default deadline is five seconds, with a maximum of thirty seconds, including startup. Storing the answers can add up to one second.
 Omitting `protocols` matches all profiles. An empty list matches nobody.
 Local groups return no query answers and do not announce.
 
@@ -318,4 +318,4 @@ A device with presence off declines queries without sending its profile.
 Listen to `presenceChanged` for stored changes. A `null` profile means the member left.
 
 Announcements coalesce for fifty milliseconds and wait for an active connection with room in the durable outbox.
-Reconnects repeat them only after an hour, or when an announcement is owed.
+Reconnects repeat them only after an hour, or when an announcement is owed. A failed one is tried again after a minute.

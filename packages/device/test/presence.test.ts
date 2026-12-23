@@ -192,3 +192,50 @@ test('disconnect after outbox acceptance still records the announcement', async 
   await vi.advanceTimersByTimeAsync(50)
   expect(f.send).toHaveBeenCalledTimes(1)
 })
+
+test('a trigger during a send stays owed and is announced afterwards', async () => {
+  const f = setup()
+  const release = Promise.withResolvers<void>()
+  f.send.mockImplementationOnce(() => release.promise)
+  f.control.settled()
+  await vi.advanceTimersByTimeAsync(50)
+  expect(f.send).toHaveBeenCalledTimes(1)
+  f.control.trigger()
+  release.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.mark).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(50)
+  expect(f.send).toHaveBeenCalledTimes(2)
+  expect(f.mark).toHaveBeenCalledTimes(1)
+})
+
+test.each(['failed send', 'full outbox'] as const)(
+  'a %s is tried again after a minute',
+  async (reason) => {
+    const f = setup()
+    if (reason === 'failed send') f.send.mockRejectedValueOnce(new Error('Storage'))
+    else f.size(64)
+    f.control.settled()
+    await vi.advanceTimersByTimeAsync(50)
+    f.size(0)
+    const calls = f.send.mock.calls.length
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(f.send).toHaveBeenCalledTimes(calls)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(f.send).toHaveBeenCalledTimes(calls + 1)
+    expect(f.mark).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('a trigger does not wait for a pending retry', async () => {
+  const f = setup()
+  f.size(64)
+  f.control.settled()
+  await vi.advanceTimersByTimeAsync(50)
+  f.size(0)
+  f.control.trigger()
+  await vi.advanceTimersByTimeAsync(50)
+  expect(f.send).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(f.send).toHaveBeenCalledTimes(1)
+})

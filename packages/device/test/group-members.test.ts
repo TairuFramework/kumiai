@@ -20,6 +20,7 @@ function setup() {
     },
   }
   let members = [own, other]
+  let membersBlocked = false
   const stopped = new AbortController()
   let wait: Promise<never> | undefined
   const run = async <T>(
@@ -32,7 +33,7 @@ function setup() {
     groupID: 'group',
     did: own,
     local: () => false,
-    members: async () => members,
+    members: async () => (membersBlocked ? new Promise<never>(() => {}) : members),
     signal: () => stopped.signal,
     now: Date.now,
     run,
@@ -54,6 +55,9 @@ function setup() {
     surface,
     remove: () => {
       members = [own]
+    },
+    blockMembers: () => {
+      membersBlocked = true
     },
   }
 }
@@ -151,4 +155,34 @@ test('caller and group cancellation end waiting and an empty roster does not sta
   }
   expect(await empty.api.query()).toEqual([])
   release.reject(new Error('Stopped'))
+})
+
+test.each(['answers', 'members'] as const)(
+  'a query ends when storage of %s never answers',
+  async (stuck) => {
+    const f = setup()
+    if (stuck === 'answers') f.stored.mockImplementationOnce(() => new Promise(() => {}))
+    f.surface.gather = async (_procedure, ...args) => {
+      args[0]?.onReply?.({
+        senderDID: other,
+        value: {
+          profile: { label: 'other', availability: 'mobile', capabilities: [] },
+          clock: nextPresenceClock({ did: other, stored: null, now: Date.now() }),
+        },
+      })
+      if (stuck === 'members') f.blockMembers()
+      return []
+    }
+    const result = f.api.query({ timeoutMs: 100 })
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(await result).toHaveLength(stuck === 'answers' ? 1 : 0)
+  },
+)
+
+test('a query reports a failure that is not an abort', async () => {
+  const f = setup()
+  f.surface.gather = async () => {
+    throw new Error('Broken')
+  }
+  await expect(f.api.query()).rejects.toThrow('Broken')
 })

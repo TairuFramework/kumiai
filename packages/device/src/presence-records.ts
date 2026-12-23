@@ -17,15 +17,17 @@ export function createPresenceRecords<TScope>({
   did,
   members,
   emit,
+  run,
 }: {
   storage: DeviceStorage<TScope>
   did: string
   members(groupID: string): Promise<Array<string>>
   emit(event: DeviceEventMap['presenceChanged']): void
+  run<T>(fn: () => Promise<T>): Promise<T>
 }): PresenceRecords {
   const queues = new Map<string, Promise<unknown>>()
   const serial = <T>(groupID: string, fn: () => Promise<T>): Promise<T> => {
-    const next = (queues.get(groupID) ?? Promise.resolve()).catch(() => {}).then(fn)
+    const next = (queues.get(groupID) ?? Promise.resolve()).catch(() => {}).then(() => run(fn))
     queues.set(groupID, next)
     void next
       .finally(() => {

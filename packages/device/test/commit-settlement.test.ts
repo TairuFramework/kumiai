@@ -14,6 +14,7 @@ import { createDevice } from '../src/device.js'
 import type { DeviceProtocols } from '../src/device-types.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import type { GroupRuntime } from '../src/group-runtime.js'
+import { createPresenceRecords } from '../src/presence-records.js'
 import { createDeviceRecovery } from '../src/recovery.js'
 
 async function fixture() {
@@ -907,6 +908,14 @@ test('decrypt reports require a ratchet failure in the current or unknown epoch 
     emit: () => {},
     start: async () => {},
     fail: async () => {},
+    presenceRecords: createPresenceRecords({
+      storage: f.storage,
+      did: device.identity.id,
+      members: async () => [],
+      emit: () => {},
+      run: async (fn) => fn(),
+    }),
+    localPresence: { get: () => null, set: async () => {} },
   })
   const record = await (await f.storage.device(f.storage.base)).groups.get(f.groupID)
   if (record == null) throw new Error('Missing record')

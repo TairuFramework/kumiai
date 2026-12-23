@@ -92,9 +92,17 @@ export function createGroupPresence(params: {
         clearTimeout(timer)
         controller.abort()
       }
-      await Promise.all(writes)
-      const current = new Set((await params.members()).map(normalizeDID))
-      return [...replies.values()].filter((reply) => current.has(reply.memberDID))
+      if (replies.size === 0) return []
+      const storing = AbortSignal.any([AbortSignal.timeout(1000), params.signal()])
+      await awaitSourceWork({ work: Promise.all(writes), signal: storing }).catch(() => {})
+      const current = await awaitSourceWork({ work: params.members(), signal: storing }).catch(
+        (error: unknown) => {
+          if (!storing.aborted) throw error
+          return []
+        },
+      )
+      const active = new Set(current.map(normalizeDID))
+      return [...replies.values()].filter((reply) => active.has(reply.memberDID))
     },
   }
 }

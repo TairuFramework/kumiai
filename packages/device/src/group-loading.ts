@@ -25,16 +25,16 @@ import type { DeviceHubConnections } from './hub-connections.js'
 import { awaitSourceWork } from './hub-source.js'
 import { createLocalLogHub } from './local-log-hub.js'
 import { createDevicePresence } from './presence.js'
-import { createLocalPresence, type LocalPresence } from './presence-local.js'
+import type { LocalPresence } from './presence-local.js'
 import { PRESENCE_PROTOCOL, type presenceProtocol } from './presence-protocol.js'
-import { createPresenceRecords, type PresenceRecords } from './presence-records.js'
+import type { PresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
 import { createDeviceRecovery, type RecoveryReason } from './recovery.js'
 import type { TaskScope } from './tasks.js'
 
 export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
-  presenceRecords?: PresenceRecords
-  localPresence?: LocalPresence
+  presenceRecords: PresenceRecords
+  localPresence: LocalPresence
   params: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   hubs: DeviceHubConnections
@@ -50,8 +50,8 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
 }
 export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocols>({
   params,
-  presenceRecords: suppliedRecords,
-  localPresence: suppliedLocal,
+  presenceRecords,
+  localPresence,
   registry,
   hubs,
   work,
@@ -65,23 +65,6 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   forget,
 }: GroupLoaderParams<TScope, Protocols>) {
   const { storage } = params
-  const presenceRecords =
-    suppliedRecords ??
-    createPresenceRecords({
-      storage,
-      did: params.identity.id,
-      members: async (groupID) =>
-        (await registry.snapshot(groupID)).members.map((member) => member.id),
-      emit: (event) => emit('presenceChanged', event),
-    })
-  const localPresence =
-    suppliedLocal ??
-    createLocalPresence({
-      storage,
-      did: params.identity.id,
-      changed: () => {},
-      now: () => params.runtime.now(),
-    })
   const records = new Map<string, GroupRecord>()
   const notifications = new Map<string, () => void>()
   const load = async (record: GroupRecord, background = true) => {
@@ -117,7 +100,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         },
         source: async (signal) => {
           await registry.snapshot(record.groupID)
-          await presenceRecords.prune(record.groupID)
+          load.prunePresence(record.groupID)
           await commits.journal.get()
           for (const receipt of record.receipts) decodeCommitRecord(receipt.journal)
           const latest = await (await storage.device(storage.base)).groups.get(record.groupID)
@@ -429,7 +412,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     views.set(record.groupID, view)
     if (!background) await registry.snapshot(record.groupID)
     if (record.status === 'removed') {
-      await presenceRecords.prune(record.groupID)
+      load.prunePresence(record.groupID)
       try {
         await runtime.stop(new Error('Group has no active peer'))
       } catch (error) {
@@ -440,6 +423,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     notify()
     if (background && record.status === 'active') void start(record.groupID, runtime)
     return view
+  }
+  load.prunePresence = (groupID: string) => {
+    void presenceRecords
+      .prune(groupID)
+      .catch((error) => params.logger?.warn('Presence pruning failed', { groupID, error }))
   }
   load.update = (groupID: string, changes: Partial<GroupRecord>) => {
     const record = records.get(groupID)

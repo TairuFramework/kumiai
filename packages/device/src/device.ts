@@ -62,20 +62,19 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
         storage.onCommit(tx, () => {
           emitter.fire('groupJoined', event)
-          if (event.cause === 'rejoin')
-            void presenceRecords
-              .prune(event.snapshot.groupID)
-              .catch((error) => params.logger?.warn('Presence pruning failed', { error }))
+          if (event.cause === 'rejoin') load.prunePresence(event.snapshot.groupID)
         })
       },
       stateChanged: async (tx, change) => {
+        if (change.added.length > 0)
+          await (await storage.device(tx)).presence.deleteAnnouncement({
+            groupID: change.after.groupID,
+            memberDID: normalizeDID(params.identity.id),
+          })
         await params.hooks?.stateChanged?.(tx, structuredClone(change))
         storage.onCommit(tx, () => {
           emitter.fire('stateChanged', change)
-          if (change.removed.length > 0)
-            void presenceRecords
-              .prune(change.after.groupID)
-              .catch((error) => params.logger?.warn('Presence pruning failed', { error }))
+          if (change.removed.length > 0) load.prunePresence(change.after.groupID)
           if (change.added.length > 0) runtimes.get(change.after.groupID)?.presence?.trigger()
           if (change.selfRemoved) {
             load.update(change.after.groupID, { status: 'removed' })
@@ -99,6 +98,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     members: async (groupID) =>
       (await registry.snapshot(groupID)).members.map((member) => member.id),
     emit: (event) => emitter.fire('presenceChanged', event),
+    run: (fn) => work.run(fn),
   })
   const localPresence = createLocalPresence({
     storage,

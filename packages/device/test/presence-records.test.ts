@@ -28,6 +28,7 @@ async function setup() {
     did: 'did:example:own',
     members: membership,
     emit,
+    run: async (fn) => fn(),
   })
   const value = {
     groupID: 'group',
@@ -103,6 +104,7 @@ test('load-time pruning repairs durable rows left after a removal', async () => 
     did: 'did:example:own',
     members: f.membership,
     emit: f.emit,
+    run: async (fn) => fn(),
   })
   expect(await repaired.list('group')).toEqual([])
   await repaired.prune('group')
@@ -214,4 +216,13 @@ test('an old in-flight own marker cannot carry across a rejoin', async () => {
   release.resolve()
   await marking
   expect(await f.records.announcedClock('group')).toBeNull()
+})
+
+test('one failed write does not stop later ones', async () => {
+  const f = await setup()
+  f.membership.mockRejectedValueOnce(new Error('Storage'))
+  const failed = f.records.store(f.value)
+  const next = f.records.store(f.value)
+  await expect(failed).rejects.toThrow('Storage')
+  expect(await next).toBe('stored')
 })

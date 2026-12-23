@@ -236,3 +236,104 @@ test('a new member learns about others when the hub proves the new epoch slowly'
   const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
   await vi.waitFor(async () => expect(await b.members.list()).toHaveLength(1), { timeout: 10_000 })
 }, 25_000)
+
+test('a crash before the announcement to a new member is repaired after a restart', async () => {
+  const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+  const world = createMemoryDeviceWorld()
+  const identity = await deviceIdentity()
+  const open = async (params: Partial<Parameters<typeof createDevice>[0]> = {}) => {
+    const device = await createDevice({
+      identity,
+      storage: await world.open(),
+      presence: { label: 'alice', availability: 'mobile', capabilities: [] },
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      createHubTransport: () => wire.openTransport(),
+      ...params,
+    })
+    cleanup.push(() => device.dispose())
+    return device
+  }
+  const alice = await open()
+  const bob = await open({
+    identity: await deviceIdentity(),
+    storage: await createMemoryDeviceWorld().open(),
+    presence: undefined,
+  })
+  const a = await alice.createGroup({ hub: 'https://hub.example/', anchored: false })
+  const storage = await world.open()
+  const own = async () =>
+    (await (await storage.device(storage.base)).presence.listAnnouncements(a.id)).length
+  await vi.waitFor(async () => expect(await own()).toBe(1), { timeout: 10_000 })
+  const invite = await a.invite((await bob.prepareJoin()).request)
+  await alice.dispose()
+  expect(await own()).toBe(0)
+  const b = await bob.join(invite)
+  await open()
+  await vi.waitFor(async () => expect(await b.members.list()).toHaveLength(1), { timeout: 10_000 })
+}, 25_000)
+
+test('presence storage that fails or hangs does not stop groups or outlive the device', async () => {
+  const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+  const world = createMemoryDeviceWorld()
+  const identity = await deviceIdentity()
+  let mode: 'ok' | 'fail' | 'hold' = 'ok'
+  const gate = Promise.withResolvers<void>()
+  let reads = 0
+  const open = async () => {
+    const storage = await world.open()
+    const device = await createDevice({
+      identity,
+      storage: {
+        ...storage,
+        device: async (scope) => {
+          const records = await storage.device(scope)
+          return {
+            ...records,
+            presence: {
+              ...records.presence,
+              listAnnouncements: async (groupID) => {
+                if (mode === 'fail') throw new Error('Presence storage')
+                if (mode === 'hold') await gate.promise
+                reads++
+                return records.presence.listAnnouncements(groupID)
+              },
+            },
+          }
+        },
+      },
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      createHubTransport: () => wire.openTransport(),
+    })
+    cleanup.push(() => device.dispose())
+    return device
+  }
+  const first = await open()
+  const { id } = await first.createGroup({ hub: 'https://hub.example/', anchored: false })
+  await first.dispose()
+  mode = 'fail'
+  const second = await open()
+  await vi.waitFor(() => expect(second.group(id)?.health().activation).toBe('active'))
+  await second.dispose()
+  mode = 'hold'
+  const third = await open()
+  await vi.waitFor(() => expect(third.group(id)?.health().activation).toBe('active'))
+  let disposed = false
+  const disposing = third.dispose().then(() => {
+    disposed = true
+  })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(disposed).toBe(false)
+  gate.resolve()
+  await disposing
+  const after = reads
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(reads).toBe(after)
+}, 25_000)

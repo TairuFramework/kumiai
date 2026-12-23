@@ -23,8 +23,8 @@ import {
 import type { PresenceRecords } from './presence-records.js'
 
 export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols> = {
-  presenceRecords?: PresenceRecords
-  localPresence?: LocalPresence
+  presenceRecords: PresenceRecords
+  localPresence: LocalPresence
   onPresenceSurface?(surface: ProtocolSurface<typeof presenceProtocol>): void
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
@@ -76,14 +76,14 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
         device.logger?.debug('Dropped invalid presence announcement')
         return
       }
-      await params.presenceRecords?.store({
+      await params.presenceRecords.store({
         ...value,
         memberDID: normalizeDID(sender),
         groupID: group.id,
       })
     },
     'presence/query': async ({ param }) => {
-      const value = params.localPresence?.get()
+      const value = params.localPresence.get()
       try {
         if (param == null || typeof param !== 'object' || !('protocols' in param))
           throw new Error('Invalid query')
