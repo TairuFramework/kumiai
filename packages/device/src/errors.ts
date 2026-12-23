@@ -164,3 +164,31 @@ export class HubAddressMissingError extends Error {
     this.name = 'HubAddressMissingError'
   }
 }
+
+export type TunnelCloseReason =
+  | 'ended'
+  | 'idle'
+  | 'expired'
+  | 'removed'
+  | 'lapsed'
+  | 'refused'
+  | 'missing'
+  | 'overflow'
+  | 'invalid'
+  | 'peer'
+  | 'hub'
+  | 'stopped'
+
+export class TunnelClosedError extends Error {
+  #reason: TunnelCloseReason
+
+  constructor(reason: TunnelCloseReason, options?: ErrorOptions) {
+    super(`Tunnel closed: ${reason}`, options)
+    this.name = 'TunnelClosedError'
+    this.#reason = reason
+  }
+
+  get reason(): TunnelCloseReason {
+    return this.#reason
+  }
+}
