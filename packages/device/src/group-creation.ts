@@ -94,7 +94,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
           cause: 'create',
           appData: input.appData,
         })
-        return value
+        return (await (await storage.device(tx)).groups.get(groupID)) ?? value
       }
       const creation = {
         identity: params.identity,

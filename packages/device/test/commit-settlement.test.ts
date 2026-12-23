@@ -884,7 +884,7 @@ test('a waiting commit keeps its loss outcome while automatic and manual recover
   }
 })
 
-test('decrypt reports require a ratchet failure in the current or unknown epoch and an active runtime', async () => {
+async function loadGroup() {
   const f = await fixture()
   const device = {
     identity: f.real.committer.identity,
@@ -909,6 +909,15 @@ test('decrypt reports require a ratchet failure in the current or unknown epoch 
     emit: () => {},
     start: async () => {},
     fail: async () => {},
+    interrupt: async () => {},
+    mover: {
+      wake: () => {},
+      changed: () => {},
+      retry: () => {},
+      drop: () => {},
+      expect: () => ({ committed: async () => {}, cancel: () => {} }),
+      health: () => null,
+    },
     presenceRecords: createPresenceRecords({
       storage: f.storage,
       did: device.identity.id,
@@ -923,7 +932,19 @@ test('decrypt reports require a ratchet failure in the current or unknown epoch 
   await load(record, false)
   const runtime = runtimes.get(f.groupID)
   if (runtime?.recovery == null) throw new Error('Missing runtime')
-  const report = vi.spyOn(runtime.recovery, 'report').mockImplementation(() => {})
+  const close = async () => {
+    work.close()
+    await runtime.stop()
+    await hubs.dispose()
+    await f.registry.registry.dispose()
+  }
+  return { ...f, load, loaded: runtime, recovery: runtime.recovery, close }
+}
+
+test('decrypt reports require a ratchet failure in the current or unknown epoch and an active runtime', async () => {
+  const f = await loadGroup()
+  const { load } = f
+  const report = vi.spyOn(f.recovery, 'report').mockImplementation(() => {})
   const epoch = f.registry.registry.groupEpoch(f.groupID)
   if (epoch == null) throw new Error('Missing epoch')
   const error = Object.assign(new Error('Desired generation too far in the future'), {
@@ -941,10 +962,7 @@ test('decrypt reports require a ratchet failure in the current or unknown epoch 
     load.decryptFailure({ groupID: f.groupID, epoch, error })
     expect(report).toHaveBeenCalledTimes(2)
   } finally {
-    work.close()
-    await runtime.stop()
-    await hubs.dispose()
-    await f.registry.registry.dispose()
+    await f.close()
   }
 })
 
@@ -1052,5 +1070,64 @@ test('a recovery whose group stops keeps the owed entries for later and writes n
   } finally {
     release.resolve()
     await f.registry.registry.dispose()
+  }
+})
+
+test('entries that a closed log returns after the membership changed are not written', async () => {
+  const f = await fixture()
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      runtime: f.runtime,
+      storage: f.storage,
+      protocols: {},
+      handlers: () => ({}),
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const { groups } = await f.storage.device(f.storage.base)
+  const read = async () => {
+    const record = await groups.get(f.groupID)
+    if (record == null) throw new Error('Missing record')
+    return record
+  }
+  const result = { advanced: false, reenact: ['owed'] }
+  const reads: Array<boolean> = []
+  const peer = (between: () => Promise<unknown>) => ({
+    leaveLog: async ({ read }: { read: boolean }) => {
+      reads.push(read)
+      await between()
+      return result
+    },
+  })
+  const rejoin = async () => groups.replace({ ...(await read()), membership: 1 })
+  await expect(commits.leave({ peer: peer(rejoin), read: true })).rejects.toMatchObject({
+    name: 'GroupRecordConflictError',
+  })
+  expect((await read()).receipts).toEqual([])
+  await commits.leave({ peer: peer(async () => {}), read: false })
+  expect((await read()).receipts).toMatchObject([{ outcome: 'recovered', bodies: ['owed'] }])
+  expect(reads).toEqual([true, false])
+  await f.registry.registry.dispose()
+})
+
+test('a log that a move closed stays closed for its runtime', async () => {
+  const f = await loadGroup()
+  const { load } = f
+  try {
+    load.update(f.groupID, { designatedHubURL: 'https://old.example/' })
+    const hubChange = {
+      hubURL: 'https://new.example/',
+      hubStoreID: 'new',
+      serverDID: 'did:key:new',
+      readOwed: false,
+    }
+    expect(f.loaded.status().closed).toBe(false)
+    load.hubChanged({ groupID: f.groupID, hubChange, revision: 1 })
+    load.hubChanged({ groupID: f.groupID, hubChange: null, revision: 2 })
+    expect(f.loaded.status().closed).toBe(true)
+  } finally {
+    await f.close()
   }
 })

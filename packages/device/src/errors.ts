@@ -65,7 +65,7 @@ export class HubChangeUnsupportedError extends Error {
   #groupID: string
 
   constructor(groupID: string) {
-    super(`Group already has another hub or other members: ${groupID}`)
+    super(`Group has a controller, or no hub and other members: ${groupID}`)
     this.name = 'HubChangeUnsupportedError'
     this.#groupID = groupID
   }
@@ -86,6 +86,28 @@ export class HubChangingError extends Error {
 
   get groupID(): string {
     return this.#groupID
+  }
+}
+
+export type HubMovePendingErrorParams = { groupID: string; hubURL: string; cause?: unknown }
+
+export class HubMovePendingError extends Error {
+  #groupID: string
+  #hubURL: string
+
+  constructor({ groupID, hubURL, cause }: HubMovePendingErrorParams) {
+    super(`Group ${groupID} is still moving to ${hubURL}`, { cause })
+    this.name = 'HubMovePendingError'
+    this.#groupID = groupID
+    this.#hubURL = hubURL
+  }
+
+  get groupID(): string {
+    return this.#groupID
+  }
+
+  get hubURL(): string {
+    return this.#hubURL
   }
 }
 
