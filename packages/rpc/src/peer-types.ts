@@ -196,6 +196,7 @@ export type InternalSurface = {
   gather: (
     prc: string,
     config?: { param?: unknown } & GatherOptions,
+    signal?: AbortSignal,
   ) => Promise<Array<GatheredReply>>
   to: (memberDID: string) => Promise<Client<ProtocolDefinition>>
 }

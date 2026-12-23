@@ -445,14 +445,14 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
           errorThreshold: config?.errorThreshold,
           timeoutMs: config?.timeoutMs,
         }),
-      gather: (prc, config) =>
+      gather: (prc, config, signal = config?.signal) =>
         runtime.client.gather({
           prc,
           prm: config?.param,
           quorum: config?.quorum,
           timeoutMs: config?.timeoutMs,
           onReply: config == null ? undefined : wrapGatherOptions(boundary, config).onReply,
-          signal: config?.signal,
+          signal,
         }),
       to: async (memberDID) => {
         const member = normalizeDID(memberDID)
