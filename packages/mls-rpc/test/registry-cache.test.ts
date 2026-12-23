@@ -1,5 +1,12 @@
 import type * as GroupModule from '@kumiai/mls'
-import { type GroupHandle, resolveToken, restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import {
+  type GroupHandle,
+  HUB_ENTRY_TYPE,
+  resolveToken,
+  restoreGroupState,
+  serializeGroupState,
+  signLedgerEntry,
+} from '@kumiai/mls'
 import {
   GroupHandleConflictError,
   GroupHandleRegistry,
@@ -39,7 +46,14 @@ async function setup() {
     if (state == null || state.deleted) throw new Error('missing live state')
     return state
   }
-  return { groupID: group.groupID, member, handle: real.handle, store, stored }
+  return {
+    groupID: group.groupID,
+    member,
+    handle: real.handle,
+    committer: group.real.committer.identity,
+    store,
+    stored,
+  }
 }
 
 function restart(member: RegistryMember) {
@@ -432,6 +446,33 @@ test('readControlSnapshot returns a copy', async () => {
   expect(second.anchor?.creatorDID).toBe(creatorDID)
   expect(second.bindings).toEqual(bindings)
   expect(second.memberLongForms).toEqual(longForms)
+})
+
+test('a control snapshot carries a copy of the recorded hub', async () => {
+  const s = await setup()
+  expect((await s.member.registry.readControlSnapshot(s.groupID)).hub).toBeNull()
+  const hub = {
+    hubURL: 'https://hub.example',
+    hubStoreID: 'store',
+    serverDID: 'did:key:zHub',
+  }
+  const token = await signLedgerEntry({
+    identity: s.committer,
+    entry: { type: HUB_ENTRY_TYPE, groupID: s.groupID, subject: s.groupID, value: hub },
+  })
+  const handle = s.handle.clone()
+  await handle.applyLedgerEntries([token])
+  const world = createMemoryGroupStateWorld()
+  const registry = new GroupHandleRegistry({ runtime: createRuntime(), scopes: world.scopes })
+  registries.push(registry)
+  await registry.seed({ groupID: s.groupID, handle, scope: world.scopes.base })
+  const snapshot = await registry.readControlSnapshot(s.groupID)
+  const read = snapshot.hub
+  expect(read).toEqual(hub)
+  if (read == null) throw new Error('missing hub')
+  read.hubURL = 'https://other.example'
+  expect(snapshot.hub).toEqual(hub)
+  expect((await registry.readControlSnapshot(s.groupID)).hub).toEqual(hub)
 })
 
 test('a control snapshot resolves bound leaf digests and isolates token map mutations', async () => {

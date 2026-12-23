@@ -8,11 +8,12 @@ yours, including `group.` - reserved until 2026-07-20, now application space.
 
 ## `kumiai.` - control-ledger entry types
 
-`kumiai.role`, `kumiai.device`, `kumiai.recovery-request`, `kumiai.recovery-groupinfo` and `kumiai.recovery-verdict`.
+`kumiai.role`, `kumiai.device`, `kumiai.hub`, `kumiai.recovery-request`, `kumiai.recovery-groupinfo` and `kumiai.recovery-verdict`.
 
 `kumiai.device` operations are `register`, `add`, `revoke` with or without proof, `reset`, `clock`, `label` and `beacon`.
-Lifecycle groups accept only proven revoke, reset, clock and advisory beacon, and reject role entries.
+Lifecycle groups accept only proven revoke, reset, clock and advisory beacon, and reject role and hub entries.
 Other groups retain the management operations with registry/tree agreement.
+`kumiai.hub` records the hub of a group without a controller. An admin signs it, its subject is the group ID, and the last one wins.
 See [bound-leaf lifecycle](./mls-lifecycle.md) for proof authority, immutable anchor fields and exact-release peers.
 
 The envelope fold **fails closed** on an unknown `kumiai.*` type: it rejects the whole commit rather

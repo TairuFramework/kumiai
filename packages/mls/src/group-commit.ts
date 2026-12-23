@@ -288,6 +288,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
       yield: params.yield,
       baseRoster: group.roster,
       baseRegistry: group.registry,
+      baseHub: group.hub,
       entries: inputs,
       groupID: group.groupID,
       context:

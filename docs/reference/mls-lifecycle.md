@@ -27,7 +27,7 @@ Older implementations drop these fields on decode and derive different recovery 
 Leaves whose capabilities predate `0xf104` block handover commits in their group.
 
 Every member may admit agents and enact consumer ledger entries.
-The roster seeds H as admin. Lifecycle groups reject `kumiai.role` entries.
+The roster seeds H as admin. Lifecycle groups reject `kumiai.role` and `kumiai.hub` entries.
 Invites carry `recipientDID`, bind the key package to that recipient, and carry optional consumer `entries` without a role grant.
 Consumer consent and its consumed-ID entry belong in the same Add commit.
 A competing admission loses the epoch race and checks consumption again.

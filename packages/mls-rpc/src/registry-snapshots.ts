@@ -173,6 +173,9 @@ export class RegistrySnapshots<TScope> {
       get roster() {
         return { roles: new Map(snapshot.roster.roles) }
       },
+      get hub() {
+        return snapshot.hub == null ? null : { ...snapshot.hub }
+      },
       get ledger() {
         return JSON.parse(JSON.stringify(snapshot.ledger)) as Array<LedgerLogEntry>
       },
@@ -297,6 +300,7 @@ export class RegistrySnapshots<TScope> {
           .map(([device]) => normalizeDID(device)),
       ),
       roster: { roles: new Map(roster.roles) },
+      hub: handle.hub,
       ledger: ledger.slice(),
       memberLongForms: new Map(members.map((member) => [normalizeDID(member.id), member.longForm])),
     }
