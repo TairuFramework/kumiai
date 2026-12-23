@@ -253,6 +253,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         )
         const client = new BroadcastClient({
           transport: segmentBoundTransport({ name, topicID, inbound }),
+          waitForReplies: () => mux.waitForSubscription(topicID),
           ...(params.runtime != null ? { runtime: params.runtime } : {}),
         })
         constructed.push(client)
