@@ -38,6 +38,7 @@ import {
 } from './engine/group-context.js'
 import { HANDLE_INTERNALS, handleInternals } from './engine/handle-internals.js'
 import { type IncomingFacts, toIncomingChange } from './engine/incoming.js'
+import { type LeafTransition, leafTransition } from './engine/leaf-changes.js'
 import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
 import {
   authenticatedCommitHeader,
@@ -503,6 +504,7 @@ export type GroupHandleParams = CryptoOptions &
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
     events?: EventEmitter<GroupHandleEvents>
     speculative?: boolean
+    lastTransition?: LeafTransition | null
   }
 
 declare const constructionBrand: unique symbol
@@ -588,6 +590,7 @@ export class GroupHandle {
   #registry: DeviceRegistry
   #hub: HubValue | null
   #admission: SendAdmission | undefined
+  #lastTransition: LeafTransition | null
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
 
   constructor(token: GroupHandleToken) {
@@ -608,6 +611,7 @@ export class GroupHandle {
     this.#commitPolicy = params.commitPolicy
     this.#resolveLedgerEntries = params.resolveLedgerEntries
     this.#onLedgerEntries = params.onLedgerEntries
+    this.#lastTransition = params.lastTransition ?? null
     const source = (params as Partial<CloneGroupHandleParams>)[CLONE_SOURCE]
     if (source != null) {
       this.#capabilityTokens = new Map(source.#capabilityTokens)
@@ -702,6 +706,7 @@ export class GroupHandle {
       commitPolicy: this.#commitPolicy,
       resolveLedgerEntries: options?.resolveLedgerEntries ?? this.#resolveLedgerEntries,
       onLedgerEntries: options?.onLedgerEntries ?? this.#onLedgerEntries,
+      lastTransition: this.#lastTransition,
     }
     return new GroupHandle(constructionToken(params))
   }
@@ -731,6 +736,10 @@ export class GroupHandle {
 
   get treeHash(): Uint8Array {
     return stateSummary(this.#checkpoint.state).treeHash
+  }
+
+  get lastTransition(): LeafTransition | null {
+    return this.#lastTransition
   }
 
   extensions(): Array<GroupExtension> {
@@ -1992,6 +2001,13 @@ export class GroupHandle {
       const previousRoster = this.#roster
       const previousRegistry = this.#registry
       const previousHub = this.#hub
+      const previousTransition = this.#lastTransition
+      this.#lastTransition =
+        leafTransition({
+          groupID: this.groupID,
+          before: previousState,
+          after: result.newState,
+        }) ?? previousTransition
       this.#ledger = [...previousLedger]
       this.#entryBodies = new Map(previousEntryBodies)
       let notify: () => void
@@ -2015,6 +2031,7 @@ export class GroupHandle {
         this.#registry = previousRegistry
         this.#hub = previousHub
         this.#admission = previousAdmission
+        this.#lastTransition = previousTransition
         throw error
       }
       zeroAll(result.consumed)
@@ -2106,6 +2123,11 @@ export async function deriveGroup({
     onLedgerEntries: group.onLedgerEntries,
     events: emitterOf(group),
     speculative: true,
+    lastTransition: leafTransition({
+      groupID: group.groupID,
+      before: engineStateFor(group),
+      after: state,
+    }),
   })
 }
 

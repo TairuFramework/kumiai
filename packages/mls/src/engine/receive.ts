@@ -7,6 +7,7 @@ import {
   defaultProposalTypes,
   encode,
   type IncomingMessageAction,
+  type IncomingMessageCallback,
   isDefaultCredential,
   isDefaultProposal,
   type LeafNode,
@@ -39,6 +40,7 @@ import { encodeEnvelope } from './codec.js'
 import { didFromCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
 import { type IncomingFacts, incomingFacts } from './incoming.js'
+import { recordLeafChanges } from './leaf-changes.js'
 import { leafAt } from './lifecycle.js'
 import { type NativeContext, type NativeState, nativeContext, nativeState } from './native-state.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
@@ -478,8 +480,9 @@ type RunFrameParams = {
   action?: ReceiveCallback
 }
 
-function runFrame({ state, context, frame, action }: RunFrameParams) {
-  return mlsProcessMessage({
+async function runFrame({ state, context, frame, action }: RunFrameParams) {
+  let commit: Extract<Parameters<IncomingMessageCallback>[0], { kind: 'commit' }> | undefined
+  const result = await mlsProcessMessage({
     context: nativeContext(context),
     state: nativeState(state),
     message: frame,
@@ -492,10 +495,20 @@ function runFrame({ state, context, frame, action }: RunFrameParams) {
             proposal.proposalType === defaultProposalTypes.update)
         )
           throw new StandaloneProposalRefusedError()
+      } else {
+        commit = incoming
       }
       return action?.(incomingFacts(nativeState(state), incoming)) ?? 'accept'
     },
   })
+  if (commit != null && result.kind === 'newState' && result.actionTaken === 'accept')
+    recordLeafChanges({
+      before: state,
+      after: result.newState as NativeState,
+      proposals: commit.proposals,
+      external: commit.senderLeafIndex == null,
+    })
+  return result
 }
 export async function prejudge({
   state,
