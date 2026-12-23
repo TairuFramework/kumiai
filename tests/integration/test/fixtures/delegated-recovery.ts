@@ -111,7 +111,13 @@ type WireTransport = DirectTransports<
 
 export function wireFixture(
   cleanup: Array<() => Promise<unknown>>,
-  options: { now?: number; authorize?: AuthorizeHook; registry?: HubRegistry } = {},
+  options: {
+    now?: number
+    authorize?: AuthorizeHook
+    registry?: HubRegistry
+    chains?: boolean
+    signReply?: boolean
+  } = {},
 ) {
   let now = options.now ?? Math.floor(Date.now() / 1000)
   let identity = randomIdentity()
@@ -125,11 +131,15 @@ export function wireFixture(
     createHub({
       authorize: options.authorize,
       identity,
-      signReply: true,
+      signReply: options.signReply ?? true,
       replay: { now: () => Date.now() },
       monotonicNow: () => Date.now(),
       store: {
         ...store,
+        getChain: async (request) => {
+          if (options.chains === false) throw new Error('Chain storage is unavailable')
+          return store.getChain(request)
+        },
         fetchPending: (request) => store.fetchPending(request),
         publish: async (request) => {
           publicationAttempts.push(request)
@@ -226,11 +236,25 @@ export function wireFixture(
     }
   }
   return {
+    openTransport: () => {
+      const current: WireTransport = new DirectTransports()
+      transports.push(current)
+      hub.server.handle(current.server)
+      return current.client
+    },
     get store() {
       return store
     },
     get identity() {
       return identity
+    },
+    rotateIdentity: async () => {
+      await hub.dispose()
+      await Promise.all(transports.map((transport) => transport.dispose()))
+      identity = randomIdentity()
+      const replacement: WireTransport = new DirectTransports()
+      transports.push(replacement)
+      hub = makeHub(replacement.server)
     },
     replaceServer: async () => {
       await hub.dispose()

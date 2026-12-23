@@ -127,6 +127,7 @@ async function settled(f: Fixture): Promise<ControllerLog> {
         profile: 0,
         did: f.did,
         prior: f.inception.event,
+        state: f.head,
         snapshot: snapshotOf({ state: f.head }),
       }),
     ],
@@ -441,6 +442,7 @@ test('log and revoke entries still land at 33 events', async () => {
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: { ...snapshotOf({ state: f.head }), deny: [...f.head.deny, subject] },
   })
   const revoked = await api.revokeWithProof({

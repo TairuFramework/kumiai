@@ -1,0 +1,157 @@
+import type { CryptoProvider } from '@kokuin/crypto'
+import type { MultiKeyIdentity } from '@kokuin/token'
+import type { AuthenticatedHubParams, HubLikeEvent } from '@kumiai/hub-client'
+import type {
+  CommitInviteResult,
+  CommitLedgerEntriesResult,
+  GroupHandle,
+  RemoveMemberParams,
+} from '@kumiai/mls'
+import type {
+  AppDeliveryStalled,
+  ControllerSigner,
+  GroupProcedureHandlers,
+  GroupProtocolDefinition,
+  PendingCommit,
+  ProtocolSurface,
+} from '@kumiai/rpc'
+import type { Logger } from '@sozai/log'
+import type { Runtime } from '@sozai/runtime'
+
+import type { CommitHooks } from './commit-journal.js'
+import type { RegistryDeviceHooks, StateChange } from './group-registry.js'
+import type { HubRegistry } from './hub-registry.js'
+import type { HubAddresses } from './hub-url.js'
+import type { GroupSnapshot } from './snapshot.js'
+import type { DeviceStorage } from './storage.js'
+
+export type DeviceProtocols = Record<string, GroupProtocolDefinition>
+export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
+  group: DeviceGroup<Protocols>
+  signal: AbortSignal
+}) => {
+  [Name in keyof Protocols]: GroupProcedureHandlers<Protocols[Name]>
+}
+export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> &
+  CommitHooks<TScope> & {
+    forgotten?(tx: TScope, groupID: string): Promise<void>
+  }
+export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
+  hubs?: HubRegistry
+  addresses?: HubAddresses
+  createHubTransport?: (params: {
+    dialURL: string
+    signal: AbortSignal
+  }) => ReturnType<AuthenticatedHubParams['createTransport']>
+  controllerSigner?: ControllerSigner
+  identity: MultiKeyIdentity
+  storage: DeviceStorage<TScope>
+  runtime: Runtime
+  crypto?: CryptoProvider
+  protocols: Protocols
+  handlers: DeviceHandlers<Protocols>
+  hooks?: DeviceHooks<TScope>
+  logger?: Logger
+}
+export type CreateDeviceGroupParams = (
+  | { hub: string; anchored?: boolean }
+  | { hub?: never; anchored?: false }
+) & {
+  groupID?: string
+  ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
+  appData?: Uint8Array
+}
+export type DeviceControllerChains = NonNullable<PendingCommit['controllerChains']>
+export type InviteParams = {
+  controllerChains?: DeviceControllerChains
+  permission?: 'admin' | 'member'
+  ledgerEntries?: Array<string>
+  appData?: Uint8Array
+}
+export type InviteDetails = {
+  groupID: string
+  inviter: string
+  anchored: boolean
+  hubURL: string
+  appData?: Uint8Array
+}
+export type RemoveParams = {
+  controllerChains?: DeviceControllerChains
+  ledgerEntries?: Array<string>
+  appData?: Uint8Array
+  hubHandover?: RemoveMemberParams['hubHandover']
+}
+export type DeviceCommitResult =
+  | { kind: 'ledger' | 'remove'; result: CommitLedgerEntriesResult }
+  | { kind: 'invite'; result: CommitInviteResult; invite: Uint8Array }
+export type DeviceCommitBuild = (params: {
+  group: GroupHandle
+  snapshot: GroupSnapshot
+}) => Promise<DeviceCommitResult>
+export type DeviceCommitParams = {
+  build: DeviceCommitBuild
+  appData?: Uint8Array
+  controllerChains?: DeviceControllerChains
+}
+export type DeviceLedgerCommitParams = {
+  tokens: Array<string>
+  appData?: Uint8Array
+  controllerChains?: DeviceControllerChains
+}
+export type DeviceFrameRef = {
+  source: string
+  membership: number
+  topicID: string
+  position: string
+}
+export type DeviceGroup<Protocols extends DeviceProtocols> = {
+  id: string
+  status: 'active' | 'removed'
+  forget(): Promise<void>
+  anchored: boolean
+  hubURL: string | null
+  snapshot(): Promise<GroupSnapshot>
+  protocol<Name extends keyof Protocols>(name: Name): ProtocolSurface<Protocols[Name]>
+  invite(request: Uint8Array, params?: InviteParams): Promise<Uint8Array>
+  remove(memberDID: string, params?: RemoveParams): Promise<void>
+  commitLedger(params: DeviceLedgerCommitParams): Promise<void>
+  commit(params: DeviceCommitParams): Promise<void>
+  stalledFrames(): Array<AppDeliveryStalled>
+  retryDelivery(topicID?: string): Promise<void>
+  dropFrame(frame: DeviceFrameRef): Promise<void>
+}
+export type DeviceEventMap = {
+  hubStatus: { hubURL: string; status: HubLikeEvent }
+  groupJoined: {
+    cause: 'create' | 'join' | 'rejoin'
+    snapshot: GroupSnapshot
+    appData?: Uint8Array
+  }
+  stateChanged: StateChange
+  groupLeft: { groupID: string }
+  outboxCleared: { groupID: string }
+  deliveryStalled: AppDeliveryStalled
+  deliveryResumed: Omit<AppDeliveryStalled, 'error'>
+  groupFailed: { groupID: string; error: unknown }
+}
+export type DeviceEvents = {
+  on<Name extends keyof DeviceEventMap>(
+    name: Name,
+    listener: (event: DeviceEventMap[Name]) => void,
+  ): () => void
+}
+export type Device<Protocols extends DeviceProtocols> = {
+  did: string
+  events: DeviceEvents
+  groups(): Array<DeviceGroup<Protocols>>
+  group(groupID: string): DeviceGroup<Protocols> | undefined
+  failedGroups(): Array<{ groupID: string; error: unknown }>
+  createGroup(params?: CreateDeviceGroupParams): Promise<DeviceGroup<Protocols>>
+  prepareJoin(): Promise<{ requestID: string; request: Uint8Array }>
+  cancelJoin(requestID: string): Promise<void>
+  readInvite(invite: Uint8Array): Promise<InviteDetails>
+  join(invite: Uint8Array): Promise<DeviceGroup<Protocols>>
+  forget(groupID: string): Promise<void>
+  retryHubs(): Promise<void>
+  dispose(): Promise<void>
+}

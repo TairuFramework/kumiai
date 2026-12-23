@@ -138,10 +138,26 @@ test.each([
       },
     }),
   })
+  let mutating = false
+  const receivedChains = vi.fn(async () => {
+    expect(mutating).toBe(true)
+  })
   const mls = createGroupMLS({
+    onControllerChains: receivedChains,
     recoverySecret: async () => secret,
     identity: carol,
-    access,
+    access: {
+      ...access,
+      mutate: (fn) =>
+        access.mutate(async (handle, persist) => {
+          mutating = true
+          try {
+            return await fn(handle, persist)
+          } finally {
+            mutating = false
+          }
+        }),
+    },
     entrySlot,
   })
   if (phase === 'evidence' || phase === 'companion') {
@@ -168,6 +184,7 @@ test.each([
     expect(openEntries).toHaveBeenCalledOnce()
     expect(result.advanced).toBe(true)
     expect(result.controllerChains).toEqual(controllerChains)
+    expect(receivedChains).toHaveBeenCalledExactlyOnceWith(controllerChains)
     expect(receiver.registry).toEqual(registry)
     expect(receiver.listMembers().some((member) => member.id === bob.id)).toBe(true)
     return

@@ -1719,6 +1719,7 @@ describe('controller-log deny proofs', () => {
       profile: 0,
       did: f.did,
       prior: f.inception.event,
+      state: folded.head,
       snapshot: snapshotOf({ state: folded.head }),
     })
     const before = await registryModule.registryApply({

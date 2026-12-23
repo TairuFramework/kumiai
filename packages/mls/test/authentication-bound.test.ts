@@ -269,6 +269,7 @@ describe('offline leaf credential verification', () => {
       profile: 0,
       did: f.controller.id,
       prior: f.inception.event,
+      state: epoch.head,
       snapshot: snapshotOf({ state: epoch.head }),
     })
     const prefix = [f.inception, rotate]
@@ -1142,6 +1143,7 @@ test.each(['retain', 'rejudge'] as const)(
       profile: 0,
       did: f.did,
       prior: f.inception.event,
+      state: f.head,
       snapshot: snapshotOf({ state: f.head }),
       seal: 'unrecorded',
     })

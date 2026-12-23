@@ -1,32 +1,27 @@
-import { createRotate, snapshotOf } from '@kokuin/controller'
 import { MAX_KEY_PACKAGE_LENGTH } from '@kumiai/hub-protocol'
 import { createKeyPackageBundle } from '@kumiai/mls'
 import { toB64 } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
-import { agent, bindingFor, buildEpoch, trustedGrant } from './fixtures/controller.js'
+import {
+  agent,
+  bindingFor,
+  buildEpoch,
+  createEpochRotator,
+  trustedGrant,
+} from './fixtures/controller.js'
 
 test('measures holder-grant KeyPackage uploads against the upload limit', async () => {
   const epoch = await buildEpoch({
     members: 10,
     renewEvery: Math.floor(Date.now() / 1000) + 10_000,
   })
-  const snapshot = snapshotOf({ state: epoch.head })
   const holder = await agent(41)
   const device = await agent(62)
+  const rotate = createEpochRotator(epoch)
   for (let count = 1; count <= 50; count++) {
-    const prior = epoch.log.chain.at(-1)
-    if (prior == null) throw new Error('Missing prior')
-    epoch.log.chain.push(
-      await createRotate({
-        seed: epoch.seed,
-        profile: 0,
-        did: epoch.did,
-        prior: prior.event,
-        snapshot,
-      }),
-    )
+    await rotate()
     if (count !== 1 && count !== 10 && count !== 50) continue
     const parent = await trustedGrant(holder, epoch.log.chain)
     const controller = await bindingFor({

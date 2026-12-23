@@ -1143,6 +1143,7 @@ test('revokeWithProof deny of a member DID by a member is not provable', async (
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: { ...snapshotOf({ state: f.head }), deny: [b.did] },
   })
   const built = await revokeWithProof({

@@ -73,6 +73,7 @@ export function createLedgerEntrySlot(): LedgerEntrySlot {
 
 export type GroupMLSParams = YieldOptions & {
   runtime?: Runtime
+  onControllerChains?: (chains: Array<Array<SignedEvent>>) => void | Promise<void>
   access: HandleAccess
   identity: MultiKeyIdentity
   entrySlot: LedgerEntrySlot
@@ -349,6 +350,8 @@ export function createGroupMLSWithKeySource({
             refusal = result.refusal
             throw ignored
           }
+          if (result.controllerChains?.length)
+            await params.onControllerChains?.(structuredClone(result.controllerChains))
           return {
             advanced: result.advanced,
             ...(result.controllerChains?.length

@@ -122,6 +122,7 @@ test('settled rmv is proved by chain index', async () => {
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const prior = { chain: [...f.log.chain, first], events: [] }
@@ -133,12 +134,14 @@ test('settled rmv is proved by chain index', async () => {
     add: f.a.add,
   })
   const removed = { ...prior, events: [rmv] }
+  const state = (await fold(f.did, removed)).head
   const settle = await createRotate({
     seed: f.seed,
     profile: 0,
     did: f.did,
     prior: first.event,
-    snapshot: snapshotOf({ state: (await fold(f.did, removed)).head }),
+    state,
+    snapshot: snapshotOf({ state }),
   })
   const log = { chain: [...prior.chain, settle], events: [] }
   expect(await api.memberDropIndices({ did: f.did, chain: log.chain, add: f.a.add })).toEqual([2])
@@ -171,12 +174,14 @@ test('settled rmv is proved by chain index', async () => {
 
 test('settled rmv of a never-snapshotted incarnation keeps its epoch proof', async () => {
   const f = await effects()
+  const state = (await fold(f.did, f.merged)).head
   const settle = await createRotate({
     seed: f.seed,
     profile: 0,
     did: f.did,
     prior: f.inception.event,
-    snapshot: snapshotOf({ state: (await fold(f.did, f.merged)).head }),
+    state,
+    snapshot: snapshotOf({ state }),
   })
   const log = { chain: [...f.log.chain, settle], events: f.merged.events }
   const claim: EffectClaim = {
@@ -430,6 +435,7 @@ test('memberDropIndices ignores resets and refuses unauthenticated snapshots', a
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const reset = await createReset({ seed: f.seed, profile: 0, gen: 1 })
@@ -467,6 +473,7 @@ test('claimsFor uses digest order independent of locale collation', async () => 
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: { members, deny: [] },
   })
   const prior = { chain: [f.inception, snapshot], events: [] }
@@ -526,6 +533,7 @@ test('claimsFor indexes snapshot drops once across repeated member snapshots', a
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const second = await createRotate({
@@ -533,6 +541,7 @@ test('claimsFor indexes snapshot drops once across repeated member snapshots', a
     profile: 0,
     did: f.did,
     prior: first.event,
+    state: (await fold(f.did, { chain: [f.inception, first], events: [] })).head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const drop = await createRotate({
@@ -581,13 +590,15 @@ test('claimsFor keeps no-rev for an explicit removal without an admissible ref',
     async () =>
       await api.claimsFor({ controller: f.did, recorded: f.log, merged: reset, genFloor: 1 }),
   ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
+  const state = (await fold(f.did, f.merged)).head
   const settle = async (drop: Array<string>) =>
     await createRotate({
       seed: f.seed,
       profile: 0,
       did: f.did,
       prior: f.inception.event,
-      snapshot: snapshotOf({ state: (await fold(f.did, f.merged)).head, members: drop }),
+      state,
+      snapshot: snapshotOf({ state, members: drop }),
     })
   await expect(
     async () =>
