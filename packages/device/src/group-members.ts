@@ -1,9 +1,9 @@
 import { normalizeDID } from '@kokuin/token'
 import type { ProtocolSurface } from '@kumiai/rpc'
+import { raceSignal } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import type { GroupPresence, MemberPresence } from './device-types.js'
-import { awaitSourceWork } from './hub-source.js'
 import { acceptsPresenceClock } from './presence-clock.js'
 import { parsePresence, type presenceProtocol, presenceProtocols } from './presence-protocol.js'
 import type { PresenceRecords } from './presence-records.js'
@@ -42,14 +42,13 @@ export function createGroupPresence(params: {
       try {
         if (params.local() || signal.aborted) return []
         const members = new Set(
-          (await awaitSourceWork({ work: params.members(), signal }))
+          (await raceSignal(params.members(), signal))
             .map(normalizeDID)
             .filter((did) => did !== normalizeDID(params.did)),
         )
         if (members.size === 0 || protocols?.length === 0) return []
-        await awaitSourceWork({
-          signal,
-          work: params.run(async (surface) => {
+        await raceSignal(
+          params.run(async (surface) => {
             if (signal.aborted) return
             await surface.gather('presence/query', {
               param: { protocols },
@@ -85,7 +84,8 @@ export function createGroupPresence(params: {
               },
             })
           }),
-        })
+          signal,
+        )
       } catch (error) {
         if (!signal.aborted) throw error
       } finally {
@@ -94,13 +94,11 @@ export function createGroupPresence(params: {
       }
       if (replies.size === 0) return []
       const storing = AbortSignal.any([AbortSignal.timeout(1000), params.signal()])
-      await awaitSourceWork({ work: Promise.all(writes), signal: storing }).catch(() => {})
-      const current = await awaitSourceWork({ work: params.members(), signal: storing }).catch(
-        (error: unknown) => {
-          if (!storing.aborted) throw error
-          return []
-        },
-      )
+      await raceSignal(Promise.all(writes), storing).catch(() => {})
+      const current = await raceSignal(params.members(), storing).catch((error: unknown) => {
+        if (!storing.aborted) throw error
+        return []
+      })
       const active = new Set(current.map(normalizeDID))
       return [...replies.values()].filter((reply) => active.has(reply.memberDID))
     },

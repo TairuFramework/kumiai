@@ -20,6 +20,7 @@
     "@kumiai/hub-protocol": "workspace:^",
     "@kumiai/hub-tunnel": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
+    "@sozai/bytes": "catalog:",
     "vitest": "catalog:"
   }
 }

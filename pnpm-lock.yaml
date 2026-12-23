@@ -276,6 +276,9 @@ catalogs:
     '@sozai/http-server':
       specifier: ^0.3.1
       version: 0.3.1
+    '@sozai/http-util':
+      specifier: ^0.1.0
+      version: 0.1.0
     '@sozai/json':
       specifier: ^0.4.1
       version: 0.4.1
@@ -402,6 +405,9 @@ importers:
       '@kumiai/rpc':
         specifier: workspace:^
         version: link:../rpc
+      '@sozai/async':
+        specifier: 'catalog:'
+        version: 0.4.7
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
@@ -414,6 +420,9 @@ importers:
       '@sozai/hlc':
         specifier: 'catalog:'
         version: 0.1.2
+      '@sozai/http-util':
+        specifier: 'catalog:'
+        version: 0.1.0
       '@sozai/json':
         specifier: 'catalog:'
         version: 0.4.1
@@ -1125,6 +1134,9 @@ importers:
       '@sozai/async':
         specifier: 'catalog:'
         version: 0.4.7
+      '@sozai/bytes':
+        specifier: 'catalog:'
+        version: 0.1.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1
@@ -1159,9 +1171,6 @@ importers:
       '@noble/curves':
         specifier: 'catalog:'
         version: 2.5.1
-      '@sozai/bytes':
-        specifier: 'catalog:'
-        version: 0.1.0
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -1171,6 +1180,9 @@ importers:
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../hub-chain
+      '@sozai/bytes':
+        specifier: 'catalog:'
+        version: 0.1.0
     devDependencies:
       vitest:
         specifier: 'catalog:'
@@ -1187,6 +1199,9 @@ importers:
       '@kumiai/rpc-conformance':
         specifier: workspace:^
         version: link:../rpc-conformance
+      '@sozai/bytes':
+        specifier: 'catalog:'
+        version: 0.1.0
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))

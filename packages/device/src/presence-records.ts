@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import { createKeyedQueue } from '@sozai/async'
 
 import type { DeviceEventMap } from './device-types.js'
 import type { PresenceAnnouncement, PresenceProfile } from './records.js'
@@ -25,17 +26,9 @@ export function createPresenceRecords<TScope>({
   emit(event: DeviceEventMap['presenceChanged']): void
   run<T>(fn: () => Promise<T>): Promise<T>
 }): PresenceRecords {
-  const queues = new Map<string, Promise<unknown>>()
-  const serial = <T>(groupID: string, fn: () => Promise<T>): Promise<T> => {
-    const next = (queues.get(groupID) ?? Promise.resolve()).catch(() => {}).then(() => run(fn))
-    queues.set(groupID, next)
-    void next
-      .finally(() => {
-        if (queues.get(groupID) === next) queues.delete(groupID)
-      })
-      .catch(() => {})
-    return next
-  }
+  const queues = createKeyedQueue<string>()
+  const serial = <T>(groupID: string, fn: () => Promise<T>): Promise<T> =>
+    queues.run(groupID, () => run(fn))
   const current = async (groupID: string): Promise<Set<string>> => {
     const record = await (await storage.device(storage.base)).groups.get(groupID)
     return new Set(record?.status === 'active' ? (await members(groupID)).map(normalizeDID) : [])

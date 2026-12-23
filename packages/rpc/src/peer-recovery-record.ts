@@ -1,3 +1,4 @@
+import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 
 import type { AppliedCommit } from './classify.js'
@@ -289,9 +290,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
           try {
             adopted =
               derived.epoch === record.attempt.epoch &&
-              recoveryAdoptionFingerprint(derived.key).every(
-                (byte, index) => byte === record.fingerprint?.[index],
-              )
+              equalBytes(recoveryAdoptionFingerprint(derived.key), record.fingerprint)
           } finally {
             derived.key.fill(0)
           }
