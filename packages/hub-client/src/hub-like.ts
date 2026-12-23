@@ -13,7 +13,7 @@ import type {
   HubPublishParams,
   HubReceiveSubscription,
 } from '@kumiai/hub-tunnel'
-import { assertRetryBackoff, defer, sleep } from '@sozai/async'
+import { assertRetryBackoff, defer, raceSignal, sleep } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
@@ -95,19 +95,6 @@ function decodeTransition(
     rotation: fromB64(transition.rotation),
     handover: transition.handover != null ? fromB64(transition.handover) : null,
     delegation: transition.delegation != null ? fromB64(transition.delegation) : null,
-  }
-}
-
-async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
-  void task.catch(() => {})
-  signal.throwIfAborted()
-  const aborted = defer<never>()
-  const onAbort = () => aborted.reject(signal.reason)
-  signal.addEventListener('abort', onAbort, { once: true })
-  try {
-    return await Promise.race([task, aborted.promise])
-  } finally {
-    signal.removeEventListener('abort', onAbort)
   }
 }
 
@@ -200,20 +187,10 @@ class HubLikeAdapter {
         ? async (signal) => {
             const authenticatedHub = params.authenticatedHub
             signal.throwIfAborted()
-            let onAbort: () => void = () => {}
-            const aborted = new Promise<never>((_resolve, reject) => {
-              onAbort = () => reject(signal.reason)
-              signal.addEventListener('abort', onAbort, { once: true })
-            })
-            let serverID: string | undefined
-            try {
-              serverID =
-                authenticatedHub.resolveHubDID == null
-                  ? authenticatedHub.getHubDID()
-                  : await Promise.race([authenticatedHub.resolveHubDID(signal), aborted])
-            } finally {
-              signal.removeEventListener('abort', onAbort)
-            }
+            const serverID =
+              authenticatedHub.resolveHubDID == null
+                ? authenticatedHub.getHubDID()
+                : await raceSignal(authenticatedHub.resolveHubDID(signal), signal)
             signal.throwIfAborted()
             if (serverID == null) throw new Error('Hub DID is unavailable before connection')
             const audience = normalizeDID(serverID)
@@ -246,7 +223,7 @@ class HubLikeAdapter {
               },
               () => {},
             )
-            const transport = await abortable(creating, signal)
+            const transport = await raceSignal(creating, signal)
             if (signal.aborted) {
               this.#closeTransport(transport)
               signal.throwIfAborted()
@@ -330,7 +307,7 @@ class HubLikeAdapter {
     )
     let candidates: Array<HubCandidate>
     try {
-      candidates = await abortable(
+      candidates = await raceSignal(
         Promise.resolve(authenticatedHub.candidates?.(lookupSignal)).then((value) => value ?? []),
         lookupSignal,
       )
@@ -378,7 +355,7 @@ class HubLikeAdapter {
         return client
       })
       try {
-        const selected = await abortable(opening, candidateSignal)
+        const selected = await raceSignal(opening, candidateSignal)
         signal.throwIfAborted()
         if (this.#connectionGate != null) this.#checkedConnection = this.#connection
         this.#proven = true
@@ -718,7 +695,7 @@ class HubLikeAdapter {
     const signal = AbortSignal.any([this.#controller.signal, controller.signal])
     const connection = this.#connection
     try {
-      await this.#track(abortable(this.#openConnection(signal), signal))
+      await this.#track(raceSignal(this.#openConnection(signal), signal))
       if (this.#denial?.connection === this.#connection) {
         await this.#denial.task
         throw this.#denial.error
@@ -775,7 +752,7 @@ class HubLikeAdapter {
       },
       () => {},
     )
-    const client = await abortable(creating, signal)
+    const client = await raceSignal(creating, signal)
     if (signal.aborted) {
       this.#closeClient(client)
       signal.throwIfAborted()
@@ -1207,19 +1184,17 @@ class HubLikeAdapter {
     this.#channel = null
     this.#openingController?.abort(new Error('Hub connection replaced'))
     let connected = false
-    const aborted = defer<never>()
-    const onAbort = () => aborted.reject(this.#controller.signal.reason)
-    this.#controller.signal.addEventListener('abort', onAbort, { once: true })
+    const { signal } = this.#controller
     try {
       try {
         channel?.close()
       } catch {}
       this.#closeClient(client)
-      await Promise.race([this.#openPromise?.catch(() => {}), aborted.promise])
+      await raceSignal(Promise.resolve(this.#openPromise?.catch(() => {})), signal)
       this.#openPromise = null
       this.#assertActive()
       void this.#emit({ type: 'reconnecting' })
-      await Promise.race([this.#openInner(), aborted.promise])
+      await raceSignal(this.#openInner(), signal)
       this.#assertActive()
       this.#opened = true
       connected = true
@@ -1230,7 +1205,6 @@ class HubLikeAdapter {
       this.#assertActive()
       return false
     } finally {
-      this.#controller.signal.removeEventListener('abort', onAbort)
       this.#reconnectGate = null
       this.#recoveryClient = null
       gate.resolve()
