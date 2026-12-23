@@ -64,7 +64,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const registry = createDeviceGroupRegistry({
     ...params,
     onHubChange: (change): void => load.hubChanged(change),
-    onUnconfirmedWrite: (groupID): void => mover.wake(groupID),
+    onUnconfirmedWrite: (groupID): void => {
+      if (runtimes.has(groupID)) mover.wake(groupID)
+    },
     hooks: {
       joined: async (tx, event) => {
         joining.add(event.snapshot.groupID)
