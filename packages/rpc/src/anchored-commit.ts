@@ -1,4 +1,4 @@
-import { RequestError, ServerAuthenticationError } from '@enkaku/client'
+import { RequestError } from '@enkaku/client'
 import { normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
@@ -242,7 +242,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
       const kind = reason == null ? null : hubRetryKind(reason)
       if (kind === 'same') return 'same'
       if (kind === 'refresh' || kind === 'conditional') return 'refresh'
-      if (reason !== null || error instanceof ServerAuthenticationError) return 'blocked'
+      if (reason !== null) return 'blocked'
       if (error instanceof RequestError) return 'same'
       if (isReplyAuthenticationFailure(error)) return 'blocked'
       if (getErrorDetails(error)?.namespace === 'EK') return 'same'

@@ -1,4 +1,4 @@
-import { Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
+import { Client } from '@enkaku/client'
 import type { ClientTransportOf } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
@@ -30,6 +30,8 @@ import {
   isAccessDenied,
   isHTTPFailure,
   isPermanentSubscribeFailure,
+  isReplyAuthenticationFailure,
+  isReplyIdentityMismatch,
 } from './hub-errors.js'
 import type {
   AuthenticatedHubParams,
@@ -319,7 +321,7 @@ class HubLikeAdapter {
     } finally {
       clearTimeout(lookupTimer)
     }
-    let mismatch: { error: ServerAuthenticationError; address: string } | undefined
+    let mismatch: { error: unknown; address: string } | undefined
     let denial: { error: unknown; address: string } | undefined
     let storeChange: HubStoreChangedError | undefined
     let mismatches = 0
@@ -374,14 +376,10 @@ class HubLikeAdapter {
         errors.push(error)
         if (candidateSignal.reason === timeout) timedOut = true
         if (error instanceof HubStoreChangedError) storeChange ??= error
-        else if (error instanceof ServerAuthenticationError && isAccessDenied(error)) {
+        else if (isReplyIdentityMismatch(error)) {
           mismatch ??= { error, address: candidate.address }
           mismatches++
-        } else if (
-          error instanceof RequestError &&
-          client?.verifiedServerID != null &&
-          isAccessDenied(error)
-        ) {
+        } else if (client?.verifiedServerID != null && isAccessDenied(error)) {
           denial ??= { error, address: candidate.address }
         }
         controller.abort(error)
@@ -1287,7 +1285,7 @@ class HubLikeAdapter {
             await this.#settleDenial(result.reason, connection)
             return false
           }
-          if (result.reason instanceof ServerAuthenticationError) return false
+          if (isReplyAuthenticationFailure(result.reason)) return false
           if (
             !isSubscriptionProofFailure(result.reason) &&
             isPermanentSubscribeFailure(result.reason)
@@ -1438,7 +1436,7 @@ class HubLikeAdapter {
         accepted = await pending
       } catch (error) {
         if (
-          error instanceof ServerAuthenticationError ||
+          isReplyAuthenticationFailure(error) ||
           (options.ownerSignal == null && isHTTPFailure(error) && this.#topics.has(topicID))
         )
           this.#failedTopics.add(topicID)

@@ -8,6 +8,10 @@ import { expect, test } from 'vitest'
 import { isAccessDenied, isHubReply, isPermanentSubscribeFailure } from '../src/hub-errors.js'
 import { HubClientErrors, HubStoreChangedError } from '../src/index.js'
 
+const clientURL = new URL('./error.js?second-copy', import.meta.resolve('@enkaku/client'))
+const second: typeof import('@enkaku/client') = await import(clientURL.href)
+expect(second.RequestError).not.toBe(RequestError)
+
 test('store changes carry an internal conflict without a cause', () => {
   const error = new HubStoreChangedError({ expectedStoreID: 'a', observedStoreID: 'b' })
   expect(HubClientErrors.isDirect(error, 'HUB_STORE_CHANGED')).toBe(true)
@@ -71,8 +75,15 @@ test.each([
   [new RequestError(HTTPTransportErrors.params('HTTP_LIMITED')), false, false, false],
   [new RequestError(HTTPTransportErrors.params('HTTP_OUTCOME_UNKNOWN')), false, false, false],
   [new RequestTimeoutError('subscribe', 10), true, false, false],
-  [new AuthorizationDeniedError(), false, true, false],
-  [new TopicDeniedError(), false, false, true],
+  [new RequestError({ code: 'ZZ02', data: { reason: 'LATER_REASON' } }), true, false, false],
+  [new second.RequestError(HubErrors.params('NOT_SUBSCRIBED')), true, false, false],
+  [new second.RequestError(EnkakuErrors.params('HANDLER_FAILED')), true, false, false],
+  [new second.RequestError(HTTPTransportErrors.params('HTTP_DENIED')), false, false, false],
+  [new second.ConnectionError(EnkakuErrors.params('CONNECTION_LOST')), false, false, false],
+  [new second.RequestTimeoutError('subscribe', 10), true, false, false],
+  [new second.ServerAuthenticationError({ reason: 'REPLY_IDENTITY_MISMATCH' }), false, true, false],
+  [new AuthorizationDeniedError(), true, true, false],
+  [new TopicDeniedError(), true, false, true],
   [new Error('wrapper', { cause: new AuthorizationDeniedError() }), false, false, false],
   [new Error('wrapper', { cause: new TopicDeniedError() }), false, false, false],
   [new CodedError({ code: 'KK04', data: { reason: 'VAULT_NOT_AUTHORIZED' } }), false, false, false],

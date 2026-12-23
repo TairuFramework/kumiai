@@ -1,11 +1,16 @@
-import { type Client, ServerAuthenticationError } from '@enkaku/client'
-import { HubErrors, type HubProtocol, TopicNotBoundError } from '@kumiai/hub-protocol'
+import type { Client } from '@enkaku/client'
+import { type HubProtocol, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import { HubClientErrors } from './error-registry.js'
-import { isHTTPFailure, isHubReply, isPermanentSubscribeFailure } from './hub-errors.js'
+import {
+  isHTTPFailure,
+  isHubReply,
+  isPermanentSubscribeFailure,
+  isReplyAuthenticationFailure,
+} from './hub-errors.js'
 import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
@@ -182,10 +187,10 @@ export class TopicSubscriptions {
       }
       return true
     } catch (error) {
-      const reply = isHubReply(error)
+      const localConflict = error instanceof TopicNotBoundError
       const requestFailure =
-        reply || isHTTPFailure(error) || error instanceof ServerAuthenticationError
-      const localConflict = !reply && HubErrors.isDirect(error, 'TOPIC_NOT_BOUND')
+        !localConflict &&
+        (isHubReply(error) || isHTTPFailure(error) || isReplyAuthenticationFailure(error))
       if (
         isSubscriptionProofFailure(error) ||
         requestFailure ||
