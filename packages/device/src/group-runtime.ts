@@ -7,11 +7,13 @@ import { DeviceDisposedError, HubUnavailableError } from './errors.js'
 import { createGroupHub, type GroupHub } from './group-hub.js'
 import { SettlementHookError } from './hook-errors.js'
 import { awaitSourceWork } from './hub-source.js'
+import type { DevicePresence } from './presence.js'
 import type { DeviceRecovery } from './recovery.js'
 import { createTaskScope } from './tasks.js'
 
 export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string }
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
+  presence?: DevicePresence
   recovery?: DeviceRecovery
   status(): {
     running: boolean
@@ -201,6 +203,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         return await fn(peer)
       }),
     stop: (error) => {
+      runtime.presence?.dispose()
       clearTimeout(retryTimer)
       if (stopping == null || error != null) failure = error ?? new DeviceDisposedError()
       runtime.recovery?.dispose()

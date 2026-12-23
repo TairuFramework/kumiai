@@ -1,0 +1,238 @@
+import { createDevice, type PresenceProfile } from '@kumiai/device'
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import { createRuntime } from '@sozai/runtime'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import { wireFixture } from './fixtures/delegated-recovery.js'
+import { deviceIdentity } from './fixtures/device.js'
+
+const cleanup: Array<() => Promise<unknown>> = []
+afterEach(async () => {
+  for (const close of cleanup.splice(0).reverse()) await close()
+})
+const key = hubKeyPairFromSeed(new Uint8Array(32).fill(91))
+const profile: PresenceProfile = {
+  label: 'device',
+  availability: 'interactive',
+  capabilities: [{ protocol: 'chat', version: 1, transports: null }],
+}
+
+for (const anchored of [false, true]) {
+  test(`presence survives joins, restart, opt out and removal, anchored ${anchored}`, async () => {
+    const wire = wireFixture(cleanup, { chains: anchored, authorize: () => true })
+    const worlds = Array.from({ length: 4 }, () => createMemoryDeviceWorld())
+    const identities = await Promise.all(worlds.map(() => deviceIdentity()))
+    const open = async (index: number) => {
+      const identity = identities[index]
+      const world = worlds[index]
+      if (identity == null || world == null) throw new Error('Missing fixture')
+      const device = await createDevice({
+        identity,
+        storage: await world.open(),
+        presence: index === 3 ? undefined : { ...profile, label: `device-${index}` },
+        runtime: createRuntime({
+          fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+        }),
+        protocols: {},
+        handlers: () => ({}),
+        createHubTransport: () => wire.openTransport(),
+        controllerSigner: {
+          controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
+          signController: async () => null,
+        },
+      })
+      cleanup.push(() => device.dispose())
+      return device
+    }
+    const alice = await open(0)
+    const bob = await open(1)
+    const carol = await open(2)
+    const silent = await open(3)
+    const a = await alice.createGroup({ hub: 'https://hub.example/', anchored })
+    const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+    await vi.waitFor(
+      async () => {
+        expect(await a.members.list()).toHaveLength(1)
+        expect(await b.members.list()).toHaveLength(1)
+      },
+      { timeout: 10_000 },
+    )
+    const c = await carol.join(await a.invite((await carol.prepareJoin()).request))
+    await vi.waitFor(async () => expect(await c.members.list()).toHaveLength(2), {
+      timeout: 10_000,
+    })
+    await silent.join(await a.invite((await silent.prepareJoin()).request))
+    await vi.waitFor(
+      async () => {
+        for (const group of [a, b, c]) {
+          expect((await group.snapshot()).members).toHaveLength(4)
+          expect(group.health().activation).toBe('active')
+        }
+      },
+      { timeout: 20_000 },
+    )
+    expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(2)
+    expect(await a.members.query({ protocols: ['unknown'], timeoutMs: 100 })).toEqual([])
+    await bob.setPresence(null)
+    expect(await a.members.query({ timeoutMs: 3000 })).toHaveLength(1)
+    expect(await a.members.list()).toHaveLength(2)
+    await bob.dispose()
+    const restored = await open(1)
+    const reopened = restored.group(a.id)
+    if (reopened == null) throw new Error('Missing restored group')
+    expect(await reopened.members.list()).toHaveLength(2)
+    await a.remove(carol.did)
+    await vi.waitFor(
+      async () => {
+        expect((await a.members.list()).some((row) => row.memberDID === carol.did)).toBe(false)
+        expect((await reopened.members.list()).some((row) => row.memberDID === carol.did)).toBe(
+          false,
+        )
+      },
+      { timeout: 10_000 },
+    )
+    await reopened.forget()
+    const world = worlds[1]
+    if (world == null) throw new Error('Missing world')
+    const storage = await world.open()
+    expect(await (await storage.device(storage.base)).presence.listAnnouncements(a.id)).toEqual([])
+  }, 60_000)
+}
+
+test('a hundred real reconnects and restarts keep one announcement', async () => {
+  const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+  const identity = await deviceIdentity()
+  const storage = await createMemoryDeviceWorld().open()
+  let connection = wire.connect(identity)
+  const open = async () =>
+    createDevice({
+      identity,
+      storage,
+      presence: profile,
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      hubs: { acquire: () => connection.adapter },
+    })
+  let device = await open()
+  cleanup.push(() => device.dispose())
+  let group = await device.createGroup({ hub: 'https://hub.example/', anchored: false })
+  const groupID = group.id
+  await vi.waitFor(
+    async () => {
+      expect(
+        await (await storage.device(storage.base)).presence.listAnnouncements(groupID),
+      ).toHaveLength(1)
+      expect(await (await storage.group(storage.base, groupID)).appOutbox.list()).toEqual([])
+    },
+    { timeout: 20_000 },
+  )
+  const publications = wire.publicationAttempts.length
+  for (let index = 0; index < 100; index++) {
+    await connection.goOffline()
+    await connection.goOnline()
+    await vi.waitFor(() => {
+      expect(group.health().hub).toBe('connected')
+      expect(group.health().blocked).toBeNull()
+    })
+  }
+  expect(wire.publicationAttempts).toHaveLength(publications)
+  for (let index = 0; index < 100; index++) {
+    await device.dispose()
+    connection = wire.connect(identity)
+    device = await open()
+    const restored = device.group(groupID)
+    if (restored == null) throw new Error('Missing group')
+    group = restored
+    await vi.waitFor(() => expect(group.health().blocked).toBeNull())
+  }
+  expect(wire.publicationAttempts).toHaveLength(publications)
+}, 120_000)
+
+test('an announcement waits for a group that activates after it has settled', async () => {
+  const wire = wireFixture(cleanup, { authorize: () => true })
+  const identity = await deviceIdentity()
+  const storage = await createMemoryDeviceWorld().open()
+  const connection = wire.connect(identity)
+  const chain = connection.adapter.chain
+  if (chain == null) throw new Error('Missing chain')
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const params = {
+    identity,
+    storage,
+    runtime: createRuntime({
+      fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+    }),
+    protocols: {},
+    handlers: () => ({}),
+    controllerSigner: {
+      controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
+      signController: async () => null,
+    },
+    hubs: { acquire: () => connection.adapter },
+  }
+  const device = await createDevice(params)
+  cleanup.push(() => device.dispose())
+  const prove = chain.prove.bind(chain)
+  chain.prove = async (request) => {
+    entered.resolve()
+    await gate.promise
+    return prove(request)
+  }
+  const group = await device.createGroup({ hub: 'https://hub.example/' })
+  await device.setPresence({ label: 'late', availability: 'mobile', capabilities: [] })
+  await entered.promise
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(group.health().activation).toBe('pending')
+  const announced = async () =>
+    (await (await storage.device(storage.base)).presence.listAnnouncements(group.id)).length
+  expect(await announced()).toBe(0)
+  gate.resolve()
+  await vi.waitFor(() => expect(group.health().activation).toBe('active'), { timeout: 10_000 })
+  await vi.waitFor(async () => expect(await announced()).toBe(1), { timeout: 10_000 })
+})
+
+test('a new member learns about others when the hub proves the new epoch slowly', async () => {
+  const wire = wireFixture(cleanup, { authorize: () => true })
+  const open = async (label: string, slow: boolean) => {
+    const identity = await deviceIdentity()
+    const connection = wire.connect(identity)
+    const chain = connection.adapter.chain
+    if (chain == null) throw new Error('Missing chain')
+    if (slow) {
+      const prove = chain.prove.bind(chain)
+      chain.prove = async (request) => {
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        return prove(request)
+      }
+    }
+    const device = await createDevice({
+      identity,
+      storage: await createMemoryDeviceWorld().open(),
+      presence: { label, availability: 'mobile', capabilities: [] },
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      controllerSigner: {
+        controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
+        signController: async () => null,
+      },
+      hubs: { acquire: () => connection.adapter },
+    })
+    cleanup.push(() => device.dispose())
+    return device
+  }
+  const alice = await open('alice', true)
+  const bob = await open('bob', false)
+  const a = await alice.createGroup({ hub: 'https://hub.example/' })
+  await vi.waitFor(() => expect(a.health().activation).toBe('active'), { timeout: 10_000 })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+  await vi.waitFor(async () => expect(await b.members.list()).toHaveLength(1), { timeout: 10_000 })
+}, 25_000)

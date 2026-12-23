@@ -270,6 +270,9 @@ catalogs:
     '@sozai/event':
       specifier: ^0.1.7
       version: 0.1.7
+    '@sozai/hlc':
+      specifier: ^0.1.2
+      version: 0.1.2
     '@sozai/http-server':
       specifier: ^0.3.1
       version: 0.3.1
@@ -405,12 +408,18 @@ importers:
       '@sozai/event':
         specifier: 'catalog:'
         version: 0.1.7(@logtape/logtape@2.4.2)
+      '@sozai/hlc':
+        specifier: 'catalog:'
+        version: 0.1.2
       '@sozai/log':
         specifier: 'catalog:'
         version: 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime':
         specifier: 'catalog:'
         version: 0.1.1
+      '@sozai/schema':
+        specifier: 'catalog:'
+        version: 0.1.9
     devDependencies:
       '@kumiai/device-conformance':
         specifier: workspace:^
@@ -2754,6 +2763,9 @@ packages:
 
   '@sozai/execution@0.2.3':
     resolution: {integrity: sha512-sknU9ABs/gIklF7mmDBzS47n89qaviKMGxnfZPMN/lZqgcF0wJgBJUcW4RKS5KzcCeBL7f88yIia08ZxkeRoqA==}
+
+  '@sozai/hlc@0.1.2':
+    resolution: {integrity: sha512-Vhpt/Fl3bJ3vlVa1gABY+6crxQQox1BlgX49kF/5OOh19ojw7AqloK38ppr6wq1IxNsSv6CNTRnQ2/BoP6LV1g==}
 
   '@sozai/http-client@0.1.3':
     resolution: {integrity: sha512-gWyhZz8yNVUsw/+sxAZLrniitXlPvYy0jd9I5lGrxMFxnlJUS6ctHYnSkMsV8xphwSM/Fn4Momc/PV+0WnNW3w==}
@@ -7103,6 +7115,8 @@ snapshots:
     dependencies:
       '@sozai/async': 0.4.7
       '@sozai/result': 0.2.2
+
+  '@sozai/hlc@0.1.2': {}
 
   '@sozai/http-client@0.1.3':
     dependencies:

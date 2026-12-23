@@ -17,6 +17,8 @@ import type { GroupRuntime } from './group-runtime.js'
 import { createDeviceHubConnections } from './hub-connections.js'
 import { awaitSourceWork } from './hub-source.js'
 import { createDeviceJoins } from './joins.js'
+import { createLocalPresence } from './presence-local.js'
+import { createPresenceRecords } from './presence-records.js'
 import { createTaskScope } from './tasks.js'
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
@@ -58,12 +60,23 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } finally {
           joining.delete(event.snapshot.groupID)
         }
-        storage.onCommit(tx, () => emitter.fire('groupJoined', event))
+        storage.onCommit(tx, () => {
+          emitter.fire('groupJoined', event)
+          if (event.cause === 'rejoin')
+            void presenceRecords
+              .prune(event.snapshot.groupID)
+              .catch((error) => params.logger?.warn('Presence pruning failed', { error }))
+        })
       },
       stateChanged: async (tx, change) => {
         await params.hooks?.stateChanged?.(tx, structuredClone(change))
         storage.onCommit(tx, () => {
           emitter.fire('stateChanged', change)
+          if (change.removed.length > 0)
+            void presenceRecords
+              .prune(change.after.groupID)
+              .catch((error) => params.logger?.warn('Presence pruning failed', { error }))
+          if (change.added.length > 0) runtimes.get(change.after.groupID)?.presence?.trigger()
           if (change.selfRemoved) {
             load.update(change.after.groupID, { status: 'removed' })
             failures.delete(change.after.groupID)
@@ -78,6 +91,22 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           }
         })
       },
+    },
+  })
+  const presenceRecords = createPresenceRecords({
+    storage,
+    did: normalizeDID(params.identity.id),
+    members: async (groupID) =>
+      (await registry.snapshot(groupID)).members.map((member) => member.id),
+    emit: (event) => emitter.fire('presenceChanged', event),
+  })
+  const localPresence = createLocalPresence({
+    storage,
+    did: normalizeDID(params.identity.id),
+    now: () => params.runtime.now(),
+    logger: params.logger,
+    changed: () => {
+      for (const runtime of runtimes.values()) runtime.presence?.trigger()
     },
   })
   const terminalRuntimes = new WeakSet<GroupRuntime<Protocols>>()
@@ -168,6 +197,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           const record = await records.get(groupID)
           if (record == null) throw new GroupForgottenError()
           await storage.clearMembership(tx, groupID)
+          const presence = (await storage.device(tx)).presence
+          for (const row of await presence.listAnnouncements(groupID))
+            await presence.deleteAnnouncement(row)
           await registry.registry.deleteHandle({ groupID, scope: tx })
           if (
             !(await records.replace({
@@ -202,6 +234,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     )
   const load = createDeviceGroupLoader({
     params,
+    presenceRecords,
+    localPresence,
     registry,
     hubs,
     work,
@@ -280,6 +314,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   let joinQueue: Promise<unknown> = Promise.resolve()
   const device: Device<Protocols> = {
     did: normalizeDID(params.identity.id),
+    setPresence: (profile) => work.run(() => localPresence.set(profile)),
     events,
     groups: () => [...views.values()],
     group: (groupID) => views.get(groupID),
@@ -407,6 +442,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     const owner = await store.claimOwner(device.did)
     if (normalizeDID(owner) !== device.did)
       throw new Error('Device storage belongs to another identity')
+    const savedPresence = await store.presence.getLocal()
+    await localPresence.set(params.presence ?? savedPresence.profile)
     const records = (await store.groups.list()).filter((record) => record.status !== 'forgotten')
     for (let index = 0; index < records.length; index += 4) {
       await Promise.all(

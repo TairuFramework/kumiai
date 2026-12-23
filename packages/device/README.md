@@ -102,7 +102,7 @@ The saved log source stays the same. Existing group and protocol surfaces use th
 If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
-Hub changes, presence and tunnels are not implemented yet.
+Hub changes and tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Storage
@@ -298,3 +298,24 @@ Recovery and strand notices identify RPC commit topics. The device associates th
 Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch. `recover()` on a stopped group rejects and keeps the refusal.
 A current commit cursor without a strand clears stranded health after reconciliation, unless a device report still waits for recovery. Refusal and renewal holds take precedence.
 An unconfirmed anchored recovery publication can remain journalled after reopening while group state and application effects remain atomic.
+
+## Presence
+
+Give `createDevice` a `presence` profile, or call `device.setPresence(profile)` to enable announcements and live answers.
+A profile contains `label`, `availability` (`always-on`, `interactive`, or `mobile`), and `capabilities`.
+Each capability names a `protocol`, a non-negative integer `version`, and `transports` (strings or `null`).
+The stored profile survives restarts. Call `device.setPresence(null)` to turn it off.
+
+`group.members.list()` returns stored announcements of current members, excluding this device.
+`group.members.query({ protocols, timeoutMs, signal })` asks members who answers now.
+The default deadline is five seconds, with a maximum of thirty seconds, including startup.
+Omitting `protocols` matches all profiles. An empty list matches nobody.
+Local groups return no query answers and do not announce.
+
+An announcement is a claim by its sender. It never grants access or proves support for a capability.
+Turning presence off sends no update. Others keep the last announcement until the member leaves or announces again.
+A device with presence off declines queries without sending its profile.
+Listen to `presenceChanged` for stored changes. A `null` profile means the member left.
+
+Announcements coalesce for fifty milliseconds and wait for an active connection with room in the durable outbox.
+Reconnects repeat them only after an hour, or when an announcement is owed.
