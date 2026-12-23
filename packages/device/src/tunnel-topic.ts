@@ -1,3 +1,5 @@
+import { RequestError } from '@enkaku/client'
+import { ErrorCodes } from '@enkaku/protocol'
 import {
   AuthorizationDeniedError,
   RetentionExceededError,
@@ -17,12 +19,24 @@ export type OpenTunnelTopicParams = {
   logger?: Logger
 }
 
+export type TunnelPublishParams = { senderDID: string; topicID: string; payload: Uint8Array }
+
 export function isRefusedTopic(error: unknown): boolean {
   return error instanceof TopicDeniedError || error instanceof RetentionExceededError
 }
 
 export function isFinalHubError(error: unknown): boolean {
   return isRefusedTopic(error) || error instanceof AuthorizationDeniedError
+}
+
+export async function publishToTopic(hub: LogHub, params: TunnelPublishParams): Promise<void> {
+  try {
+    await hub.publish(params)
+  } catch (error) {
+    if (error instanceof RequestError && error.code === ErrorCodes.ACCESS_DENIED)
+      throw new AuthorizationDeniedError(error.message, { cause: error })
+    throw error
+  }
 }
 
 export function openTunnelTopic({

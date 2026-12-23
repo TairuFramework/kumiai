@@ -128,6 +128,7 @@ export function wireFixture(
   const publicationAttempts: Array<PublishParams> = []
   const limitedTopics = new Set<string>()
   const subscribers = new Map<string, Set<string>>()
+  const unsubscriptions: Array<{ subscriberDID: string; topicID: string }> = []
   let subscribeDelayMs = 0
   const makeHub = (transport: WireTransport['server']) =>
     createHub({
@@ -149,6 +150,10 @@ export function wireFixture(
           const members = subscribers.get(request.topicID) ?? new Set<string>()
           subscribers.set(request.topicID, members.add(request.subscriberDID))
           return result
+        },
+        unsubscribe: async (request) => {
+          unsubscriptions.push(request)
+          return store.unsubscribe(request)
         },
         publish: async (request) => {
           publicationAttempts.push(request)
@@ -265,6 +270,13 @@ export function wireFixture(
       transports.push(replacement)
       hub = makeHub(replacement.server)
     },
+    restart: async () => {
+      await hub.dispose()
+      await Promise.all(transports.map((transport) => transport.dispose()))
+      const replacement: WireTransport = new DirectTransports()
+      transports.push(replacement)
+      hub = makeHub(replacement.server)
+    },
     replaceServer: async () => {
       await hub.dispose()
       await Promise.all(transports.map((transport) => transport.dispose()))
@@ -278,6 +290,7 @@ export function wireFixture(
     connect,
     publicationAttempts,
     subscribers,
+    unsubscriptions,
     delaySubscriptions: (delayMs: number) => {
       subscribeDelayMs = delayMs
     },

@@ -31,6 +31,7 @@ export async function createTunnelWorld({ size = 1, logger }: { size?: number; l
       topics,
       listeners,
       connected: true,
+      epochAhead: 0,
       beforeRead: async (): Promise<void> => {},
       handle: (): GroupHandle => member.handle,
     }
@@ -41,7 +42,7 @@ export async function createTunnelWorld({ size = 1, logger }: { size?: number; l
       slots,
       hub: () => link,
       isConnected: () => state.connected,
-      groupEpoch: () => Number(member.handle.epoch),
+      groupEpoch: () => Number(member.handle.epoch) + state.epochAhead,
       openTopic: topics.open,
       readHandle: async (fn) => {
         await state.beforeRead()

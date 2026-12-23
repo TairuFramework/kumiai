@@ -25,6 +25,7 @@ import {
   SESSION_LIFETIME_MS,
 } from './tunnel-limits.js'
 import { createTunnelSender } from './tunnel-sender.js'
+import { publishToTopic } from './tunnel-topic.js'
 import { createTunnelStreams } from './tunnel-transport.js'
 
 export type TunnelSessionClose =
@@ -101,7 +102,7 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
   const sender = createTunnelSender({
     seal: (plaintext) => keys.seal(plaintext).frame,
     publish: (frame) =>
-      hub.publish({ senderDID: localDID, topicID: keys.sendTopicID, payload: frame }),
+      publishToTopic(hub, { senderDID: localDID, topicID: keys.sendTopicID, payload: frame }),
     sending: (message) => {
       sentAt = runtime.monotonicNow()
       owesFrame = false

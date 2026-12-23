@@ -112,6 +112,29 @@ test('a commit replaces an incoming topic that is still being opened', async () 
   await f.stop()
 })
 
+test('an incoming topic of an older epoch that opens late does not replace the newer one', async () => {
+  const f = await setupTunnelManagers()
+  const { did } = f.world.at(0)
+  const gates: Array<PromiseWithResolvers<void>> = []
+  const topicIDs: Array<string> = []
+  f.world.hub.beforeSubscribe = ({ topicID }) => {
+    const gate = Promise.withResolvers<void>()
+    topicIDs.push(topicID)
+    gates.push(gate)
+    return gate.promise
+  }
+  for (const count of [1, 2]) {
+    await f.world.rotate()
+    await until(() => gates.length === count)
+  }
+  gates[1]?.resolve()
+  await turns(10)
+  gates[0]?.resolve()
+  await turns(10)
+  expect(f.world.hub.topics(did)).toEqual([topicIDs[1]])
+  await f.stop()
+})
+
 test('a refused incoming topic is tried again and warned about once', async () => {
   const f = await setupTunnelManagers({ start: false })
   const { link, did } = f.world.at(0)
@@ -382,8 +405,10 @@ test('drained waits for accept and for the servers', async () => {
 test('a manager that was closed before its hub came ignores it', async () => {
   const f = await setupTunnelManagers({ start: false })
   await f.node(0).close(new Error('stopped'))
-  f.node(0).attach(f.world.at(0).link)
+  const on = vi.fn(() => () => {})
+  f.node(0).attach({ ...f.world.at(0).link, events: { on } } as never)
   f.node(0).settled()
+  expect(on).not.toHaveBeenCalled()
   await f.world.rotate()
   await turns(20)
   expect(f.world.hub.requests).toEqual([])

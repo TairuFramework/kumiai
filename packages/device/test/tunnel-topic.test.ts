@@ -1,7 +1,8 @@
+import { RequestError } from '@enkaku/client'
 import { RetentionExceededError, TopicDeniedError } from '@kumiai/hub-protocol'
 import { expect, test, vi } from 'vitest'
 
-import { openTunnelTopic } from '../src/tunnel-topic.js'
+import { isFinalHubError, openTunnelTopic, publishToTopic } from '../src/tunnel-topic.js'
 import { createTunnelHub } from './fixtures/tunnel-hub.js'
 
 const DID = 'did:example:alice'
@@ -138,4 +139,19 @@ test('a release never rejects', async () => {
   const topic = f.open()
   await topic.ready
   await expect(topic.release()).resolves.toBeUndefined()
+})
+
+test('a publication the server denies becomes a final hub error', async () => {
+  const cause = new RequestError({ code: 'EK02', message: 'Not authorized to publish to topic' })
+  const hub = createTunnelHub()
+  hub.beforePublish = async () => {
+    throw cause
+  }
+  const error = await publishToTopic(hub.connect('did:key:alice'), {
+    senderDID: 'did:key:alice',
+    topicID: 'topic',
+    payload: new Uint8Array(),
+  }).catch((error: unknown) => error)
+  expect(error).toMatchObject({ name: 'AuthorizationDeniedError', cause })
+  expect(isFinalHubError(error)).toBe(true)
 })

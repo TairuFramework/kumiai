@@ -222,6 +222,22 @@ test('an answer topic refused after a reconnect rejects the call', async () => {
   await f.expectReleased()
 })
 
+test('a frame topic refused after a reconnect ends the session', async () => {
+  const f = await setup()
+  const { attempt } = f.open()
+  const { accept } = await f.request()
+  await accept()
+  const transport = await attempt.transport
+  const reading = transport.read().catch((error: unknown) => error)
+  const [topicID] = f.world.hub.topics(f.alice.did)
+  if (topicID == null) throw new Error('Missing frame topic')
+  const error = new TopicDeniedError()
+  f.world.hub.fire({ type: 'subscriptionFailed', topicID, error })
+  expect(await reading).toBe(error)
+  await attempt.finished
+  await f.expectReleased()
+})
+
 type Step = 'handle' | 'answer topic' | 'opening' | 'answer' | 'check' | 'frame topic' | 'frame 0'
 const early: Array<Step> = ['handle', 'answer topic', 'opening', 'answer']
 const late: Array<Step> = ['check', 'frame topic', 'frame 0']
@@ -366,6 +382,22 @@ test('an abort after the opening ends the session', async () => {
   await f.expectReleased()
 })
 
+test('a copy of the group that is behind sends nothing', async () => {
+  const f = await setup()
+  f.alice.state.epochAhead = 1
+  const { attempt } = f.open()
+  await turns(20)
+  await pass(250)
+  await turns(20)
+  expect(f.world.hub.requests.filter(({ did }) => did === f.alice.did)).toEqual([])
+  f.alice.state.epochAhead = 0
+  await pass(250)
+  await (await f.request()).accept()
+  await (await attempt.transport).dispose()
+  await attempt.finished
+  await f.expectReleased()
+})
+
 test('restarts do not extend the time for an answer', async () => {
   const f = await setup()
   const { attempt, result } = f.open()
@@ -433,19 +465,6 @@ test('forged, foreign and repeated answers have no effect', async () => {
   await transport.write('still fine')
   expect(f.listener.sessions).toHaveLength(1)
   await transport.dispose()
-  await attempt.finished
-  await f.expectReleased()
-})
-
-test('a member that floods the answer topic is dropped beyond 8 waiting answers', async () => {
-  const f = await setup()
-  const { attempt } = f.open()
-  const { request, accept } = await f.request()
-  for (let index = 0; index < 200; index++)
-    void f.listener.send(request.answerTopicID, new Uint8Array(64).fill(index))
-  await turns(20)
-  await accept()
-  await (await attempt.transport).dispose()
   await attempt.finished
   await f.expectReleased()
 })

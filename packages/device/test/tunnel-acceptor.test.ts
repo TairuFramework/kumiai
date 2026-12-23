@@ -72,7 +72,10 @@ test('one member gets 4 checking places and the device has 16', async () => {
   const gate = Promise.withResolvers<void>()
   const read = vi.fn(() => gate.promise)
   f.world.at(0).state.beforeRead = read
-  for (let member = 1; member <= 5; member++)
+  for (let index = 0; index < 5; index++) await f.knock(1)
+  await turns(5)
+  expect(read).toHaveBeenCalledTimes(4)
+  for (let member = 2; member <= 5; member++)
     for (let index = 0; index < 5; index++) await f.knock(member)
   await turns(5)
   expect(read).toHaveBeenCalledTimes(16)
@@ -377,6 +380,30 @@ test('a lost answer is asked for again', async () => {
   await f.stop()
 })
 
+test('an attempt whose answer fails while it is served waits for its server', async () => {
+  const { served, serve } = createServedTunnels()
+  const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: { serve } })
+  const answered = Promise.withResolvers<void>()
+  let isAnswer = true
+  f.world.hub.afterPublish = async ({ senderDID }) => {
+    if (senderDID !== f.did || !isAnswer) return
+    isAnswer = false
+    await answered.promise
+    throw new TopicDeniedError()
+  }
+  await f.open(1).transport
+  await until(() => served.length === 1)
+  const stopped = Promise.withResolvers<void>()
+  served[0]?.dispose.mockImplementation(() => stopped.promise)
+  answered.resolve()
+  await until(() => served[0]?.dispose.mock.calls.length === 1)
+  await turns(10)
+  expect(f.acceptor.entries()).toHaveLength(1)
+  stopped.resolve()
+  await until(() => f.acceptor.entries().length === 0)
+  await f.stop()
+})
+
 test('an answer that is not followed by frame 0 ends the attempt after 10 s', async () => {
   const { serve } = createServedTunnels()
   const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: { serve } })
@@ -387,6 +414,42 @@ test('an answer that is not followed by frame 0 ends the attempt after 10 s', as
   await pass(1)
   await until(() => f.acceptor.entries().length === 0)
   expect(serve).not.toHaveBeenCalled()
+  await f.stop()
+})
+
+test('a frame topic refused after a reconnect ends the session', async () => {
+  const { served, serve } = createServedTunnels()
+  const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: { serve } })
+  const before = f.world.hub.topics(f.did)
+  await f.open(1).transport
+  await until(() => served.length === 1)
+  const topicID = f.world.hub.topics(f.did).find((topic) => !before.includes(topic))
+  if (topicID == null) throw new Error('Missing frame topic')
+  f.world.hub.fire({ type: 'subscriptionFailed', topicID, error: new TopicDeniedError() })
+  await until(() => f.acceptor.entries().length === 0)
+  expect(served[0]?.dispose).toHaveBeenCalledOnce()
+  expect(f.world.hub.topics(f.did)).toEqual(before)
+  await f.stop()
+})
+
+test('a frame topic that does not open within 10 s ends the attempt', async () => {
+  const { serve } = createServedTunnels()
+  const f = await setupTunnelHost({ [TUNNEL_PROTOCOL]: { serve } })
+  const gate = Promise.withResolvers<void>()
+  let isWaiting = false
+  f.world.hub.beforeSubscribe = async ({ subscriberDID }) => {
+    if (subscriberDID !== f.did) return
+    isWaiting = true
+    await gate.promise
+  }
+  const knock = await f.knock(1)
+  await until(() => isWaiting)
+  await pass(9999)
+  expect(f.acceptor.entries()).toHaveLength(1)
+  await pass(1)
+  gate.resolve()
+  await until(() => f.acceptor.entries().length === 0)
+  expect(knock.answers).toEqual([])
   await f.stop()
 })
 

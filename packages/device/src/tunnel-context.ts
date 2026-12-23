@@ -8,7 +8,12 @@ import type { Runtime } from '@sozai/runtime'
 import { TunnelClosedError } from './errors.js'
 import { type DeviceTunnelSlots, PUBLISH_BACKOFF } from './tunnel-limits.js'
 import type { DeviceTunnelSession } from './tunnel-session.js'
-import { isFinalHubError, openTunnelTopic, type TunnelTopic } from './tunnel-topic.js'
+import {
+  isFinalHubError,
+  openTunnelTopic,
+  publishToTopic,
+  type TunnelTopic,
+} from './tunnel-topic.js'
 
 export type OpenContextTopicParams = {
   topicID: string
@@ -128,7 +133,7 @@ export async function publishTunnelMessage({
   topicID,
   payload,
 }: PublishTunnelMessageParams): Promise<void> {
-  await context.hub().publish({ senderDID: context.localDID, topicID, payload })
+  await publishToTopic(context.hub(), { senderDID: context.localDID, topicID, payload })
 }
 
 export async function assertTunnelPeer(context: TunnelContext, peer: TunnelPeer): Promise<void> {
