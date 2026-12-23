@@ -155,10 +155,13 @@ A `decrypt` rejects with:
 - `DuplicateFrameError` for a frame any encryptor of the same registry and group already opened. The
   ratchet is not touched. The memory spans the last 1024 opened frames.
 - `ExpiredFrameError` for a frame whose key is no longer retained, with the ts-mls error as `cause`.
-- a plain `Error` when the MLS sender is not `peerDID`, when `peerDID` has left the group, or for a
-  past-epoch or nameless frame that is not a reply to an outstanding dialer request.
+- `RetiredFrameError` for a past-epoch reply or session end belonging to a request this dialer aborted
+  or a session it ended or passed to `retireSession`, including through another encryptor of the same
+  registry and group. The memory spans the last 1024 requests and the last 1024 sessions.
+- a plain `Error` when the MLS sender is not `peerDID`, when `peerDID` has left the group, or for any
+  other past-epoch or nameless frame that is not a reply to an outstanding dialer request.
 
-Every failure except a duplicate goes to the optional `reportDecryptFailure`.
+Every failure except a duplicate or a retired frame goes to the optional `reportDecryptFailure`.
 
 `watchPeerRemoval(dispose)` calls `dispose` once, and forgets every outstanding request, when the
 peer may have left. That is an `onEpochChanged` epoch that is not the next one or does not name the
