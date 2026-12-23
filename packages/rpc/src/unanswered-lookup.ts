@@ -1,6 +1,5 @@
 import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { EnkakuErrors } from '@enkaku/protocol'
-import { TokenErrors } from '@kokuin/token'
 import { getHubErrorReason } from '@kumiai/hub-protocol'
 import { getErrorDetails } from '@sozai/error'
 
@@ -50,7 +49,7 @@ export function isUnansweredLookup(error: unknown): boolean {
       'cancelled',
       'unsupported',
     )
-  if (details?.namespace === 'KK') return TokenErrors.isDirect(error, 'ISSUER_RESOLUTION_FAILED')
+  if (details?.namespace === 'KK') return details.category === 'unavailable'
   if (error instanceof Error && 'code' in error && !details) return false
   return isPlainError(error)
 }
