@@ -48,6 +48,7 @@ running handlers and hooks without a limit, so a handler that waits for somethin
 A handler must not await `group.forget()` for its own group, because forgetting waits for that handler to finish.
 
 `group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
+Removing an admin also demotes them in the same commit, because other members refuse it otherwise. A custom build must add that role entry itself.
 `group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
 Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind.
 All commands require an admin and resolve after log acceptance and installation, including on the local log.

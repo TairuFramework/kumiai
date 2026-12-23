@@ -8,11 +8,14 @@ import {
   encodeGroupAnchor,
   ledgerEntryDigest,
   parseMLSCredentialIdentity,
+  ROLE_ENTRY_TYPE,
   readKeyPackageInfo,
   removeMember,
   resolveControllerHead,
   restoreGroupState,
   serializeGroupState,
+  signLedgerEntry,
+  verifyLedgerEntry,
 } from '@kumiai/mls'
 import { withRotationSigner } from '@kumiai/mls-rpc'
 import type {
@@ -134,6 +137,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         throw new AnchorMismatchError(groupID)
       const after = snapshotOf(next)
       const delta = compareSnapshots({ before, after })
+      if (
+        delta?.removed.some((member) => after.roster.roles.get(normalizeDID(member.id)) === 'admin')
+      )
+        throw new Error('Removing an admin requires a role entry that demotes them')
       const held = new Set(live.ledgerTokens.map(ledgerEntryDigest))
       const bodies = next.ledgerTokens.filter((token) => !held.has(ledgerEntryDigest(token)))
       const blob = encodeCommitRecord({
@@ -507,13 +514,33 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         build: async ({ group }: { group: GroupHandle }) => {
           const leafIndex = group.findMemberLeafIndex(memberDID)
           if (leafIndex == null) throw new Error('Member not found')
+          const ledgerEntries = [...(input.ledgerEntries ?? [])]
+          const subject = normalizeDID(memberDID)
+          if (group.roster.roles.get(subject) === 'admin') {
+            const supplied = await Promise.all(
+              ledgerEntries.map((token) => verifyLedgerEntry({ token, crypto: device.crypto })),
+            )
+            const demoted = supplied.some(
+              (verified) =>
+                verified?.entry.type === ROLE_ENTRY_TYPE &&
+                normalizeDID(verified.entry.subject) === subject &&
+                verified.entry.value === 'member',
+            )
+            if (!demoted)
+              ledgerEntries.push(
+                await signLedgerEntry({
+                  identity: device.identity,
+                  entry: { type: ROLE_ENTRY_TYPE, groupID, subject, value: 'member' },
+                }),
+              )
+          }
           return {
             kind: 'remove',
             result: await removeMember({
               group,
               identity: device.identity,
               leafIndex,
-              ledgerEntries: input.ledgerEntries,
+              ledgerEntries,
               hubHandover: input.hubHandover,
             }),
           }

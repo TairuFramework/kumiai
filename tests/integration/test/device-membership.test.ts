@@ -1,7 +1,8 @@
 import { createDevice } from '@kumiai/device'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
-import { signLedgerEntry } from '@kumiai/mls'
+import type { HubPublishParams } from '@kumiai/hub-tunnel'
+import { removeMember, signLedgerEntry } from '@kumiai/mls'
 import * as rpc from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
@@ -550,4 +551,197 @@ for (const downgrade of [false, true]) {
     expect(await b.snapshot()).toEqual(before)
     await b.protocol('app').dispatch('ping')
   }, 90_000)
+}
+
+test('a removal demotes an admin once and a custom build cannot leave the role', async () => {
+  const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+  const open = async () => {
+    const identity = await deviceIdentity()
+    const device = await createDevice({
+      identity,
+      storage: await createMemoryDeviceWorld().open(),
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      createHubTransport: () => wire.openTransport(),
+    })
+    cleanup.push(() => device.dispose())
+    return { identity, device }
+  }
+  const { identity, device: alice } = await open()
+  const { device: bob } = await open()
+  const { device: carol } = await open()
+  const a = await alice.createGroup({ hub: 'https://hub.example/', anchored: false })
+  const b = await bob.join(
+    await a.invite((await bob.prepareJoin()).request, { permission: 'admin' }),
+  )
+  await carol.join(await a.invite((await carol.prepareJoin()).request, { permission: 'admin' }))
+  const { epoch } = await a.snapshot()
+  await expect(
+    a.commit({
+      build: async ({ group }) => {
+        const leafIndex = group.findMemberLeafIndex(carol.did)
+        if (leafIndex == null) throw new Error('Missing member')
+        return { kind: 'remove', result: await removeMember({ group, identity, leafIndex }) }
+      },
+    }),
+  ).rejects.toThrow('demotes')
+  expect((await a.snapshot()).epoch).toBe(epoch)
+  const demotion = await signLedgerEntry({
+    identity,
+    entry: { type: 'kumiai.role', groupID: a.id, subject: carol.did, value: 'member' },
+  })
+  const held = (await a.snapshot()).ledger.length
+  await a.remove(carol.did, { ledgerEntries: [demotion] })
+  expect((await a.snapshot()).ledger).toHaveLength(held + 1)
+  await vi.waitFor(async () => expect((await b.snapshot()).members).toHaveLength(2), {
+    timeout: 20_000,
+  })
+  await a.remove(bob.did)
+  await vi.waitFor(() => expect(b.status).toBe('removed'), { timeout: 20_000 })
+}, 60_000)
+
+for (const anchored of [false, true]) {
+  for (const stage of ['none', 'unpublished', 'accepted', 'refused'] as const) {
+    test(`offline self-removal settles the ${stage} journal after restart, anchored ${anchored}`, async () => {
+      const wire = wireFixture(cleanup, { chains: anchored, authorize: () => true })
+      const world = createMemoryDeviceWorld()
+      const storage = await world.open()
+      const identity = await deviceIdentity()
+      const connection = wire.connect(identity)
+      let reached = false
+      const release = Promise.withResolvers<void>()
+      let armed = false
+      let acceptedAs: string | undefined
+      let refusal: unknown
+      let publishID: string | undefined
+      const adapter = connection.adapter
+      const common = {
+        runtime: createRuntime({
+          fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+        }),
+        protocols: {},
+        handlers: () => ({}),
+        createHubTransport: () => wire.openTransport(),
+        controllerSigner: {
+          controllerKey: async () => ({ alg: 'Ed25519' as const, bytes: key.publicKey }),
+          signController: async () => null,
+        },
+      }
+      const aliceIdentity = await deviceIdentity()
+      const alice = await createDevice({
+        ...common,
+        identity: aliceIdentity,
+        storage: await createMemoryDeviceWorld().open(),
+      })
+      cleanup.push(() => alice.dispose())
+      const publish = adapter.publish.bind(adapter)
+      vi.spyOn(adapter, 'publish').mockImplementation(async (params: HubPublishParams) => {
+        if (!armed || params.publishID == null) return publish(params)
+        armed = false
+        publishID = params.publishID
+        if (stage === 'refused') {
+          const token = await signLedgerEntry({
+            identity: aliceIdentity,
+            entry: { type: 'app.concurrent', groupID: a.id, subject: alice.did, value: true },
+          })
+          await a.commitLedger({ tokens: [token] })
+        }
+        if (stage !== 'unpublished') {
+          try {
+            acceptedAs = (await publish(params)).sequenceID
+          } catch (error) {
+            refusal = error
+          }
+        }
+        reached = true
+        await release.promise
+        throw new Error('Interrupted publication result')
+      })
+      const bob = await createDevice({
+        ...common,
+        identity,
+        storage,
+        hubs: { acquire: () => adapter },
+      })
+      cleanup.push(() => bob.dispose())
+      const a = await alice.createGroup({ hub: 'https://hub.example/', anchored })
+      const b = await bob.join(
+        await a.invite((await bob.prepareJoin()).request, { permission: 'admin' }),
+      )
+      const before = await b.snapshot()
+      let committing: Promise<unknown> | undefined
+      if (stage !== 'none') {
+        const token = await signLedgerEntry({
+          identity,
+          entry: { type: 'app.interrupted', groupID: a.id, subject: bob.did, value: true },
+        })
+        armed = true
+        committing = b.commitLedger({ tokens: [token] }).catch((error: unknown) => error)
+        await vi.waitFor(() => expect(publishID).toBeDefined(), { timeout: 20_000 })
+        await vi.waitFor(() => expect(reached).toBe(true), { timeout: 20_000 })
+        const entry = await (await storage.group(storage.base, a.id)).commitJournal.get()
+        expect(entry?.publishID).toBe(publishID)
+        expect(entry?.epoch).toBe(before.epoch)
+        expect(entry?.acceptedAs).toBeUndefined()
+        expect((await b.snapshot()).epoch).toBe(before.epoch)
+        if (stage === 'accepted') {
+          expect(acceptedAs).toBeDefined()
+          await vi.waitFor(async () => expect((await a.snapshot()).epoch).toBe(before.epoch + 1), {
+            timeout: 20_000,
+          })
+        }
+        if (stage === 'refused') expect(refusal).toMatchObject({ code: 'HUB_HEAD_MISMATCH' })
+      }
+      await connection.goOffline()
+      await bob.dispose()
+      release.resolve()
+      await committing
+      await a.remove(identity.id)
+      expect(b.status).toBe('active')
+      expect(bob.failedGroups()).toEqual([])
+      const losses: Array<string> = []
+      const changes: Array<boolean> = []
+      const left: Array<string> = []
+      const restarted = await createDevice({
+        ...common,
+        identity,
+        storage: await world.open(),
+        hooks: {
+          commitLost: async (_tx, notice) => {
+            losses.push(notice.publishID)
+          },
+        },
+      })
+      cleanup.push(() => restarted.dispose())
+      restarted.events.on('stateChanged', (change) => {
+        changes.push(change.selfRemoved)
+      })
+      restarted.events.on('groupLeft', (event) => {
+        left.push(event.groupID)
+      })
+      const restored = restarted.group(a.id)
+      expect(restored).toBeDefined()
+      await vi.waitFor(
+        () => {
+          expect(restarted.failedGroups()).toEqual([])
+          expect(restored?.status).toBe('removed')
+          expect(changes).toContain(true)
+          expect(left).toEqual([a.id])
+          expect(losses).toEqual(stage === 'unpublished' || stage === 'refused' ? [publishID] : [])
+        },
+        { timeout: 20_000 },
+      )
+      expect(await (await storage.group(storage.base, a.id)).commitJournal.get()).toBeNull()
+      const record = await (await storage.device(storage.base)).groups.get(a.id)
+      expect(record?.status).toBe('removed')
+      expect(record?.receipts).toEqual([])
+      if (stage === 'accepted') expect(record?.installedPublishID).toBe(publishID)
+      await restored?.forget()
+      expect(restarted.group(a.id)).toBeUndefined()
+      expect(restarted.failedGroups()).toEqual([])
+    }, 90_000)
+  }
 }
