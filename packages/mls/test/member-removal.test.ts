@@ -221,6 +221,7 @@ type SettleParams = {
 async function settle({ f, log = f.removedLog, drop = [] }: SettleParams) {
   const prior = log.chain.at(-1)
   if (prior == null) throw new Error('Missing chain')
+  const state = await head(f.did, log)
   return {
     chain: [
       ...log.chain,
@@ -229,7 +230,8 @@ async function settle({ f, log = f.removedLog, drop = [] }: SettleParams) {
         profile: 0,
         did: f.did,
         prior: prior.event,
-        snapshot: snapshotOf({ state: await head(f.did, log), members: drop }),
+        state,
+        snapshot: snapshotOf({ state, members: drop }),
       }),
     ],
     events: [],

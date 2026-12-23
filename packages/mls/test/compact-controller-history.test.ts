@@ -48,6 +48,7 @@ async function restoredMember() {
     profile: 0,
     did: f.did,
     prior: f.inception.event,
+    state: f.head,
     snapshot: snapshotOf({ state: f.head }),
   })
   const drop = await createRotate({
@@ -65,7 +66,9 @@ async function restoredMember() {
   })
   const retained: ControllerLog = { chain: [f.inception, membership, drop, reset], events: [] }
   const compact: ControllerLog = { chain: [f.inception, reset], events: [] }
-  return { ...f, retained, compact, reset }
+  const folded = await foldLog({ did: f.did, input: compact })
+  if (!folded.ok) throw new Error(folded.reason)
+  return { ...f, retained, compact, reset, resetHead: folded.head }
 }
 
 test('retained and compact seeds have identical registry state and removal attribution', async () => {
@@ -113,6 +116,7 @@ for (const retain of [false, true]) {
             profile: 0,
             did: f.did,
             prior: f.reset.event,
+            state: f.resetHead,
             snapshot: { members: snapshotOf({ state: f.head }).members, deny: [member.did] },
           })
       const log = { chain: [...f.retained.chain, next], events: [] }
@@ -204,6 +208,7 @@ test('prefix relation recognises an ahead current segment with retained history'
     profile: 0,
     did: f.did,
     prior: f.reset.event,
+    state: f.resetHead,
     snapshot: snapshotOf({ state: f.head }),
   })
   expect(prefixRelation({ recorded: f.compact, prefix: [...f.retained.chain, next] })).toBe('ahead')
@@ -263,6 +268,7 @@ for (const resetAgain of [false, true]) {
           profile: 0,
           did: f.did,
           prior: f.reset.event,
+          state: f.resetHead,
           snapshot: { members: snapshotOf({ state: f.head }).members, deny: [member.did] },
         })
     const { group, identity } = await pipelineGroup({ controllerLog: f.compact })
