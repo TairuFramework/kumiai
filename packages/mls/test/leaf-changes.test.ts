@@ -1,11 +1,14 @@
+import { createRemove, epochHeads } from '@kokuin/controller'
 import { nodeTypes, unsafeTestingAuthenticationService } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { createEngineCommit, removeProposal } from '../src/engine/commit.js'
+import { createEngineCommit, type EngineProposal, removeProposal } from '../src/engine/commit.js'
 import { type LeafChanges, leafTransition } from '../src/engine/leaf-changes.js'
 import { nativeContext, nativeState } from '../src/engine/native-state.js'
+import { decodeFrame, processFrame } from '../src/engine/receive.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
+import { revokeDevice } from '../src/group-device.js'
 import {
   deriveGroup,
   engineContextFor,
@@ -13,18 +16,23 @@ import {
   type GroupHandle,
 } from '../src/group-handle.js'
 import { exportGroupInfo } from '../src/group-info.js'
-import { commitSelfRemovals, renewLeaf } from '../src/group-lifecycle.js'
+import { commitSelfRemovals, renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
 import { removeMember } from '../src/group-membership.js'
 import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { joinGroupExternal } from '../src/group-welcome.js'
+import { signLedgerEntry } from '../src/ledger.js'
+import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { fixtureCarriedTokens } from './fixtures/capability-tokens.js'
-import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { buildEpoch, type EpochMember } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { delegatedMember } from './fixtures/delegated-member.js'
 import { identityForGroup, randomIdentity } from './fixtures/device.js'
-import { pipelineGroup } from './fixtures/lifecycle-pipeline.js'
+import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
+import { belowGateWelcome, lowLevelExternal, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 import {
   addTestMember,
   commitEmpty,
+  publishTestEntries,
   resolveTestEntries,
   testTrio,
 } from './fixtures/tunnel-group.js'
@@ -118,6 +126,193 @@ test('an index removed and filled in one commit is in both lists', async () => {
     changes: { ...NONE, removed: [1], added: [1] },
   })
   expect(leafOf(newGroup, carol)).toBe(2)
+})
+
+test('several adds and removes in one commit fill the first free indices', async () => {
+  const { alice, bob, carol } = await testTrio()
+  const joined = await addTestMember({
+    author: alice,
+    others: [bob, carol],
+    member: { identity: await randomIdentity() },
+  })
+  const { newGroup: author, joined: dave } = joined
+  const fromEpoch = author.epoch
+  const identity = identityForGroup(author)
+  const proposals: Array<EngineProposal> = []
+  const enacted: Array<string> = []
+  for (let count = 0; count < 3; count++) {
+    const member = await randomIdentity()
+    const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: member,
+    })
+    enacted.push(
+      await signLedgerEntry({
+        identity,
+        entry: {
+          type: ROLE_ENTRY_TYPE,
+          groupID: author.groupID,
+          subject: member.id,
+          value: 'member',
+        },
+      }),
+    )
+    proposals.push({ kind: 'add', keyPackage: bundle.publicPackage })
+  }
+  proposals.push(removeProposal(leafOf(author, carol)), removeProposal(leafOf(author, bob)))
+  const result = await commitWithEntries({
+    identity,
+    group: author,
+    proposals,
+    enacted,
+    requireAdmin: true,
+    ratchetTreeExtension: true,
+    now: Date.now,
+  })
+  const newGroup = await deriveGroup({
+    group: author,
+    state: result.state,
+    capabilityTokens: result.capabilityTokens,
+  })
+  publishTestEntries(enacted)
+  await dave.processMessage({
+    message: result.commit,
+    resolveCarriedTokens: async () => result.carriedTokens,
+  })
+  expectTransition({
+    handles: [newGroup, dave],
+    fromEpoch,
+    changes: { removed: [1, 2], added: [1, 2, 4] },
+  })
+})
+
+test('a commit of a pending self-removal gives equal lists', async () => {
+  const { alice, bob, carol } = await testTrio()
+  const fromEpoch = alice.epoch
+  const { frame } = await carol.proposeSelfRemoval({ persist: () => {} })
+  for (const member of [alice, bob]) await member.processMessage({ message: frame })
+  const committed = await commitSelfRemovals({ group: alice, identity: identityForGroup(alice) })
+  if (committed == null) throw new Error('Missing commit')
+  await bob.processMessage({
+    message: committed.commitMessage,
+    resolveCarriedTokens: async () => committed.carriedTokens,
+  })
+  expectTransition({
+    handles: [committed.newGroup, bob],
+    fromEpoch,
+    changes: { removed: [2] },
+  })
+})
+
+test('an external join that removes no old leaf is only a rejoin', async () => {
+  const { alice, bob } = await testTrio()
+  const message = await lowLevelExternal({
+    group: alice,
+    identity: await randomIdentity(),
+    resync: false,
+  })
+  const frame = decodeFrame(message)
+  if (frame == null) throw new Error('Missing frame')
+  const transitions = []
+  for (const member of [alice, bob]) {
+    const before = engineStateFor(member)
+    const { newState } = await processFrame({
+      state: before,
+      context: engineContextFor(member),
+      frame,
+      prejudge: async () => {},
+    })
+    transitions.push(leafTransition({ groupID: member.groupID, before, after: newState }))
+    await expect(member.processMessage({ message })).rejects.toThrow('rejected')
+  }
+  const [first, second] = transitions
+  expect(first?.changes).toEqual({ ...NONE, rejoined: [3] })
+  expect(second).toEqual(first)
+})
+
+test('device commits under a bound controller give equal lists', async () => {
+  const setup = await twoDeviceProfileGroup()
+  const { managerGroup, managerIdentity, creatorGroup, targetDeviceID, capability } = setup
+  const target = managerGroup.findMemberLeafIndex(targetDeviceID)
+  if (target == null) throw new Error('Missing device')
+  const fromEpoch = managerGroup.epoch
+  expectTransition({
+    handles: [managerGroup, creatorGroup],
+    fromEpoch: fromEpoch - 1n,
+    changes: { added: [target] },
+  })
+  const { newGroup, commitMessage, carriedTokens } = await revokeDevice({
+    group: managerGroup,
+    identity: managerIdentity,
+    device: targetDeviceID,
+    capability,
+  })
+  publishTokens(setup.tokens, newGroup)
+  await creatorGroup.processMessage({
+    message: commitMessage,
+    resolveCarriedTokens: async () => carriedTokens,
+  })
+  expectTransition({
+    handles: [newGroup, creatorGroup],
+    fromEpoch,
+    changes: { removed: [target] },
+  })
+})
+
+test('a removal proved by the controller of the group gives equal lists', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(150_000)
+  const controller = await buildEpoch({ members: 2 })
+  const [kept, dropped] = controller.members
+  if (kept == null || dropped == null) throw new Error('Missing members')
+  const { group, tokens } = await pipelineGroup({ controllerLog: controller.log })
+  const bindingOf = (member: EpochMember) => ({
+    id: controller.did,
+    head: fixtureHead(controller.log.chain),
+    member: { add: member.add, g: controller.head.gen },
+    iat: 100,
+  })
+  const first = await belowGateWelcome({
+    group,
+    identity: kept.identity,
+    binding: bindingOf(kept),
+  })
+  const second = await belowGateWelcome({
+    group: first.author,
+    identity: dropped.identity,
+    binding: bindingOf(dropped),
+  })
+  await first.joined.processMessage({
+    message: second.message,
+    resolveCarriedTokens: async () => fixtureCarriedTokens(second.message),
+  })
+  const removal = await createRemove({
+    did: controller.did,
+    head: controller.head,
+    parents: await epochHeads({ did: controller.did, log: controller.log }),
+    signer: controller.root,
+    add: dropped.add,
+  })
+  const fromEpoch = second.author.epoch
+  const removed = await revokeWithProof({
+    identity: identityForGroup(second.author),
+    group: second.author,
+    log: { chain: controller.log.chain, events: [...controller.log.events, removal] },
+    remove: [{ did: dropped.did, add: dropped.add }],
+  })
+  if (removed.status !== 'built') throw new Error('Missing removal')
+  const { newGroup, commitMessage, carriedTokens } = removed.result
+  publishTokens(tokens, newGroup)
+  await first.joined.processMessage({
+    message: commitMessage,
+    resolveCarriedTokens: async () => carriedTokens,
+  })
+  expectTransition({
+    handles: [newGroup, first.joined],
+    fromEpoch,
+    changes: { removed: [2] },
+  })
 })
 
 test('a commit that only renews encryption keys changes no leaf', async () => {

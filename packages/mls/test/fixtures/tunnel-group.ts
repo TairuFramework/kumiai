@@ -26,6 +26,10 @@ export async function resolveTestEntries(ids: Array<string>): Promise<Array<stri
   })
 }
 
+export function publishTestEntries(tokens: Array<string>): void {
+  for (const token of tokens) ledgerTokens.set(ledgerEntryDigest(token), token)
+}
+
 export type AddTestMemberParams = {
   author: GroupHandle
   others?: Array<GroupHandle>
@@ -47,8 +51,7 @@ export async function addTestMember({ author, others = [], member }: AddTestMemb
     recipientDID: member.identity.id,
     ...(author.anchor.controller == null ? { permission: 'member' as const } : {}),
   })
-  for (const token of [...invite.ledgerEntries, ...author.ledgerTokens])
-    ledgerTokens.set(ledgerEntryDigest(token), token)
+  publishTestEntries([...invite.ledgerEntries, ...author.ledgerTokens])
   const result = await commitInvite({
     identity,
     now: Date.now,
@@ -56,8 +59,7 @@ export async function addTestMember({ author, others = [], member }: AddTestMemb
     invite,
     keyPackage: bundle.publicPackage,
   })
-  for (const token of result.newGroup.ledgerTokens)
-    ledgerTokens.set(ledgerEntryDigest(token), token)
+  publishTestEntries(result.newGroup.ledgerTokens)
   const { group: joined } = await processWelcome({
     identity: member.identity,
     invite: result.invite,

@@ -250,3 +250,77 @@ test.each(['fromEpoch', 'toEpoch'] as const)(
     expect(s.events).toEqual([{ epoch: s.startEpoch + 1, available: true, changes: null }])
   },
 )
+
+test('a rolled back commit gives no call, and the next commit gives its exact list', async () => {
+  const s = await setup()
+  const newLeaf = s.start.members().leafCount
+  const message = await buildRealCommit(s.group.real)
+  const rolledBack = s.alice.world.scopes.withTransaction(s.base, async (scope) => {
+    await s.receive(message, scope)
+    throw new Error('No transaction')
+  })
+  await expect(rolledBack).rejects.toThrow('No transaction')
+  expect((await s.current()).epoch).toBe(BigInt(s.startEpoch))
+  expect(s.events).toEqual([])
+  expect(s.displaced).toEqual([])
+  await s.receive(message)
+  expect(s.events).toEqual([
+    { epoch: s.startEpoch + 1, available: true, changes: changes({ added: [newLeaf] }) },
+  ])
+  expect(s.displaced).toEqual([])
+})
+
+test('a listener that throws stops neither the others nor the next exact list', async () => {
+  const s = await setup()
+  const newLeaf = s.start.members().leafCount
+  const failing = vi.fn(() => {
+    throw new Error('No listener')
+  })
+  s.registry.onEpochChanged(failing)
+  s.registry.onHandleDisplaced(failing)
+  const later = observe(s.registry, s.groupID)
+  await s.receive(await buildRealCommit(s.group.real))
+  await s.receive(await buildRealCommit(s.group.real))
+  expect(failing).toHaveBeenCalledTimes(2)
+  expect(later.events).toEqual([
+    { epoch: s.startEpoch + 1, available: true, changes: changes({ added: [newLeaf] }) },
+    { epoch: s.startEpoch + 2, available: true, changes: changes({ added: [newLeaf + 1] }) },
+  ])
+  expect(later.events).toEqual(s.events)
+  const next = await s.advanced(await s.current(), await buildRealCommit(s.group.real))
+  await s.registry.seed({ groupID: s.groupID, handle: next, scope: s.base, replace: true })
+  expect(later.displaced).toEqual([s.groupID])
+})
+
+test('two groups that change by turns each give exact lists', async () => {
+  const s = await setup()
+  const other = await createRegistryGroup({ id: `leaf-changes-${groups.length}`, size: 3 })
+  groups.push(other)
+  const [member] = other.members
+  if (member == null) throw new Error('Missing member')
+  const { groupID } = other
+  const handle = await member.registry.readHandle({ groupID, fn: (held) => held.clone() })
+  await s.registry.seed({ groupID, handle, scope: s.base })
+  const observed = observe(s.registry, groupID)
+  const starts = [s.start.members().leafCount, handle.members().leafCount] as const
+  expect(starts[0]).not.toBe(starts[1])
+  for (let turn = 0; turn < 2; turn++) {
+    await s.receive(await buildRealCommit(s.group.real))
+    const message = await buildRealCommit(other.real)
+    await s.registry.withHandle({
+      groupID,
+      fn: async (held) => {
+        await held.processMessage({ message })
+      },
+    })
+  }
+  const expected = (epoch: number, leaf: number) =>
+    [0, 1].map((turn) => ({
+      epoch: epoch + turn + 1,
+      available: true,
+      changes: changes({ added: [leaf + turn] }),
+    }))
+  expect(s.events).toEqual(expected(s.startEpoch, starts[0]))
+  expect(observed.events).toEqual(expected(Number(handle.epoch), starts[1]))
+  expect([...s.displaced, ...observed.displaced]).toEqual([])
+})
