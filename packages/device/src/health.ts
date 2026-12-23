@@ -28,9 +28,7 @@ export function groupHealth(facts: GroupHealthFacts): GroupHealth {
                     : 'settlement',
                 error: facts.settlementError,
               }
-            : !facts.settled && facts.running
-              ? { reason: 'settlement' }
-              : null
+            : null
   return {
     hub: facts.local ? 'none' : facts.hub,
     activation:

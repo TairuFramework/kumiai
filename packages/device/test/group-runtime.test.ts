@@ -32,6 +32,7 @@ for (const stage of ['source', 'build'] as const) {
       reauthorize: () => {},
       dispose,
       drained,
+      isActivated: () => true,
       reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
     }
     const runtime = createGroupRuntime<Record<string, never>>({
@@ -87,6 +88,7 @@ test('messages use a built peer while replay is blocked and commits await settle
     reauthorize: () => {},
     dispose: async () => {},
     drained: async () => {},
+    isActivated: () => true,
     reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
   }
   const runtime = createGroupRuntime({
@@ -133,6 +135,7 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
     reauthorize: () => {},
     dispose: async () => {},
     drained: async () => {},
+    isActivated: () => true,
     reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
   }
   const runtime = createGroupRuntime({
@@ -180,6 +183,7 @@ test('commit settlement has a deadline without cancelling replay', async () => {
       reauthorize: () => {},
       dispose: async () => {},
       drained: async () => {},
+      isActivated: () => true,
       reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
     }),
   })
@@ -235,6 +239,7 @@ for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
           pending.resolve()
         },
         drained: async () => {},
+        isActivated: () => true,
         reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
       }),
     })

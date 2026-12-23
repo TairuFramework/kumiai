@@ -36,12 +36,14 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
   let disposed = false
   let pending = false
   let reports = 0
+  let reportEpoch: number | null | undefined
+  let failures = 0
   let lastStart = Number.NEGATIVE_INFINITY
   let running: Promise<{ advanced: boolean }> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let renewalEpoch: number | null | undefined
   let state: RecoveryState = { recovery: 'idle', refused: false }
-  const completed = new Set<string>()
+  let completed: string | undefined
   const update = (next: RecoveryState) => {
     state = next
     params.onChange()
@@ -52,6 +54,11 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       update({ recovery: 'stranded', refused: false })
     }
     return state.refused || renewalEpoch !== undefined
+  }
+  const settled = (atStart: number) => {
+    failures = 0
+    const epoch = params.epoch?.()
+    if (reports === atStart || (epoch != null && reportEpoch !== epoch)) pending = false
   }
   const schedule = () => {
     clearTimeout(timer)
@@ -72,7 +79,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       Math.max(
         0,
         lastStart +
-          (params.cooldownMs ?? DEFAULT_RECOVERY_COOLDOWN_MS) -
+          (params.cooldownMs ?? DEFAULT_RECOVERY_COOLDOWN_MS) * Math.min(10, 2 ** failures) -
           params.runtime.monotonicNow(),
       ),
     )
@@ -83,7 +90,6 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       return Promise.reject(new Error('Group recovery is unavailable'))
     clearTimeout(timer)
     timer = undefined
-    pending = manual && pending
     const atStart = reports
     lastStart = params.runtime.monotonicNow()
     running = Promise.resolve()
@@ -92,10 +98,14 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
         return params.run()
       })
       .then((result) => {
-        if (result.advanced && reports === atStart) pending = false
+        if (result.advanced || !manual) settled(atStart)
         if (!disposed && !held() && state.recovery === 'running')
           update({ recovery: 'idle', refused: false })
         return result
+      })
+      .catch((error) => {
+        if (!manual) failures++
+        throw error
       })
       .finally(() => {
         running = undefined
@@ -111,21 +121,23 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       if (disposed || !params.eligible()) return
       reports++
       pending = true
+      reportEpoch = params.epoch?.()
       schedule()
     },
     recover: () => {
       renewalEpoch = undefined
+      failures = 0
       if (!disposed) update({ recovery: state.recovery, refused: false })
       return start(true)
     },
     observe: (event) => {
       if (disposed || event.groupID !== params.groupID) return
       if (event.phase === 'started') {
-        if (completed.has(event.attemptID)) return
+        if (completed === event.attemptID) return
         lastStart = params.runtime.monotonicNow()
         update({ recovery: 'running', refused: false })
       } else {
-        completed.add(event.attemptID)
+        completed = event.attemptID
         if (event.phase === 'failed') {
           if (event.reason === 'renewal-required') renewalEpoch = params.epoch?.() ?? null
           update({
@@ -135,6 +147,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
           })
         } else {
           renewalEpoch = undefined
+          if (running == null) settled(-1)
           update({ recovery: 'idle', refused: false })
         }
       }
@@ -149,12 +162,8 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       if (state.recovery !== 'running' && !held()) update({ recovery: 'stranded', refused: false })
     },
     caughtUp: () => {
-      if (!disposed && !held() && state.recovery === 'stranded') {
-        pending = false
-        clearTimeout(timer)
-        timer = undefined
+      if (!disposed && !held() && state.recovery === 'stranded' && !pending)
         update({ recovery: 'idle', refused: false })
-      }
     },
     epochChanged: () => {
       held()

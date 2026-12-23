@@ -208,7 +208,10 @@ export type GroupPeerCommitParams = {
   holdLogSends?: true
 }
 
-export type GroupPeerAdoptionMethods = { reconcileAdoptions(): Promise<AdoptionResult> }
+export type GroupPeerAdoptionMethods = {
+  reconcileAdoptions(): Promise<AdoptionResult>
+  isActivated(): boolean
+}
 
 export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> =
   GroupPeerAdoptionMethods & {
