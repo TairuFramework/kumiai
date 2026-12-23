@@ -116,7 +116,7 @@ test.each([true, false])(
       },
     })
     const signal = new AbortController().signal
-    const input = { hubURL, signal, resolveDID: true, onStatus: () => {} }
+    const input = { user: {}, hubURL, signal, resolveDID: true, onStatus: () => {} }
     const first = await connections.acquire(input)
     const second = await connections.acquire(input)
     expect(second).toBe(first)
@@ -168,6 +168,7 @@ test('disposal during storage lookup cannot create a late lease', async () => {
     hubs: { acquire },
   })
   const pending = connections.acquire({
+    user: {},
     hubURL: 'https://hub.example/',
     signal: new AbortController().signal,
     onStatus: () => {},
@@ -212,7 +213,12 @@ test('an unmapped single address keeps the legacy adapter path', async () => {
       },
     },
   })
-  await connections.acquire({ hubURL, signal: new AbortController().signal, onStatus: () => {} })
+  await connections.acquire({
+    user: {},
+    hubURL,
+    signal: new AbortController().signal,
+    onStatus: () => {},
+  })
   if (adapter == null) throw new Error('Missing adapter')
   expect(adapter.authenticatedHub.candidates).toBeUndefined()
   await connections.dispose()
@@ -252,7 +258,12 @@ test('an invalid stored address cannot regain preference through a candidate lis
     },
   })
   try {
-    await connections.acquire({ hubURL, signal: new AbortController().signal, onStatus: () => {} })
+    await connections.acquire({
+      user: {},
+      hubURL,
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    })
     if (adapter == null) throw new Error('Missing adapter')
     const signal = new AbortController().signal
     await adapter.authenticatedHub.resolveHubDID?.(signal)
@@ -262,4 +273,68 @@ test('an invalid stored address cannot regain preference through a candidate lis
   } finally {
     await connections.dispose()
   }
+})
+
+test('a lease lasts until its last user and the next one waits for its end', async () => {
+  const identity = await randomDeviceIdentity()
+  const storage = await createMemoryDeviceWorld().open()
+  const local = createLocalLogHub({ store: (await storage.group(storage.base, 'users')).localLog })
+  const calls: Array<string> = []
+  const closing = Promise.withResolvers<void>()
+  const connections = createDeviceHubConnections({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+    hubs: {
+      acquire: ({ hubURL }) => {
+        calls.push(`open ${hubURL}`)
+        return {
+          ...local,
+          connected: true,
+          pinStoreID: () => {},
+          reconnect: async () => true,
+          retryNow: async () => true,
+          dispose: async () => {
+            calls.push(`close ${hubURL}`)
+            await closing.promise
+            calls.push(`closed ${hubURL}`)
+          },
+        }
+      },
+    },
+  })
+  const hubURL = 'https://hub.example/'
+  const otherURL = 'https://other.example/'
+  const [first, second, third] = [{}, {}, {}]
+  const cancelled = new AbortController()
+  const acquire = (user: object, url = hubURL, signal = new AbortController().signal) =>
+    connections.acquire({
+      user,
+      hubURL: url,
+      signal,
+      onStatus: () => {},
+    })
+  const lease = await acquire(first)
+  expect(await acquire(second)).toBe(lease)
+  connections.setUses('group', [hubURL])
+  connections.setUses(first, [])
+  connections.setUses(second, [])
+  expect(await acquire(first)).toBe(lease)
+  connections.setUses('group', [])
+  connections.setUses(first, [])
+  connections.setUses(first, [])
+  const next = acquire(third)
+  await acquire({}, otherURL)
+  const stopped = expect(acquire({}, hubURL, cancelled.signal)).rejects.toThrow('stopped')
+  cancelled.abort(new Error('stopped'))
+  await stopped
+  await connections.retry()
+  expect(calls).toEqual([`open ${hubURL}`, `close ${hubURL}`, `open ${otherURL}`])
+  closing.resolve()
+  expect(await next).not.toBe(lease)
+  expect(calls.slice(3)).toEqual([`closed ${hubURL}`, `open ${hubURL}`])
+  await connections.dispose()
+  expect(calls.filter((call) => call === `close ${hubURL}`)).toHaveLength(2)
 })

@@ -8,7 +8,12 @@ export type ConformanceLogSource = {
   hubURL: string | null
   hubStoreID: string | null
 }
-export type ConformanceHubChange = { next: ConformanceLogSource; stage: 'settling' | 'draining' }
+export type ConformanceHubChange = {
+  hubURL: string
+  hubStoreID: string
+  serverDID: string
+  readOwed: boolean
+}
 export type ConformanceCommitReceipt = {
   publishID: string
   outcome: Exclude<CommitJournalOutcome, 'installed'>

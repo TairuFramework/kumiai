@@ -175,6 +175,28 @@ export function testRecords<TScope>(
       expect(await d.groups.replace(groupRecord())).toBe(false)
       expect((await d.groups.get('g'))?.revision).toBe(1)
     })
+    test('a hub change survives a write and a transaction', async () => {
+      const s = await open()
+      const { groups } = await s.device(s.base)
+      const hubChange = {
+        hubURL: 'https://next.example',
+        hubStoreID: 'next',
+        serverDID: 'did:key:next',
+        readOwed: true,
+      }
+      await groups.insert(groupRecord())
+      expect(await groups.replace({ ...groupRecord(), hubChange })).toBe(true)
+      expect((await groups.get('g'))?.hubChange).toEqual(hubChange)
+      const read = { ...hubChange, readOwed: false }
+      await s.withTransaction(s.base, async (tx) => {
+        const port = (await s.device(tx)).groups
+        expect(await port.replace({ ...groupRecord(), revision: 1, hubChange: read })).toBe(true)
+        expect((await port.get('g'))?.hubChange).toEqual(read)
+      })
+      expect((await groups.get('g'))?.hubChange).toEqual(read)
+      expect(await groups.replace({ ...groupRecord(), revision: 2, hubChange: null })).toBe(true)
+      expect((await groups.get('g'))?.hubChange).toBeNull()
+    })
     test('joins retain consumed identities and enforce expiry boundaries', async () => {
       const s = await open()
       const { joins } = await s.device(s.base)

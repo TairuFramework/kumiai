@@ -18,12 +18,15 @@ import { GroupRecordConflictError, NoHubError } from './errors.js'
 import { createDeviceGroupView } from './group.js'
 import { createGroupPresence } from './group-members.js'
 import { buildDeviceGroupPeer } from './group-peer.js'
-import type { DeviceGroupRegistry } from './group-registry.js'
+import type { DeviceGroupRegistry, SavedHubChange } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
 import { equalHealth, groupHealth } from './health.js'
 import { SettlementHookError } from './hook-errors.js'
 import type { DeviceHubConnections } from './hub-connections.js'
+import type { HubMover } from './hub-move.js'
+import { closesLog } from './hub-move-record.js'
 import { createLocalLogHub } from './local-log-hub.js'
+import { createOfflineLogHub } from './offline-hub.js'
 import { createDevicePresence } from './presence.js'
 import type { LocalPresence } from './presence-local.js'
 import { PRESENCE_PROTOCOL, type presenceProtocol } from './presence-protocol.js'
@@ -42,11 +45,13 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   start: (groupID: string, runtime: GroupRuntime<Protocols>) => Promise<void>
   fail: (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => Promise<void>
+  interrupt: (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => Promise<void>
   runtimes: Map<string, GroupRuntime<Protocols>>
   views: Map<string, DeviceGroup<Protocols>>
   restarts: Map<string, () => Promise<void>>
   failures: Map<string, unknown>
   commits: Map<string, DeviceGroupCommits>
+  mover: HubMover
   forget?(groupID: string): Promise<void>
   setHub?(groupID: string, hub: string): Promise<void>
 }
@@ -56,10 +61,12 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   localPresence,
   registry,
   hubs,
+  mover,
   work,
   emit,
   start,
   fail,
+  interrupt,
   runtimes,
   views,
   restarts,
@@ -71,14 +78,29 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   const { storage } = params
   const records = new Map<string, GroupRecord>()
   const notifications = new Map<string, () => void>()
+  const change = (record: GroupRecord, changes: Partial<GroupRecord>) => {
+    Object.assign(record, changes)
+    if (records.get(record.groupID) !== record) return
+    const { groupID, status, designatedHubURL, hubChange } = record
+    const urls = status === 'active' ? [designatedHubURL, hubChange?.hubURL] : []
+    hubs.setUses(
+      groupID,
+      urls.filter((url) => url != null),
+    )
+  }
+  const refresh = (record: GroupRecord, latest: GroupRecord) => {
+    if (latest.revision >= record.revision) change(record, latest)
+  }
   const load = async (record: GroupRecord, background = true) => {
     work.signal.throwIfAborted()
     records.set(record.groupID, record)
+    change(record, {})
     const commits = createDeviceGroupCommits({
       device: params,
       registry,
       groupID: record.groupID,
       onReconcile: (): void => runtime.reconcile(),
+      isLogClosed: (): boolean => runtime.status().closed,
     })
     let presenceSurface: ProtocolSurface<typeof presenceProtocol> | undefined
     const membership = { acceptedAt: params.runtime.monotonicNow() }
@@ -93,10 +115,21 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       provedEpoch = undefined
       refused = false
       hubStatus = record.designatedHubURL == null ? 'none' : 'connecting'
+      let closed = false
+      const isLogClosed = () => {
+        closed ||= closesLog(record)
+        return closed
+      }
+      const hubFailed = (error: unknown) => {
+        void interrupt(record.groupID, created, error).catch((error) =>
+          params.logger?.warn('Group failure handling failed', { error }),
+        )
+      }
       const created: GroupRuntime<Protocols> = createGroupRuntime<Protocols>({
         groupID: record.groupID,
         hubURL: record.designatedHubURL ?? undefined,
         logger: params.logger,
+        isLogClosed,
         onChange: () => {
           if (created.status().stopped) lifetime.abort()
           if (created.status().settled) created.presence?.settled()
@@ -109,10 +142,27 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           for (const receipt of record.receipts) decodeCommitRecord(receipt.journal)
           const latest = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (latest == null) throw new Error('Group record missing')
-          Object.assign(record, latest)
+          refresh(record, latest)
+          if (
+            record.designatedHubURL != null &&
+            isLogClosed() &&
+            record.hubChange?.readOwed !== true
+          ) {
+            if (record.source == null) throw new Error('Group has no log source')
+            const { logSource, hubStoreID } = record.source
+            return {
+              hub: createOfflineLogHub({
+                hubURL: record.designatedHubURL,
+                hubStoreID: hubStoreID ?? undefined,
+              }),
+              logSource,
+              hubStoreID: hubStoreID ?? undefined,
+            }
+          }
           if (record.designatedHubURL != null) {
             const hubURL = record.designatedHubURL
             const hub = await hubs.acquire({
+              user: created,
               hubURL,
               hint: record.hubServerDIDHint,
               hubStoreID: record.source?.hubStoreID ?? record.hubStoreID ?? undefined,
@@ -158,7 +208,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
               if (current.source == null && !(await records.replace({ ...current, source })))
                 throw new GroupRecordConflictError(record.groupID)
               storage.onCommit(tx, () =>
-                Object.assign(record, { ...current, source: current.source ?? source }),
+                refresh(record, { ...current, source: current.source ?? source }),
               )
               return current.source ?? source
             })
@@ -176,6 +226,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           }
         },
         stopped: async () => {
+          hubs.setUses(created, [])
           await commits.drained()
           const current = await (await storage.device(storage.base)).groups.get(record.groupID)
           if (current?.status === 'removed') await commits.settle()
@@ -196,29 +247,39 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           void fail(record.groupID, created, error)
         },
         settle: async (peer, signal) => {
-          if (record.designatedHubURL != null) {
-            const hubURL = record.designatedHubURL
-            const hub = await hubs.acquire({
-              hubURL,
-              hint: record.hubServerDIDHint,
-              hubStoreID: record.source?.hubStoreID ?? undefined,
-              signal,
-              onStatus: () => {},
+          if (isLogClosed()) return
+          try {
+            if (record.designatedHubURL != null) {
+              const hubURL = record.designatedHubURL
+              const hub = await hubs.acquire({
+                user: created,
+                hubURL,
+                hint: record.hubServerDIDHint,
+                hubStoreID: record.source?.hubStoreID ?? undefined,
+                signal,
+                onStatus: () => {},
+              })
+              await hubs.source(hubURL, hub, signal)
+              await hubs.confirm(hubURL)
+            }
+            await commits.replay(peer)
+            signal.throwIfAborted()
+            const ports = await storage.group(storage.base, record.groupID)
+            const cursor = await ports.appOutbox.getCommitCursor()
+            signal.throwIfAborted()
+            if (
+              cursor != null &&
+              cursor.stranded !== true &&
+              cursor.epoch === registry.registry.groupEpoch(record.groupID)
+            )
+              created.recovery?.caughtUp()
+          } catch (error) {
+            if (signal.aborted || !isLogClosed()) throw error
+            params.logger?.warn('Group settlement waits for the new hub', {
+              groupID: record.groupID,
+              error,
             })
-            await hubs.source(hubURL, hub, signal)
-            await hubs.confirm(hubURL)
           }
-          await commits.replay(peer)
-          signal.throwIfAborted()
-          const ports = await storage.group(storage.base, record.groupID)
-          const cursor = await ports.appOutbox.getCommitCursor()
-          signal.throwIfAborted()
-          if (
-            cursor != null &&
-            cursor.stranded !== true &&
-            cursor.epoch === registry.registry.groupEpoch(record.groupID)
-          )
-            created.recovery?.caughtUp()
           notify()
         },
         build: (source, signal) =>
@@ -257,11 +318,9 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             onStrand: (event) => created.recovery?.strand(event),
             onRecovery: (event) => created.recovery?.observe(event),
             onReconcile: () => created.reconcile(),
-            onFailure: (error) => {
-              if (!signal.aborted)
-                void fail(record.groupID, created, error).catch((error) =>
-                  params.logger?.warn('Group failure handling failed', { error }),
-                )
+            ...(record.anchored ? {} : { isLogClosed }),
+            onHubFailure: (error) => {
+              if (!signal.aborted) hubFailed(error)
             },
             onAppDeliveryStalled: (event) => {
               stalled.set(event.topicID, event)
@@ -273,12 +332,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             },
           }),
       })
-      const eligible = () =>
+      const usable = () =>
         !work.signal.aborted &&
         runtimes.get(record.groupID) === created &&
         record.status === 'active' &&
         !failures.has(record.groupID) &&
         !created.status().stopped
+      const eligible = () => usable() && !isLogClosed()
       created.presence = createDevicePresence({
         local: () => localPresence.get(),
         announcedClock: () => presenceRecords.announcedClock(record.groupID),
@@ -309,7 +369,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           work.run(() =>
             created.run(async (peer) => {
               if (!eligible()) throw new Error('Group recovery is unavailable')
-              return commits.recover(peer, eligible)
+              return commits.recover(peer, usable)
             }),
           ),
         onChange: () => notify(),
@@ -331,7 +391,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       }
       if (current.membership !== record.membership)
         membership.acceptedAt = params.runtime.monotonicNow()
-      Object.assign(record, current)
+      refresh(record, current)
       try {
         await runtime.stop(failures.get(record.groupID))
       } catch (error) {
@@ -361,6 +421,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         settlementError: status.stopped ? undefined : status.error,
         failed: failures.get(record.groupID),
         recovery: runtime.recovery?.state() ?? { recovery: 'idle', refused: false },
+        move: mover.health(record),
       })
     }
     notify = () => {
@@ -405,13 +466,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       currentRecord: async () => {
         const current = await (await storage.device(storage.base)).groups.get(record.groupID)
         if (current == null) throw new Error('Group record missing')
-        Object.assign(record, current)
+        refresh(record, current)
         return current
       },
       snapshot: () =>
         work.run(async () => {
           const current = await (await storage.device(storage.base)).groups.get(record.groupID)
-          if (current != null) Object.assign(record, current)
+          if (current != null) refresh(record, current)
           return await registry.snapshot(record.groupID)
         }),
     })
@@ -428,7 +489,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       }
     }
     notify()
-    if (background && record.status === 'active') void start(record.groupID, runtime)
+    if (background && record.status === 'active') {
+      void start(record.groupID, runtime)
+      if (record.hubChange != null) mover.wake(record.groupID)
+    }
     return view
   }
   load.prunePresence = (groupID: string) => {
@@ -439,10 +503,23 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   load.update = (groupID: string, changes: Partial<GroupRecord>) => {
     const record = records.get(groupID)
     if (record != null) {
-      Object.assign(record, changes)
+      change(record, changes)
       notifications.get(groupID)?.()
     }
   }
+  load.hubChanged = ({ groupID, hubChange, revision }: SavedHubChange) => {
+    const record = records.get(groupID)
+    if (record == null) return
+    change(record, { hubChange, revision })
+    runtimes.get(groupID)?.status()
+    notifications.get(groupID)?.()
+    mover.changed(groupID, hubChange)
+  }
+  load.readsOldHub = (groupID: string) => {
+    const record = records.get(groupID)
+    return record != null && closesLog(record) && record.hubChange?.readOwed === true
+  }
+  load.notify = (groupID: string) => notifications.get(groupID)?.()
   load.report = (groupID: string, reason: Exclude<RecoveryReason, 'manual'>) => {
     if (records.get(groupID)?.status === 'active' && !failures.has(groupID))
       runtimes.get(groupID)?.recovery?.report(reason)
