@@ -1,5 +1,6 @@
 import { blake3B64U } from '@kokuin/crypto'
 import { randomIdentity } from '@kokuin/token'
+import { createCrashingStorage } from '@kumiai/device-testing'
 import {
   buildCurrentGroupAnchorExtension,
   commitInvite,
@@ -12,7 +13,7 @@ import { expect, expectTypeOf, test } from 'vitest'
 
 import type { CreateDeviceGroupParams } from '../src/device-types.js'
 import { decodeRequest, signInvite } from '../src/envelope.js'
-import { active, createTeam, teamURL } from './fixtures/team.js'
+import { active, createTeam, groupOf, joinTeam, teamURL } from './fixtures/team.js'
 
 test('a creator-managed group is anchored with its own salt', async () => {
   const f = await createTeam()
@@ -128,3 +129,36 @@ test('a group without a hub accepts commits and moves to its first hub', async (
   expect(local.creatorManaged).toBe(true)
   expect((await f.creator.cursor(local.id))?.unproven).toBeUndefined()
 }, 60_000)
+
+test('a group without a hub moves to its first hub after a crash at any write of a commit', async () => {
+  const f = await createTeam()
+  let gaps = 0
+  for (let write = 1; ; write++) {
+    const creator = await f.addMember()
+    const crash = createCrashingStorage(creator.base)
+    const crashing = await creator.open({ storage: crash.storage })
+    const { id } = await crashing.createGroup({ creatorManaged: true })
+    await active(groupOf(crashing, id))
+    const entry = (value: string) => creator.sign(id, { type: 'example', subject: id, value })
+    await groupOf(crashing, id).commitLedger({ tokens: [await entry('first')] })
+    const token = await entry('second')
+    crash.crashAfter(write)
+    const isCrashed = await groupOf(crashing, id)
+      .commitLedger({ tokens: [token] })
+      .then(
+        () => false,
+        () => true,
+      )
+    await crashing.dispose().catch(() => {})
+    const cursor = await creator.cursor(id)
+    const { epoch } = await creator.handle(id)
+    if (cursor != null && cursor.epoch < Number(epoch)) gaps++
+    const group = groupOf(await creator.open(), id)
+    await group.setHub({ hub: teamURL })
+    await active(group)
+    const newcomer = await f.addMember()
+    await joinTeam({ from: group, device: await newcomer.open() })
+    if (!isCrashed) break
+  }
+  expect(gaps).toBeGreaterThan(0)
+}, 120_000)

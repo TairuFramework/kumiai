@@ -105,7 +105,8 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
           (await ports.recoveryJournal.get()) != null
         )
           throw new GroupRecordConflictError(groupID)
-        const cursor = isCreatorManaged(record)
+        const mayMissCommits = isCreatorManaged(record) && record.designatedHubURL != null
+        const cursor = mayMissCommits
           ? await readMovedCursor({ tx, groupID, logSource: source.logSource })
           : null
         await storage.detachSource(tx, groupID)
