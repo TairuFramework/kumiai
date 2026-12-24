@@ -27,6 +27,8 @@ strict Ed25519 decoding and must not have small order. Invalid derivation inputs
 - `digestSignedHubStatement` - SHA-256 digest of the signed container.
 - `HubStatementError` - every statement encode, decode, sign or verify refusal uses this error.
 
+Use `HubChainErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 The seven `HubStatementKind` values are `genesis`, `rotation`, `proof`, `delegation`,
 `rendezvousProof`, `controllerAdoption` and `controllerHandover`.
 Each statement carries an Ed25519 algorithm byte. Verification uses strict Ed25519 with `zip215: false`.

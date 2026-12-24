@@ -9,7 +9,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { HUB_ERROR_CODES, hubErrorFromCode } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import type { MailboxHubEvent } from '@kumiai/hub-tunnel'
 import {
   commitLedgerEntries,
@@ -442,7 +442,7 @@ test.each(['ordinary', 'registry'] as const)(
     const error = await f.creator.peer.resync().catch((error: unknown) => error)
     if (!(error instanceof Error) || !('code' in error))
       throw new Error('Missing unknown-node refusal')
-    expect(error.code).toBe('HUB_NODE_UNKNOWN')
+    expect(error).toMatchObject({ code: 'KM05', data: { reason: 'NODE_UNKNOWN' } })
     expect(regeneratedGenesis).toBe(false)
     expect(rawTopicCalls).toEqual([])
     await f.creator.close()
@@ -725,12 +725,7 @@ test.each(['ordinary', 'registry'] as const)(
                     try {
                       return await chain.bind(request)
                     } catch (error) {
-                      if (
-                        error instanceof Error &&
-                        'code' in error &&
-                        (error.code === 'HUB_SUPERSEDED' || error.code === 'HUB_STALE_EPOCH')
-                      )
-                        bindRefusals++
+                      if (HubErrors.isDirect(error, 'SUPERSEDED', 'STALE_EPOCH')) bindRefusals++
                       throw error
                     }
                   },
@@ -797,14 +792,14 @@ test.each(['ordinary', 'registry'] as const)(
           if (trigger === 'send')
             await expect(
               cached.dispatch('chat/changed', { data: { afterLoss: true } }),
-            ).rejects.toMatchObject({ code: 'HUB_SUPERSEDED' })
+            ).rejects.toMatchObject({ code: 'KM06', data: { reason: 'SUPERSEDED' } })
           else {
             await expect(
               (async () => {
                 const client = await cached.to(randomIdentity().id)
                 await client.request('chat/double', { param: {} })
               })(),
-            ).rejects.toMatchObject({ code: 'HUB_STALE_EPOCH' })
+            ).rejects.toMatchObject({ code: 'KM06', data: { reason: 'STALE_EPOCH' } })
             expect(bindRefusals).toBeGreaterThan(0)
           }
           if (afterAdoption) {
@@ -1657,8 +1652,7 @@ test.each(['ordinary', 'registry'] as const)(
               ...chain,
               info: async (request) => {
                 if (missing)
-                  throw hubErrorFromCode({
-                    code: HUB_ERROR_CODES.nodeUnknown,
+                  throw HubErrors.create('NODE_UNKNOWN', {
                     message: 'Authenticated chain loss',
                   })
                 return chain.info(request)

@@ -1,4 +1,8 @@
-export type TunnelMessageErrorCode =
+import { CodedError } from '@sozai/error'
+
+import { MLSErrors } from './error-registry.js'
+
+export type TunnelMessageErrorReason =
   | 'size'
   | 'format'
   | 'epoch'
@@ -10,38 +14,40 @@ export type TunnelMessageErrorCode =
   | 'lapsed'
   | 'mismatch'
 
-export class TunnelMessageError extends Error {
-  #code: TunnelMessageErrorCode
+export class TunnelMessageError extends CodedError {
+  #detail: TunnelMessageErrorReason
 
-  constructor(code: TunnelMessageErrorCode, options?: ErrorOptions) {
-    super(`Tunnel message refused: ${code}`, options)
+  constructor(reason: TunnelMessageErrorReason, options?: ErrorOptions) {
+    super(
+      MLSErrors.params('TUNNEL_MESSAGE_INVALID', {
+        ...options,
+        message: `Tunnel message refused: ${reason}`,
+        data: { detail: reason },
+      }),
+    )
     this.name = 'TunnelMessageError'
-    this.#code = code
+    this.#detail = reason
   }
 
-  get code(): TunnelMessageErrorCode {
-    return this.#code
+  get detail(): TunnelMessageErrorReason {
+    return this.#detail
   }
 }
 
-export class TunnelEpochChangedError extends Error {
+export class TunnelEpochChangedError extends CodedError {
   constructor() {
-    super('The group is not at the epoch of this tunnel attempt')
+    super(
+      MLSErrors.params('TUNNEL_EPOCH_CHANGED', {
+        message: 'The group is not at the epoch of this tunnel attempt',
+      }),
+    )
     this.name = 'TunnelEpochChangedError'
   }
-
-  get code(): 'TUNNEL_EPOCH_CHANGED' {
-    return 'TUNNEL_EPOCH_CHANGED'
-  }
 }
 
-export class TunnelDisposedError extends Error {
+export class TunnelDisposedError extends CodedError {
   constructor() {
-    super('Tunnel keys are disposed')
+    super(MLSErrors.params('TUNNEL_DISPOSED', { message: 'Tunnel keys are disposed' }))
     this.name = 'TunnelDisposedError'
-  }
-
-  get code(): 'TUNNEL_DISPOSED' {
-    return 'TUNNEL_DISPOSED'
   }
 }

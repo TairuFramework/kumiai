@@ -306,7 +306,7 @@ test.each(['write', 'kem', 'authority'] as const)(
             judging: () => ({ registry, stage: 'full', mode }),
           },
         }),
-      ).rejects.toMatchObject({ reason: 'member-removed' })
+      ).rejects.toMatchObject({ detail: 'member-removed' })
     }
   },
 )

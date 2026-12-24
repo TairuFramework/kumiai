@@ -279,7 +279,7 @@ test('Add refuses floating and malformed bindings and expired author capability'
       invite,
     }),
   ).rejects.toMatchObject({
-    reason: 'floating-refused',
+    detail: 'floating-refused',
   })
   const malformed = await rawAdd({
     group,
@@ -329,7 +329,7 @@ test('Add of a leaf lapsed at tree time rejects as lapsed before the author-time
       keyPackage: publicPackageBytes(lapsed.bundle.publicPackage),
       invite,
     }),
-  ).rejects.toMatchObject({ name: 'LeafLapsedError', reason: 'lapsed' })
+  ).rejects.toMatchObject({ name: 'LeafLapsedError', detail: 'lapsed' })
 })
 
 test('Welcome admits a live leaf while preserving a lapsed existing leaf', async () => {
@@ -368,7 +368,7 @@ test.each([99, 100])('Welcome refuses admitted expiry %s at tree time 100', asyn
       welcome: welcomeBytes(added.result.welcome.welcome),
       keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
     }),
-  ).rejects.toMatchObject({ reason: 'lapsed' })
+  ).rejects.toMatchObject({ detail: 'lapsed' })
 })
 
 test.each([
@@ -404,7 +404,7 @@ test.each([
         keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
       })
       if (accepted) await expect(welcome).resolves.toBeDefined()
-      else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
+      else await expect(welcome).rejects.toMatchObject({ detail: 'lifetime-cap' })
       const { author, joined } = await lowLevelWelcome({
         group,
         identity: bob,
@@ -431,7 +431,7 @@ test.each([
             message: result.commitMessage,
           }),
         ).resolves.toBeNull()
-      } else await expect(external).rejects.toMatchObject({ reason: 'lifetime-cap' })
+      } else await expect(external).rejects.toMatchObject({ detail: 'lifetime-cap' })
     }
   },
 )
@@ -469,7 +469,7 @@ test.each([
       keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
     })
     if (accepted) await expect(welcome).resolves.toBeDefined()
-    else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
+    else await expect(welcome).rejects.toMatchObject({ detail: 'lifetime-cap' })
     const { author, joined } = await lowLevelWelcome({
       group,
       identity: bob,
@@ -489,7 +489,7 @@ test.each([
       resync: true,
     })
     if (accepted) await expect(external).resolves.toBeDefined()
-    else await expect(external).rejects.toMatchObject({ reason: 'lifetime-cap' })
+    else await expect(external).rejects.toMatchObject({ detail: 'lifetime-cap' })
   },
 )
 
@@ -851,7 +851,7 @@ test('membership leaf lapses at its lease end by tree time', async () => {
       leaf: ownedLeaf(f.leaf),
       judging: { tokens: fixtureLookup(), registry, stage: 'full', mode: 'admit' },
     }),
-  ).rejects.toMatchObject({ reason: 'lapsed' })
+  ).rejects.toMatchObject({ detail: 'lapsed' })
   expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry: f.floor(1001) })).toBe(
     true,
   )
@@ -928,7 +928,7 @@ test('membership leaf attests no tree time', async () => {
         },
       },
     }),
-  ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 })
 
 test('an unavailable membership lease keeps existing leaves and refuses admission', async () => {
@@ -951,7 +951,7 @@ test('an unavailable membership lease keeps existing leaves and refuses admissio
       judging: { tokens: fixtureLookup(), registry, stage: 'full', mode: 'admit' },
     }),
   ).rejects.toMatchObject({
-    reason: 'member-unavailable',
+    detail: 'member-unavailable',
   })
 })
 
@@ -1105,7 +1105,7 @@ test.each([
     }
     const result = validate()
     if (lapsed)
-      await expect(result).rejects.toMatchObject({ name: 'LeafLapsedError', reason: 'lapsed' })
+      await expect(result).rejects.toMatchObject({ name: 'LeafLapsedError', detail: 'lapsed' })
     else await expect(result).resolves.toBeUndefined()
     expect(source.registry).toEqual(sourceRegistry)
     expect(current.timeFloor).toBe(currentFloor)
@@ -1127,7 +1127,7 @@ test('Welcome with an mbr leaf whose member the ledger lacks is refused', async 
   const f = await stagedWelcome(false, false)
   await expect(processWelcome(f.params)).rejects.toMatchObject({
     name: 'LeafBindingError',
-    reason: 'member-unavailable',
+    detail: 'member-unavailable',
   })
 })
 
@@ -1160,7 +1160,7 @@ test('Welcome joiner with a membership leaf takes admission from the folded regi
   ])
   expect(group.sendAdmission()).toMatchObject({ admissible: false, reason: 'lapsed' })
   await expect(group.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
-    reason: 'lapsed',
+    detail: 'lapsed',
   })
 })
 
@@ -1170,7 +1170,7 @@ test('membership key package needs controllerLog', async () => {
     await expect(
       build(fixtureOptions({ now: Date.now, identity: f.member.identity, controller: f.binding })),
     ).rejects.toMatchObject({
-      reason: 'member-unavailable',
+      detail: 'member-unavailable',
     })
     const bundle = await build(
       fixtureOptions({
@@ -1190,7 +1190,7 @@ test('mbr key package verifies against controllerLog', async () => {
     await expect(
       build(fixtureOptions({ now: Date.now, identity: f.params.identity, controller: f.binding })),
     ).rejects.toMatchObject({
-      reason: 'member-unavailable',
+      detail: 'member-unavailable',
     })
     const bundle = await build(
       fixtureOptions({
@@ -1210,6 +1210,6 @@ test('mbr key package verifies against controllerLog', async () => {
           controllerLog: { chain: f.log.chain, events: [] },
         }),
       ),
-    ).rejects.toMatchObject({ reason: 'member-unavailable' })
+    ).rejects.toMatchObject({ detail: 'member-unavailable' })
   }
 })

@@ -62,6 +62,8 @@ The [lifecycle reference](../../docs/reference/mls-lifecycle.md) describes ancho
 
 Mutating returned maps, sets, proposal arrays or extension bytes does not change handle state.
 
+Use `MLSErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 `readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID` and `treeHash` bytes, plus a bigint `epoch`.
 It decodes v3 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
 
@@ -163,7 +165,7 @@ The functions make and read messages. They do not send them, wait for them or re
 A session has one topic and one key for each direction. `seal(plaintext)` numbers each frame. `open(frame)` returns the number and the plaintext, or `null`.
 It does not check for repeated or missing numbers: the caller does.
 
-A message that fails a check throws `TunnelMessageError` with a `code`. The code `kem` means that the key encapsulation failed, with the reason in `cause`: either this device's crypto provider failed or the peer sent a bad key, and the two cannot be told apart safely. Do not blame the peer for it. `TunnelEpochChangedError` means that the group has moved on since `readTunnelEpoch`: read a new epoch and start again.
+A message that fails a check throws `TunnelMessageError` with the failed check in `detail`. The detail `kem` means that the key encapsulation failed, with the reason in `cause`: either this device's crypto provider failed or the peer sent a bad key, and the two cannot be told apart safely. Do not blame the peer for it. `TunnelEpochChangedError` means that the group has moved on since `readTunnelEpoch`: read a new epoch and start again.
 `dispose()` overwrites the keys of an epoch, opening, request or session, and later calls throw `TunnelDisposedError`.
 
 `verify()`, `readAnswer()` and `checkTunnelPeer()` can also throw other errors, such as `LeafBindingError`, when they cannot decide whether the peer has lapsed. The request then stays unverified, and the peer must not be trusted.

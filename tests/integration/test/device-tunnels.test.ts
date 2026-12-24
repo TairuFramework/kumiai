@@ -135,9 +135,11 @@ for (const anchored of [false, true]) {
 test('a hub that refuses mailbox topics rejects the call and leaves the group working', async () => {
   const f = await createTunnelTeam({ cleanup, anchored: true })
   f.policy.allows = (request) => request.action !== 'subscribe'
-  expect(await outcome(f.connect(0, 1))).toMatchObject({ name: 'TopicDeniedError' })
+  expect(await outcome(f.connect(0, 1))).toMatchObject({ data: { reason: 'TOPIC_DENIED' } })
   f.policy.allows = (request) => request.action !== 'publish' || request.retain === 'log'
-  expect(await outcome(f.connect(0, 1))).toMatchObject({ name: 'AuthorizationDeniedError' })
+  expect(await outcome(f.connect(0, 1))).toMatchObject({
+    data: { reason: 'AUTHORIZATION_DENIED' },
+  })
   await f.admin.protocol('app').dispatch('note', { data: { value: 1 } })
   await waitFor(() => expect(f.at(1).received).toEqual([1]))
   f.policy.allows = () => true

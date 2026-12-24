@@ -1,11 +1,4 @@
-import { RequestError } from '@enkaku/client'
-import { ErrorCodes } from '@enkaku/protocol'
-import {
-  AuthorizationDeniedError,
-  RetentionExceededError,
-  type StoredMessage,
-  TopicDeniedError,
-} from '@kumiai/hub-protocol'
+import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 import type { Logger } from '@sozai/log'
 
@@ -19,24 +12,12 @@ export type OpenTunnelTopicParams = {
   logger?: Logger
 }
 
-export type TunnelPublishParams = { senderDID: string; topicID: string; payload: Uint8Array }
-
 export function isRefusedTopic(error: unknown): boolean {
-  return error instanceof TopicDeniedError || error instanceof RetentionExceededError
+  return HubErrors.isDirect(error, 'TOPIC_DENIED', 'RETENTION_EXCEEDED')
 }
 
 export function isFinalHubError(error: unknown): boolean {
-  return isRefusedTopic(error) || error instanceof AuthorizationDeniedError
-}
-
-export async function publishToTopic(hub: LogHub, params: TunnelPublishParams): Promise<void> {
-  try {
-    await hub.publish(params)
-  } catch (error) {
-    if (error instanceof RequestError && error.code === ErrorCodes.ACCESS_DENIED)
-      throw new AuthorizationDeniedError(error.message, { cause: error })
-    throw error
-  }
+  return isRefusedTopic(error) || HubErrors.isDirect(error, 'AUTHORIZATION_DENIED')
 }
 
 export function openTunnelTopic({

@@ -225,7 +225,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
         },
       }),
-    ).rejects.toMatchObject({ name: 'LeafBindingError', reason: 'epoch-cap' })
+    ).rejects.toMatchObject({ name: 'LeafBindingError', detail: 'epoch-cap' })
     for (const mode of ['retain', 'rejudge'] as const) {
       await expect(
         verifyLeafCredential({
@@ -265,7 +265,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
         invite,
       }),
     ).rejects.toMatchObject({
-      reason: 'epoch-cap',
+      detail: 'epoch-cap',
     })
   },
 )
@@ -324,7 +324,7 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
       invite,
     }),
   ).rejects.toMatchObject({
-    reason: 'epoch-cap',
+    detail: 'epoch-cap',
   })
 })
 
@@ -475,7 +475,7 @@ test('after a root settlement the refused Add is accepted', async () => {
       invite,
     }),
   ).rejects.toMatchObject({
-    reason: 'epoch-cap',
+    detail: 'epoch-cap',
   })
   const repaired = await api.createInvite({
     group: f.group,

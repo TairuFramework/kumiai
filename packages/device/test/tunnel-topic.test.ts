@@ -1,8 +1,14 @@
 import { RequestError } from '@enkaku/client'
-import { RetentionExceededError, TopicDeniedError } from '@kumiai/hub-protocol'
+import {
+  AuthorizationDeniedError,
+  RateLimitedError,
+  RetentionExceededError,
+  TopicDeniedError,
+} from '@kumiai/hub-protocol'
+import type { CodedError } from '@sozai/error'
 import { expect, test, vi } from 'vitest'
 
-import { isFinalHubError, openTunnelTopic, publishToTopic } from '../src/tunnel-topic.js'
+import { isFinalHubError, openTunnelTopic } from '../src/tunnel-topic.js'
 import { createTunnelHub } from './fixtures/tunnel-hub.js'
 
 const DID = 'did:example:alice'
@@ -141,20 +147,37 @@ test('a release never rejects', async () => {
   await expect(topic.release()).resolves.toBeUndefined()
 })
 
-test('a publication the server denies becomes a final hub error', async () => {
-  const cause = new RequestError({ code: 'EK02', message: 'Not authorized to publish to topic' })
-  const hub = createTunnelHub()
-  hub.beforePublish = async () => {
-    throw cause
-  }
-  const error = await publishToTopic(hub.connect('did:key:alice'), {
-    senderDID: 'did:key:alice',
-    topicID: 'topic',
-    payload: new Uint8Array(),
-  }).catch((error: unknown) => error)
-  expect(error).toMatchObject({ name: 'AuthorizationDeniedError', cause })
+const refusals = [new TopicDeniedError(), new RetentionExceededError()]
+const remote = (error: CodedError) =>
+  new RequestError({ code: error.code, message: error.message, data: { reason: error.reason } })
+
+test.each([...refusals, new AuthorizationDeniedError()])('%s is final in both forms', (error) => {
   expect(isFinalHubError(error)).toBe(true)
+  expect(isFinalHubError(remote(error))).toBe(true)
 })
+
+test('other failures of a hub are not final', () => {
+  for (const error of [
+    new Error('connection lost'),
+    new RequestError({ code: 'EK02', message: 'Denied', data: { reason: 'ACCESS_DENIED' } }),
+    remote(new RateLimitedError()),
+    new Error('wrapped', { cause: new TopicDeniedError() }),
+  ])
+    expect(isFinalHubError(error)).toBe(false)
+})
+
+test.each(refusals)(
+  'a topic refused after a reconnect by the server fails: %s',
+  async (refusal) => {
+    const f = setup()
+    const topic = f.open()
+    await topic.ready
+    const error = remote(refusal)
+    f.hub.fire({ type: 'subscriptionFailed', topicID: 'topic', error })
+    expect(f.onFailed.mock.calls).toEqual([[error]])
+    await topic.release()
+  },
+)
 
 test('a receiver that fails to return does not stop the release', async () => {
   const hub = createTunnelHub()

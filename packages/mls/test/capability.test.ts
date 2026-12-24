@@ -43,7 +43,7 @@ describe('capability issuing', () => {
         exp: 3000,
       })
       await expect(mint({ ...params, audience: f.trusted.id })).rejects.toMatchObject({
-        reason: 'self-issued',
+        detail: 'self-issued',
       })
     }
   })
@@ -167,7 +167,7 @@ describe('capability issuing', () => {
       }),
     ).rejects.toMatchObject({
       name: 'LeafBindingError',
-      reason: 'lifetime-cap',
+      detail: 'lifetime-cap',
     })
   })
 
@@ -185,9 +185,9 @@ describe('capability issuing', () => {
     }
     await expect(
       mls.mintLeafCapability({ ...params, audience: f.trusted.id }),
-    ).rejects.toMatchObject({ reason: 'self-issued' })
+    ).rejects.toMatchObject({ detail: 'self-issued' })
     await expect(mls.mintLeafCapability({ ...params, exp: 10001 })).rejects.toMatchObject({
-      reason: 'child-outlives-parent',
+      detail: 'child-outlives-parent',
     })
   })
 
@@ -203,9 +203,9 @@ describe('capability issuing', () => {
       exp: 3000,
     }
     await expect(mls.mintLeafCapability(params)).rejects.toMatchObject({
-      reason: 'issuer-mismatch',
+      detail: 'issuer-mismatch',
     })
-    await expect(mls.mintTrustedGrant(params)).rejects.toMatchObject({ reason: 'issuer-mismatch' })
+    await expect(mls.mintTrustedGrant(params)).rejects.toMatchObject({ detail: 'issuer-mismatch' })
   })
 
   test.each([

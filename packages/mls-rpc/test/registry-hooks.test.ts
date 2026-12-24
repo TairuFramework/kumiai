@@ -4,6 +4,7 @@ import {
   createRegistryGroupCrypto,
   createRegistryHandleAccess,
   type DeleteGroupStateParams,
+  GroupStateErrors,
   type GroupStateHooks,
   type GroupStateSaveInfo,
   MissingGroupMLSStateError,
@@ -448,8 +449,8 @@ test('registry access forwards its precondition and refuses when it fails', asyn
   const access = createRegistryHandleAccess(params)
   const next = await access.read((handle) => handle.clone())
   const guard = vi.fn(async () => {})
-  await expect(access.replace({ next, guard })).rejects.toEqual(
-    new Error('Group state precondition refused'),
+  await expect(access.replace({ next, guard })).rejects.toSatisfy((error) =>
+    GroupStateErrors.isDirect(error, 'GROUP_STATE_PRECONDITION_REFUSED'),
   )
   const adoptHandle = vi.fn(async () => {})
   await createRegistryHandleAccess({ ...params, adoptHandle }).replace({ next, guard })

@@ -339,7 +339,10 @@ for (const backend of ['memory', 'sqlite', 'postgres'] as const) {
         ])
         const unprovedChildFrames = parentOnly.messages.filter((message) => message.nodeID === C)
         expect(unprovedChildFrames).toEqual([])
-        await expect(fetch(C)).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+        await expect(fetch(C)).rejects.toMatchObject({
+          code: 'KM02',
+          data: { reason: 'PROOF_REQUIRED' },
+        })
         if (adoption === 'other-DID') {
           await s.bChain.prove({
             proof: await s.proof({ handle: rotation.child, did: subscriberDID }),
@@ -365,7 +368,7 @@ for (const backend of ['memory', 'sqlite', 'postgres'] as const) {
           })
           await expect(
             s.a.adapter.publish({ ...retry, publishID: 'new-P-after-controller-adoption' }),
-          ).rejects.toMatchObject({ code: 'HUB_STALE_EPOCH' })
+          ).rejects.toMatchObject({ code: 'KM06', data: { reason: 'STALE_EPOCH' } })
           expect((await fetch()).messages.map((message) => message.nodeID)).toEqual([P, P])
           await sameDID.raw.proveChain({
             proof: toB64(await s.proof({ handle: rotation.child, did: subscriberDID })),
@@ -404,7 +407,7 @@ for (const backend of ['memory', 'sqlite', 'postgres'] as const) {
         expect(await s.a.adapter.publish(retry)).toMatchObject({ sequenceID: first.sequenceID })
         await expect(
           s.a.adapter.publish({ ...retry, publishID: 'new-stale-P' }),
-        ).rejects.toMatchObject({ code: 'HUB_STALE_EPOCH' })
+        ).rejects.toMatchObject({ code: 'KM06', data: { reason: 'STALE_EPOCH' } })
         expect(await s.a.adapter.publish(rotation.publication)).toMatchObject({
           sequenceID: rotation.receipt.sequenceID,
         })
@@ -460,11 +463,12 @@ for (const backend of ['memory', 'sqlite', 'postgres'] as const) {
           head: parentOutgoingHead,
         })
         await expect(r.raw.fetchTopic({ topicID: commitTopic })).rejects.toMatchObject({
-          code: 'HUB_PROOF_REQUIRED',
+          code: 'KM02',
+          data: { reason: 'PROOF_REQUIRED' },
         })
         await expect(
           r.adapter.subscribe({ subscriberDID: rIdentity.id, topicID: commitTopic }),
-        ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+        ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
         await r.adapter.subscribe({ subscriberDID: rIdentity.id, topicID: s.rendezvousTopic })
         await s.a.adapter.publish({
           senderDID: s.alice.identity.id,
@@ -532,7 +536,7 @@ for (const backend of ['memory', 'sqlite', 'postgres'] as const) {
       await s.b.adapter.dispose()
       const reconnect = s.wire.connect(s.bob.identity)
       await expect(reconnect.raw.fetchTopic({ topicID: s.topicID, node: C })).rejects.toMatchObject(
-        { code: 'HUB_PROOF_REQUIRED' },
+        { code: 'KM02', data: { reason: 'PROOF_REQUIRED' } },
       )
       const channel = reconnect.raw.receive({ after: later.sequenceID })
       const settled = channel.catch(() => {})

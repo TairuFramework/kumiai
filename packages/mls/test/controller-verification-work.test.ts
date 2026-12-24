@@ -692,6 +692,6 @@ test('standalone management checks share a fallback scope and preserve refusals'
   await expect(
     verifyManagementCapability({ ...params, resolveControllerChain: async () => null }),
   ).rejects.toMatchObject({
-    reason: 'controller-head-unavailable',
+    reason: 'CONTROLLER_HEAD_UNAVAILABLE',
   })
 })

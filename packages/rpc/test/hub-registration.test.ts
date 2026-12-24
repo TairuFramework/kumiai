@@ -8,6 +8,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
+import { HubClientErrors } from '@kumiai/hub-client'
 import {
   ChainExistsError,
   NodeUnknownError,
@@ -109,6 +110,18 @@ test('registration storage rejects conflicting writes and isolates retained byte
   expect(await f.store.get()).toEqual(expected)
 })
 
+test('a registration whose request was cut off has an unknown outcome', async () => {
+  const f = await fixture()
+  const lost = HubClientErrors.create('HUB_REQUEST_INTERRUPTED')
+  vi.mocked(f.chain.register).mockRejectedValueOnce(lost)
+  await expect(createRegistrationCoordinator(f.params).verify()).rejects.toMatchObject({
+    reason: 'HUB_ACTIVATION_OUTCOME_UNKNOWN',
+    category: 'outcomeUnknown',
+    cause: lost,
+  })
+  expect(await f.store.get()).toEqual(f.bytes)
+})
+
 test('registration replays the original genesis before any group use', async () => {
   const f = await fixture()
   const lost = new Error('Accepted but reply lost')
@@ -183,7 +196,7 @@ test('missing unregistered genesis cannot be reconstructed', async () => {
   const coordinator = createRegistrationCoordinator({ ...f.params, store: undefined })
   const error = await coordinator.verify().catch((error: unknown) => error)
   expect(error).toBe(missing)
-  expect(missing.code).toBe('HUB_NODE_UNKNOWN')
+  expect(missing.reason).toBe('NODE_UNKNOWN')
   expect(f.chain.register).not.toHaveBeenCalled()
   for (const cause of [
     new RateLimitedError('Rate limited'),

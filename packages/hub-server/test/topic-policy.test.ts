@@ -340,7 +340,10 @@ test.each(['publish', 'subscribe', 'topic/fetch'] as const)(
       handlers[`hub/v1/${action}`](
         context({ topicID: 'unbound', payload: toB64(child.publicKey) }),
       ),
-    ).rejects.toMatchObject({ code: action === 'publish' ? 'EK02' : 'HUB_TOPIC_DENIED' })
+    ).rejects.toMatchObject({
+      code: 'KM04',
+      data: { reason: action === 'publish' ? 'AUTHORIZATION_DENIED' : 'TOPIC_DENIED' },
+    })
   },
 )
 

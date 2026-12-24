@@ -1,3 +1,4 @@
+import { RequestError } from '@enkaku/client'
 import { normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
@@ -8,13 +9,13 @@ import {
 } from '@kumiai/hub-chain'
 import {
   type ChainNodeStatus,
+  getHubErrorReason,
   HeadMismatchError,
-  HUB_ERROR_CODES,
-  hubErrorCodeOf,
   hubRetryKind,
 } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { fromB64U, toB64U } from '@sozai/codec'
+import { getErrorDetails } from '@sozai/error'
 
 import type {
   AdoptionObligations,
@@ -35,6 +36,7 @@ import type { CommitJournal, JournalEntry, PendingCommit } from './commit.js'
 import type { GroupMLS } from './crypto.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 import type { HubProofManager } from './hub-proof.js'
+import { isPlainError, isReplyAuthenticationFailure } from './unanswered-lookup.js'
 
 export type AnchoredCommitLane = {
   prepare(params: {
@@ -231,17 +233,20 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
     rejectHead,
     async replayRefusal({ entry, error }) {
       const { check } = await context()
-      const code = hubErrorCodeOf(error)
-      if (code === HUB_ERROR_CODES.superseded || code === HUB_ERROR_CODES.headMismatch) {
+      const reason = getHubErrorReason(error)
+      if (reason === 'SUPERSEDED' || reason === 'HEAD_MISMATCH') {
         await rejectHead({ entry })
         check()
         return 'lost'
       }
-      const kind = code == null ? null : hubRetryKind(code)
+      const kind = reason == null ? null : hubRetryKind(reason)
       if (kind === 'same') return 'same'
       if (kind === 'refresh' || kind === 'conditional') return 'refresh'
-      if (code == null && error instanceof Error && error.name === 'Error') return 'same'
-      return 'blocked'
+      if (reason !== null) return 'blocked'
+      if (error instanceof RequestError) return 'same'
+      if (isReplyAuthenticationFailure(error)) return 'blocked'
+      if (getErrorDetails(error)?.namespace === 'EK') return 'same'
+      return isPlainError(error) ? 'same' : 'blocked'
     },
   }
 }

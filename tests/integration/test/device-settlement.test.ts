@@ -1,4 +1,5 @@
 import { RequestError } from '@enkaku/client'
+import { EnkakuErrors } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import { createDevice } from '@kumiai/device'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
@@ -143,10 +144,11 @@ for (const interruption of ['throwing hook', 'lost reply', 'refusal'] as const) 
         return publish(params)
       armed = false
       if (interruption === 'lost reply') await publish(params)
-      throw new RequestError({
-        code: interruption === 'refusal' ? 'EK02' : 'EK01',
-        message: interruption,
-      })
+      throw new RequestError(
+        EnkakuErrors.params(interruption === 'refusal' ? 'INVALID_MESSAGE' : 'HANDLER_FAILED', {
+          message: interruption,
+        }),
+      )
     })
     const admitted: Array<string> = []
     const installed: Array<string | undefined> = []

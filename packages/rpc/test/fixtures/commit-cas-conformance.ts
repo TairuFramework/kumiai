@@ -1,3 +1,4 @@
+import { RequestError } from '@enkaku/client'
 import {
   deriveBoundTopicID,
   deriveChainID,
@@ -7,12 +8,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import {
-  HeadMismatchError,
-  InvalidStatementError,
-  ProofRequiredError,
-  SupersededError,
-} from '@kumiai/hub-protocol'
+import { type HubErrorReason, HubErrors } from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import { toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
@@ -26,6 +22,7 @@ export type CommitCASHub = {
 
 export type CommitCASConformanceParams = {
   label: string
+  remote: boolean
   createHub: (params: { genesisKey: Uint8Array }) => CommitCASHub
 }
 
@@ -45,6 +42,9 @@ const keyPair = (seed: number) => hubKeyPairFromSeed(new Uint8Array(32).fill(see
 const now = () => Math.floor(Date.now() / 1000)
 
 export function testCommitCASConformance(params: CommitCASConformanceParams): void {
+  const refusal = (reason: HubErrorReason) => (error: unknown) =>
+    HubErrors.isDirect(error, reason) &&
+    (params.remote ? error instanceof RequestError : error instanceof Error)
   const setup = async () => {
     const genesis = keyPair(101)
     const rendezvous = keyPair(102)
@@ -258,7 +258,7 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
             () => null,
             (error: unknown) => error,
           )
-        expect(error).toBeInstanceOf(HeadMismatchError)
+        expect(error).toSatisfy(refusal('HEAD_MISMATCH'))
         expect((error as Error).message).toBe('Head mismatch')
       }
       expect(await f.status(refused)).toEqual({ state: null, head: null })
@@ -295,7 +295,8 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
         result.status === 'rejected' ? [result.reason] : [],
       )
       expect(accepted).toHaveLength(1)
-      expect(refused).toEqual([expect.any(HeadMismatchError)])
+      expect(refused).toHaveLength(1)
+      expect(refused[0]).toSatisfy(refusal('HEAD_MISMATCH'))
       expect(await f.status(f.root)).toEqual({ state: 'live', head: accepted[0] })
       expect(await f.commitsAt(f.root)).toEqual(accepted)
     })
@@ -327,7 +328,7 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
             child: f.point(3, left),
             expectedHead: second,
           }),
-        ).rejects.toBeInstanceOf(HeadMismatchError)
+        ).rejects.toSatisfy(refusal('HEAD_MISMATCH'))
         const third = await f.commit({
           committer: f.alice,
           parent: left,
@@ -344,7 +345,7 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
             child: f.point(4),
             expectedHead: third,
           }),
-        ).rejects.toBeInstanceOf(HeadMismatchError)
+        ).rejects.toSatisfy(refusal('HEAD_MISMATCH'))
         await expect(
           f.commit({
             committer: f.alice,
@@ -372,9 +373,9 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
         child: f.point(2),
         expectedHead: accepted,
       }
-      await expect(f.commit(request)).rejects.toBeInstanceOf(ProofRequiredError)
+      await expect(f.commit(request)).rejects.toSatisfy(refusal('PROOF_REQUIRED'))
       await f.prove(bob, child)
-      await expect(f.commit(request)).rejects.toBeInstanceOf(ProofRequiredError)
+      await expect(f.commit(request)).rejects.toSatisfy(refusal('PROOF_REQUIRED'))
       await f.prove(bob, f.root)
       await expect(f.commit(request)).resolves.toEqual(expect.any(String))
     })
@@ -413,10 +414,10 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
       const request = { committer: bob, parent: f.root, child: second }
       await expect(
         f.commit({ ...request, expectedHead: null, delegation: { seed: 2 } }),
-      ).rejects.toBeInstanceOf(HeadMismatchError)
+      ).rejects.toSatisfy(refusal('HEAD_MISMATCH'))
       await expect(
         f.commit({ ...request, expectedHead: accepted, delegation: { seed: 1 } }),
-      ).rejects.toBeInstanceOf(InvalidStatementError)
+      ).rejects.toSatisfy(refusal('INVALID_STATEMENT'))
       expect(await f.status(second)).toEqual({ state: null, head: null })
       expect(await f.status(f.root)).toEqual({ state: 'live', head: accepted })
       await expect(
@@ -441,7 +442,7 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
           expectedHead: accepted,
           publishID: 'duplicate-child',
         }),
-      ).rejects.toBeInstanceOf(InvalidStatementError)
+      ).rejects.toSatisfy(refusal('INVALID_STATEMENT'))
       expect(await f.status(child)).toEqual({ state: 'live', head: accepted })
       expect(await f.status(f.root)).toEqual({ state: 'live', head: accepted })
       expect(await f.commitsAt(f.root)).toEqual([accepted])
@@ -483,14 +484,14 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
         publishID: 'replayed',
       }
       const accepted = await f.commit(request)
-      await expect(f.commit({ ...request, child: f.point(2) })).rejects.toBeInstanceOf(
-        InvalidStatementError,
+      await expect(f.commit({ ...request, child: f.point(2) })).rejects.toSatisfy(
+        refusal('INVALID_STATEMENT'),
       )
       const bob = f.hub.connect()
       await f.prove(bob, f.root)
       await expect(
         bob.hub.publish({ ...f.publicationFor(request), senderDID: bob.did }),
-      ).rejects.toBeInstanceOf(InvalidStatementError)
+      ).rejects.toSatisfy(refusal('INVALID_STATEMENT'))
       expect(await f.commitsAt(f.root)).toEqual([accepted])
     })
 
@@ -516,7 +517,7 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
       expect(await f.status(loser)).toEqual({ state: 'dead', head: second })
       await expect(
         f.commit({ committer: f.alice, parent: f.root, child: f.point(3), expectedHead: second }),
-      ).rejects.toBeInstanceOf(SupersededError)
+      ).rejects.toSatisfy(refusal('SUPERSEDED'))
       await expect(
         f.commit({
           committer: f.alice,
@@ -524,7 +525,7 @@ export function testCommitCASConformance(params: CommitCASConformanceParams): vo
           child: f.point(4, loser),
           expectedHead: second,
         }),
-      ).rejects.toBeInstanceOf(SupersededError)
+      ).rejects.toSatisfy(refusal('SUPERSEDED'))
       expect(await f.commitsAt(f.root)).toEqual([first, second])
     })
   })

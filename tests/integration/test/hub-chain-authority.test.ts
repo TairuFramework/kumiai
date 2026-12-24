@@ -1,4 +1,4 @@
-import { Client } from '@enkaku/client'
+import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity, type SigningIdentity } from '@kokuin/token'
@@ -14,7 +14,7 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import { HubClient } from '@kumiai/hub-client'
-import { type HubProtocol, hubErrorFromCode, StaleEpochError } from '@kumiai/hub-protocol'
+import type { HubProtocol } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { readHubControllerHistory } from '@kumiai/mls'
 import {
@@ -196,17 +196,13 @@ test('witness and controller adoptions enforce chain authority over the wire', a
       live: true,
       adoptedChild: toB64U(childNode),
     })
-    await expect(
-      a.client
-        .publish({
-          topicID: memberTopic,
-          node: toB64U(rootNode),
-          payload: fromUTF('stale message'),
-        })
-        .catch((error: { code: string; message: string }) => {
-          throw hubErrorFromCode(error) ?? error
-        }),
-    ).rejects.toBeInstanceOf(StaleEpochError)
+    const stale = a.client.publish({
+      topicID: memberTopic,
+      node: toB64U(rootNode),
+      payload: fromUTF('stale message'),
+    })
+    await expect(stale).rejects.toBeInstanceOf(RequestError)
+    await expect(stale).rejects.toMatchObject({ code: 'KM06', data: { reason: 'STALE_EPOCH' } })
     await expect(a.client.chainInfo({ chainID })).resolves.toEqual({
       genesis,
       controllerKey: toB64(nextController.publicKey),

@@ -89,6 +89,7 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
         ),
       ).rejects.toMatchObject({
         name: 'FrameEpochError',
+        reason: 'FRAME_EPOCH_MISMATCH',
         frameEpoch,
         handleEpoch: frameEpoch + 1,
       })

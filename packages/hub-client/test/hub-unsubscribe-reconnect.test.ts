@@ -8,7 +8,6 @@ import { randomIdentity } from '@kokuin/token'
 import { createHubServer } from '@kumiai/hub-http'
 import {
   AuthorizationDeniedError,
-  HUB_ERROR_CODES,
   type HubProtocol,
   NotSubscribedError,
   RetentionExceededError,
@@ -199,9 +198,11 @@ describe('durable hub unsubscribe across reconnect', () => {
     })
     try {
       await fixture.adapter.subscribe({ ...topic, retention: 3600 })
-      await expect(fixture.adapter.subscribe({ ...topic, retention: 7200 })).rejects.toBeInstanceOf(
-        RetentionExceededError,
-      )
+      await expect(fixture.adapter.subscribe({ ...topic, retention: 7200 })).rejects.toMatchObject({
+        name: 'RequestError',
+        code: 'KM02',
+        data: { reason: 'RETENTION_EXCEEDED' },
+      })
       for (let attempt = 0; attempt < 2; attempt++) {
         const outage = await fixture.reconnect()
         outage.recover()
@@ -249,7 +250,11 @@ describe('durable hub unsubscribe across reconnect', () => {
     try {
       const pending = expect(
         subscriptions.subscribe(topic.topicID, { retention: 7200 }),
-      ).rejects.toBeInstanceOf(RetentionExceededError)
+      ).rejects.toMatchObject({
+        name: 'RequestError',
+        code: 'KM02',
+        data: { reason: 'RETENTION_EXCEEDED' },
+      })
       await entered.promise
       expect(subscriptions.release(topic.topicID)).toBe(false)
       held.release()
@@ -396,7 +401,10 @@ describe('durable hub unsubscribe across reconnect', () => {
       expect(memberships).toEqual(
         topics.map(() => ({
           status: 'rejected',
-          reason: expect.objectContaining({ code: HUB_ERROR_CODES.notSubscribed }),
+          reason: expect.objectContaining({
+            code: 'KM02',
+            data: { reason: 'NOT_SUBSCRIBED' },
+          }),
         })),
       )
     } finally {
@@ -624,9 +632,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       try {
         await external.request('hub/v1/subscribe', { param: { topicID: topic.topicID } })
         if (mode === 'online') {
-          await expect(fixture.adapter.unsubscribe?.(topic)).rejects.toBeInstanceOf(
-            AuthorizationDeniedError,
-          )
+          await expect(fixture.adapter.unsubscribe?.(topic)).rejects.toMatchObject({
+            name: 'RequestError',
+            code: 'KM04',
+            data: { reason: 'AUTHORIZATION_DENIED' },
+          })
         } else {
           const outage = await fixture.reconnect()
           await fixture.adapter.unsubscribe?.(topic)
@@ -637,7 +647,11 @@ describe('durable hub unsubscribe across reconnect', () => {
               'hub-like deferred unsubscribe failed',
               expect.objectContaining({
                 topicID: topic.topicID,
-                error: expect.any(AuthorizationDeniedError),
+                error: expect.objectContaining({
+                  name: 'RequestError',
+                  code: 'KM04',
+                  data: { reason: 'AUTHORIZATION_DENIED' },
+                }),
               }),
             ),
           )
@@ -798,9 +812,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       await fixture.adapter.unsubscribe?.(fixture.topic)
       outage.recover()
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
-          NotSubscribedError,
-        )
+        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
     } finally {
       await fixture.close()
@@ -820,9 +836,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       expect(fixture.requests.filter((request) => request === 'hub/v1/unsubscribe')).toEqual([])
       await fixture.adapter.unsubscribe?.(fixture.topic)
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
-          NotSubscribedError,
-        )
+        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
     } finally {
       await fixture.close()
@@ -836,9 +854,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       outage.recover()
       expect((await outage.racing)?.error).toBeInstanceOf(Error)
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
-          NotSubscribedError,
-        )
+        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
     } finally {
       await fixture.close()
@@ -931,9 +951,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       await fixture.adapter.unsubscribe?.(fixture.topic)
       finalOutage.recover()
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
-          NotSubscribedError,
-        )
+        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
       expect(fixture.requests.filter((request) => request === 'hub/v1/unsubscribe')).toHaveLength(1)
     } finally {
@@ -951,9 +973,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       await fixture.adapter.unsubscribe?.(fixture.topic)
       pacing.gate.release()
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
-          NotSubscribedError,
-        )
+        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
     } finally {
       await fixture.close()
@@ -982,6 +1006,7 @@ describe('durable hub unsubscribe across reconnect', () => {
       await vi.waitFor(() => expect(connected).toBe(true))
       held.gate.release()
       expect(await removing).toMatchObject({
+        reason: 'HUB_CONNECTION_REPLACED',
         message: 'hub-like connection replaced during subscribe',
       })
       await new Promise((resolve) => setTimeout(resolve, 50))
@@ -1015,9 +1040,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       const next = await fixture.reconnect()
       next.recover()
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
-          NotSubscribedError,
-        )
+        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
       expect(attempts).toBe(2)
     } finally {
@@ -1034,9 +1061,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       })
       outage.recover()
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
-          NotSubscribedError,
-        )
+        await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
     } finally {
       await fixture.close()
@@ -1101,13 +1130,21 @@ describe('durable hub unsubscribe across reconnect', () => {
       await expect(fixture.adapter.fetchTopic(fresh)).resolves.toMatchObject({ messages: [] })
       await vi.waitFor(() => expect(refused).toBe(1))
       await vi.waitFor(async () => {
-        await expect(fixture.adapter.fetchTopic(removed)).rejects.toBeInstanceOf(NotSubscribedError)
+        await expect(fixture.adapter.fetchTopic(removed)).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM02',
+          data: { reason: 'NOT_SUBSCRIBED' },
+        })
       })
       expect(fixture.warnings).toHaveBeenCalledWith(
         'hub-like deferred unsubscribe failed',
         expect.objectContaining({
           topicID: fixture.topic.topicID,
-          error: expect.any(AuthorizationDeniedError),
+          error: expect.objectContaining({
+            name: 'RequestError',
+            code: 'KM04',
+            data: { reason: 'AUTHORIZATION_DENIED' },
+          }),
         }),
       )
       const next = await fixture.reconnect()
@@ -1222,7 +1259,7 @@ describe('durable hub unsubscribe across reconnect', () => {
     }
   })
 
-  test('online unsubscribe awaits the hub and maps a real wire refusal', async () => {
+  test('online unsubscribe awaits the hub and preserves a real wire refusal', async () => {
     const fixture = await setup(5, () => true)
     const held = fixture.holdUnsubscribe()
     vi.spyOn(fixture.store, 'unsubscribe').mockRejectedValue(
@@ -1238,7 +1275,11 @@ describe('durable hub unsubscribe across reconnect', () => {
       await vi.waitFor(() => expect(fixture.requests).toContain('hub/v1/unsubscribe'))
       expect(settled).toBe(false)
       held.release()
-      expect(await removing).toBeInstanceOf(AuthorizationDeniedError)
+      expect(await removing).toMatchObject({
+        name: 'RequestError',
+        code: 'KM04',
+        data: { reason: 'AUTHORIZATION_DENIED' },
+      })
       await expect(fixture.probe()).resolves.toMatchObject({ messages: [] })
     } finally {
       await fixture.close()

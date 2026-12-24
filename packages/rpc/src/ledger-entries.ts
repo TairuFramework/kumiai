@@ -1,7 +1,9 @@
 import { isCanonicalizable, type SignedEvent } from '@kokuin/controller'
 import { fromUTF, toUTF } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 
 import type { GroupCrypto, SealEntriesResult } from './crypto.js'
+import { PeerErrors } from './error-registry.js'
 
 export const LEDGER_ENTRIES_VERSION = 2
 
@@ -106,8 +108,11 @@ export function encodeLedgerEntries({
   return out
 }
 
-export class MalformedCommitCompanionError extends Error {
-  name = 'MalformedCommitCompanionError'
+export class MalformedCommitCompanionError extends CodedError {
+  override name = 'MalformedCommitCompanionError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(PeerErrors.params('COMMIT_COMPANION_MALFORMED', { ...options, message }))
+  }
 }
 
 export type SealCommitCompanionParams = {

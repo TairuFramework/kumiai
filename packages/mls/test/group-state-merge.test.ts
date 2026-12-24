@@ -107,7 +107,8 @@ function expectMismatch({ durable, volatile, field }: ExpectMismatchParams) {
   expect(() => mergeReceiveState(durable, volatile)).toThrow(
     expect.objectContaining({
       field,
-      code: 'GROUP_STATE_MISMATCH',
+      code: 'KM02',
+      reason: 'GROUP_STATE_MISMATCH',
       name: 'GroupStateMismatchError',
       message: `Group state mismatch: ${field}`,
     }),

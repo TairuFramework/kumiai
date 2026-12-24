@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { EnkakuErrors } from '@enkaku/protocol'
 import type { HubFrameMessageBody } from '@kumiai/hub-tunnel'
 import * as hubTunnel from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
@@ -24,7 +25,7 @@ const calls = [
 const replies = [
   { typ: 'result', rid: 'request-2', val: { n: 6 } },
   { typ: 'receive', rid: 'channel-2', val: { n: 7 } },
-  { typ: 'error', rid: 'request-3', code: 'EK08', msg: 'rejected', data: {} },
+  { typ: 'error', rid: 'request-3', ...EnkakuErrors.params('INVALID_MESSAGE'), msg: 'rejected' },
 ]
 const protocol = {
   ping: { type: 'request', param: { type: 'object' }, result: { type: 'object' } },
@@ -257,8 +258,10 @@ test('a failed publish rejects the writer and reports the cause to earlier calle
     expect(errors).toHaveLength(1)
     const failure = errors[0]?.cause
     expect(failure instanceof Error && failure.cause).toBe(offline)
-    expect(results[0].status === 'rejected' && results[0].reason).toBe(errors[0])
-    expect(results[1].status === 'rejected' && results[1].reason).toBe(offline)
+    expect(results[0]).toMatchObject({ status: 'rejected', reason: { reason: 'CONNECTION_LOST' } })
+    expect(results[0].status === 'rejected' && results[0].reason.cause).toBe(errors[0])
+    expect(results[1]).toMatchObject({ status: 'rejected', reason: { reason: 'CONNECTION_LOST' } })
+    expect(results[1].status === 'rejected' && results[1].reason.cause).toBe(offline)
   } finally {
     await dispose()
   }

@@ -156,6 +156,7 @@ export {
   type DeliveryPosition,
   type LogPosition,
 } from './cursor.js'
+export { PeerErrors } from './error-registry.js'
 export {
   AppEntryTooLargeError,
   AppOutboxFullError,

@@ -150,7 +150,8 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       expect.objectContaining({
         name: 'UnsupportedStateVersionError',
         version,
-        code: 'UNSUPPORTED_STATE_VERSION',
+        code: 'KM11',
+        reason: 'UNSUPPORTED_STATE_VERSION',
       }),
     )
   })
@@ -468,7 +469,7 @@ test('refuses an unknown engine', async () => {
     new DataView(bytes.buffer).setUint16(offset, value)
     expect(() => decodeEnvelope(bytes)).toThrow(UnsupportedEngineError)
     expect(() => decodeEnvelope(bytes)).toThrow(
-      expect.objectContaining({ [field]: value, code: 'UNSUPPORTED_ENGINE' }),
+      expect.objectContaining({ [field]: value, code: 'KM11', reason: 'UNSUPPORTED_ENGINE' }),
     )
   }
 })

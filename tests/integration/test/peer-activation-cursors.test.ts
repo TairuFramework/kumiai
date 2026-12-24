@@ -4,7 +4,7 @@ import { normalizeDID } from '@kokuin/token'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { deriveBoundTopicID, deriveNodeID } from '@kumiai/hub-chain'
 import type { StoredMessage } from '@kumiai/hub-protocol'
-import { HUB_ERROR_CODES, hubErrorCodeOf, TopicNotBoundError } from '@kumiai/hub-protocol'
+import { HubErrors, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type {
   HubBaseSubscribeParams,
   HubFetchTopicParams,
@@ -706,10 +706,7 @@ test.each(['ordinary', 'registry'] as const)(
             try {
               await hub.subscribe(request)
             } catch (error) {
-              if (
-                request.topicID === chatTopicID &&
-                hubErrorCodeOf(error) === HUB_ERROR_CODES.topicNotBound
-              )
+              if (request.topicID === chatTopicID && HubErrors.isDirect(error, 'TOPIC_NOT_BOUND'))
                 historicalEmpty = true
               throw error
             }
@@ -924,7 +921,7 @@ test.each(['ordinary', 'registry'] as const)(
           requireBound: (await proof(bob)).chainID,
           bound: true,
         }),
-      ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+      ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
     const headOnly = await bob.connection.adapter.fetchTopic({
       subscriberDID: bob.identity.id,
       topicID: commitTopicID,

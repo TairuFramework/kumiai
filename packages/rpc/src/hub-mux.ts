@@ -1,10 +1,5 @@
 import type { BroadcastBus } from '@kumiai/broadcast'
-import {
-  AuthorizationDeniedError,
-  RetentionExceededError,
-  type StoredMessage,
-  TopicDeniedError,
-} from '@kumiai/hub-protocol'
+import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
   HubFetchTopicResult,
@@ -155,15 +150,7 @@ type TopicSubscription =
     }
 
 function isPermanentSubscribeFailure(error: unknown): boolean {
-  return (
-    error instanceof RetentionExceededError ||
-    error instanceof AuthorizationDeniedError ||
-    error instanceof TopicDeniedError ||
-    (error instanceof Error &&
-      (error.name === 'RetentionExceededError' ||
-        error.name === 'AuthorizationDeniedError' ||
-        error.name === 'TopicDeniedError'))
-  )
+  return HubErrors.isDirect(error, 'RETENTION_EXCEEDED', 'AUTHORIZATION_DENIED', 'TOPIC_DENIED')
 }
 
 export function createHubMux(params: HubMuxParams): HubMux {

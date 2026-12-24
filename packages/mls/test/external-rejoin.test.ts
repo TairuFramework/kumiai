@@ -175,7 +175,7 @@ test('external rejoin whose membership binding the reply ledger cannot support i
         bootstrapped = true
       },
     }).catch((error: unknown) => error)
-    expect(error).toMatchObject({ name: 'LeafBindingError', reason: 'member-unavailable' })
+    expect(error).toMatchObject({ name: 'LeafBindingError', detail: 'member-unavailable' })
     expect(rejectionReason(error)).toBe('binding')
     expect(bootstrapped).toBe(true)
   } finally {
@@ -783,7 +783,7 @@ test('public external join requires a bound replacement and survivors refuse a f
         credential: joined.credential,
         resync: true,
       }),
-    ).rejects.toMatchObject({ reason: 'floating-refused' })
+    ).rejects.toMatchObject({ detail: 'floating-refused' })
     await expect(
       author.processMessage({
         resolveCarriedTokens: async () =>

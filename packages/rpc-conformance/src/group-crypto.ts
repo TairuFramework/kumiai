@@ -223,6 +223,7 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
                 Promise.resolve().then(() => reader.unwrap({ bytes: frame })),
               ).rejects.toMatchObject({
                 name: 'FrameEpochError',
+                reason: 'FRAME_EPOCH_MISMATCH',
                 frameEpoch,
                 handleEpoch,
               })
@@ -605,6 +606,7 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
               Promise.resolve().then(() => bob.crypto.unwrap({ bytes: stale })),
             ).rejects.toMatchObject({
               name: 'FrameEpochError',
+              reason: 'FRAME_EPOCH_MISMATCH',
               frameEpoch: from,
               handleEpoch: from + 1,
             })

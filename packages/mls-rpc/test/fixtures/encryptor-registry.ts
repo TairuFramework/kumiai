@@ -1,5 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import type { GroupHandle } from '@kumiai/mls'
+import type { ReceiveFn } from '@kumiai/mls-rpc'
 import { createMutex, type Mutex } from '@sozai/async'
 
 import type { DecryptFailure, MLSEncryptorRegistry } from '../../src/encryptor.js'
@@ -36,16 +37,14 @@ export class EncryptorTestRegistry implements MLSEncryptorRegistry {
     })
   }
 
-  withSenderHandle<T>(groupID: string, fn: (handle: GroupHandle) => Promise<T>): Promise<T> {
-    return this.#mutex(groupID).run(() => fn(this.#handle(groupID)))
+  encrypt({ groupID, plaintext }: { groupID: string; plaintext: Uint8Array }): Promise<Uint8Array> {
+    return this.#mutex(groupID).run(() => this.#handle(groupID).encrypt({ plaintext }))
   }
 
-  withReceiveHandle<T>(
-    groupID: string,
-    fn: (handle: GroupHandle) => Promise<{ result: T; accepted: number }>,
-  ): Promise<T> {
+  withReceiveHandle<T>(groupID: string, fn: ReceiveFn<T>): Promise<T> {
     return this.#mutex(groupID).run(async () => {
-      const { result, accepted } = await fn(this.#handle(groupID))
+      const outcome = await fn(this.#handle(groupID))
+      const { result, accepted } = 'finish' in outcome ? outcome.finish() : outcome
       this.#receives.push(accepted)
       return result
     })

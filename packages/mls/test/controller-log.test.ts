@@ -35,7 +35,6 @@ import {
   foldChain,
   foldControllerLog,
   hasChainRevoke,
-  isDetachedFoldReason,
   revokeIndices,
 } from '../src/controller-log.js'
 import { createRegistryControllerResolver } from '../src/embedded-resolver.js'
@@ -489,17 +488,6 @@ describe('controller chain adapter', () => {
     const head = folded.states.at(-1)
     if (head == null) throw new Error('Missing controller head')
     expect([...head.deny]).toEqual(['did:key:A', 'did:key:B'])
-  })
-
-  test.each([
-    ['sequence gap', true],
-    ['event does not chain to the previous digest', true],
-    ['reset must restart the sequence', true],
-    ['invalid rotate', false],
-    ['unknown critical event type: rev', false],
-    ['first event must be an inception', false],
-  ])('classifies %s', (reason, detached) => {
-    expect(isDetachedFoldReason(reason)).toBe(detached)
   })
 })
 

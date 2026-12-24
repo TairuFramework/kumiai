@@ -4,6 +4,7 @@ import { raceSignal } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import type { GroupPresence, MemberPresence } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { acceptsPresenceClock } from './presence-clock.js'
 import { parsePresence, type presenceProtocol, presenceProtocols } from './presence-protocol.js'
 import type { PresenceRecords } from './presence-records.js'
@@ -28,7 +29,7 @@ export function createGroupPresence(params: {
     query: async (input = {}) => {
       const timeoutMs = input.timeoutMs ?? 5000
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 30_000)
-        throw new Error('Invalid presence timeout')
+        throw DeviceErrors.create('PRESENCE_INVALID', { message: 'Invalid presence timeout' })
       const protocols = presenceProtocols(input.protocols ?? null)
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)

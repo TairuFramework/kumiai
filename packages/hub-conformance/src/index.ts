@@ -1,14 +1,8 @@
 import type { HubStore } from '@kumiai/hub-protocol'
-import {
-  HeadMismatchError,
-  KeyPackageQuotaExceededError,
-  NotSubscribedError,
-  RetentionExceededError,
-  SubscriptionQuotaExceededError,
-} from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
 import { testHubStoreDiscoveryConformance } from './discovery.js'
+import { hasHubReason } from './hub-error.js'
 import { testHubStoreQuotaConformance } from './quota.js'
 
 export type HubStoreConformanceParams = {
@@ -586,10 +580,10 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
           topicID: TOPIC,
           retention: maxRetention + 1,
         }),
-      ).rejects.toThrow(RetentionExceededError)
+      ).rejects.toSatisfy(hasHubReason('RETENTION_EXCEEDED'))
 
-      await expect(store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toThrow(
-        NotSubscribedError,
+      await expect(store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toSatisfy(
+        hasHubReason('NOT_SUBSCRIBED'),
       )
     })
 
@@ -686,7 +680,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
           retain: 'log',
           expectedHead: null,
         }),
-      ).rejects.toThrow(HeadMismatchError)
+      ).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
 
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.head).toBe(sequenceID)
@@ -719,7 +713,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
           retain: 'log',
           expectedHead: first,
         }),
-      ).rejects.toThrow(HeadMismatchError)
+      ).rejects.toSatisfy(hasHubReason('HEAD_MISMATCH'))
 
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([first, winner])
@@ -874,7 +868,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(accepted).toHaveLength(1)
       for (const outcome of outcomes) {
         if (outcome.status === 'rejected') {
-          expect(outcome.reason).toBeInstanceOf(HeadMismatchError)
+          expect(outcome.reason).toSatisfy(hasHubReason('HEAD_MISMATCH'))
         }
       }
 
@@ -890,8 +884,8 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       const allowed = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(allowed.messages).toHaveLength(1)
 
-      await expect(store.fetchTopic({ subscriberDID: CAROL, topicID: TOPIC })).rejects.toThrow(
-        NotSubscribedError,
+      await expect(store.fetchTopic({ subscriberDID: CAROL, topicID: TOPIC })).rejects.toSatisfy(
+        hasHubReason('NOT_SUBSCRIBED'),
       )
     })
 
@@ -1219,7 +1213,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         }
         await expect(
           store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-overflow' }),
-        ).rejects.toThrow(KeyPackageQuotaExceededError)
+        ).rejects.toSatisfy(hasHubReason('KEYPACKAGE_QUOTA'))
         expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 1 })).toEqual(['kp-0'])
         await expect(
           store.storeKeyPackage({ ownerDID: BOB, keyPackage: 'kp-bob' }),
@@ -1252,7 +1246,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         }
         await expect(
           store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-overflow' }),
-        ).rejects.toThrow(KeyPackageQuotaExceededError)
+        ).rejects.toSatisfy(hasHubReason('KEYPACKAGE_QUOTA'))
         expect(await store.fetchLastResortKeyPackage({ ownerDID: ALICE })).toBe('kp-last-resort')
       })
     }
@@ -1265,7 +1259,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         }
         await expect(
           store.subscribe({ subscriberDID: ALICE, topicID: 'topic:overflow' }),
-        ).rejects.toThrow(SubscriptionQuotaExceededError)
+        ).rejects.toSatisfy(hasHubReason('SUBSCRIPTION_QUOTA'))
         await expect(
           store.subscribe({ subscriberDID: ALICE, topicID: 'topic:0' }),
         ).resolves.toEqual(expect.any(String))

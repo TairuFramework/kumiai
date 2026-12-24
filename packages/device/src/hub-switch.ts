@@ -2,27 +2,29 @@ import { normalizeDID } from '@kokuin/token'
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceEventMap, DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import {
   GroupRecordConflictError,
   HubChangingError,
   HubStoreMismatchError,
   HubUnavailableError,
 } from './errors.js'
-import type { GroupRuntime } from './group-runtime.js'
+import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import { sameHubChange } from './hub-move-record.js'
 import type { GroupRecord, HubChange, LogSource } from './records.js'
 import type { TaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
 
+export type RestartGroup = (release?: () => void) => Promise<void>
 export type HubSwitchParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   hubs: DeviceHubConnections
   work: TaskScope
-  restarts: Map<string, () => Promise<void>>
+  restarts: Map<string, RestartGroup>
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   update(groupID: string, changes: Partial<GroupRecord>): void
-  stop(runtime: GroupRuntime<Protocols>, error: Error): Promise<void>
+  stop(runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions): Promise<void>
   failed(groupID: string, error: unknown): void
 }
 export type CheckHubParams = {
@@ -38,8 +40,8 @@ export type SwitchGroupParams<TScope, Protocols extends DeviceProtocols> = {
   expected: GroupRecord
   hubURL: string
   source: LogSource
+  release(): void
   verify?(tx: TScope): Promise<void>
-  onSwitched?(): void
 }
 export type RefuseSendsParams = {
   groupID: string
@@ -71,7 +73,6 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
     hubURL,
     source,
     verify,
-    onSwitched,
   }: SwitchGroupParams<TScope, Protocols>) =>
     storage.withTransaction(storage.base, async (tx) => {
       const { groupID } = expected
@@ -108,15 +109,27 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
       }
       if (!(await store.groups.replace({ ...record, ...changes })))
         throw new GroupRecordConflictError(groupID)
-      storage.onCommit(tx, () => {
-        update(groupID, { ...changes, revision: record.revision + 1 })
-        onSwitched?.()
-      })
+      storage.onCommit(tx, () => update(groupID, { ...changes, revision: record.revision + 1 }))
     })
-  const restart = async (groupID: string) => {
+  const readSwitched = async ({
+    expected,
+    hubURL,
+    source,
+  }: SwitchGroupParams<TScope, Protocols>): Promise<GroupRecord | null> => {
+    const record = await (await storage.device(storage.base)).groups.get(expected.groupID)
+    return record?.status === 'active' &&
+      record.revision > expected.revision &&
+      record.membership === expected.membership &&
+      record.designatedHubURL === hubURL &&
+      record.source?.hubStoreID === source.hubStoreID &&
+      record.hubChange == null
+      ? record
+      : null
+  }
+  const restart = async (groupID: string, release?: () => void) => {
     if (work.signal.aborted) return
     try {
-      await restarts.get(groupID)?.()
+      await restarts.get(groupID)?.(release)
     } catch (error) {
       if (work.signal.aborted) return
       try {
@@ -144,10 +157,15 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
           const source = await hubs.source(hubURL, hub, signal)
           signal.throwIfAborted()
           const serverDID = hub.chain?.audience
-          if (serverDID == null) throw new Error(`Hub ${hubURL} has no authenticated identity`)
+          if (serverDID == null)
+            throw DeviceErrors.create('HUB_IDENTITY_MISSING', {
+              message: `Hub ${hubURL} has no authenticated identity`,
+            })
           if (expected != null) {
             if (normalizeDID(serverDID) !== normalizeDID(expected.serverDID))
-              throw new Error(`Hub identity differs from the one in the group: ${hubURL}`)
+              throw DeviceErrors.create('HUB_IDENTITY_MISMATCH', {
+                message: `Hub identity differs from the one in the group: ${hubURL}`,
+              })
             if (source.hubStoreID !== expected.hubStoreID) throw new HubStoreMismatchError(groupID)
           }
           await hubs.confirm(hubURL)
@@ -164,13 +182,19 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
     },
     refuseSends: async ({ groupID, commits, interrupt, signal = work.signal }) => {
       const sends = commits.refuseSends(new HubChangingError(groupID))
-      let reason: Error = interrupt?.now === true ? interrupt.error : new HubChangingError(groupID)
+      let reason: Error =
+        interrupt?.now === true
+          ? interrupt.error
+          : new HubChangingError(groupID, { interrupted: true })
       try {
         await withTimeout({
           work: sends.settled,
           delay: 30_000,
           signal,
-          error: () => new Error('Group messages are still being sent'),
+          error: () =>
+            DeviceErrors.create('GROUP_SENDS_PENDING', {
+              message: 'Group messages are still being sent',
+            }),
         })
       } catch (error) {
         if (interrupt == null || signal.aborted) {
@@ -183,11 +207,19 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
     },
     switchGroup: async (params) => {
       try {
-        await stop(params.runtime, params.reason)
+        await stop(params.runtime, params.reason, {
+          refusal: new HubChangingError(params.expected.groupID),
+        })
         work.signal.throwIfAborted()
-        await switchSource(params)
+        try {
+          await switchSource(params)
+        } catch (error) {
+          const switched = await readSwitched(params).catch(() => null)
+          if (switched == null) throw error
+          update(params.expected.groupID, switched)
+        }
       } finally {
-        await restart(params.expected.groupID)
+        await restart(params.expected.groupID, params.release)
       }
     },
   }

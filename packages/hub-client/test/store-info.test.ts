@@ -2,7 +2,7 @@ import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
-import { HUB_ERROR_CODES, type HubProtocol } from '@kumiai/hub-protocol'
+import type { HubProtocol } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { expect, test } from 'vitest'
 
@@ -47,7 +47,10 @@ test('authenticated info reads store identity once per server start', async () =
       const client = new HubClient({ client: raw })
       expect(await client.info()).toEqual({ storeID })
       if (index === 1)
-        await expect(client.info()).rejects.toMatchObject({ code: HUB_ERROR_CODES.rateLimited })
+        await expect(client.info()).rejects.toMatchObject({
+          code: 'KM07',
+          data: { reason: 'RATE_LIMITED' },
+        })
     }
     const unsigned = new Client<HubProtocol>({
       transport: transports.client,

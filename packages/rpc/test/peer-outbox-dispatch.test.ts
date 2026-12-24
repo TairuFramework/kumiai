@@ -168,7 +168,8 @@ test('lapsed sender is refused with its reason before allocating', async () => {
   await queue.ready()
   await expect(queue.accept(entry('refused'))).rejects.toMatchObject({
     name: 'SendNotAdmissibleError',
-    reason: 'lapsed',
+    reason: 'SEND_NOT_ADMISSIBLE',
+    detail: 'lapsed',
   })
   expect(queue.lowestUnresolvedSeq()).toBeNull()
   expect(await store.list()).toEqual([])
@@ -269,7 +270,11 @@ test('peer enforces the encoded plaintext boundary and lapsed admission before d
   })
   await expect(
     member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'lapsed' } }),
-  ).rejects.toMatchObject({ name: 'SendNotAdmissibleError', reason: 'lapsed' })
+  ).rejects.toMatchObject({
+    name: 'SendNotAdmissibleError',
+    reason: 'SEND_NOT_ADMISSIBLE',
+    detail: 'lapsed',
+  })
   expect(await member.appOutbox.list()).toHaveLength(1)
   await member.peer.dispose()
   await member.peer.drained()

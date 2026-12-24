@@ -1,12 +1,7 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
-import {
-  type ChainNodeStatus,
-  HUB_ERROR_CODES,
-  hubErrorCodeOf,
-  type StoredMessage,
-} from '@kumiai/hub-protocol'
+import { type ChainNodeStatus, getHubErrorReason, type StoredMessage } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { fromB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
@@ -135,9 +130,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               }),
         })
       } catch (error) {
-        const code = hubErrorCodeOf(error)
-        if (code === HUB_ERROR_CODES.staleEpoch || code === HUB_ERROR_CODES.superseded)
-          state.watcher?.trigger()
+        const reason = getHubErrorReason(error)
+        if (reason === 'STALE_EPOCH' || reason === 'SUPERSEDED') state.watcher?.trigger()
         throw error
       }
     },

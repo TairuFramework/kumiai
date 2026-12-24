@@ -80,7 +80,7 @@ test('restoring a member without its current closure refuses the state before re
       resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serialized, capabilityTokens: JSON.stringify([]) },
     }),
-  ).rejects.toMatchObject({ reason: 'capability-missing' })
+  ).rejects.toMatchObject({ detail: 'capability-missing' })
   const recovery = createRecoveryBindingState({
     identity: f.identity,
     host: undefined,

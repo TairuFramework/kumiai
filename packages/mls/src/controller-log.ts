@@ -189,7 +189,3 @@ export async function closureOf({
   }
   return structuredClone({ chain: currentChainSegment(log.chain), events: events.reverse() })
 }
-
-export function isDetachedFoldReason(reason: string): boolean {
-  return /sequence|digest/.test(reason)
-}

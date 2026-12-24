@@ -48,7 +48,8 @@ import { bindingFor } from './fixtures/lifecycle-ledger.js'
 const oldName = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'
 const refusal = (ciphersuite: number | string) => ({
   name: 'UnsupportedCiphersuiteError',
-  code: 'UNSUPPORTED_CIPHERSUITE',
+  code: 'KM11',
+  reason: 'UNSUPPORTED_CIPHERSUITE',
   ciphersuite,
   message: `Unsupported ciphersuite ${ciphersuite}; only MLS_256_XWING_AES256GCM_SHA512_Ed25519 (0xf00d) is supported`,
 })

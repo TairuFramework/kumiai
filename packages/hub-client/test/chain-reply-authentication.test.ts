@@ -80,9 +80,9 @@ for (const form of ['unsigned', 'other signer', 'other request'] as const) {
               ? {
                   ...binding,
                   typ: 'error' as const,
-                  code: 'HUB_RATE_LIMITED',
+                  code: 'KM07',
                   msg: 'untrusted rate limit',
-                  data: {},
+                  data: { reason: 'RATE_LIMITED' },
                 }
               : { ...binding, typ: 'result' as const, val: result }
             await wire.server.write(

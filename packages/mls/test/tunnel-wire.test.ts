@@ -105,7 +105,7 @@ function refusal(reason: TunnelRefusalReason): TunnelStatement {
   return { ...answerFields, kind: 'refuse', reason }
 }
 
-function expectCode(run: () => unknown, code: string): void {
+function expectRefusal(run: () => unknown, detail: string): void {
   let thrown: unknown
   try {
     run()
@@ -113,7 +113,7 @@ function expectCode(run: () => unknown, code: string): void {
     thrown = error
   }
   expect(thrown).toBeInstanceOf(TunnelMessageError)
-  expect(thrown).toMatchObject({ code })
+  expect(thrown).toMatchObject({ detail })
 }
 
 describe('literal vectors', () => {
@@ -297,14 +297,14 @@ describe('strict reading', () => {
     ['one byte left over', concatBytes([hexToBytes(open), new Uint8Array(1)])],
     ['one field left over', concatBytes([hexToBytes(open), new Uint8Array(4)])],
   ])('refuses %s', (_name, bytes) => {
-    expectCode(() => decodeSignedStatement(bytes), 'format')
+    expectRefusal(() => decodeSignedStatement(bytes), 'format')
   })
 
   test('refuses every truncated signed message', () => {
     for (const message of [open, accept, refuse]) {
       const bytes = hexToBytes(message)
       for (let length = 0; length < bytes.length; length++) {
-        expectCode(() => decodeSignedStatement(bytes.subarray(0, length)), 'format')
+        expectRefusal(() => decodeSignedStatement(bytes.subarray(0, length)), 'format')
       }
     }
   })
@@ -317,16 +317,16 @@ describe('strict reading', () => {
   test('refuses a protocol name that has no exact UTF-8 form', () => {
     expect(() => assertTunnelProtocol('a'.repeat(256))).not.toThrow()
     for (const protocol of ['', 'a'.repeat(257), 'é'.repeat(129), '\ud800'])
-      expectCode(() => assertTunnelProtocol(protocol), 'format')
+      expectRefusal(() => assertTunnelProtocol(protocol), 'format')
   })
 
   test('refuses a sealed message by size before its version', () => {
     const sealed = hexToBytes(vectors.sealedOpen)
-    expectCode(() => decodeSealedMessage(new Uint8Array(32 * 1024 + 1)), 'size')
-    expectCode(() => decodeSealedMessage(new Uint8Array(32 * 1024)), 'format')
-    expectCode(() => decodeSealedMessage(sealed.with(0, 2)), 'format')
+    expectRefusal(() => decodeSealedMessage(new Uint8Array(32 * 1024 + 1)), 'size')
+    expectRefusal(() => decodeSealedMessage(new Uint8Array(32 * 1024)), 'format')
+    expectRefusal(() => decodeSealedMessage(sealed.with(0, 2)), 'format')
     for (let length = 0; length < 49; length++)
-      expectCode(() => decodeSealedMessage(sealed.subarray(0, length)), 'format')
+      expectRefusal(() => decodeSealedMessage(sealed.subarray(0, length)), 'format')
     expect(decodeSealedMessage(sealed.subarray(0, 49)).ciphertext).toHaveLength(16)
   })
 
@@ -341,7 +341,7 @@ describe('strict reading', () => {
         plaintext: new Uint8Array(length),
       })
     expect(seal(32 * 1024 - 49)).toHaveLength(32 * 1024)
-    expectCode(() => seal(32 * 1024 - 48), 'size')
+    expectRefusal(() => seal(32 * 1024 - 48), 'size')
   })
 })
 
@@ -363,7 +363,7 @@ test('the seal binds kind, group, epoch, topic and key', () => {
     { topicID: vectors.answerTopicID },
     { sealKey: sealKey.with(0, 0) },
   ])
-    expectCode(() => unsealTunnelMessage({ ...right, ...wrong }), 'seal')
+    expectRefusal(() => unsealTunnelMessage({ ...right, ...wrong }), 'seal')
 })
 
 describe('frames', () => {

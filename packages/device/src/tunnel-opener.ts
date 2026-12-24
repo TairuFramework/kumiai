@@ -86,7 +86,7 @@ export function openTunnelAttempt({
         const opening = await openTunnel({ group, epoch, peerDID: memberDID, protocol })
         return { opening, epoch: Number(epoch.epoch) }
       } catch (error) {
-        if (error instanceof TunnelMessageError && error.code === 'recipient')
+        if (error instanceof TunnelMessageError && error.detail === 'recipient')
           throw new TunnelMemberError(memberDID, { cause: error })
         throw error
       } finally {

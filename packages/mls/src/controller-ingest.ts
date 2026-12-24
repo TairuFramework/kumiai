@@ -1,19 +1,19 @@
 import {
   type AuthoritativeLog,
   authoritativeLog,
+  ControllerErrors,
   type ControllerLog,
   digestOf,
   type FoldResult,
   isControllerLog,
+  isDetachedFoldReason,
   isEpochEventShape,
   type KeyState,
-  LOG_FORKED,
-  LOG_NOT_AUTHORITATIVE,
   mergeLogs,
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
-import { currentChainSegment, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
+import { currentChainSegment, foldControllerLog } from './controller-log.js'
 import {
   type ControllerHeadResolutionOptions,
   createControllerHeadCache,
@@ -107,14 +107,13 @@ export async function ingestControllerLog({
       context: 'device registry',
     })
   } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause)
-    const detached =
-      message.includes(LOG_FORKED) ||
-      message.includes(LOG_NOT_AUTHORITATIVE) ||
-      isDetachedFoldReason(message)
-    const error = new RevokeProofError(detached ? 'detached' : 'not-authority-signed')
-    error.cause = cause
-    throw error
+    const detached = ControllerErrors.isDirect(
+      cause,
+      'CONTROLLER_LOG_FORKED',
+      'CONTROLLER_LOG_NOT_AUTHORITATIVE',
+      'CONTROLLER_LOG_DETACHED',
+    )
+    throw new RevokeProofError(detached ? 'detached' : 'not-authority-signed', { cause })
   }
   const segment = currentChainSegment(authoritative.log.chain)
   const compacted = segment.length !== authoritative.log.chain.length

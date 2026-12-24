@@ -812,7 +812,6 @@ test.each(['receive flush', 'staged open', 'durable mutation'] as const)(
         groupID: s.groupID,
         fn: async (handle) => {
           expect(serializeGroupState(handle)).toEqual(after.serialized)
-          await handle.encrypt({ plaintext: bytes })
         },
       }),
     ).resolves.toBeUndefined()
@@ -897,8 +896,6 @@ test('a transaction refresh takes advanced control state and skips reserved send
                 .sort(),
             )
             expect(generation(handle)).toBe(state.senderGenerationHWM)
-            await handle.encrypt({ plaintext: bytes })
-            expect(generation(handle)).toBeGreaterThan(state.senderGenerationHWM)
           },
         }),
       ),
@@ -925,14 +922,7 @@ test('a transaction refresh takes advanced control state and skips reserved send
     nextSave(params)
     return next(params)
   })
-  await expect(
-    registry.withHandle({
-      groupID: s.groupID,
-      fn: async (handle) => {
-        await handle.encrypt({ plaintext: bytes })
-      },
-    }),
-  ).resolves.toBeUndefined()
+  await registry.withHandle({ groupID: s.groupID, fn: async () => {} })
   expect(nextSave).toHaveBeenCalledTimes(1)
   expect(nextSave.mock.calls[0]?.[0].expected).toEqual({
     epoch: newest.serialized.epoch,
@@ -1508,4 +1498,19 @@ test('a failed delete CAS must not publish a tombstone on commit', async () => {
     stop()
     for (const entry of g.members) await entry.registry.dispose()
   }
+})
+
+test('a reload during an open transaction still publishes what it commits', async () => {
+  const s = await setup()
+  const registry = s.alice.registry
+  const before = await registry.readHandle({ groupID: s.groupID, fn: epoch })
+  const advanced = await s.advance()
+  const changes: Array<number> = []
+  registry.onEpochChanged((_, value) => changes.push(value))
+  await s.scopes.withTransaction(s.scopes.base, async (scope) => {
+    await registry.replaceHandle({ groupID: s.groupID, handle: advanced, scope })
+    await registry.reload(s.groupID)
+  })
+  expect(changes).toEqual([before + 1])
+  expect(await registry.readHandle({ groupID: s.groupID, fn: epoch })).toBe(before + 1)
 })

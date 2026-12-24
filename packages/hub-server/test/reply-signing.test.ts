@@ -34,7 +34,7 @@ test('createHub signs request results and refusals', async () => {
     })
     await expect(
       client.request('hub/v1/chain/info', { param: { chainID: 'A'.repeat(43) } }),
-    ).rejects.toMatchObject({ code: 'HUB_NODE_UNKNOWN' })
+    ).rejects.toMatchObject({ code: 'KM05', data: { reason: 'NODE_UNKNOWN' } })
     expect(client.verifiedServerID).toBe(identity.id)
   } finally {
     await client.dispose()

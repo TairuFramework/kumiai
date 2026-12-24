@@ -14,6 +14,7 @@ import {
   reissueLedgerTokens,
   settleLaneResult,
 } from '../src/commit-driver.js'
+import { PeerErrors } from '../src/error-registry.js'
 
 const landed: LaneResult = {}
 const build = async (): Promise<PendingCommit> => ({
@@ -75,14 +76,14 @@ describe('commitWithRecovery', () => {
     expect(f.events).toEqual(['commit', 'gather', 'commit', 'recover', 'commit'])
   })
 
-  test.each([
-    Object.assign(new Error('gate'), { name: 'RecoveryRequiredError' }),
-    { name: 'RecoveryRequiredError' },
-  ])('accepts a gate reconstructed by name: %j', async (error) => {
-    const f = fixture({ steps: [{ error }, { error }, { result: landed }] })
-    expect(await commitWithRecovery(f)).toBe(landed)
-    expect(f.recover).toHaveBeenCalledOnce()
-  })
+  test.each([PeerErrors.create('RECOVERY_REQUIRED'), PeerErrors.params('RECOVERY_REQUIRED')])(
+    'accepts a gate reconstructed by reason: %j',
+    async (error) => {
+      const f = fixture({ steps: [{ error }, { error }, { result: landed }] })
+      expect(await commitWithRecovery(f)).toBe(landed)
+      expect(f.recover).toHaveBeenCalledOnce()
+    },
+  )
 
   test('reissues recovery tokens before retrying the original build', async () => {
     const f = fixture({
@@ -300,10 +301,11 @@ describe('commitWithRecovery', () => {
   )
 })
 
-test('recovery recognition accepts only an instance or matching object name', () => {
+test('recovery recognition accepts a matching reason', () => {
+  expect(isRecoveryRequired({ name: 'RecoveryRequiredError' })).toBe(false)
   expect(isRecoveryRequired(gate())).toBe(true)
   expect(isRecoveryRequired(Object.assign(gate(), { name: 'RenamedError' }))).toBe(true)
-  expect(isRecoveryRequired({ name: 'RecoveryRequiredError' })).toBe(true)
+  expect(isRecoveryRequired(PeerErrors.params('RECOVERY_REQUIRED'))).toBe(true)
   for (const value of [
     null,
     undefined,

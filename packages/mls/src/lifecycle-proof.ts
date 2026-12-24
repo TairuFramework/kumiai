@@ -1,5 +1,10 @@
 import { assertCapabilityToken, checkCapability } from '@kokuin/capability'
-import { type ControllerLog, isControllerLog, LOG_TOO_LARGE, mergeLogs } from '@kokuin/controller'
+import {
+  ControllerErrors,
+  type ControllerLog,
+  isControllerLog,
+  mergeLogs,
+} from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID, verifyToken } from '@kokuin/token'
 
 import {
@@ -96,10 +101,8 @@ export async function mergeLifecycleProofLogs({
     })
     return { ...merged, chain: currentChainSegment(merged.chain) }
   } catch (cause) {
-    if (!(cause instanceof Error) || !cause.message.startsWith(LOG_TOO_LARGE)) throw cause
-    const error = new RevokeProofError('too-large')
-    error.cause = cause
-    throw error
+    if (!ControllerErrors.isDirect(cause, 'CONTROLLER_LOG_TOO_LARGE')) throw cause
+    throw new RevokeProofError('too-large', { cause })
   }
 }
 

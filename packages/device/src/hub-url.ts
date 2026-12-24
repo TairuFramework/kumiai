@@ -1,5 +1,6 @@
 import { isLoopbackHost, parseIPv4, parseIPv6 } from '@sozai/http-util'
 
+import { DeviceErrors } from './error-registry.js'
 import { HubAddressMissingError } from './errors.js'
 
 export type HubAddressesParams = {
@@ -55,12 +56,13 @@ export function assertHubDialAddress(address: string): string {
 export function createHubAddresses(params: HubAddressesParams = {}): HubAddresses {
   const canonical = (input: string): string => {
     const url = new URL(input)
-    if (url.username !== '' || url.password !== '') throw new Error('Hub URL refuses credentials')
+    if (url.username !== '' || url.password !== '')
+      throw DeviceErrors.create('HUB_URL_INVALID', { message: 'Hub URL refuses credentials' })
     url.hash = ''
     const allowHTTP =
       isLoopbackHubURL(url) || (params.allowPrivateHTTP === true && isPrivateHost(url.hostname))
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowHTTP))
-      throw new Error('Hub URL requires HTTPS')
+      throw DeviceErrors.create('HUB_URL_INVALID', { message: 'Hub URL requires HTTPS' })
     return url.toString()
   }
   const dialAll = async (storedURL: string): Promise<Array<string>> => {

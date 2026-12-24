@@ -123,13 +123,13 @@ function expectConnected(opener: TunnelSession, acceptor: TunnelSession): void {
   })
 }
 
-async function expectCode(result: Promise<unknown>, code: string): Promise<void> {
+async function expectRefusal(result: Promise<unknown>, detail: string): Promise<void> {
   const error = await result.then(
     () => undefined,
     (reason: unknown) => reason,
   )
   expect(error).toBeInstanceOf(TunnelMessageError)
-  expect(error).toMatchObject({ code })
+  expect(error).toMatchObject({ detail })
 }
 
 type SealAsParams = {
@@ -310,32 +310,38 @@ describe('handshake', () => {
 describe('opening checks', () => {
   test('refuses a peer that is no other member, and an invalid protocol', async () => {
     const { alice, bob } = await sides()
-    await expectCode(open(alice, alice), 'recipient')
+    await expectRefusal(open(alice, alice), 'recipient')
     const stranger = await randomIdentity()
-    await expectCode(
+    await expectRefusal(
       openTunnel({ ...alice, peerDID: stranger.id, protocol: PROTOCOL }),
       'recipient',
     )
-    await expectCode(
+    await expectRefusal(
       openTunnel({ ...alice, peerDID: 'did:peer:4broken:', protocol: PROTOCOL }),
       'recipient',
     )
     const peerDID = bob.group.credential.id
     for (const protocol of ['', 'a'.repeat(257), '\ud800'])
-      await expectCode(openTunnel({ ...alice, peerDID, protocol }), 'format')
+      await expectRefusal(openTunnel({ ...alice, peerDID, protocol }), 'format')
   })
 
   test('refuses an opening read at another place', async () => {
     const { alice, bob, carol } = await sides()
     const { message } = await open(alice, bob)
-    await expectCode(read({ at: carol, from: alice, message }), 'seal')
-    await expectCode(read({ at: bob, from: carol, message }), 'sender')
-    await expectCode(readTunnelOpen({ ...bob, message, senderDID: 'did:peer:4broken:' }), 'sender')
-    await expectCode(read({ at: bob, from: alice, message: message.with(8, 99) }), 'epoch')
-    await expectCode(read({ at: bob, from: alice, message: message.with(0, 2) }), 'format')
-    await expectCode(read({ at: bob, from: alice, message: new Uint8Array(32 * 1024 + 1) }), 'size')
+    await expectRefusal(read({ at: carol, from: alice, message }), 'seal')
+    await expectRefusal(read({ at: bob, from: carol, message }), 'sender')
+    await expectRefusal(
+      readTunnelOpen({ ...bob, message, senderDID: 'did:peer:4broken:' }),
+      'sender',
+    )
+    await expectRefusal(read({ at: bob, from: alice, message: message.with(8, 99) }), 'epoch')
+    await expectRefusal(read({ at: bob, from: alice, message: message.with(0, 2) }), 'format')
+    await expectRefusal(
+      read({ at: bob, from: alice, message: new Uint8Array(32 * 1024 + 1) }),
+      'size',
+    )
     for (const index of [9, 32, 33, message.length - 1])
-      await expectCode(
+      await expectRefusal(
         read({
           at: bob,
           from: alice,
@@ -360,7 +366,7 @@ describe('opening checks', () => {
       [{ acceptorDID: carolDID }, 'recipient'],
       [{ acceptorDID: stranger }, 'recipient'],
     ]
-    for (const [change, code] of cases) {
+    for (const [change, detail] of cases) {
       const plaintext = await signAs(alice.group, { ...statement, ...change })
       const message = sealAs({
         epoch: bob.epoch,
@@ -368,7 +374,7 @@ describe('opening checks', () => {
         topicID: opening.topicID,
         plaintext,
       })
-      await expectCode(read({ at: bob, from: alice, message }), code)
+      await expectRefusal(read({ at: bob, from: alice, message }), detail)
     }
     for (const senderDID of [bobDID, stranger]) {
       const plaintext = await signAs(alice.group, { ...statement, openerDID: senderDID })
@@ -378,7 +384,7 @@ describe('opening checks', () => {
         topicID: opening.topicID,
         plaintext,
       })
-      await expectCode(readTunnelOpen({ ...bob, message, senderDID }), 'sender')
+      await expectRefusal(readTunnelOpen({ ...bob, message, senderDID }), 'sender')
     }
   })
 
@@ -399,7 +405,7 @@ describe('opening checks', () => {
       const changed = encodeSignedStatement(signed)
       const message = sealAs({ ...place, plaintext: changed })
       const request = await read({ at: bob, from: alice, message })
-      await expectCode(request.verify(), 'signature')
+      await expectRefusal(request.verify(), 'signature')
       await expect(request.accept()).rejects.toThrow('not verified')
       await expect(request.refuse('busy')).rejects.toThrow('not verified')
     }
@@ -416,7 +422,7 @@ describe('opening checks', () => {
       plaintext: await signAs(carol.group, statement),
     })
     const request = await read({ at: bob, from: alice, message })
-    await expectCode(request.verify(), 'signature')
+    await expectRefusal(request.verify(), 'signature')
   })
 
   test('an answer statement is no opening', async () => {
@@ -432,7 +438,7 @@ describe('opening checks', () => {
       reason: 'busy',
     })
     const message = sealAs({ epoch: bob.epoch, kind: 'open', topicID: opening.topicID, plaintext })
-    await expectCode(read({ at: bob, from: alice, message }), 'format')
+    await expectRefusal(read({ at: bob, from: alice, message }), 'format')
   })
 
   test('a malformed public key fails as a KEM error, and leaves no answer', async () => {
@@ -449,7 +455,7 @@ describe('opening checks', () => {
       }),
     })
     const request = await verified({ at: bob, from: alice, message })
-    await expectCode(request.accept(), 'kem')
+    await expectRefusal(request.accept(), 'kem')
     await expect(request.refuse('unsupported')).resolves.toBeInstanceOf(Uint8Array)
   })
 
@@ -509,7 +515,7 @@ describe('one answer', () => {
     const other = await open(alice, bob)
     const request = await verified({ at: bob, from: alice, message: opening.message })
     const { message, session } = await request.accept()
-    await expectCode(other.readAnswer(message), 'seal')
+    await expectRefusal(other.readAnswer(message), 'seal')
     const moved = sealAs({
       epoch: alice.epoch,
       kind: 'answer',
@@ -521,7 +527,7 @@ describe('one answer', () => {
         message,
       }),
     })
-    await expectCode(other.readAnswer(moved), 'mismatch')
+    await expectRefusal(other.readAnswer(moved), 'mismatch')
     expectConnected(acceptedSession(await opening.readAnswer(message)), session)
   })
 
@@ -543,16 +549,16 @@ describe('one answer', () => {
       [{ openerDID: carol.group.credential.id }, 'recipient'],
       [{ openDigest: new Uint8Array(32) }, 'mismatch'],
     ]
-    for (const [change, code] of cases) {
+    for (const [change, detail] of cases) {
       const plaintext = await signAs(bob.group, { ...statement, ...change })
-      await expectCode(opening.readAnswer(sealAs({ ...place, plaintext })), code)
+      await expectRefusal(opening.readAnswer(sealAs({ ...place, plaintext })), detail)
     }
     const byCarol = await signAs(carol.group, statement)
-    await expectCode(opening.readAnswer(sealAs({ ...place, plaintext: byCarol })), 'signature')
+    await expectRefusal(opening.readAnswer(sealAs({ ...place, plaintext: byCarol })), 'signature')
     const plaintext = unsealAs({ ...place, message })
     for (const index of [plaintext.length - 1, plaintext.length - 64 - 4 - 1]) {
       const changed = plaintext.with(index, (plaintext[index] ?? 0) ^ 1)
-      await expectCode(opening.readAnswer(sealAs({ ...place, plaintext: changed })), 'signature')
+      await expectRefusal(opening.readAnswer(sealAs({ ...place, plaintext: changed })), 'signature')
     }
     const asOpen = unsealAs({
       epoch: alice.epoch,
@@ -560,10 +566,10 @@ describe('one answer', () => {
       topicID: opening.topicID,
       message: opening.message,
     })
-    await expectCode(opening.readAnswer(sealAs({ ...place, plaintext: asOpen })), 'format')
-    await expectCode(opening.readAnswer(sealAs({ ...place, kind: 'open', plaintext })), 'seal')
-    await expectCode(opening.readAnswer(message.with(8, 99)), 'epoch')
-    await expectCode(opening.readAnswer(new Uint8Array(32 * 1024 + 1)), 'size')
+    await expectRefusal(opening.readAnswer(sealAs({ ...place, plaintext: asOpen })), 'format')
+    await expectRefusal(opening.readAnswer(sealAs({ ...place, kind: 'open', plaintext })), 'seal')
+    await expectRefusal(opening.readAnswer(message.with(8, 99)), 'epoch')
+    await expectRefusal(opening.readAnswer(new Uint8Array(32 * 1024 + 1)), 'size')
     for (let length = 0; length < message.length; length++)
       await expect(opening.readAnswer(message.subarray(0, length))).rejects.toBeInstanceOf(
         TunnelMessageError,
@@ -592,7 +598,7 @@ describe('epoch changes', () => {
     await expect(read({ at: bob, from: alice, message })).rejects.toBeInstanceOf(
       TunnelEpochChangedError,
     )
-    await expectCode(read({ at: await side(bob.group), from: alice, message }), 'epoch')
+    await expectRefusal(read({ at: await side(bob.group), from: alice, message }), 'epoch')
   })
 
   test('a handle of another group or branch does not fit the attempt', async () => {
@@ -722,7 +728,7 @@ describe('epoch changes', () => {
     await committed
     expect(decodeSealedMessage(message).epoch).toBe(before)
     expect(alice.group.epoch).toBe(before + 1n)
-    await expectCode(read({ at: await side(alice.group), from: bob, message }), 'epoch')
+    await expectRefusal(read({ at: await side(alice.group), from: bob, message }), 'epoch')
   })
 })
 
@@ -831,11 +837,11 @@ describe('peer status', () => {
     await expect(checkTunnelPeer({ group: alice.group, peer: opening.peer })).resolves.toBe(
       'lapsed',
     )
-    await expectCode(opening.readAnswer(message), 'lapsed')
+    await expectRefusal(opening.readAnswer(message), 'lapsed')
     const lapsed = await side(withCarol.newGroup)
     const carol = await side(withCarol.joined)
     const late = await open(lapsed, carol)
-    await expectCode(
+    await expectRefusal(
       (await read({ at: carol, from: lapsed, message: late.message })).verify(),
       'lapsed',
     )
@@ -924,7 +930,7 @@ describe('disposal', () => {
     await expect(read({ at: bob, from: alice, message })).resolves.toBeDefined()
   })
 
-  test('a KEM failure has its own code, keeps the cause and overwrites the one-time key', async () => {
+  test('a KEM failure has its own detail, keeps the cause and overwrites the one-time key', async () => {
     const { alice, bob } = await sides()
     const cause = new Error('No key pair')
     const keys: Array<Uint8Array> = []
@@ -934,13 +940,13 @@ describe('disposal', () => {
     })
     const failed = open(alice, bob)
     await expect(failed).rejects.toBeInstanceOf(TunnelMessageError)
-    await expect(failed).rejects.toMatchObject({ code: 'kem', cause })
+    await expect(failed).rejects.toMatchObject({ detail: 'kem', cause })
     expect(keys).toEqual([ZERO])
     const opening = await open(alice, bob)
     const request = await verified({ at: bob, from: alice, message: opening.message })
     const encapsulation = new Error('No encapsulation')
     vi.spyOn(XWING_KEM, 'encap').mockRejectedValueOnce(encapsulation)
-    await expect(request.accept()).rejects.toMatchObject({ code: 'kem', cause: encapsulation })
+    await expect(request.accept()).rejects.toMatchObject({ detail: 'kem', cause: encapsulation })
     await expect(request.accept()).resolves.toBeDefined()
   })
 
@@ -998,7 +1004,7 @@ describe('disposal', () => {
     const { message, session } = await request.accept()
     const cause = new Error('No decapsulation')
     vi.spyOn(XWING_KEM, 'decap').mockRejectedValueOnce(cause)
-    await expect(opening.readAnswer(message)).rejects.toMatchObject({ code: 'kem', cause })
+    await expect(opening.readAnswer(message)).rejects.toMatchObject({ detail: 'kem', cause })
     expectConnected(acceptedSession(await opening.readAnswer(message)), session)
   })
 

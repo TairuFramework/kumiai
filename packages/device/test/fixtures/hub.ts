@@ -1,7 +1,7 @@
 import { blake3B64U } from '@kokuin/crypto'
 import type { MultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
-import type { HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
+import { HubClientErrors, type HubLikeEvent, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type {
   HubBaseSubscribeParams,
   HubConnectionGate,
@@ -108,6 +108,8 @@ async function createHub(serverDID: string) {
     serverDID,
     calls: 0,
     repliesLost: false,
+    lostReply: () =>
+      HubClientErrors.create('HUB_REQUEST_INTERRUPTED', { message: 'hub connection lost' }),
     open,
     down: false,
     unreachable: false,
@@ -132,6 +134,7 @@ async function createHub(serverDID: string) {
     },
     leases: [] as Array<string>,
     released: [] as Array<string>,
+    onDispose: () => {},
     beforeReleased: async () => {},
     lease: (_url: string): ReconnectingDeviceHub => {
       throw new Error('Hub is not ready')
@@ -188,14 +191,14 @@ async function createHub(serverDID: string) {
           if (!('retain' in params) || params.retain !== 'log') await hub.beforeLive(params)
           const result = await log.publish(params)
           replyLost = isCommit(params) && hub.repliesLost
-          if (replyLost) throw new Error('hub connection lost')
+          if (replyLost) throw hub.lostReply()
           if (isCommit(params)) hub.commits++
           else if ('retain' in params && params.retain === 'log') hub.messages++
           return result
         }),
       fetchTopic: (params) =>
         online(async () => {
-          if (hub.repliesLost && replyLost) throw new Error('hub connection lost')
+          if (hub.repliesLost && replyLost) throw hub.lostReply()
           return log.fetchTopic(params)
         }),
       subscribe: (params) =>
@@ -231,6 +234,7 @@ async function createHub(serverDID: string) {
         hub.leases.splice(hub.leases.indexOf(url), 1)
         hub.released.push(url)
         await hub.beforeReleased()
+        hub.onDispose()
       },
     }
   }
@@ -284,9 +288,9 @@ function observe() {
         await observed.afterCommit()
         return value
       })
-    runtime.stop = async (error) => {
+    runtime.stop = async (error, options) => {
       stops.push(error)
-      await stop(error)
+      await stop(error, options)
       if (error instanceof HubChangingError) await observed.afterStop()
     }
     runtimes.push(runtime)
@@ -335,7 +339,10 @@ export async function setup(params: SetupParams = {}) {
   const faults = {
     messages: false,
     commitReply: false,
-    records: false,
+    records: false as boolean | Error,
+    markAccepted: null as Error | null,
+    cursor: null as Error | null,
+    switchReply: null as Error | null,
     put: async () => {},
     detach: async () => {},
     moveCallbacks: true,
@@ -344,15 +351,31 @@ export async function setup(params: SetupParams = {}) {
   const delivered: Array<string> = []
   let lost = false
   const silent = new Set<MemoryScope>()
+  const switching = new Set<MemoryScope>()
   const wrap = (storage: Storage): DeviceStorage<MemoryScope> => ({
     ...storage,
+    withTransaction: async (scope, fn) => {
+      let current: MemoryScope | undefined
+      const result = await storage.withTransaction(scope, async (tx) => {
+        current = tx
+        return fn(tx)
+      })
+      if (current != null && switching.delete(current) && faults.switchReply != null) {
+        const error = faults.switchReply
+        faults.switchReply = null
+        faults.records = error
+        throw error
+      }
+      return result
+    },
     onCommit: (scope, callback) => {
       storage.onCommit(scope, () => {
         if (!silent.has(scope)) callback()
       })
     },
     device: async (scope) => {
-      if (faults.records && scope === storage.base) throw new Error('record read failed')
+      if (faults.records !== false && scope === storage.base)
+        throw faults.records === true ? new Error('record read failed') : faults.records
       const device = await storage.device(scope)
       return {
         ...device,
@@ -360,6 +383,15 @@ export async function setup(params: SetupParams = {}) {
           ...device.groups,
           replace: async (record) => {
             if (record.hubChange != null && !faults.moveCallbacks) silent.add(scope)
+            const before = await device.groups.get(record.groupID)
+            if (
+              faults.switchReply != null &&
+              before != null &&
+              before.designatedHubURL !== record.designatedHubURL
+            ) {
+              silent.add(scope)
+              switching.add(scope)
+            }
             return device.groups.replace(record)
           },
         },
@@ -369,8 +401,19 @@ export async function setup(params: SetupParams = {}) {
       const ports = await storage.group(scope, groupID)
       return {
         ...ports,
+        commitJournal: {
+          ...ports.commitJournal,
+          markAccepted: async (input) => {
+            if (faults.markAccepted != null) throw faults.markAccepted
+            await ports.commitJournal.markAccepted(input)
+          },
+        },
         appOutbox: {
           ...ports.appOutbox,
+          getCommitCursor: async () => {
+            if (faults.cursor != null) throw faults.cursor
+            return ports.appOutbox.getCommitCursor()
+          },
           put: async (entry) => {
             await faults.put()
             await ports.appOutbox.put(entry)

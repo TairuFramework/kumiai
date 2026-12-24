@@ -1,3 +1,7 @@
+import { CodedError } from '@sozai/error'
+
+import { TunnelErrors } from './error-registry.js'
+
 export class FrameDecodeError extends Error {
   override name = 'FrameDecodeError'
 }
@@ -10,16 +14,25 @@ export class DecryptError extends Error {
   override name = 'DecryptError'
 }
 
-export class DuplicateFrameError extends Error {
+export class DuplicateFrameError extends CodedError {
   override name = 'DuplicateFrameError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(TunnelErrors.params('FRAME_DUPLICATE', { ...options, message }))
+  }
 }
 
-export class ExpiredFrameError extends Error {
+export class ExpiredFrameError extends CodedError {
   override name = 'ExpiredFrameError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(TunnelErrors.params('FRAME_EXPIRED', { ...options, message }))
+  }
 }
 
-export class RetiredFrameError extends Error {
+export class RetiredFrameError extends CodedError {
   override name = 'RetiredFrameError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(TunnelErrors.params('FRAME_RETIRED', { ...options, message }))
+  }
 }
 
 export class EncryptError extends Error {

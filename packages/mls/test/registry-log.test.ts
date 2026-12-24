@@ -217,7 +217,7 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
     },
   }
   await expect(verifyLifecycleProof({ group, verified: clock })).rejects.toMatchObject({
-    reason: 'effects-mismatch',
+    detail: 'effects-mismatch',
   })
   await expect(
     async () =>
@@ -227,7 +227,7 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
         state: group.registry,
         controllerID: f.did,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
 })
 
 test('seed at a later position, or into a recorded log, is refused', async () => {
@@ -366,7 +366,7 @@ for (const descendant of [false, true]) {
       await expect(
         async () =>
           await ingestControllerLog({ controller: did, recorded, proof: { chain: [], events } }),
-      ).rejects.toThrow(expect.objectContaining({ reason: 'not-endorsed' }))
+      ).rejects.toThrow(expect.objectContaining({ detail: 'not-endorsed' }))
       const result = await replay(did, [
         entry({ did, op: 'seed', proof: recorded }),
         entry({ did, op: 'log', proof: { chain: [], events } }),
@@ -402,7 +402,7 @@ test("removed member's concurrent counter-removal is refused even under a descen
   const before = structuredClone(recorded)
   await expect(
     async () => await ingestControllerLog({ controller: did, recorded, proof }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'not-endorsed' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'not-endorsed' }))
   expect(recorded).toEqual(before)
 })
 
@@ -447,7 +447,7 @@ test('endorsement checks introduced events beyond the stored saturation prefix',
   await expect(
     async () =>
       await ingestControllerLog({ controller: did, recorded, proof: { chain: [], events } }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'not-endorsed' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'not-endorsed' }))
 }, 180_000)
 
 test('author removed only within the same delta passes', async () => {
@@ -531,7 +531,7 @@ test.each([
         registry: state,
       }),
   ).rejects.toThrow(
-    expect.objectContaining({ reason: kind === 'generation' ? 'needs-reset' : 'effects-mismatch' }),
+    expect.objectContaining({ detail: kind === 'generation' ? 'needs-reset' : 'effects-mismatch' }),
   )
   const result = await replay(did, [
     entry({ did, op: 'seed', proof: log }),
@@ -579,7 +579,7 @@ test('chain fork is refused and the prior log is kept', async () => {
         recorded: prior,
         proof: { chain: [...log.chain, right], events: [] },
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'detached' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'detached' }))
   const result = await replay(did, [
     entry({ did, op: 'seed', proof: prior }),
     entry({ did, op: 'log', proof: { chain: [...log.chain, right], events: [] } }),

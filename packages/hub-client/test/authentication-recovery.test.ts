@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises'
 import { RequestError, ServerAuthenticationError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
+import { EnkakuErrors } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import {
   createUnsignedToken,
@@ -22,12 +23,18 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0).reverse()) await dispose()
 })
 
-test('only a local EK13 authentication error is an access denial', () => {
-  expect(isAccessDenied(new ServerAuthenticationError({ code: 'EK13' }))).toBe(true)
-  for (const code of ['EK11', 'EK12', 'EK14'] as const) {
-    expect(isAccessDenied(new ServerAuthenticationError({ code }))).toBe(false)
+test('only a local REPLY_IDENTITY_MISMATCH authentication error is an access denial', () => {
+  expect(isAccessDenied(new ServerAuthenticationError({ reason: 'REPLY_IDENTITY_MISMATCH' }))).toBe(
+    true,
+  )
+  for (const reason of ['REPLY_UNSIGNED', 'REPLY_INVALID_SIGNATURE', 'REPLY_UNBOUND'] as const) {
+    expect(isAccessDenied(new ServerAuthenticationError({ reason }))).toBe(false)
   }
-  expect(isAccessDenied(new RequestError({ code: 'EK13', message: 'remote code' }))).toBe(false)
+  expect(
+    isAccessDenied(
+      new RequestError(EnkakuErrors.params('REPLY_IDENTITY_MISMATCH', { message: 'remote code' })),
+    ),
+  ).toBe(false)
 })
 
 function scriptedHub(
@@ -75,7 +82,12 @@ function scriptedHub(
               refuse = false
               await wire.server.write(
                 createUnsignedToken({
-                  payload: { typ: 'error', rid, code: 'EK15', msg: 'Missing document', data: {} },
+                  payload: {
+                    typ: 'error',
+                    rid,
+                    ...EnkakuErrors.params('DOCUMENT_MISSING'),
+                    msg: 'Missing document',
+                  },
                 }),
               )
               continue
@@ -140,7 +152,7 @@ function scriptedHub(
   }
 }
 
-test('direct subscribe rejects EK11 while the receive channel stays open', async () => {
+test('direct subscribe rejects REPLY_UNSIGNED while the receive channel stays open', async () => {
   const f = scriptedHub()
   f.setUnsigned(true)
   await expect(f.subscribe('A'.repeat(43))).rejects.toBeInstanceOf(ServerAuthenticationError)
@@ -185,7 +197,7 @@ test('retryNow reports an authentication failure in retained topics', async () =
 })
 
 for (const path of ['open', 'topic retry', 'retryNow'] as const) {
-  test(`a local EK13 during ${path} runs host repair with receive still open`, async () => {
+  test(`a local REPLY_IDENTITY_MISMATCH during ${path} runs host repair with receive still open`, async () => {
     let repairs = 0
     const f = scriptedHub(async () => {
       repairs++
@@ -228,9 +240,11 @@ for (const reconnect of [false, true]) {
 }
 
 test('a missing document is not an access denial', () => {
-  expect(isAccessDenied(new RequestError({ code: 'EK15', message: 'Missing document' }))).toBe(
-    false,
-  )
+  expect(
+    isAccessDenied(
+      new RequestError(EnkakuErrors.params('DOCUMENT_MISSING', { message: 'Missing document' })),
+    ),
+  ).toBe(false)
 })
 
 test('a short reply from an unknown identity is not a mismatch', async () => {
@@ -240,7 +254,10 @@ test('a short reply from an unknown identity is not a mismatch', async () => {
     return false
   })
   f.changeSigner(await deviceIdentity())
-  await expect(f.subscribe('A'.repeat(43))).rejects.toMatchObject({ code: 'EK12' })
+  await expect(f.subscribe('A'.repeat(43))).rejects.toMatchObject({
+    code: 'EK09',
+    data: { reason: 'REPLY_INVALID_SIGNATURE' },
+  })
   expect(repairs).toBe(0)
 })
 
