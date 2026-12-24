@@ -38,8 +38,9 @@ This state is absent from `failedGroups()` and appears in `hubStatus` events.
 `retryHubs()` releases failed connection state and builds fresh runtimes behind existing group and protocol objects.
 It still refuses a different store. Transient connection failures recover without this call.
 The call waits up to 5 seconds for the restarted groups to start or fail again. A group that takes longer keeps starting.
-A call made while another one runs joins it. If a group failed that the running call has not tried, it runs once more first.
-A `groupFailed` listener can therefore always call `retryHubs()`: a group that fails again within that wait is not tried again until a later call.
+A call made while another one runs joins it. If a group failed that the running call has not tried, it makes another pass for that group first.
+One call tries each group at most once, however many groups fail while it runs, so a `groupFailed` listener can always call `retryHubs()` and every call ends.
+A group that takes longer than the wait can fail after the call has ended. Calling `retryHubs()` then starts it again.
 
 `joined` and `stateChanged` hooks run in the same transaction as the corresponding MLS and group records.
 A throwing hook rolls everything back. Hooks use their transaction scope for app writes.

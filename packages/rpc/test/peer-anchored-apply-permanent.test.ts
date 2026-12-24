@@ -186,11 +186,12 @@ const failedDelivery = async () => {
   return { ...f, commit, failure, idle }
 }
 
-test('a walk that succeeds elsewhere stops the retry', async () => {
+test('a walk that succeeds elsewhere leaves one last pass', async () => {
   const f = await failedDelivery()
   f.commit.heal()
   await f.member.peer.resync()
   expect(f.mls.epoch()).toBe(2)
+  await vi.advanceTimersByTimeAsync(10_000)
   const fetches = vi.spyOn(f.hub, 'fetchTopic')
   await vi.advanceTimersByTimeAsync(300_000)
   expect(f.attempts).toHaveLength(2)

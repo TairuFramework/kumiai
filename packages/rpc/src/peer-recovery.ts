@@ -288,6 +288,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
       return failed('log-closed')
     }
     let refusals = 0
+    let hasOnlyBootstrapLeft = false
     try {
       const anchored = (await port.hubAnchor()) != null
       state.recoveryResumed = false
@@ -830,10 +831,14 @@ export function createRecovery(params: RecoveryParams): Recovery {
           }
           assertLive()
 
-          await owed.settleHeldEntries({
+          hasOnlyBootstrapLeft = true
+          await ledgerBootstrap.settleBootstrap({
             port,
-            bootstrapEntries: state.awaitingBootstrap?.entries ?? inFlight,
+            attemptID,
+            trigger,
+            entries: state.awaitingBootstrap?.entries ?? inFlight,
           })
+          ledgerBootstrap.bootstrapReported()
           state.bootstrapHealRequested = false
           state.recoveryGeneration += 1
           clearRecoveryRetry()
@@ -856,7 +861,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
         lane.emitRecovery({ ...base, phase: 'failed', reason: 'disposed' })
         throw error instanceof PeerDisposedError ? error : new PeerDisposedError('Peer is disposed')
       }
-      retryRecovery()
+      if (!hasOnlyBootstrapLeft || recoveryBlock() != null) retryRecovery()
       if (error instanceof RecoveryConsistencyError || error instanceof RecoveryRecordError)
         reportBlock(
           error,

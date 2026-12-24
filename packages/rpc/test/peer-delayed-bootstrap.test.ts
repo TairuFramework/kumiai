@@ -5,6 +5,7 @@ import { describe, expect, type MockInstance, test, vi } from 'vitest'
 import { PeerDisposedError } from '../src/errors.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
+import { decodeOwedIntent } from '../src/recovery-record.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
@@ -110,6 +111,28 @@ describe('delayed ledger bootstrap', () => {
     await disposal
     expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(0)
     await bob.peer.dispose()
+  })
+
+  test('a recovery whose last write loses its reply is reported as bootstrapped once', async () => {
+    const state = await setup(0xcc)
+    const { alice, bob, events } = state
+    state.stopLying()
+    const put = alice.recoveryJournal.putIntent.bind(alice.recoveryJournal)
+    let lost = false
+    vi.spyOn(alice.recoveryJournal, 'putIntent').mockImplementation(async (intent) => {
+      await put(intent)
+      if (lost || decodeOwedIntent(intent).awaitingBootstrap != null) return
+      lost = true
+      throw new Error('reply lost')
+    })
+    await expect(alice.peer.recover()).rejects.toThrow('reply lost')
+    await expect
+      .poll(() => events.map((event) => event.phase), { timeout: 5000 })
+      .toEqual(['started', 'failed', 'bootstrapped'])
+    expect(new Set(events.map((event) => event.attemptID)).size).toBe(1)
+    expect((await alice.peer.replay()).reenact).toEqual([owed])
+    expect(events).toHaveLength(3)
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
   })
 
   test('an adopted rejoin records its commit before acceptance rejects', async () => {

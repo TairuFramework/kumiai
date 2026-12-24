@@ -7,7 +7,7 @@ import type { PeerLane } from './peer-lane.js'
 import type { OwedIntent } from './peer-owed-intent.js'
 import type { PeerRendezvous } from './peer-rendezvous.js'
 import type { PeerState } from './peer-state.js'
-import type { GroupPeerParams } from './peer-types.js'
+import type { GroupPeerParams, RecoveryTrigger } from './peer-types.js'
 import { encodeLedgerRequest } from './recovery.js'
 
 export type LedgerBootstrapHost = Pick<GroupPeerParams<Record<string, ProtocolDefinition>>, 'mls'>
@@ -23,25 +23,23 @@ export type LedgerBootstrapParams = {
   monotonicNow: () => number
   recoveryTimeoutMs: number
   recoveryDeadlineMs: number
-  ready: () => Promise<void>
-  replayJournal: () => Promise<boolean>
-  rebuildEpoch: () => Promise<void>
-  healIfRequested: () => Promise<void>
-  pullCommits: () => Promise<boolean>
   repairRejoin: () => Promise<void>
   isLogClosed: () => boolean
   assertLive: () => void
   requestAppPull: () => void
-  passFailed: (error: unknown) => void
+  owePass: () => void
 }
+
+export type BootstrapAttempt = { attemptID: string; trigger: RecoveryTrigger }
+export type SettleBootstrapParams = BootstrapAttempt & { port: GroupMLS; entries: Array<string> }
 
 export type LedgerBootstrap = {
   inFlightBootstraps: Set<Promise<void>>
-  armLedgerRetry: () => void
+  settleBootstrap: (params: SettleBootstrapParams) => Promise<void>
+  bootstrapReported: () => void
   finalizeBootstrap: (port: GroupMLS) => Promise<void>
   finishBootstrap: (port: GroupMLS) => Promise<void>
   ensureLedger: (deadline: number) => Promise<boolean>
-  clearRetry: () => void
   finishGathers: () => void
 }
 
@@ -56,47 +54,30 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
     monotonicNow,
     recoveryTimeoutMs,
     recoveryDeadlineMs,
-    ready,
-    replayJournal,
-    rebuildEpoch,
-    healIfRequested,
-    pullCommits,
     repairRejoin,
     isLogClosed,
     assertLive,
     requestAppPull,
-    passFailed,
+    owePass,
   } = params
   const { mls } = params.host
   const inFlightBootstraps = new Set<Promise<void>>()
   const ledgerGatherFinishes = new Set<() => void>()
 
-  let ledgerRetryTimer: ReturnType<typeof setTimeout> | undefined
-  const armLedgerRetry = (): void => {
-    if (state.disposed || isLogClosed() || ledgerRetryTimer != null) return
-    ledgerRetryTimer = setTimeout(() => {
-      ledgerRetryTimer = undefined
-      if (state.disposed) return
-      let ledgerReady = false
-      void ready()
-        .then(() => {
-          if (state.disposed) return
-          return lane.runSerial(async () => {
-            if (state.disposed || isLogClosed()) return
-            const replayed = await replayJournal()
-            if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-              ledgerReady = true
-              await finalizeBootstrap(mls)
-            }
-            if (state.disposed) return
-            const pulled = await pullCommits()
-            if (!state.disposed && (replayed || pulled)) await rebuildEpoch()
-          })
-        })
-        .catch(passFailed)
-        .then(() => (ledgerReady ? healIfRequested() : undefined))
-    }, state.ledgerRetryBackoff)
-    state.ledgerRetryBackoff = Math.min(state.ledgerRetryBackoff * 2, 60_000)
+  let owedEvent: BootstrapAttempt | undefined
+
+  const settleBootstrap = async ({
+    port,
+    entries,
+    ...attempt
+  }: SettleBootstrapParams): Promise<void> => {
+    owedEvent = attempt
+    try {
+      await owed.settleHeldEntries({ port, bootstrapEntries: entries })
+    } catch (error) {
+      owePass()
+      throw error
+    }
   }
 
   const finalizeBootstrap = async (port: GroupMLS): Promise<void> => {
@@ -105,20 +86,25 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
   }
 
   const finishBootstrap = async (port: GroupMLS): Promise<void> => {
-    if (state.awaitingBootstrap == null) return
-    if (
-      state.awaitingBootstrap.publishID != null &&
-      (state.unresolvedRecoveryPublication ||
-        state.recordBlock != null ||
-        state.consistencyBlock != null ||
-        state.pendingRecovery?.record.publishID === state.awaitingBootstrap.publishID ||
-        state.openRecoveryRecord?.publishID === state.awaitingBootstrap.publishID)
-    )
-      return
-    const { attemptID, trigger, entries } = state.awaitingBootstrap
-    await repairRejoin()
-    assertLive()
-    await owed.settleHeldEntries({ port, bootstrapEntries: entries })
+    const awaiting = state.awaitingBootstrap
+    if (awaiting != null) {
+      if (
+        awaiting.publishID != null &&
+        (state.unresolvedRecoveryPublication ||
+          state.recordBlock != null ||
+          state.consistencyBlock != null ||
+          state.pendingRecovery?.record.publishID === awaiting.publishID ||
+          state.openRecoveryRecord?.publishID === awaiting.publishID)
+      )
+        return
+      const { attemptID, trigger, entries } = awaiting
+      await repairRejoin()
+      assertLive()
+      await settleBootstrap({ port, attemptID, trigger, entries })
+    }
+    if (owedEvent == null) return
+    const attempt = owedEvent
+    owedEvent = undefined
     if (state.bootstrapHealRequested) {
       state.healRequested = false
       state.bootstrapHealRequested = false
@@ -127,7 +113,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
     lane.closeEpisode()
     requestAppPull()
     if (state.commitTopicID != null) {
-      lane.emitRecovery({ phase: 'bootstrapped', groupID: state.commitTopicID, attemptID, trigger })
+      lane.emitRecovery({ phase: 'bootstrapped', groupID: state.commitTopicID, ...attempt })
     }
   }
 
@@ -206,14 +192,13 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
 
   return {
     inFlightBootstraps,
-    armLedgerRetry,
+    settleBootstrap,
+    bootstrapReported: () => {
+      owedEvent = undefined
+    },
     finalizeBootstrap,
     finishBootstrap,
     ensureLedger,
-    clearRetry: () => {
-      if (ledgerRetryTimer != null) clearTimeout(ledgerRetryTimer)
-      ledgerRetryTimer = undefined
-    },
     finishGathers: () => {
       for (const finish of [...ledgerGatherFinishes]) finish()
     },

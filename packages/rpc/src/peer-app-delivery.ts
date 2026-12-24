@@ -1,6 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { defer } from '@sozai/async'
-import { getReporter } from '@sozai/log'
 
 import { RollbackSuspectedError } from './adoption-errors.js'
 import {
@@ -10,7 +9,7 @@ import {
   createAppLane,
 } from './app-lane.js'
 import { createAppOutboxAcceptance } from './app-outbox.js'
-import type { GroupMLS, PendingAppFrame } from './crypto.js'
+import type { PendingAppFrame } from './crypto.js'
 import { asLogPosition } from './cursor.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import { notifyHost } from './host-notice.js'
@@ -21,8 +20,6 @@ import type { PeerLane } from './peer-lane.js'
 import type { PeerState } from './peer-state.js'
 import type { GroupPeerMLSParams, GroupPeerParams } from './peer-types.js'
 import { protocolTopic } from './topic.js'
-
-const report = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
 
 export type AppDeliveryHost = Pick<
   GroupPeerParams<Record<string, ProtocolDefinition>>,
@@ -53,16 +50,13 @@ export type AppDeliveryParams = {
   logSource: string
   localDID: string
   monotonicNow: () => number
-  recoveryTimeoutMs: number
   appLogRetentionSeconds: number
   resolveTopic: (tag: string) => string
   ready: () => Promise<void>
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
   sealForSegment: EpochRuntime['sealForSegment']
-  ensureLedger: (deadline: number) => Promise<boolean>
-  finalizeBootstrap: (port: GroupMLS) => Promise<void>
-  reconcileCommits: () => Promise<void>
+  runPass: () => Promise<unknown>
   healIfRequested: () => Promise<void>
   heldJournalID: () => string | undefined
   logSendsHeld: () => boolean
@@ -75,20 +69,9 @@ export type AppDeliveryParams = {
 export type AppDelivery = {
   appLane: AppLane
   pendingRestoreAborted: Promise<void>
-  armAppPull: (delay: number) => void
-  requestAppPull: () => void
-  requestOwedRead: () => void
-  retryAppPull: () => void
-  awaitAppPull: () => Promise<void>
-  isAppPullActive: () => boolean
-  setWalkRetry: (wanted: boolean) => void
-  passFailed: (error: unknown) => void
-  holdWalkRetry: (held: boolean) => void
   initAppDelivery: () => void
   restorePending: () => Promise<void>
   stopPendingRestore: () => void
-  clearAppPullTimer: () => void
-  releaseAppPull: () => void
 }
 
 export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
@@ -100,16 +83,13 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     logSource,
     localDID,
     monotonicNow,
-    recoveryTimeoutMs,
     appLogRetentionSeconds,
     resolveTopic,
     ready,
     replayJournal,
     rebuildEpoch,
     sealForSegment,
-    ensureLedger,
-    finalizeBootstrap,
-    reconcileCommits,
+    runPass,
     healIfRequested,
     heldJournalID,
     logSendsHeld,
@@ -194,140 +174,6 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     },
   })
 
-  let appPullActive = false
-  let appPullTimer: ReturnType<typeof setTimeout> | undefined
-  let appPullRetryNow = false
-  const appPullWaiters = new Set<() => void>()
-  let walkRetryWanted = false
-  let walkRetryHeld = false
-  let walkRetryArmed = false
-  const armWalkRetry = (): void => {
-    if (!walkRetryWanted || walkRetryHeld || appPullActive || appPullTimer != null) return
-    armAppPull(state.appPullBackoff)
-    walkRetryArmed = true
-    state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
-  }
-  const cancelWalkRetry = (): void => {
-    if (!walkRetryArmed) return
-    clearTimeout(appPullTimer)
-    appPullTimer = undefined
-    walkRetryArmed = false
-  }
-  const setWalkRetry = (wanted: boolean): void => {
-    if (!wanted) {
-      if (walkRetryWanted && !appPullActive) state.appPullBackoff = 1000
-      cancelWalkRetry()
-    }
-    walkRetryWanted = wanted
-    armWalkRetry()
-  }
-  const reportPassFailure = (error: unknown): void => {
-    if (state.disposed || state.lifecycle?.reportFailure(error) === true) return
-    report(
-      'A pass over the commit log failed. The group stays as it is until a retry works.',
-      error,
-    )
-  }
-  const passFailed = (error: unknown): void => {
-    if (state.disposed) return
-    reportPassFailure(error)
-    setWalkRetry(true)
-  }
-  const holdWalkRetry = (held: boolean): void => {
-    walkRetryHeld = held
-    if (held) cancelWalkRetry()
-    else armWalkRetry()
-  }
-  const armAppPull = (delay: number): void => {
-    if (appPullTimer != null) walkRetryArmed = false
-    if (state.disposed || isLogClosed() || appPullActive || appPullTimer != null) return
-    appPullTimer = setTimeout(() => {
-      const walkRetry = walkRetryArmed
-      walkRetryArmed = false
-      appPullTimer = undefined
-      if (state.disposed) return
-      appPullActive = true
-      state.appPullNeeded = false
-      const waiters = [...appPullWaiters]
-      let retryDelay = 0
-      void (async () => {
-        try {
-          await ready()
-          if (state.disposed) return
-          await lane.runSerial(async () => {
-            if (await replayJournal()) await rebuildEpoch()
-            if (!(await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-              throw new Error('app pull is waiting for the ledger')
-            }
-            if (mls != null) await finalizeBootstrap(mls)
-            await reconcileCommits()
-          })
-          await healIfRequested()
-          if (!walkRetryWanted) state.appPullBackoff = 1000
-          for (const resolve of waiters) {
-            appPullWaiters.delete(resolve)
-            resolve()
-          }
-        } catch (error) {
-          reportPassFailure(error)
-          if (
-            walkRetry &&
-            appPullWaiters.size === 0 &&
-            (walkRetryWanted || crypto.pending == null)
-          ) {
-            walkRetryWanted = true
-            return
-          }
-          state.appPullNeeded = true
-          retryDelay = state.appPullBackoff
-          state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
-        } finally {
-          appPullActive = false
-          if (state.appPullNeeded && !state.disposed) {
-            armAppPull(appPullRetryNow ? 0 : retryDelay)
-            appPullRetryNow = false
-          } else armWalkRetry()
-        }
-      })()
-    }, delay)
-  }
-  const requestAppPull = (): void => {
-    state.appPullNeeded = true
-    cancelWalkRetry()
-    armAppPull(0)
-  }
-  const requestOwedRead = (): void => {
-    if (
-      !state.anchorReadOwed ||
-      state.awaitingBootstrap != null ||
-      state.lifecycle?.isPublishing() === false
-    )
-      return
-    state.anchorReadOwed = false
-    if (!appLane.isAnchorRead()) requestAppPull()
-  }
-  const retryAppPull = (): void => {
-    if (state.disposed) return
-    state.appPullBackoff = 1000
-    state.appPullNeeded = true
-    if (appPullTimer != null) {
-      clearTimeout(appPullTimer)
-      appPullTimer = undefined
-      walkRetryArmed = false
-    }
-    appPullRetryNow = appPullActive
-    armAppPull(0)
-  }
-  const awaitAppPull = () =>
-    new Promise<void>((resolve) => {
-      if (state.disposed || isLogClosed()) {
-        resolve()
-        return
-      }
-      appPullWaiters.add(resolve)
-      requestAppPull()
-    })
-
   const initAppDelivery = (): void => {
     state.appOutboxAcceptance =
       mls == null
@@ -384,11 +230,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
               return result
             },
             pull: async () => {
-              await lane.runSerial(async () => {
-                if (await replayJournal()) await rebuildEpoch()
-                await ensureLedger(monotonicNow() + recoveryTimeoutMs)
-                await reconcileCommits()
-              })
+              await lane.runSerial(runPass)
               await healIfRequested()
             },
             heal: async () => {
@@ -485,28 +327,11 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
   return {
     appLane,
     pendingRestoreAborted,
-    armAppPull,
-    requestAppPull,
-    requestOwedRead,
-    retryAppPull,
-    awaitAppPull,
-    isAppPullActive: () => appPullActive,
-    setWalkRetry,
-    passFailed,
-    holdWalkRetry,
     initAppDelivery,
     restorePending,
     stopPendingRestore: () => {
       abortPendingRestore?.()
       if (pendingRestoreTimer != null) clearTimeout(pendingRestoreTimer)
-    },
-    clearAppPullTimer: () => {
-      if (appPullTimer != null) clearTimeout(appPullTimer)
-    },
-    releaseAppPull: () => {
-      appPullTimer = undefined
-      for (const resolve of appPullWaiters) resolve()
-      appPullWaiters.clear()
     },
   }
 }
