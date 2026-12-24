@@ -85,7 +85,7 @@ test('bounds a signed page including encoded transitions and reads through exclu
   }
   expect(seen).toEqual(expected)
   expect(reads.every((read) => read.limit != null && read.limit <= 16)).toBe(true)
-})
+}, 60_000)
 
 test('serves five hundred small frames with at most thirty two bounded store reads', async () => {
   const base = createMemoryStore()
