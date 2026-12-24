@@ -77,6 +77,7 @@ export type HubActivationErrorParams = {
   phase: 'configuration' | 'registration' | 'genesis' | 'proof' | 'binding'
   cause: unknown
   interrupted?: boolean
+  isTemporary?: boolean
 }
 
 function activationReason({ cause, interrupted }: HubActivationErrorParams) {
@@ -88,6 +89,7 @@ function activationReason({ cause, interrupted }: HubActivationErrorParams) {
 export class HubActivationError extends CodedError {
   override name = 'HubActivationError'
   #phase: HubActivationErrorParams['phase']
+  #isTemporary: boolean
 
   constructor(params: HubActivationErrorParams) {
     super(
@@ -98,9 +100,14 @@ export class HubActivationError extends CodedError {
       }),
     )
     this.#phase = params.phase
+    this.#isTemporary = params.isTemporary === true
   }
 
   get phase(): HubActivationErrorParams['phase'] {
     return this.#phase
+  }
+
+  get isTemporary(): boolean {
+    return this.#isTemporary
   }
 }

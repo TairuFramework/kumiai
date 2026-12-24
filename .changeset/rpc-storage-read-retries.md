@@ -10,4 +10,5 @@ An unanchored peer whose start fails with an `unavailable` or `outcomeUnknown` e
 A peer that does not yet listen on the topics of its installed epoch does so in the next pass.
 A recovery that ends without the full ledger asks for it again by itself, also when the group is idle. A commit that arrives while a retry is due no longer causes a second ledger request.
 One failed load of the anchor store no longer blocks later anchor changes of a peer that holds no saved proof.
+An anchored peer whose `GroupMLS.readEpoch()` rejects with an `unavailable` or `outcomeUnknown` error during genesis verification verifies again after the usual wait of the lifecycle. The group stays blocked until then. Such a `HubActivationError` has `isTemporary` set. Every other genesis failure still stops the group.
 These failures are reported through the `kumiai.rpc` logger. An anchored peer still reports its lifecycle failures through its error handler.

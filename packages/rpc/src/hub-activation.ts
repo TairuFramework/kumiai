@@ -8,6 +8,7 @@ import {
 } from '@kumiai/hub-chain'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
+import { getErrorDetails } from '@sozai/error'
 
 import { sameKey } from './adoption-validation.js'
 import type { GroupCrypto, GroupMLS, HubAnchorKeys } from './crypto.js'
@@ -64,6 +65,11 @@ export async function readHubIdentity(params: { mls: GroupMLS }): Promise<HubGro
   } finally {
     secret?.fill(0)
   }
+}
+
+function isTemporaryReadError(error: unknown): boolean {
+  const category = getErrorDetails(error)?.category
+  return category === 'unavailable' || category === 'outcomeUnknown'
 }
 
 export type RegistrationCoordinator = {
@@ -125,6 +131,15 @@ export function createRegistrationCoordinator(
     let secret: Uint8Array | undefined
     let rendezvous: HubKeyPair | undefined
     let rootNodeID: string
+    let isTemporary = false
+    const readEpoch = async (): Promise<number> => {
+      try {
+        return await mls.readEpoch()
+      } catch (error) {
+        isTemporary = isTemporaryReadError(error)
+        throw error
+      }
+    }
     try {
       const genesis = verifyHubStatement({
         signed: decodeSignedHubStatement(bytes),
@@ -146,7 +161,7 @@ export function createRegistrationCoordinator(
       ) {
         throw new Error('Genesis differs from authenticated MLS identity')
       }
-      const epoch = await mls.readEpoch()
+      const epoch = await readEpoch()
       check()
       if (epoch <= genesis.rootEpoch) {
         const key = await crypto.hubEpochKey()
@@ -162,7 +177,7 @@ export function createRegistrationCoordinator(
       rootNodeID = toB64U(deriveNodeID({ chainID: genesis.chainID, publicKey: genesis.rootKey }))
     } catch (cause) {
       check()
-      const error = new HubActivationError({ phase: 'genesis', cause })
+      const error = new HubActivationError({ phase: 'genesis', cause, isTemporary })
       throw error
     } finally {
       secret?.fill(0)

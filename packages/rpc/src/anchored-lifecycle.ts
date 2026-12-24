@@ -163,6 +163,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     error instanceof RollbackSuspectedError ||
     getHubErrorReason(error) === 'EPOCH_KEY_MISMATCH' ||
     (error instanceof HubActivationError &&
+      !error.isTemporary &&
       ['configuration', 'genesis', 'proof'].includes(error.phase))
   const notify = (notice: SecurityNotice) => {
     const key = JSON.stringify(notice)

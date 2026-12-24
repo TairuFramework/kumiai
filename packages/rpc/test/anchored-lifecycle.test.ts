@@ -19,6 +19,7 @@ import type { HubChainCapability, HubChainInfo, LogHub, MailboxHubEvent } from '
 import { createMemoryPeerStores, FakeHub } from '@kumiai/rpc-testing'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { fromB64U, fromUTF, toB64U } from '@sozai/codec'
+import { defineErrors } from '@sozai/error'
 import { EventEmitter } from '@sozai/event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -36,6 +37,7 @@ import { createAnchoredCommitWalker } from '../src/anchored-walk.js'
 import { encodeAppAAD } from '../src/app-aad.js'
 import { createAppLane } from '../src/app-lane.js'
 import { createAppOutboxAcceptance } from '../src/app-outbox.js'
+import type { GroupMLS } from '../src/crypto.js'
 import { adaptBusHandlers } from '../src/handlers.js'
 import { createHostBoundary, wrapPeerHost } from '../src/host-boundary.js'
 import { createRegistrationCoordinator, readHubIdentity } from '../src/hub-activation.js'
@@ -55,6 +57,11 @@ import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import { chat } from './fixtures/peer.js'
 
 const installedGeneration = {}
+const StorageErrors = defineErrors('ST', {
+  STORE_DOWN: 'unavailable',
+  STORE_UNSURE: 'outcomeUnknown',
+  STORE_CORRUPT: 'internal',
+})
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -436,7 +443,9 @@ async function fixture(
   }
 }
 
-async function composeStartupHistory(f: Awaited<ReturnType<typeof fixture>>) {
+type Fixture = Awaited<ReturnType<typeof fixture>>
+
+async function composeStartupHistory(f: Fixture) {
   const trace: Array<string> = []
   const localDID = 'did:peer:4zAlice'
   const senderDID = 'did:peer:4zBob'
@@ -1286,6 +1295,123 @@ test('malformed adoption records preserve the publish ID and block publication',
   expect(() => f.lifecycle.assertPublishing()).toThrow()
   await expect(f.lifecycle.reconcileAdoptions()).rejects.toThrow()
 })
+
+type FailEpochReadsParams = {
+  mls: Pick<GroupMLS, 'readEpoch'>
+  errors: Array<unknown>
+}
+function failEpochReads({ mls, errors }: FailEpochReadsParams) {
+  const read = vi.spyOn(mls, 'readEpoch')
+  for (const error of errors) read.mockRejectedValueOnce(error)
+  return read
+}
+
+test.each(
+  (['STORE_DOWN', 'STORE_UNSURE'] as const).flatMap((reason) =>
+    [1, 2].map((count) => ({ reason, count })),
+  ),
+)(
+  'activates by itself after $count failed local epoch reads during genesis verification ($reason)',
+  async ({ reason, count }) => {
+    vi.useFakeTimers()
+    const f = await fixture()
+    const errors = Array.from({ length: count }, () => StorageErrors.create(reason))
+    failEpochReads({ mls: f.mls, errors })
+    const expectBlocked = () => {
+      expect(f.lifecycle.isPublishing()).toBe(false)
+      expect(() => f.lifecycle.assertPublishing()).toThrow()
+      expect(f.prepare).not.toHaveBeenCalled()
+      expect(f.activate).not.toHaveBeenCalled()
+      expect(f.onActivated).not.toHaveBeenCalled()
+      expect(f.chain.prove).not.toHaveBeenCalled()
+      expect(f.catchUp).not.toHaveBeenCalled()
+    }
+    await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toMatchObject({
+      phase: 'genesis',
+    })
+    expectBlocked()
+    await vi.advanceTimersByTimeAsync(1999)
+    expectBlocked()
+    if (count === 2) {
+      await vi.advanceTimersByTimeAsync(1)
+      expectBlocked()
+      await vi.advanceTimersByTimeAsync(3999)
+      expectBlocked()
+    }
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.lifecycle.isPublishing()).toBe(true)
+    expect(f.activate).toHaveBeenCalledTimes(1)
+    expect(f.onActivated).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('a genesis mismatch after a failed local epoch read stops for good', async () => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  const read = vi
+    .spyOn(f.mls, 'readEpoch')
+    .mockRejectedValueOnce(StorageErrors.create('STORE_DOWN'))
+    .mockResolvedValue(0)
+  await f.lifecycle.check({ trigger: 'startup' }).catch(() => {})
+  expect(vi.getTimerCount()).toBe(1)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(f.errors.at(-1)).toMatchObject({
+    phase: 'genesis',
+    cause: { message: 'Genesis root differs from initial MLS epoch' },
+  })
+  expect(vi.getTimerCount()).toBe(0)
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(f.lifecycle.isPublishing()).toBe(false)
+  expect(f.activate).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['a plain error', () => new Error('broken')],
+  ['another category', () => StorageErrors.create('STORE_CORRUPT')],
+  [
+    'a plain error with a temporary cause',
+    () => new Error('broken', { cause: StorageErrors.create('STORE_DOWN') }),
+  ],
+])('a failed local epoch read with %s stops genesis verification for good', async (_name, make) => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  const read = failEpochReads({ mls: f.mls, errors: [make()] })
+  await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toMatchObject({
+    phase: 'genesis',
+  })
+  expect(vi.getTimerCount()).toBe(0)
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(f.lifecycle.isPublishing()).toBe(false)
+})
+
+test.each([
+  [
+    'the epoch key',
+    (f: Fixture) => {
+      vi.spyOn(f.mls, 'readEpoch').mockResolvedValueOnce(0)
+      return vi.spyOn(f.crypto, 'hubEpochKey')
+    },
+  ],
+  ['the recovery secret', (f: Fixture) => vi.spyOn(f.mls, 'exportRecoverySecret')],
+] as const)(
+  'a temporary error from %s stops genesis verification as before',
+  async (_name, spy) => {
+    vi.useFakeTimers()
+    const f = await fixture()
+    spy(f).mockImplementationOnce(() => {
+      throw StorageErrors.create('STORE_DOWN')
+    })
+    await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toMatchObject({
+      phase: 'genesis',
+    })
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(f.lifecycle.isPublishing()).toBe(false)
+  },
+)
 
 test('repeated unknown checks do not advance backoff and successful repair resets it', async () => {
   vi.useFakeTimers()

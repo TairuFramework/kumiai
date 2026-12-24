@@ -472,6 +472,7 @@ Behaviour:
 
 - Startup, reconnect and adoptedRotation checks can lift security blocks. `hostRequest` never does.
 - Transient failures keep retry armed, with or without duties. Until a first check succeeds, publication stays blocked.
+- During genesis verification only a `GroupMLS.readEpoch()` that itself rejects with an `unavailable` or `outcomeUnknown` error counts as transient (`HubActivationError` with phase `genesis` and `isTemporary` true). The group stays blocked until verification passes. Every other genesis failure stops the checks, and a category found only in the `cause` of the error does not count.
 - Signer faults report failed without blocking publication.
 - After approval following null, call `peer.reconcileAdoptions()`, or standalone `reconcile({ trigger: 'hostRequest' })`. Requests during a pass coalesce into one further pass. A transient `hostRequest` failure restores the preceding state and rejects to the caller.
 - A changed statement or key aborts the open request and queues at most one replacement, so a changing hub cannot cause a signing loop.

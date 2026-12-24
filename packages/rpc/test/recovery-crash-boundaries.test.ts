@@ -96,7 +96,17 @@ async function observeCrash(journal: MemoryRecoveryJournal) {
   await drainUntil({ done: () => journal.crashed(), description: 'journal persistence crash' })
 }
 
+type RestartAliceParams = {
+  s: CrashScenario
+  previous?: TestPeer
+  onRecovery?: (event: RecoveryEvent) => void
+}
+
 async function restartAlice(s: CrashScenario, previous = s.alice) {
+  return await reopenAlice({ s, previous })
+}
+
+async function reopenAlice({ s, previous = s.alice, onRecovery }: RestartAliceParams) {
   await previous.peer.dispose()
   journalOf(previous).revive()
   const strands: Array<StrandObservation> = []
@@ -110,6 +120,7 @@ async function restartAlice(s: CrashScenario, previous = s.alice) {
       onStrand: (observation) => {
         strands.push(observation)
       },
+      ...(onRecovery == null ? {} : { onRecovery }),
     },
   })
   s.peers.push(alice)
@@ -293,6 +304,80 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     expect((await alice.peer.replay()).reenact ?? []).toEqual([])
     expectSettled({ s, alice, strands, count: 1 })
   })
+
+  test.each(['renewal-required', 'refused'] as const)(
+    'a bootstrap left open by a recovery that ends as %s finishes without another call',
+    async (reason) => {
+      const { s, owed, trigger } = await prepareOwedRecovery()
+      const journal = journalOf(s.alice)
+      journal.crashAt({ method: 'clear', applied: false })
+      await trigger()
+      await observeCrash(journal)
+      const attemptID = readOwedIntent(journal.intent())?.awaitingBootstrap?.attemptID
+      expect(attemptID).toEqual(expect.any(String))
+      const fetchTopic = s.hub.fetchTopic.bind(s.hub)
+      let hasRefusal = false
+      let failuresLeft = Number.POSITIVE_INFINITY
+      vi.spyOn(s.hub, 'fetchTopic').mockImplementation(async (params) => {
+        if (failuresLeft > 0 && params.topicID === s.topicID && params.limit === 1) {
+          failuresLeft--
+          throw new Error('Transient read failure')
+        }
+        return await fetchTopic(params)
+      })
+      const events: Array<RecoveryEvent> = []
+      const { alice } = await reopenAlice({ s, onRecovery: (event) => void events.push(event) })
+      await alice.peer.replay()
+      expect(events).toEqual([])
+      if (reason === 'renewal-required')
+        vi.spyOn(alice.mls, 'prepareRecovery').mockResolvedValue('renewal-required')
+      else {
+        const open = alice.mls.openRecoveryVerdict.bind(alice.mls)
+        vi.spyOn(alice.mls, 'openRecoveryVerdict').mockImplementation(async (params) => {
+          const opened = await open(params)
+          hasRefusal ||= opened?.verdict.verdict === 'refused'
+          return opened
+        })
+        const seal = s.bob.mls.sealRecoveryVerdict.bind(s.bob.mls)
+        vi.spyOn(s.bob.mls, 'sealRecoveryVerdict').mockImplementation(
+          async ({ verdict, ...params }) => {
+            const { groupID, requestID, position, commitDigest } = verdict
+            return await seal({
+              ...params,
+              verdict: {
+                groupID,
+                requestID,
+                position,
+                commitDigest,
+                verdict: 'refused',
+                reason: 'policy',
+              },
+            })
+          },
+        )
+      }
+      failuresLeft = 1
+      const recovery = alice.peer.recover()
+      await drainUntil({
+        done: async () => {
+          if (events.some(({ phase }) => phase === 'failed')) return true
+          if (hasRefusal) await vi.advanceTimersByTimeAsync(10)
+          return false
+        },
+        description: 'the end of the recovery',
+      })
+      expect(await recovery).toMatchObject({ advanced: false })
+      expect(events).toEqual([
+        expect.objectContaining({ phase: 'started' }),
+        expect.objectContaining({ phase: 'failed', reason }),
+      ])
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(events.slice(2)).toEqual([
+        expect.objectContaining({ phase: 'bootstrapped', attemptID }),
+      ])
+      expect(readOwedIntent(journal.intent())).toEqual({ owed: [owed], awaitingBootstrap: null })
+    },
+  )
 
   test('a crash after adoption and before the record clear finishes as adopted', async () => {
     const { s, owed, trigger } = await prepareOwedRecovery()
