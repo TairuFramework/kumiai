@@ -47,7 +47,7 @@ export type AnchoredLifecycle = {
   checkInLane(params: { trigger: AdoptionTrigger }): Promise<void>
   check(params: { trigger: AdoptionTrigger }): Promise<void>
   checkInBackground(params: { trigger: AdoptionTrigger }): Promise<void>
-  reportFailure(error: unknown): void
+  reportFailure(error: unknown): boolean
   proofRefused(error: unknown): void
   catchUp(status: ChainNodeStatus): void
   reconcileAdoptions(): Promise<AdoptionResult>
@@ -163,6 +163,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     error instanceof RollbackSuspectedError ||
     getHubErrorReason(error) === 'EPOCH_KEY_MISMATCH' ||
     (error instanceof HubActivationError &&
+      !error.isTemporary &&
       ['configuration', 'genesis', 'proof'].includes(error.phase))
   const notify = (notice: SecurityNotice) => {
     const key = JSON.stringify(notice)
@@ -513,8 +514,10 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     check,
     checkInBackground: ({ trigger }) => background(trigger),
     reportFailure(error) {
-      if (failure == null || failure.error !== error || failure.generation !== generation) return
+      if (failure == null || failure.error !== error || failure.generation !== generation)
+        return false
       notifyHost(onError, { error, trigger: failure.trigger })
+      return true
     },
     proofRefused(error) {
       if (disposed || params.signal.aborted || !connected || securityBlocked) return

@@ -61,6 +61,10 @@ import { compareSnapshots, snapshotOf } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
 
+type OwedEntriesPeer = Pick<GroupPeer<DeviceProtocols>, 'releaseReenact'>
+export type SettlementPeer = CommitDriverPeer & OwedEntriesPeer
+export type DeviceRecoveryPeer = RecoveryDriverPeer & OwedEntriesPeer
+
 export type DeviceGroupCommits = {
   journal: CommitJournal
   drained(): Promise<void>
@@ -69,14 +73,16 @@ export type DeviceGroupCommits = {
   leave(params: LeaveLogParams): Promise<void>
   send<TValue>(fn: () => Promise<TValue>): Promise<TValue>
   refuseSends(error: Error): { settled: Promise<unknown>; release(): void }
-  recover(peer: RecoveryDriverPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
+  recover(peer: DeviceRecoveryPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
-  replay(peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay'>): Promise<void>
-  settle(peer?: CommitDriverPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
-  commit(peer: CommitDriverPeer, params: DeviceCommitParams): Promise<void>
-  commitLedger(peer: CommitDriverPeer, params: DeviceLedgerCommitParams): Promise<void>
-  invite(peer: CommitDriverPeer, request: Uint8Array, params?: InviteParams): Promise<Uint8Array>
-  remove(peer: CommitDriverPeer, memberDID: string, params?: RemoveParams): Promise<void>
+  replay(
+    peer: Pick<GroupPeer<DeviceProtocols>, 'commit' | 'replay' | 'releaseReenact'>,
+  ): Promise<void>
+  settle(peer?: SettlementPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
+  commit(peer: SettlementPeer, params: DeviceCommitParams): Promise<void>
+  commitLedger(peer: SettlementPeer, params: DeviceLedgerCommitParams): Promise<void>
+  invite(peer: SettlementPeer, request: Uint8Array, params?: InviteParams): Promise<Uint8Array>
+  remove(peer: SettlementPeer, memberDID: string, params?: RemoveParams): Promise<void>
 }
 export type LeaveLogParams = {
   peer: Pick<GroupPeer<DeviceProtocols>, 'leaveLog'>
@@ -326,7 +332,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     )
   }
   const settle = (
-    peer?: CommitDriverPeer,
+    peer?: SettlementPeer,
     caller?: (blob: Uint8Array) => boolean,
   ): Promise<boolean> => {
     return settling.run(async () => {
@@ -376,6 +382,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             }
           }
         }
+        if (record.kind === 'ledger') await peer?.releaseReenact(receipt.bodies)
         let missing = false
         await storage.withTransaction(storage.base, async (tx) => {
           const records = (await storage.device(tx)).groups
@@ -419,7 +426,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       delay: 30_000,
       error: () => new HubUnavailableError(groupID, { outcomeUnknown: published }),
     })
-  const commit = (peer: CommitDriverPeer, input: DeviceCommitParams): Promise<void> => {
+  const commit = (peer: SettlementPeer, input: DeviceCommitParams): Promise<void> => {
     const refused = refusal()
     if (refused != null) return Promise.reject(refused)
     const run = commands

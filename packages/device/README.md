@@ -37,6 +37,10 @@ This state is absent from `failedGroups()` and appears in `hubStatus` events.
 `failedGroups()` lists failures requiring intervention, including terminal access refusals and a changed hub store.
 `retryHubs()` releases failed connection state and builds fresh runtimes behind existing group and protocol objects.
 It still refuses a different store. Transient connection failures recover without this call.
+The call waits up to 5 seconds for the restarted groups to start or fail again. A group that takes longer keeps starting.
+A call made while another one runs joins it. If a group failed that the running call has not tried, it makes another pass for that group first.
+One call tries each group at most once, however many groups fail while it runs, so a `groupFailed` listener can always call `retryHubs()` and every call ends.
+A group that takes longer than the wait can fail after the call has ended. Calling `retryHubs()` then starts it again.
 
 `joined` and `stateChanged` hooks run in the same transaction as the corresponding MLS and group records.
 A throwing hook rolls everything back. Hooks use their transaction scope for app writes.
@@ -85,6 +89,7 @@ Once a command installs its own commit, settlement failures are logged and retri
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
 A ledger receipt that this device is refused to commit, for example because it is no longer an admin, is also reported lost.
 If storage or the hub fails while the device tries, it keeps the receipt and tries again. Entries that are still in a stored receipt after a restart are not reported a second time. An attempt to commit such an entry again adds no receipt of its own, so `commitLost` reports the entry once, under the publish ID of its receipt.
+Before the device settles a ledger receipt, it removes the entries of that receipt from the recovery intent. If that write fails, it keeps the receipt and tries again, so an entry reported by `commitLost` is not reported or committed later.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
 An open journal means that the commit may still take effect: the command rejects, for example after a lost reply, a refusal by the hub or a throwing `stateChanged` hook.
 The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
@@ -92,7 +97,7 @@ The device then settles it in the background with backoff. The app learns the ou
 Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
 `group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
 `device.forget(groupID)` also works for groups listed in `failedGroups()`.
-A failed hook rolls back deletion and restarts the previous membership. Calling `forget` again retries deletion.
+A failed hook rolls back deletion and restarts the previous membership. If that restart fails, the group is listed in `failedGroups()` and `retryHubs()` starts it. Calling `forget` again retries deletion.
 Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
 A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
 The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
@@ -101,6 +106,7 @@ To bring back a member that the group still lists, an admin first calls `group.r
 Without the removal, `invite` rejects with `signature keys not unique` and changes nothing.
 A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
 The transaction consumes the request, clears membership stores, retains loss receipts, and runs `joined` with `cause: 'rejoin'`.
+If only the restart after it fails, `join` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.
 The group takes its hub from the invite, and `hubChanged` fires if that is another one. An anchored group rejects with `HubStoreMismatchError` if the store differs.
 Existing group and protocol surfaces use the new runtime.
 If installation fails, the device rebuilds the previous membership's peer.
@@ -523,8 +529,8 @@ One message has to fit into one hub message. The device does not split it.
 The limits for members and devices cover all groups of the device together. An opening above a rate is dropped without an answer. The other device sends it again every 2 seconds, so many openings at once take longer.
 A place for an incoming session is free again when `dispose()` of its server has settled. When the places are full, a new opening takes the place of an older one from before the last commit that never got ready.
 
-Shutting down, forgetting, rejoining and moving a group end its tunnels and then wait for running `accept` and `dispose()` calls without a limit.
-Therefore a callback of a tunnel must not wait for `setHub`, `forget` or `dispose` of its own group. Stop on `signal` in `accept`.
+Shutting down, forgetting, rejoining, moving and restarting a group end its tunnels and then wait for running `accept` and `dispose()` calls without a limit.
+Therefore a callback of a tunnel must not wait for `setHub`, `forget` or `dispose` of its own group, or for `retryHubs()`. Stop on `signal` in `accept`.
 
 **The hub** sees who talks to whom, when and how much, but not the protocol or the content. The epoch number of the group is readable in each opening and answer, and new topics appear right after a commit, so the hub can usually tell which group a tunnel belongs to. It can also tell openings, acceptances and refusals apart by their size.
 Tunnels use unbound mailbox topics, also in anchored groups, so the hub needs an `authorize` hook that allows them:

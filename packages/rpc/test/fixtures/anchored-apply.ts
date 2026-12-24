@@ -169,7 +169,8 @@ export async function createAnchoredApplyFixture({
   let refusingAppFetches = false
   let beforeAppFetch: () => void = () => {}
   let beforeLookup: (nodes: Array<string>) => void = () => {}
-  let beforeSubscribe: (topicID: string) => Promise<void> = async () => {}
+  let beforeSubscribe: (topicID: string, params: HubBaseSubscribeParams) => Promise<void> =
+    async () => {}
   const connect = (): LogHub => {
     const connection = hub.connection('bob')
     const fetchTopic = connection.fetchTopic.bind(connection)
@@ -198,7 +199,7 @@ export async function createAnchoredApplyFixture({
         return fetchTopic(params)
       },
       subscribe: async (params: HubBaseSubscribeParams) => {
-        await beforeSubscribe(params.topicID)
+        await beforeSubscribe(params.topicID, params)
         await subscribe(params)
       },
     }
@@ -367,7 +368,7 @@ export async function createAnchoredApplyFixture({
       cleanup.push(() => restarted.peer.dispose())
       return restarted
     },
-    onSubscribe: (callback: (topicID: string) => Promise<void>) => {
+    onSubscribe: (callback: typeof beforeSubscribe) => {
       beforeSubscribe = callback
     },
     refuseProofs: (refusing: boolean) => {

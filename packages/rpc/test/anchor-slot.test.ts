@@ -92,3 +92,26 @@ test('queued anchor callbacks observe repaired proof and latest independent stat
   if (loaded?.proved != null) loaded.proved.nodeID = 'mutated load result'
   expect((await slots.load())?.proved).toEqual(savedProof)
 })
+
+test('one failed load does not refuse later anchor mutations when no proof is owed', async () => {
+  const durable: { slot: AnchorSlot } = { slot: { anchor, proved: savedProof } }
+  let failLoad = true
+  const slots = createAnchorSlotQueue({
+    store: {
+      async load() {
+        if (failLoad) throw new Error('load failed')
+        return structuredClone(durable.slot)
+      },
+      async save(slot) {
+        durable.slot = structuredClone(slot)
+      },
+    },
+  })
+  const advance = () => slots.mutate({ kind: 'anchor', update: () => ({ anchor: next }) })
+  const next = { ...anchor, epoch: 4 }
+  await expect(advance()).rejects.toThrow('load failed')
+  await expect(slots.load()).rejects.toThrow('load failed')
+  failLoad = false
+  await advance()
+  expect(durable.slot).toEqual({ anchor: next, proved: savedProof })
+})

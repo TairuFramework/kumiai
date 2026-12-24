@@ -54,9 +54,6 @@ export type PeerState = {
   anchorReadOwed: boolean
   sealError: Error | undefined
   capturedAdvance: string | undefined
-  appPullNeeded: boolean
-  appPullBackoff: number
-  ledgerRetryBackoff: number
   appOutboxAcceptance: AppOutboxAcceptance | undefined
   logDelivery: LogDelivery | undefined
   floor: EpochFloor
@@ -90,7 +87,6 @@ export type PeerState = {
     trigger: RecoveryTrigger
     entries: Array<string>
   } | null
-  rejoinRuntimeNeedsBuild: boolean
   journalReplayed: boolean
 }
 
@@ -123,9 +119,6 @@ export function createPeerState(params: { epoch: number }): PeerState {
     anchorReadOwed: false,
     sealError: undefined,
     capturedAdvance: undefined,
-    appPullNeeded: false,
-    appPullBackoff: 1000,
-    ledgerRetryBackoff: 1000,
     appOutboxAcceptance: undefined,
     logDelivery: undefined,
     floor: { epoch: params.epoch, position: null, covered: true },
@@ -154,7 +147,6 @@ export function createPeerState(params: { epoch: number }): PeerState {
     lostCommit: undefined,
     inFlightEntries: null,
     awaitingBootstrap: null,
-    rejoinRuntimeNeedsBuild: false,
     journalReplayed: false,
   }
 }
