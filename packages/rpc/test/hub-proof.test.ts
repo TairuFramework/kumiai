@@ -685,6 +685,55 @@ for (const ending of ['armed', 'replaced', 'disposed'] as const) {
   })
 }
 
+test('a fetch rejects while its subscription waits for the installed proof', async () => {
+  const f = await fixture()
+  await f.manager.proveInstalled()
+  const hub = new FakeHub()
+  let refused = true
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const baseSubscribe = hub.subscribe.bind(hub)
+  vi.spyOn(hub, 'subscribe').mockImplementation(async (params) => {
+    if (!refused) {
+      entered.resolve()
+      await release.promise
+    }
+    await params.proof?.()
+    if (refused) throw new AuthorizationDeniedError()
+    const { proof: _, ...plain } = params
+    await baseSubscribe(plain)
+  })
+  const fetchTopic = vi.spyOn(hub, 'fetchTopic')
+  const failures: Array<SubscribeFailure> = []
+  const mux = createHubMux({ hub, localDID: 'alice', onSubscribeFailed: (f) => failures.push(f) })
+  mux.start()
+  try {
+    mux.retainTopic('commit', { proof: f.manager.epochProof })
+    await expect.poll(() => failures.length).toBe(1)
+    refused = false
+    f.manager.disarm()
+    mux.rearmTopic('commit')
+    await entered.promise
+    const early = expect(mux.fetchTopic({ topicID: 'commit' })).rejects.toBeInstanceOf(
+      InstalledProofUnavailableError,
+    )
+    release.resolve()
+    await early
+    await expect(mux.fetchTopic({ topicID: 'commit' })).rejects.toBeInstanceOf(
+      InstalledProofUnavailableError,
+    )
+    const waiting = mux.fetchTopic({ topicID: 'commit', waitsForProof: true })
+    expect(fetchTopic).not.toHaveBeenCalled()
+    await f.manager.proveInstalled()
+    await expect(mux.fetchTopic({ topicID: 'commit' })).resolves.toBeDefined()
+    await expect(waiting).resolves.toBeDefined()
+    expect(failures).toHaveLength(1)
+  } finally {
+    release.resolve()
+    await mux.dispose()
+  }
+})
+
 for (const ending of ['armed', 'replaced', 'disposed'] as const) {
   test(`targeted rearm retries a proof invalidated in flight until ${ending}`, async () => {
     const f = await fixture()

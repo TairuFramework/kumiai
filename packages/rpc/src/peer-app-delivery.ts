@@ -224,6 +224,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
                     ? { after: state.floor.position }
                     : {}),
                   limit: 1,
+                  waitsForProof: true,
                 }),
               )
               state.commitLogHead = result.head == null ? null : asLogPosition(result.head)

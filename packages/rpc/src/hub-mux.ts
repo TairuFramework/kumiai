@@ -93,6 +93,7 @@ export type MuxFetchTopicParams = {
   liveHead?: true
   bound?: true
   guard?: FetchGuard
+  waitsForProof?: boolean
 }
 
 export type OnInboundParams = {
@@ -143,6 +144,8 @@ type AskingSubscription = {
   ready: Promise<void>
   abort: AbortController
   askAgain: boolean
+  proofWait?: InstalledProofUnavailableError
+  proofWaiters: Set<(error: InstalledProofUnavailableError) => void>
 }
 
 type TopicSubscription =
@@ -245,6 +248,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     } catch (error) {
       if (disposed || signal.aborted) return
       if (rearmed && error instanceof InstalledProofUnavailableError) {
+        asking.proofWait = error
+        for (const notify of asking.proofWaiters) notify(error)
         await error.wait(signal).catch(() => {})
         if (disposed || signal.aborted) return
         return attemptSubscribe({ topicID, options, attempt, asking, rearmed })
@@ -293,7 +298,13 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const ready = new Promise<void>((resolve) => {
       settle = resolve
     })
-    const asking: AskingSubscription = { kind: 'asking', ready, abort, askAgain: false }
+    const asking: AskingSubscription = {
+      kind: 'asking',
+      ready,
+      abort,
+      askAgain: false,
+      proofWaiters: new Set(),
+    }
     subscriptions.set(topicID, asking)
     void attemptSubscribe({ topicID, options, attempt: 0, asking, rearmed }).finally(settle)
   }
@@ -350,6 +361,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
       else if (state.kind === 'refused' && !state.proofFailed) refused.push(topicID)
     }
     for (const topicID of refused) rearmTopic(topicID)
+  }
+
+  const whenAsked = ({ ready, proofWait, proofWaiters }: AskingSubscription): Promise<void> => {
+    if (proofWait?.isPending()) return Promise.reject(proofWait)
+    return new Promise((resolve, reject) => {
+      proofWaiters.add(reject)
+      void ready.then(() => {
+        proofWaiters.delete(reject)
+        resolve()
+      })
+    })
   }
 
   const waitForSubscription = (topicID: string): Promise<void> | undefined => {
@@ -635,7 +657,10 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const fetchTopic = async (params: MuxFetchTopicParams): Promise<HubFetchTopicResult> => {
     const state = subscriptions.get(params.topicID)
     if (state?.kind === 'asking') {
-      const ready = raceSignal(state.ready, suspended.signal)
+      const ready = raceSignal(
+        params.waitsForProof ? state.ready : whenAsked(state),
+        suspended.signal,
+      )
       await (params.guard == null ? ready : raceSignal(ready, params.guard.signal))
     }
     if (suspended.signal.aborted) throw new PeerDisposedError('mux: fetch after dispose')

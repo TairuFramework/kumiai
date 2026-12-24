@@ -58,10 +58,11 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     for (const resolve of [...waiting]) resolve()
   }
   onAbort(signal, wake)
+  const isWaiting = (version: number) => armed == null && generation === version
   const wait = (version: number, subscription: AbortSignal) => {
     subscription.throwIfAborted()
     signal.throwIfAborted()
-    if (armed != null || generation !== version) return Promise.resolve()
+    if (!isWaiting(version)) return Promise.resolve()
     return new Promise<void>((resolve) => {
       const done = () => {
         waiting.delete(done)
@@ -70,6 +71,14 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       }
       waiting.add(done)
       const detach = onAbort(subscription, done)
+    })
+  }
+  const unavailable = (cause?: string) => {
+    const version = generation
+    return new InstalledProofUnavailableError({
+      wait: (subscription) => wait(version, subscription),
+      isPending: () => !signal.aborted && isWaiting(version),
+      cause,
     })
   }
   const fail = (cause: string): never => {
@@ -93,11 +102,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
         fail('Proof context changed')
       if ((rendezvous ? invalidation : generation) !== version) {
         if (retryable) {
-          const current = generation
-          throw new InstalledProofUnavailableError(
-            (signal) => wait(current, signal),
-            'Proof context changed',
-          )
+          throw unavailable('Proof context changed')
         }
         fail('Proof context changed')
       }
@@ -274,8 +279,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
         const { chain, check } = context({ retryable: true })
         const saved = armed
         if (saved == null) {
-          const version = generation
-          throw new InstalledProofUnavailableError((signal) => wait(version, signal))
+          throw unavailable()
         }
         const { key, position } = await installed(chain, check)
         check()
