@@ -2117,6 +2117,30 @@ test('a failed superseded pass keeps its watcher and retries activation on the n
   expect(vi.getTimerCount()).toBe(1)
 })
 
+test('a catch-up queued behind a pass that moved past the superseded node does not activate again', async () => {
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  f.activate.mockClear()
+  const superseded: ChainNodeStatus = {
+    nodeID: f.installed,
+    state: 'superseded',
+    adoptedChild: f.child,
+    head: null,
+  }
+  await f.runInLane(async () => {
+    f.nodes.set(f.installed, superseded)
+    f.lifecycle.catchUp(superseded)
+    f.mls.adopt(f.mls.buildCommit())
+    await f.lifecycle.checkInLane({ trigger: 'adoptedRotation' })
+  })
+  await f.runInLane(async () => {})
+  expect(f.durable().proved?.nodeID).toBe(f.child)
+  expect(f.activate).not.toHaveBeenCalled()
+  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+  expect(f.errors).toEqual([])
+})
+
 test('disposal cancels a held superseded pass and draining waits for its work', async () => {
   const f = await fixture()
   await f.lifecycle.check({ trigger: 'startup' })
@@ -2155,6 +2179,7 @@ test.each([
   'healthyInLane',
   'healthyCoordinator',
   'blockedAtEntry',
+  'reconcilingAtEntry',
   'dead',
   'disposed',
   'aborted',
@@ -2165,7 +2190,7 @@ test.each([
   let holdCheck = false
   const f = await fixture(false, {
     beforeObligationsList: async () => {
-      if (holdCheck && ending === 'healthyCoordinator') {
+      if (holdCheck && (ending === 'healthyCoordinator' || ending === 'reconcilingAtEntry')) {
         checkEntered.resolve()
         await checkRelease.promise
       }
@@ -2208,14 +2233,36 @@ test.each([
         prepEntered.resolve()
         await prepRelease.promise
       },
+      checkRefusal: async ({ error }) => {
+        throw error
+      },
       sealingState: async () => ({ ...(await f.proofs.position()), handle }),
       assertPublishing: () => f.lifecycle.assertPublishing(),
+      waitForReconciliation: () => f.lifecycle.waitForReconciliation(),
       waitForPublishing: () => {
         if (holdCheck) waitEntered.resolve()
         return f.lifecycle.waitForPublishing()
       },
     },
   })
+  if (ending === 'reconcilingAtEntry') {
+    holdCheck = true
+    const checking = f.coordinators[0]?.reconcile({ trigger: 'timer' })
+    if (checking == null) throw new Error('Missing coordinator check')
+    await checkEntered.promise
+    prepRelease.resolve()
+    const outcome = runtime.sealForSegment({ name: 'chat', bytes: new Uint8Array([1]) }).then(
+      (value) => ({ value, error: undefined }),
+      (error: unknown) => ({ value: undefined, error }),
+    )
+    checkRelease.resolve()
+    await checking
+    const result = await outcome
+    expect(result.error).toBeUndefined()
+    expect(result.value?.node).toBe(f.installed)
+    await mux.dispose()
+    return
+  }
   if (ending === 'blockedAtEntry') {
     holdCheck = true
     const checking = f.lifecycle.check({ trigger: 'reconnect' })

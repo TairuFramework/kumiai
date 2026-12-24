@@ -11,7 +11,12 @@ import type { HubRegistry } from '@kumiai/device'
 import type { CreateAuthenticatedHubLikeParams } from '@kumiai/hub-client'
 import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type { HubProtocol, PublishParams, StoredMessage } from '@kumiai/hub-protocol'
-import { RateLimitedError } from '@kumiai/hub-protocol'
+import {
+  InvalidStatementError,
+  RateLimitedError,
+  StaleViewError,
+  TopicNotBoundError,
+} from '@kumiai/hub-protocol'
 import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
@@ -127,11 +132,15 @@ export function wireFixture(
   const connectionCounts = new Map<string, number>()
   const publicationAttempts: Array<PublishParams> = []
   const limitedTopics = new Set<string>()
+  const lostBindings = new Set<string>()
+  const refusedTopics = new Set<string>()
   const subscribers = new Map<string, Set<string>>()
   const unsubscriptions: Array<{ subscriberDID: string; topicID: string }> = []
+  const requests: Array<string> = []
+  const openTransports = new Set<string>()
   let subscribeDelayMs = 0
-  const makeHub = (transport: WireTransport['server']) =>
-    createHub({
+  const makeHub = (transport: WireTransport['server']) => {
+    const created = createHub({
       authorize: options.authorize,
       identity,
       signReply: options.signReply ?? true,
@@ -144,8 +153,19 @@ export function wireFixture(
           return store.getChain(request)
         },
         fetchPending: (request) => store.fetchPending(request),
+        getTopicBinding: async (request) =>
+          lostBindings.has(request.topicID) ? null : store.getTopicBinding(request),
+        fetchTopic: async (request) => {
+          if (lostBindings.has(request.topicID)) {
+            if (request.requireBound != null) throw new TopicNotBoundError()
+            if (request.expectedBinding != null) throw new StaleViewError('Topic binding changed')
+          }
+          return store.fetchTopic(request)
+        },
         subscribe: async (request) => {
           if (subscribeDelayMs > 0) await sleep(subscribeDelayMs)
+          if (lostBindings.has(request.topicID) && request.requireBound != null)
+            throw new TopicNotBoundError()
           const result = await store.subscribe(request)
           const members = subscribers.get(request.topicID) ?? new Set<string>()
           subscribers.set(request.topicID, members.add(request.subscriberDID))
@@ -158,6 +178,10 @@ export function wireFixture(
         publish: async (request) => {
           publicationAttempts.push(request)
           if (limitedTopics.delete(request.topicID)) throw new RateLimitedError()
+          if (refusedTopics.delete(request.topicID))
+            throw new InvalidStatementError('Publication refused')
+          if (lostBindings.has(request.topicID) && request.chain != null)
+            throw new InvalidStatementError('Topic binding mismatch')
           return store.publish(request)
         },
       },
@@ -169,6 +193,17 @@ export function wireFixture(
       },
       now: () => now,
     })
+    created.server.events.on('handlerStart', ({ procedure }) => {
+      requests.push(procedure)
+    })
+    created.server.events.on('transportAdded', ({ transportID }) => {
+      openTransports.add(transportID)
+    })
+    created.server.events.on('transportRemoved', ({ transportID }) => {
+      openTransports.delete(transportID)
+    })
+    return created
+  }
   let hub = makeHub(first.server)
   let firstUsed = false
   cleanup.push(async () => {
@@ -289,12 +324,16 @@ export function wireFixture(
     },
     connect,
     publicationAttempts,
+    requests,
+    openTransports,
     subscribers,
     unsubscriptions,
     delaySubscriptions: (delayMs: number) => {
       subscribeDelayMs = delayMs
     },
     connectionCounts,
+    loseBinding: (topicID: string) => lostBindings.add(topicID),
+    refuseNextPublication: (topicID: string) => refusedTopics.add(topicID),
     rateLimitNextPublication: (topicID: string) => limitedTopics.add(topicID),
     now: () => now,
     advance: () => {

@@ -1830,7 +1830,7 @@ test.each(['ordinary', 'registry'] as const)(
         expect(lifecycleIndex).toBeLessThan(buildIndex)
         const requested = clearedOrder.filter((step) => step === 'app').length
         const rejected = clearedOrder.filter((step) => step === 'app.rejected').length
-        expect(requested - rejected, JSON.stringify(clearedOrder)).toBe(7)
+        expect(requested - rejected, JSON.stringify(clearedOrder)).toBe(5)
         expect(buildIndex).toBeLessThan(clearIndex)
         expect(await bob.recoveryJournal.get()).toBeNull()
       } finally {

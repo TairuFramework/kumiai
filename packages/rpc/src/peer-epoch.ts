@@ -45,9 +45,11 @@ export type SegmentFrame = { topicID: string; payload: Uint8Array; node?: string
 export type MemberLaneContext = {
   resolve(tag: string): string
   prepare(tag: string): Promise<void>
+  checkRefusal(params: { topicID: string; error: unknown }): Promise<void>
   sealingState(): Promise<{ nodeID: string; epoch: number; handle: object }>
   assertPublishing(): void
   waitForPublishing?(): Promise<void> | undefined
+  waitForReconciliation?(): Promise<void> | undefined
 }
 
 export type InstalledEpoch = { anchor: Anchor; epoch: number; generation: object }
@@ -192,7 +194,13 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       bus: {
         publish: async ({ topicID: builtFor, payload }) => {
           params.member?.assertPublishing()
-          await mux.bus.publish(sealedOn.get(payload) ?? { topicID: builtFor, payload })
+          const frame = sealedOn.get(payload) ?? { topicID: builtFor, payload }
+          try {
+            await mux.bus.publish(frame)
+          } catch (error) {
+            await params.member?.checkRefusal({ topicID: frame.topicID, error })
+            throw error
+          }
         },
         subscribe: ({ topicID: _listenOn, onMessage }) => inbound(onMessage),
       },
@@ -365,6 +373,11 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refused = sealError()
       if (refused != null) throw refused
+      const reconciling = params.member?.waitForReconciliation?.()
+      if (reconciling != null) {
+        await reconciling
+        continue
+      }
       params.member?.assertPublishing()
       const barrier = sealBarrier()
       if (barrier != null) {

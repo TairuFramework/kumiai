@@ -3,6 +3,7 @@ import type { Logger } from '@sozai/log'
 import type { PresenceEnvelope } from './presence-protocol.js'
 
 const RETRY_MS = 60_000
+const ACTIVATION_RETRY_MS = 250
 
 export type DevicePresence = {
   trigger(): void
@@ -15,6 +16,7 @@ export function createDevicePresence(params: {
   local(): PresenceEnvelope | null
   announcedClock(): Promise<string | null>
   eligible(): boolean
+  activating(): boolean
   outboxSize(): Promise<number>
   send(value: PresenceEnvelope): Promise<void>
   markAnnounced(value: PresenceEnvelope): Promise<void>
@@ -28,6 +30,7 @@ export function createDevicePresence(params: {
   let timer: ReturnType<typeof setTimeout> | undefined
   let retrying = false
   let failed = false
+  let activationDelay = ACTIVATION_RETRY_MS
   const available = () => !stopped && params.eligible()
   const schedule = (delay = 50) => {
     if (stopped || sending || (timer != null && (!retrying || delay > 50))) return
@@ -43,9 +46,18 @@ export function createDevicePresence(params: {
       })
     }, delay)
   }
+  const awaitActivation = () => {
+    if (stopped || !params.activating()) return
+    schedule(activationDelay)
+    activationDelay = Math.min(activationDelay * 2, RETRY_MS)
+  }
   const announce = async () => {
     failed = false
-    if (!available()) return
+    if (!available()) {
+      awaitActivation()
+      return
+    }
+    activationDelay = ACTIVATION_RETRY_MS
     let full = false
     sending = true
     const startedRevision = revision
@@ -67,6 +79,7 @@ export function createDevicePresence(params: {
       sending = false
       if (revision !== startedRevision) schedule()
       else if (full) schedule(RETRY_MS)
+      else if (!available()) awaitActivation()
     }
   }
   const control: DevicePresence = {

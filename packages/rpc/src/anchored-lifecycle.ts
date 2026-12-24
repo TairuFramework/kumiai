@@ -54,6 +54,7 @@ export type AnchoredLifecycle = {
   isPublishing(): boolean
   assertPublishing(): void
   waitForPublishing(): Promise<void> | undefined
+  waitForReconciliation(): Promise<void> | undefined
   disconnect(): void
   dispose(): void
   drained(): Promise<void>
@@ -507,6 +508,21 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     params.hub.chain === authorised.chain &&
     normalizeDID(authorised.chain.audience) === authorised.audience &&
     coordinator?.state() === 'ready'
+  const waitForPublishing = (): Promise<void> | undefined => {
+    if (disposed || params.signal.aborted || !connected || securityBlocked) return
+    if (publishing && coordinator?.state() === 'ready') return
+    const queued = pending?.generation === generation ? pending : undefined
+    const current = queued ?? passInFlight
+    if (current != null && current.generation !== generation) return
+    const inFlight =
+      queued?.followUp ??
+      current?.promise ??
+      (publishing && coordinator?.state() === 'reconciling'
+        ? track(params.runInLane(async () => {}))
+        : undefined)
+    if (inFlight == null) return
+    return raceSignal(inFlight, publicationWait.signal).catch(() => {})
+  }
   params.signal.addEventListener('abort', dispose, { once: true })
   if (params.signal.aborted) dispose()
   return {
@@ -553,7 +569,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       const operation = track(
         params.runInLane(async () => {
           fresh()
-          if (coordinator == null || chain == null) return
+          if (coordinator == null || chain == null || watchedNode !== status.nodeID) return
           await params.proofs.proveInstalled()
           fresh()
           refusal = undefined
@@ -691,21 +707,9 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       void request.then(settled, settled)
       return request
     },
-    waitForPublishing() {
-      if (disposed || params.signal.aborted || !connected || securityBlocked) return
-      if (publishing && coordinator?.state() === 'ready') return
-      const queued = pending?.generation === generation ? pending : undefined
-      const current = queued ?? passInFlight
-      if (current != null && current.generation !== generation) return
-      const inFlight =
-        queued?.followUp ??
-        current?.promise ??
-        (publishing && coordinator?.state() === 'reconciling'
-          ? track(params.runInLane(async () => {}))
-          : undefined)
-      if (inFlight == null) return
-      return raceSignal(inFlight, publicationWait.signal).catch(() => {})
-    },
+    waitForPublishing,
+    waitForReconciliation: () =>
+      publishing && coordinator?.state() === 'reconciling' ? waitForPublishing() : undefined,
     isPublishing,
     assertPublishing() {
       if (disposed || params.signal.aborted)

@@ -561,19 +561,9 @@ for (const caller of ['normal', 'accepted replay'] as const) {
                 'prove',
                 'slot.save',
                 'prepare',
-                'prepare',
                 'adoptedRotation',
               ]
-            : [
-                'adopt',
-                'prove',
-                'slot.save',
-                'prepare',
-                'journal.clear',
-                'prepare',
-                'prepare',
-                'adoptedRotation',
-              ],
+            : ['adopt', 'prove', 'slot.save', 'prepare', 'journal.clear', 'adoptedRotation'],
         )
         expect(clearBeforeProof).toBe(false)
         expect(dutyLostAcrossClear).toBe(false)

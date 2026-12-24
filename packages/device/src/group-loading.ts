@@ -395,14 +395,12 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         !failures.has(record.groupID) &&
         !created.status().stopped
       const eligible = () => usable() && !isLogClosed()
+      const announcing = () => eligible() && hubStatus === 'connected' && created.status().settled
       created.presence = createDevicePresence({
         local: () => localPresence.get(),
         announcedClock: () => presenceRecords.announcedClock(record.groupID),
-        eligible: () =>
-          eligible() &&
-          hubStatus === 'connected' &&
-          created.status().settled &&
-          created.status().activated,
+        eligible: () => announcing() && created.status().activated,
+        activating: () => announcing() && !created.status().activated,
         outboxSize: async () =>
           (await (await storage.group(storage.base, record.groupID)).appOutbox.list()).length,
         send: (value) =>

@@ -19,6 +19,7 @@ function setup() {
   }
   let announced: string | null = null
   let eligible = true
+  let activating = false
   let size = 0
   const send = vi.fn(async () => {})
   const read = vi.fn(async () => announced)
@@ -31,14 +32,15 @@ function setup() {
     local: () => value,
     announcedClock: read,
     eligible: () => eligible,
+    activating: () => activating,
     outboxSize: outbox,
     send,
     markAnnounced: mark,
     membership,
     now: Date.now,
   }
-  const open = () => {
-    const control = createDevicePresence(params)
+  const open = (overrides: { eligible?(): boolean; activating?(): boolean } = {}) => {
+    const control = createDevicePresence({ ...params, ...overrides })
     controls.push(control)
     return control
   }
@@ -60,11 +62,52 @@ function setup() {
     eligible: (input: boolean) => {
       eligible = input
     },
+    activating: (input: boolean) => {
+      activating = input
+    },
     size: (input: number) => {
       size = input
     },
   }
 }
+
+test('an announcement that meets a short activation gap is sent once the gap ends', async () => {
+  const f = setup()
+  f.eligible(false)
+  f.activating(true)
+  f.control.trigger()
+  await vi.advanceTimersByTimeAsync(50)
+  expect(f.send).not.toHaveBeenCalled()
+  f.eligible(true)
+  f.activating(false)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(f.send).toHaveBeenCalledTimes(1)
+})
+
+test('checks during a long activation gap slow down and disposal ends them', async () => {
+  const f = setup()
+  const activating = vi.fn(() => true)
+  const control = f.open({ eligible: () => false, activating })
+  control.trigger()
+  await vi.advanceTimersByTimeAsync(600_000)
+  expect(activating.mock.calls.length).toBeGreaterThan(5)
+  expect(activating.mock.calls.length).toBeLessThan(20)
+  control.dispose()
+  activating.mockClear()
+  await vi.advanceTimersByTimeAsync(600_000)
+  expect(activating).not.toHaveBeenCalled()
+  expect(f.send).not.toHaveBeenCalled()
+})
+
+test('an announcement that is ineligible for another reason waits for the next trigger', async () => {
+  const f = setup()
+  f.eligible(false)
+  f.control.trigger()
+  await vi.advanceTimersByTimeAsync(50)
+  f.eligible(true)
+  await vi.advanceTimersByTimeAsync(600_000)
+  expect(f.send).not.toHaveBeenCalled()
+})
 
 test('triggers merge and repeated settling and restarts do not announce again', async () => {
   const f = setup()

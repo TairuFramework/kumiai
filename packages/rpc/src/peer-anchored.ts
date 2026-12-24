@@ -1,6 +1,7 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 
@@ -334,12 +335,15 @@ export function createAnchored(params: AnchoredParams): Anchored {
     state.refreshCommitReplay = async () => {
       await manager.proveInstalled()
     }
-    const activateRuntime = async () => {
+    const listenForControl = () => {
       if (state.commitUnsubscribe == null)
         installControlListeners({
           commitTopicID: group.commitTopicID,
           rendezvousTopicID: group.rendezvousTopicID,
         })
+    }
+    const activateRuntime = async () => {
+      listenForControl()
       await appDelivery.restorePending()
       await rebuildEpoch()
     }
@@ -517,6 +521,9 @@ export function createAnchored(params: AnchoredParams): Anchored {
       checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),
       buildRuntime: async () => {
         appPullOwed = true
+        listenForControl()
+        const subscribed = mux.waitForSubscription(group.commitTopicID)
+        if (subscribed != null) await raceSignal(subscribed, abort.signal)
         await activateRuntime()
         if (active.isPublishing()) pullOwedApp()
       },
