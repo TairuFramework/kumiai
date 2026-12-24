@@ -439,6 +439,7 @@ async function runtimeWithTunnels() {
         dropAppFrame: async () => {},
         retryAppDelivery: async () => {},
         commit: async () => ({}),
+        catchUpCommits: async () => 'current',
         replay: async () => ({}),
         releaseReenact: async () => {},
         recover: async () => ({ advanced: false, reenact: [] }),
