@@ -678,7 +678,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     appDelivery.initAppDelivery()
     isConfigured = true
   }
+  let cursorUnsettled = false
   const start = async (): Promise<void> => {
+    cursorUnsettled = false
     await configured
     if (state.disposed) return
     if (state.hubIdentity != null) await composeAnchored(state.hubIdentity)
@@ -692,6 +694,12 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (stored != null) {
       state.anchor = stored.anchor
       state.anchorPending = stored.pending
+      if (stored.pending?.cursor != null && state.hubIdentity == null && !isLogClosed()) {
+        cursorUnsettled = true
+        await commitCursor.qualifyCommitCursor()
+        cursorUnsettled = false
+        if (state.disposed) return
+      }
       if (mls != null) await anchorRotation.resolveAnchorRotation({ port: mls, initial: true })
     } else {
       await anchorRotation.captureAnchor()
@@ -726,7 +734,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       state.disposed ||
       state.hubIdentity != null ||
       state.commitTopicID != null ||
-      !hasCategory(error, 'unavailable', 'outcomeUnknown')
+      (!cursorUnsettled && !hasCategory(error, 'unavailable', 'outcomeUnknown'))
     )
       return
     report('The start of a group failed and will be tried again.', error)
@@ -739,10 +747,18 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     startBackoff = Math.min(startBackoff * 2, 60_000)
   }
   const watchStart = (): void => {
-    void ready.catch(startFailed).then(() => {
-      state.logDelivery?.trigger()
-      void recovery.healIfRequested()
-    })
+    void ready
+      .then(
+        () => true,
+        (error: unknown) => {
+          startFailed(error)
+          return false
+        },
+      )
+      .then((isStarted) => {
+        state.logDelivery?.trigger()
+        if (isStarted) void recovery.healIfRequested()
+      })
   }
   let configured = configure()
   let ready = start()

@@ -195,6 +195,11 @@ export type CommitEntryResolvers = {
   resolveControllerChains: () => Promise<Array<Array<SignedEvent>>>
 }
 
+export type CommitCompanion = {
+  resolvers: CommitEntryResolvers
+  isMalformed: () => boolean
+}
+
 export function createLedgerEntryResolver({
   sealedEntries,
   openEntries,
@@ -209,30 +214,44 @@ export function createCarriedTokenResolver({
   return createCommitEntryResolvers({ sealedEntries, openEntries }).resolveCarriedTokens
 }
 
-export function createCommitEntryResolvers({
+export function createCommitEntryResolvers(
+  params: CreateLedgerEntryResolverParams,
+): CommitEntryResolvers {
+  return openCommitCompanion(params).resolvers
+}
+
+export function openCommitCompanion({
   sealedEntries,
   openEntries,
-}: CreateLedgerEntryResolverParams): CommitEntryResolvers {
+}: CreateLedgerEntryResolverParams): CommitCompanion {
+  let malformed = false
   let decoded: Promise<LedgerEntries> | undefined
   const resolve = (): Promise<LedgerEntries> => {
     decoded ??= Promise.resolve()
       .then(() => openEntries(sealedEntries))
       .then(decodeLedgerEntries)
+      .catch((error: unknown) => {
+        malformed = PeerErrors.isDirect(error, 'COMMIT_COMPANION_MALFORMED')
+        throw error
+      })
     return decoded
   }
   return {
-    async resolveLedgerEntries(_ids: Array<string>): Promise<Array<string>> {
-      try {
-        return (await resolve()).entries
-      } catch {
-        return []
-      }
-    },
-    async resolveControllerChains(): Promise<Array<Array<SignedEvent>>> {
-      return (await resolve()).controllerChains ?? []
-    },
-    async resolveCarriedTokens(): Promise<Array<string>> {
-      return (await resolve()).tokens
+    isMalformed: () => malformed,
+    resolvers: {
+      async resolveLedgerEntries(_ids: Array<string>): Promise<Array<string>> {
+        try {
+          return (await resolve()).entries
+        } catch {
+          return []
+        }
+      },
+      async resolveControllerChains(): Promise<Array<Array<SignedEvent>>> {
+        return (await resolve()).controllerChains ?? []
+      },
+      async resolveCarriedTokens(): Promise<Array<string>> {
+        return (await resolve()).tokens
+      },
     },
   }
 }
