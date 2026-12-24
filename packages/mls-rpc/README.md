@@ -138,9 +138,29 @@ A false precondition refuses replacement without saving.
 `refresh(groupID)` reloads through the base scope for host work after commit.
 Use `GroupStateErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
 
-Cold transaction-scope reads publish restored state to the shared cache before commit. A rollback can leave that state cached, including a tombstone.
+Cold transaction-scope reads publish restored state to the shared cache before commit. A rollback can leave that state cached, including a tombstone. `reload(groupID)` drops it.
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
 A newer epoch can revive a deleted group. A replayed old Welcome cannot.
+
+### The store contract
+
+A `GroupStateStore` keeps one row per group. The row holds the state, its version and the sender mark
+(`senderGenerationHWM`). Every implementation must follow these rules:
+
+- `reserveSenderGenerations` is one atomic compare-and-swap on the mark, also between connections and processes.
+  Of several calls with the same `expectedHWM`, at most one gets a range.
+- A reservation through the base scope is committed on its own before it resolves. It is never part of an open
+  transaction, so a rollback cannot undo it. A store with a single connection may wait for the open transaction.
+  With such a store, do not await `encrypt` inside a transaction.
+- A resolved reservation survives a crash of the process and a loss of power. Check the durability setting of the
+  database: some defaults can lose the last commits.
+- The mark is never lowered within an epoch. A reservation does not change `stateVersion`, so a save must keep the mark
+  that is stored when it writes, not the one that it read earlier. A save to a newer epoch sets the mark to 0.
+- `delete` leaves a tombstone with the epoch and version. Never remove the tombstone.
+- Never restore a row from an older copy, such as a backup or a cloned disk. Let the device rejoin the group instead.
+
+Run `testGroupStateStoreConformance` and `testGroupStateScopesConformance` from `@kumiai/rpc-conformance` against every
+implementation. They cannot check durability or restored copies.
 
 ### Sending and receiving
 
@@ -148,9 +168,13 @@ A newer epoch can revive a deleted group. A replayed old Welcome cannot.
 and only from a range that this registry has reserved in the store. Call it once for each message.
 A generation is not returned when the encryption or the send fails.
 
-`withHandle`, `withHandleReplacing` and `withHandleReplacingInTransaction` callbacks must not encrypt application
-messages. A callback that moves the sender generation is refused before its state is saved.
-Do not encrypt with a handle passed by `readHandle` or with a clone of it either.
+For a group in a registry, only `registry.encrypt()` may encrypt application messages, wherever a handle came from.
+A handle that the registry passes to a callback, guard, precondition or hook cannot encrypt: its `encrypt` rejects with
+the reason `ENCRYPTION_RESTRICTED` of `MLSErrors`. The same holds for its clones and for a group built from it by a commit.
+A handle passed to `seed` or `replaceHandle` is restricted in the same way from that call on, also if the call fails.
+The registry cannot restrict other handles of the group, such as a clone made before `seed`, a handle restored from a
+stored row, or a handle behind `simpleHandleAccess` or a custom `HandleAccess`. Do not encrypt with them.
+A callback that moves the sender generation with `advanceSenderGeneration` is refused before its state is saved.
 
 `withReceiveHandle(groupID, fn)` passes a `ReceiveHandle`, which cannot encrypt or be cloned.
 `fn` runs again if the cached state was replaced while it ran, so it must have no side effects outside the handle.
@@ -160,6 +184,11 @@ only for the attempt that counts, and returns `{ result, accepted }`.
 `reload(groupID)` returns `{ dropped }`. The promise rejects if received frames cannot be saved with an error that is
 neither `08` nor `09`. The cached state stays in use then, and a later `reload` tries again.
 A version conflict (`GroupHandleConflictError`) is retried like `08` and `09`, for as long as it lasts.
+
+`encrypt`, or an operation that has to load the state, rejects with the reason `GROUP_STATE_STALE` of `GroupStateErrors`
+when the registry's view of the group does not match the store:
+another registry moved the group to a new epoch, or a cold read cached the state of a transaction that rolled back.
+The operation did not run. Call `reload(groupID)`, then try again.
 
 A custom `HandleAccess` must implement `encrypt(params)`. An access over a registry calls `registry.encrypt`.
 
@@ -245,6 +274,8 @@ A host with its own handle store implements the port instead:
   must run `guard(live)` on the live handle under the lock, abort if it throws, then store before
   publishing. A transactional host may restore a fresh handle per mutation, discard it on rollback,
   and publish on commit.
+- `encrypt(params)` must store the advanced sender state, or a reservation that covers the message, durably before it
+  returns the message. With `simpleHandleAccess`, pass `persist` for a group whose state outlives the process.
 - `epoch()` is a synchronous hint. Publish it only after the outermost successful commit, and restore
   it on rollback. No port decision reads it: every one uses an epoch read under the lock.
 - `open({ fn, persistOpened })` is the durable open. `fn` stages the open and hands its state and record

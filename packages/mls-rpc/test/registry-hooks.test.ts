@@ -548,7 +548,7 @@ test('refresh after an external tombstone and same-epoch revival publishes the r
   )
   const revived = await s.group.real.members[0]?.handle.clone()
   if (revived == null) throw new Error('missing revived handle')
-  await revived.encrypt({ plaintext: bytes })
+  await revived.advanceSenderGeneration({ target: 1 })
   const serialized = serializeGroupState(revived)
   expect(
     await store.save({

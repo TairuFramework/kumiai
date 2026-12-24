@@ -14,14 +14,15 @@ import type { RegistryReceive } from './registry-receive.js'
 import type { RegistrySenderLease } from './registry-sender-lease.js'
 import type { RegistrySnapshots } from './registry-snapshots.js'
 import {
-  advanceRestoredSender,
   type DurableMutationParams,
   type Entry,
   GroupHandleConflictError,
   GroupHandleLockedError,
   GroupStateUncertainError,
   MissingGroupMLSStateError,
+  prepareRestoredHandle,
   type RunLockedParams,
+  restrictSender,
   storedEpoch,
   type TransactionIntent,
   type WithHandleParams,
@@ -161,7 +162,7 @@ export class RegistryMutations<TScope> {
               crypto: this.#params.core.crypto,
               yield: !this.#params.core.scopes.isTransactionBound(scope),
             })
-            await advanceRestoredSender(
+            await prepareRestoredHandle(
               source,
               this.#params.senderLease.restoredSenderTarget({
                 groupID,
@@ -268,20 +269,19 @@ export class RegistryMutations<TScope> {
         entries: new Set(working.ledger.map((entry) => entry.entryID)),
       }
       const sender = working.senderGeneration()
-      const senderMoved = () =>
-        working.epoch === before.epoch && working.senderGeneration() !== sender
       try {
         this.#params.durableOpen.throwIfUncertainOpen(groupID)
         let expected = prepared.expected
         let receiverState = prepared.receiverState
         const assertSenderUnchanged = (): void => {
-          if (senderMoved())
+          if (working.epoch === before.epoch && working.senderGeneration() !== sender)
             throw new Error(
               `A handle callback moved the sender generation of group ${groupID}; use encrypt() to send`,
             )
         }
         const persistCheckpoint = async (handle: GroupHandle): Promise<void> => {
           assertSenderUnchanged()
+          restrictSender(handle)
           if (receiverState != null) {
             const version = await this.#params.lifecycle.persist({
               scope,
@@ -324,6 +324,7 @@ export class RegistryMutations<TScope> {
         assertSenderUnchanged()
         this.#params.durableOpen.throwIfUncertainOpen(groupID)
         if (!persist) return result
+        restrictSender(updated)
         if (receiverState != null) {
           const version = await this.#params.lifecycle.persist({
             scope,
@@ -389,12 +390,6 @@ export class RegistryMutations<TScope> {
         }
         throw error
       } finally {
-        if (senderMoved())
-          this.#params.senderLease.skipTo({
-            groupID,
-            epoch: Number(working.epoch),
-            generation: working.senderGeneration(),
-          })
         prepared.release?.()
       }
     }
@@ -561,7 +556,7 @@ export class RegistryMutations<TScope> {
                   yield: !this.#params.core.scopes.isTransactionBound(scope),
                   crypto: this.#params.core.crypto,
                 })
-                await advanceRestoredSender(
+                await prepareRestoredHandle(
                   handle,
                   this.#params.senderLease.restoredSenderTarget({
                     groupID,

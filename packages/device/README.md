@@ -178,6 +178,9 @@ have run, for example when the connection is lost during a write or a transactio
 `@sozai/error`, and never report `08` for a write that may have run. Settlement does not retry a plain error: the group fails.
 After any error at a transaction commit, the device reads the group state from storage again, so its memory follows what was stored.
 
+**Sender reservations.** `store(scope)` returns a `GroupStateStore`. Its `reserveSenderGenerations` has rules about
+atomicity, transactions and durability. See "The store contract" in the `@kumiai/mls-rpc` README.
+
 `pendingFrames` must share its data with `GroupStateStore.saveOpened`, which writes the group state and a frame together.
 
 **Detached frames.** `detachSource` reads the old source from the group record. Each waiting frame keeps its order, and

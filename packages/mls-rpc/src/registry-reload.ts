@@ -5,6 +5,7 @@ import type { RegistryCore } from './registry-core.js'
 import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryMutations } from './registry-mutations.js'
 import type { RegistryReceive } from './registry-receive.js'
+import type { RegistrySnapshots } from './registry-snapshots.js'
 import {
   type Entry,
   GroupHandleConflictError,
@@ -15,11 +16,12 @@ import {
 export type GroupReload = { dropped: Promise<void> }
 
 export type RegistryReloadParams<TScope> = {
-  facade: Pick<GroupHandleRegistry<TScope>, 'flushReceives' | 'invalidate'>
+  facade: Pick<GroupHandleRegistry<TScope>, 'flushReceives'>
   core: RegistryCore<TScope>
   durableOpen: RegistryDurableOpen<TScope>
   mutations: RegistryMutations<TScope>
   receive: RegistryReceive<TScope>
+  snapshots: RegistrySnapshots<TScope>
 }
 type RetireParams<TScope> = { groupID: string; entry: Entry<TScope> }
 
@@ -44,9 +46,9 @@ export class RegistryReload<TScope> {
   }
 
   reload(groupID: string): GroupReload {
-    const { core, facade } = this.#params
+    const { core, snapshots } = this.#params
     const entry = core.entries.get(groupID)
-    if (entry == null) facade.invalidate(groupID)
+    if (entry == null) snapshots.forget(groupID)
     if (entry == null || core.disposed) return { dropped: Promise.resolve() }
     if (!entry.active && this.#drop({ groupID, entry })) return { dropped: Promise.resolve() }
     if (entry.retirement == null) {
@@ -74,7 +76,7 @@ export class RegistryReload<TScope> {
       this.#params.durableOpen.openStaging.has(groupID)
     )
       return false
-    this.#params.facade.invalidate(groupID)
+    this.#params.snapshots.forget(groupID)
     return true
   }
 
