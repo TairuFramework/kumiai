@@ -82,6 +82,7 @@ export {
   privateKeyPackageBytes,
   readKeyPackageInfo,
 } from './engine/key-package-codec.js'
+export type { LeafChanges, LeafTransition } from './engine/leaf-changes.js'
 export { stateCiphersuiteID } from './engine/state-access.js'
 export {
   CIPHERSUITES,
@@ -476,6 +477,34 @@ export {
   selectRoleEntries,
 } from './roster.js'
 export { bindingIssuedAt, DuplicateMemberLeafError } from './stale-leaf.js'
+export type { OpenedTunnelFrame, SealedTunnelFrame } from './tunnel-cipher.js'
+export type { TunnelRefusalReason } from './tunnel-encoding.js'
+export {
+  type CheckTunnelPeerParams,
+  checkTunnelPeer,
+  type ReadTunnelEpochParams,
+  readTunnelEpoch,
+  type TunnelEpoch,
+  type TunnelPeer,
+  type TunnelPeerStatus,
+} from './tunnel-epoch.js'
+export {
+  TunnelDisposedError,
+  TunnelEpochChangedError,
+  TunnelMessageError,
+  type TunnelMessageErrorReason,
+} from './tunnel-errors.js'
+export {
+  type OpenTunnelParams,
+  openTunnel,
+  type ReadTunnelOpenParams,
+  readTunnelOpen,
+  type TunnelAcceptance,
+  type TunnelAnswer,
+  type TunnelOpening,
+  type TunnelOpenRequest,
+  type TunnelSession,
+} from './tunnel-handshake.js'
 export type {
   CommitPolicy,
   GroupExtension,

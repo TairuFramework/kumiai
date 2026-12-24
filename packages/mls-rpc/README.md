@@ -83,7 +83,7 @@ Both `createGroupCrypto` and `createRegistryGroupCrypto` implement `hubEpochKey`
 They return epoch-paired public material and signatures, erasing temporary signing seeds.
 Proof, delegation and rotation signing require a hub anchor and refuse a `chainID` that differs
 from `deriveChainID` of its genesis key.
-Both refuse `kumiai/hub-epoch-key/v1` and `kumiai/ledger-entries/v1` through `exportSecret`.
+Both refuse `kumiai/hub-epoch-key/v1`, `kumiai/ledger-entries/v1` and every label that starts with `kumiai/tunnel/` through `exportSecret`.
 `createGroupMLS` supplies `hubAnchor()` from the immutable MLS anchor.
 Every pending commit builder supplies `signRotation`, which closes when `onAccepted` or
 `onDiscarded` runs. `onDiscarded` means this in-memory pending commit will never see `onAccepted`.
@@ -103,7 +103,7 @@ removals carrying a handover still require an admin committer.
 
 The signing helpers are also exported:
 
-- `assertExportLabel` - refuse the two reserved signing and sealing exporter labels.
+- `assertExportLabel` - refuse the reserved signing, sealing and tunnel exporter labels.
 - `readHubEpochKey` - read the handle's epoch-paired public hub key.
 - `signHubProofForHandle` / `SignHubProofForHandleParams` - sign a proof with the handle's epoch key.
 - `signHubDelegationForHandle` / `SignHubDelegationForHandleParams` - sign a delegation with the handle's epoch key.
@@ -141,6 +141,12 @@ Use `GroupStateErrors.isDirect(error, reason)` on the exported registry to recog
 Cold transaction-scope reads publish restored state to the shared cache before commit. A rollback can leave that state cached, including a tombstone. `reload(groupID)` drops it.
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
 A newer epoch can revive a deleted group. A replayed old Welcome cannot.
+
+`onEpochChanged(listener)` calls the listener with the group ID, the new epoch, the members and the leaf changes.
+The members are `undefined` while they cannot be read.
+The changes are the `LeafChanges` of the one commit between the last published epoch and the new one.
+They are `null` in every other case, such as several commits in one transaction, a rejoin, a restored state or another branch: anything may have changed.
+`onHandleDisplaced(listener)` reports a seed over a live group, and a state of another branch in the same epoch.
 
 ### The store contract
 

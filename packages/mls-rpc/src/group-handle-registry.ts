@@ -15,6 +15,7 @@ import {
   type DeleteHandleParams,
   DISPOSE_STATUS_TIMEOUT_MS,
   type EncryptMessageParams,
+  type EpochChangeListener,
   type GroupHandleRegistryParams,
   type IsPersistedEpochParams,
   MissingGroupMLSStateError,
@@ -38,6 +39,7 @@ export {
   type ControlSnapshot,
   type DeleteHandleParams,
   type EncryptMessageParams,
+  type EpochChangeListener,
   GroupHandleConflictError,
   GroupHandleRegistryDisposedError,
   type GroupHandleRegistryParams,
@@ -356,9 +358,7 @@ export class GroupHandleRegistry<TScope> {
     return this.#snapshots.groupAdmission(groupID)
   }
 
-  onEpochChanged(
-    listener: (groupID: string, epoch: number, members?: ReadonlySet<string>) => void,
-  ): () => void {
+  onEpochChanged(listener: EpochChangeListener): () => void {
     return this.#snapshots.onEpochChanged(listener)
   }
 

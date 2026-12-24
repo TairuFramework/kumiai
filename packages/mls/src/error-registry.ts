@@ -13,4 +13,7 @@ export const MLSErrors = defineErrors('KM', {
   UNSUPPORTED_CREDENTIAL: 'unsupported',
   UNSUPPORTED_ENGINE: 'unsupported',
   UNSUPPORTED_CIPHERSUITE: 'unsupported',
+  TUNNEL_MESSAGE_INVALID: 'invalid',
+  TUNNEL_EPOCH_CHANGED: 'conflict',
+  TUNNEL_DISPOSED: 'cancelled',
 })

@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vitest'
 
 import { createNobleCryptoProvider } from '../src/engine/crypto.js'
 import { MLS_CIPHERSUITE_ID } from '../src/engine/suites.js'
-import { UnsupportedKEMKeyError } from '../src/engine/xwing.js'
+import { UnsupportedKEMKeyError, XWING_KEM } from '../src/engine/xwing.js'
 import { xwingSeedFromIKM } from '../src/engine/xwing-params.js'
 import {
   commitInvite,
@@ -76,6 +76,23 @@ test('native X-Wing HPKE dispatch matches noble byte for byte', async () => {
   expect(crypto.xwingEncapsulate).toHaveBeenCalledTimes(2)
   expect(crypto.xwingDecapsulate).toHaveBeenCalledTimes(2)
   expect(randomBytes.mock.calls).toEqual([[64], [64], [32]])
+})
+
+test('a public key that shares its bytes with the secret key survives the overwrite', async () => {
+  const crypto = nativeXWingCrypto()
+  const seed = fixedBytes(32)
+  const expected = await XWING_KEM.publicKeyFromPrivate(seed)
+  const shared: Array<Uint8Array> = []
+  crypto.xwingDeriveKeyPair.mockImplementation(async (params) => {
+    const pair = await nativeXWingCrypto().xwingDeriveKeyPair(params)
+    const publicKey = pair.publicKey.slice()
+    const secretKey = publicKey.subarray(0, pair.secretKey.length)
+    shared.push(secretKey)
+    return { secretKey, publicKey }
+  })
+  await expect(XWING_KEM.publicKeyFromPrivate(seed, crypto)).resolves.toEqual(expected)
+  expect(shared).toEqual([new Uint8Array(32)])
+  expect(seed).toEqual(fixedBytes(32))
 })
 
 test.each(['noble', 'native'] as const)(
