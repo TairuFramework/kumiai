@@ -32,7 +32,18 @@ test.each([[[]], [[0]], [[0, 123]], [[1, 0]], [[2]], [[2, 2]], [[2, 0, 0]], [[3]
 )
 
 test('a value that is not JSON is refused', () => {
-  expect(() => encodeTunnelMessage(undefined)).toThrow(TypeError)
+  const refusal = (value: unknown) => {
+    try {
+      encodeTunnelMessage(value)
+    } catch (error) {
+      return error
+    }
+  }
+  expect(refusal(undefined)).toMatchObject({ reason: 'TUNNEL_VALUE_INVALID', category: 'invalid' })
+  expect(refusal(1n)).toMatchObject({
+    reason: 'TUNNEL_VALUE_INVALID',
+    cause: expect.any(TypeError),
+  })
 })
 
 test('frames leave the window in order and once', () => {

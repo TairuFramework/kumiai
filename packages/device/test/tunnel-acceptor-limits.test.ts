@@ -109,7 +109,7 @@ test('a check of an earlier refresh that never settles counts as refused', async
   await refreshed
   expect(accept).toHaveBeenCalledOnce()
   expect(accept.mock.calls[0]?.[0].signal.aborted).toBe(true)
-  expect(await read).toMatchObject({ name: 'TunnelClosedError', reason: 'peer' })
+  expect(await read).toMatchObject({ name: 'TunnelClosedError', detail: 'peer' })
   held[0]?.(true)
   state.isHeld = false
   await turns(5)

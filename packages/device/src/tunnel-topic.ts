@@ -2,6 +2,8 @@ import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 import type { Logger } from '@sozai/log'
 
+import { DeviceErrors } from './error-registry.js'
+
 export type TunnelTopic = { ready: Promise<void>; release(): Promise<void> }
 export type OpenTunnelTopicParams = {
   hub: LogHub
@@ -60,7 +62,11 @@ export function openTunnelTopic({
           logger?.debug('Tunnel message acknowledgement failed', { error })
         })
       }
-      fail(new Error('The hub stopped delivering a tunnel topic'))
+      fail(
+        DeviceErrors.create('HUB_RECEIVE_ENDED', {
+          message: 'The hub stopped delivering a tunnel topic',
+        }),
+      )
     } catch (error) {
       fail(error)
     }

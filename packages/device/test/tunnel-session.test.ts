@@ -39,7 +39,7 @@ const read = async (side: TunnelSide, count: number) => {
   while (values.length < count) values.push((await side.session.transport.read()).value)
   return values
 }
-const failure = (reason: string) => expect.objectContaining({ name: 'TunnelClosedError', reason })
+const failure = (detail: string) => expect.objectContaining({ name: 'TunnelClosedError', detail })
 const sent = (pair: TunnelPair, side: TunnelSide) =>
   pair.hub.published.filter((params) => params.senderDID === side.did)
 async function expectClosed(pair: TunnelPair) {
@@ -352,7 +352,9 @@ test('an unknown frame kind ends the session', async () => {
 
 test('a value that is not JSON ends the session with its error', async () => {
   const pair = await connected()
-  expect(await outcome(pair.opener.session.transport.write(1n))).toBeInstanceOf(TypeError)
+  expect(await outcome(pair.opener.session.transport.write(1n))).toMatchObject({
+    reason: 'TUNNEL_VALUE_INVALID',
+  })
   expect(await outcome(pair.acceptor.session.transport.read())).toEqual(failure('peer'))
   await expectClosed(pair)
 })

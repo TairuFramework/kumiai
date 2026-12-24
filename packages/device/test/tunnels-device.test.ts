@@ -32,6 +32,13 @@ const actions: Record<string, (context: TunnelDevice) => Promise<unknown>> = {
   },
 }
 const names = Object.keys(actions)
+const refusals: Record<string, object> = {
+  forget: { reason: 'GROUP_FORGOTTEN' },
+  dispose: { reason: 'DEVICE_DISPOSED' },
+  failure: { message: 'runtime failed' },
+  'hub change': { reason: 'HUB_CHANGING' },
+  rejoin: { reason: 'GROUP_REJOINING' },
+}
 
 for (const name of names) {
   test(`${name} with an open session ends it, then gives up the hub`, async () => {
@@ -46,7 +53,7 @@ for (const name of names) {
     const action = actions[name]?.(context)
     expect(await read).toMatchObject({
       name: 'TunnelClosedError',
-      reason: expect.stringMatching(/^(stopped|hub|removed)$/),
+      detail: expect.stringMatching(/^(stopped|hub|removed)$/),
     })
     expect(await readOther).toMatchObject({ name: 'TunnelClosedError' })
     await waitFor(() => expect(served[0]?.dispose).toHaveBeenCalledOnce())
@@ -90,7 +97,7 @@ for (const name of names) {
     const opening = outcome(group.tunnel({ protocol: TUNNEL_PROTOCOL, memberDID: other.did }))
     await waitFor(() => expect(f.hub.open.owners.length).toBeGreaterThan(length))
     await actions[name]?.(context)
-    expect(await opening).toBeInstanceOf(Error)
+    expect([await opening]).toMatchObject([refusals[name]])
     await other.leave()
     await device.dispose()
     expect(f.leases()).toEqual([])
@@ -159,7 +166,7 @@ test('a group that moves refuses new tunnels and keeps the open one', async () =
   const read = outcome(served[0]?.transport.read() ?? Promise.resolve())
   f.other.unreachable = false
   await device.networkChanged()
-  expect(await read).toMatchObject({ name: 'TunnelClosedError', reason: 'hub' })
+  expect(await read).toMatchObject({ name: 'TunnelClosedError', detail: 'hub' })
   await waitFor(() => expect(group.hubURL).toBe(otherURL))
   await other.leave()
 }, 60_000)
@@ -174,7 +181,7 @@ test('refreshTunnels ends a session that is no longer allowed', async () => {
   isAllowed = false
   await device.refreshTunnels()
   await waitFor(() => expect(served[0]?.dispose).toHaveBeenCalledOnce())
-  await expect(transport.read()).rejects.toMatchObject({ reason: 'peer' })
+  await expect(transport.read()).rejects.toMatchObject({ detail: 'peer' })
   await other.leave()
 }, 60_000)
 

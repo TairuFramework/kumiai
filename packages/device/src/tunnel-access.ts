@@ -1,6 +1,7 @@
 import { defer, raceSignal, sleep } from '@sozai/async'
 
 import type { DeviceGroup, DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import type { TunnelContext } from './tunnel-context.js'
 import {
   ACCEPT_TIMEOUT_MS,
@@ -71,7 +72,12 @@ export function createTunnelAccess<Protocols extends DeviceProtocols>({
     const started = round
     const limit = new AbortController()
     const timer = setTimeout(
-      () => limit.abort(new Error('The access check took too long')),
+      () =>
+        limit.abort(
+          DeviceErrors.create('TUNNEL_ACCEPT_TIMEOUT', {
+            message: 'The access check took too long',
+          }),
+        ),
       ACCEPT_TIMEOUT_MS,
     )
     const callSignal = AbortSignal.any([signal, limit.signal])

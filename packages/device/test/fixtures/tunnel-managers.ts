@@ -8,7 +8,7 @@ import { TUNNEL_PROTOCOL } from './tunnel-keys.js'
 import { createTunnelWorld } from './tunnel-world.js'
 import { turns, until } from './turns.js'
 
-export type TunnelNode = GroupTunnels & { state: { isMoving: boolean } }
+export type TunnelNode = GroupTunnels & { state: { isMoving: boolean; refusal?: unknown } }
 export type TunnelManagersParams = {
   size?: number
   hasHub?: boolean
@@ -32,7 +32,7 @@ export async function setupTunnelManagers({
   const { served, serve } = createServedTunnels()
   const nodes = Array.from({ length: (size ?? 1) + 1 }, (_, index): TunnelNode => {
     const { context, link, listeners, slots, did } = world.at(index)
-    const state = { isMoving: false }
+    const state: TunnelNode['state'] = { isMoving: false }
     const tunnels = createGroupTunnels({
       groupID: 'tunnels',
       localDID: did,
@@ -45,6 +45,7 @@ export async function setupTunnelManagers({
       groupEpoch: context.groupEpoch,
       readHandle: context.readHandle,
       isMoving: () => state.isMoving,
+      refusal: () => state.refusal,
     })
     listeners.add(tunnels)
     if (start) {

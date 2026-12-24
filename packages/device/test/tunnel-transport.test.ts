@@ -57,7 +57,7 @@ test('writes accepted before the stop are written and later ones are refused', a
   const stopped = vi.fn()
   void f.stopWriting().then(stopped)
   const late = f.transport.write('three')
-  const refused = expect(late).rejects.toMatchObject({ reason: 'ended' })
+  const refused = expect(late).rejects.toMatchObject({ detail: 'ended' })
   await Promise.resolve()
   expect(stopped).not.toHaveBeenCalled()
   gate.resolve()

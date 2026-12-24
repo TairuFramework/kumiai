@@ -1,7 +1,7 @@
 import { TopicDeniedError } from '@kumiai/hub-protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { HubChangingError } from '../src/errors.js'
+import { GroupForgottenError, HubChangingError, HubUnavailableError } from '../src/errors.js'
 import { checkTunnelDefinitions } from '../src/tunnels.js'
 import { TUNNEL_PROTOCOL } from './fixtures/tunnel-keys.js'
 import { setupTunnelManagers } from './fixtures/tunnel-managers.js'
@@ -13,24 +13,31 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const closed = (reason: string) => expect.objectContaining({ name: 'TunnelClosedError', reason })
+const closed = (detail: string) => expect.objectContaining({ name: 'TunnelClosedError', detail })
 const outcome = (work: Promise<unknown>) =>
   work.then(
     () => 'done',
     (error: unknown) => error,
   )
 
-test.each(['device/files', 'kumiai/files', '', 'x'.repeat(257), 'é'.repeat(129)])(
-  'the tunnel name "%s" is refused',
-  (name) => {
-    expect(() => checkTunnelDefinitions({ [name]: {} })).toThrow(/tunnel protocol/i)
-  },
-)
+const isInvalid = (reason: string) => expect.objectContaining({ reason, category: 'invalid' })
+
+test.each([
+  ['device/files', 'PROTOCOL_RESERVED'],
+  ['kumiai/files', 'PROTOCOL_RESERVED'],
+  ['', 'TUNNEL_DEFINITION_INVALID'],
+  ['x'.repeat(257), 'TUNNEL_DEFINITION_INVALID'],
+  ['é'.repeat(129), 'TUNNEL_DEFINITION_INVALID'],
+])('the tunnel name "%s" is refused with %s', (name, reason) => {
+  expect(() => checkTunnelDefinitions({ [name]: {} })).toThrow(isInvalid(reason))
+})
 
 test.each([999, 86_400_001, 1000.5, Number.NaN, Number.POSITIVE_INFINITY])(
   'the idle time %s is refused',
   (idleTimeoutMs) => {
-    expect(() => checkTunnelDefinitions({ files: { idleTimeoutMs } })).toThrow('idle time')
+    expect(() => checkTunnelDefinitions({ files: { idleTimeoutMs } })).toThrow(
+      isInvalid('TUNNEL_DEFINITION_INVALID'),
+    )
   },
 )
 
@@ -190,14 +197,19 @@ test('open names what is missing', async () => {
   const f = await setupTunnelManagers()
   const { did: memberDID } = f.world.at(0)
   for (const protocol of ['unknown', 'toString'])
-    await expect(f.node(1).open({ protocol, memberDID })).rejects.toThrow(protocol)
+    await expect(f.node(1).open({ protocol, memberDID })).rejects.toMatchObject({
+      reason: 'TUNNEL_PROTOCOL_UNKNOWN',
+      message: expect.stringContaining(protocol),
+    })
   const reason = new Error('aborted')
   await expect(f.open(1, AbortSignal.abort(reason))).rejects.toBe(reason)
   f.node(1).state.isMoving = true
   await expect(f.open()).rejects.toBeInstanceOf(HubChangingError)
-  const error = new Error('gone')
-  await f.stop(error)
-  await expect(f.open()).rejects.toBe(error)
+  await f.stop()
+  for (const refusal of [new HubChangingError('tunnels'), new GroupForgottenError()]) {
+    f.node(1).state.refusal = refusal
+    await expect(f.open()).rejects.toBe(refusal)
+  }
 })
 
 test('a group that moves gives up its incoming topic and keeps its sessions', async () => {
@@ -364,7 +376,7 @@ test('a stop ends sessions with the reason and tells the other side', async () =
   const readServed = outcome(f.served[0]?.transport.read() ?? Promise.resolve())
   const error = new Error('forgotten')
   await f.node(1).close(error)
-  expect(await read).toMatchObject({ name: 'TunnelClosedError', reason: 'stopped', cause: error })
+  expect(await read).toMatchObject({ name: 'TunnelClosedError', detail: 'stopped', cause: error })
   expect(await readServed).toEqual(closed('peer'))
   await f.stop()
 })
@@ -373,18 +385,21 @@ test('a move of the group ends sessions with the reason hub', async () => {
   const f = await setupTunnelManagers()
   const transport = await f.open()
   const read = outcome(transport.read())
-  await f.node(1).close(new HubChangingError('tunnels'))
-  expect(await read).toEqual(closed('hub'))
+  f.node(1).state.refusal = new HubChangingError('tunnels')
+  const cause = new HubUnavailableError('hub', { interrupted: true })
+  await f.node(1).close(cause)
+  expect(await read).toMatchObject({ name: 'TunnelClosedError', detail: 'hub', cause })
   await f.stop()
 })
 
-test('a stop rejects a pending call with the error of the group', async () => {
+test('a stop rejects a pending call like a new one', async () => {
   const f = await setupTunnelManagers({ host: { [TUNNEL_PROTOCOL]: {} } })
   const opening = outcome(f.open())
   await until(() => f.world.hub.published.length === 1)
-  const error = new Error('forgotten')
-  await f.node(1).close(error)
-  expect(await opening).toBe(error)
+  const refusal = new GroupForgottenError()
+  f.node(1).state.refusal = refusal
+  await f.node(1).close(new GroupForgottenError({ interrupted: true }))
+  expect(await opening).toBe(refusal)
   await f.stop()
 })
 

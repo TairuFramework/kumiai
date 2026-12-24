@@ -17,6 +17,10 @@ import {
   HubStoreMismatchError,
   HubUnavailableError,
   NoHubError,
+  TunnelClosedError,
+  TunnelMemberError,
+  TunnelRefusedError,
+  TunnelTimeoutError,
   UnknownJoinError,
 } from '../src/errors.js'
 import { SettlementHookError, settlementHook } from '../src/hook-errors.js'
@@ -56,10 +60,36 @@ test.each([
   [new HubIdentityUnverifiedError(identityChange), 'HUB_IDENTITY_UNVERIFIED', 'invalid'],
   [new LocalLogChainUnsupportedError(), 'LOCAL_LOG_CHAIN_UNSUPPORTED', 'unsupported'],
   [new SettlementHookError('hook'), 'SETTLEMENT_HOOK_FAILED', 'internal'],
+  [new TunnelTimeoutError('did'), 'TUNNEL_TIMEOUT', 'unavailable'],
+  [new TunnelMemberError('did'), 'MEMBER_UNKNOWN', 'notFound'],
 ] as const)('%s keeps its class name and carries %s', (error, reason, category) => {
   expect(error).toBeInstanceOf(CodedError)
   expect(error.name).toBe(error.constructor.name)
   expect(error).toMatchObject({ reason, category, namespace: 'KM' })
+  expect('cause' in error).toBe(false)
+  expect(isPublicError(error)).toBe(false)
+})
+
+test.each([
+  [new TunnelRefusedError('refused'), 'refused', 'TUNNEL_REFUSED', 'denied'],
+  [new TunnelRefusedError('busy'), 'busy', 'TUNNEL_BUSY', 'limited'],
+  [new TunnelRefusedError('unsupported'), 'unsupported', 'TUNNEL_UNSUPPORTED', 'unsupported'],
+  [new TunnelClosedError('ended'), 'ended', 'TUNNEL_ENDED', 'cancelled'],
+  [new TunnelClosedError('stopped'), 'stopped', 'TUNNEL_STOPPED', 'cancelled'],
+  [new TunnelClosedError('refused'), 'refused', 'TUNNEL_ACCESS_REVOKED', 'denied'],
+  [new TunnelClosedError('removed'), 'removed', 'TUNNEL_PEER_REMOVED', 'conflict'],
+  [new TunnelClosedError('lapsed'), 'lapsed', 'TUNNEL_PEER_LAPSED', 'denied'],
+  [new TunnelClosedError('peer'), 'peer', 'TUNNEL_PEER_FAILED', 'outcomeUnknown'],
+  [new TunnelClosedError('idle'), 'idle', 'TUNNEL_IDLE', 'outcomeUnknown'],
+  [new TunnelClosedError('expired'), 'expired', 'TUNNEL_EXPIRED', 'outcomeUnknown'],
+  [new TunnelClosedError('missing'), 'missing', 'TUNNEL_FRAME_MISSING', 'outcomeUnknown'],
+  [new TunnelClosedError('invalid'), 'invalid', 'TUNNEL_FRAME_INVALID', 'outcomeUnknown'],
+  [new TunnelClosedError('overflow'), 'overflow', 'TUNNEL_OVERFLOW', 'outcomeUnknown'],
+  [new TunnelClosedError('hub'), 'hub', 'TUNNEL_HUB_LOST', 'outcomeUnknown'],
+] as const)('%s has the detail %s and carries %s', (error, detail, reason, category) => {
+  expect(error).toBeInstanceOf(CodedError)
+  expect(error.name).toBe(error.constructor.name)
+  expect(error).toMatchObject({ detail, reason, category, namespace: 'KM', data: { detail } })
   expect('cause' in error).toBe(false)
   expect(isPublicError(error)).toBe(false)
 })

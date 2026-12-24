@@ -429,6 +429,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         groupEpoch: () => registry.registry.groupEpoch(record.groupID),
         readHandle: (fn) => registry.registry.readHandle({ groupID: record.groupID, fn }),
         isMoving: isLogClosed,
+        refusal: () => created.refusal(),
       })
       created.recovery = createDeviceRecovery({
         groupID: record.groupID,

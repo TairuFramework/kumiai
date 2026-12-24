@@ -6,6 +6,7 @@ import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import type { DeviceGroup, DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { HubChangingError, NoHubError, TunnelClosedError } from './errors.js'
 import { createGroupHub, type GroupHub } from './group-hub.js'
 import { createTunnelAcceptor } from './tunnel-acceptor.js'
@@ -53,6 +54,7 @@ export type CreateGroupTunnelsParams<Protocols extends DeviceProtocols> = {
   groupEpoch(): number | null
   readHandle<T>(fn: (group: GroupHandle) => Promise<T>): Promise<T>
   isMoving(): boolean
+  refusal(): unknown
 }
 
 export function checkTunnelDefinitions<Protocols extends DeviceProtocols>(
@@ -60,19 +62,23 @@ export function checkTunnelDefinitions<Protocols extends DeviceProtocols>(
 ): void {
   for (const [name, { idleTimeoutMs }] of Object.entries(definitions)) {
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
-      throw new Error(`Reserved tunnel protocol: ${name}`)
+      throw DeviceErrors.create('PROTOCOL_RESERVED', {
+        message: `Reserved tunnel protocol: ${name}`,
+      })
     const { length } = new TextEncoder().encode(name)
     if (length === 0 || length > MAX_PROTOCOL_BYTES)
-      throw new Error(`Tunnel protocol names have 1 to ${MAX_PROTOCOL_BYTES} bytes: ${name}`)
+      throw DeviceErrors.create('TUNNEL_DEFINITION_INVALID', {
+        message: `Tunnel protocol names have 1 to ${MAX_PROTOCOL_BYTES} bytes: ${name}`,
+      })
     if (
       idleTimeoutMs != null &&
       (!Number.isInteger(idleTimeoutMs) ||
         idleTimeoutMs < MIN_IDLE_TIMEOUT_MS ||
         idleTimeoutMs > MAX_IDLE_TIMEOUT_MS)
     )
-      throw new Error(
-        `The idle time of the tunnel ${name} has to be a whole number from ${MIN_IDLE_TIMEOUT_MS} to ${MAX_IDLE_TIMEOUT_MS}`,
-      )
+      throw DeviceErrors.create('TUNNEL_DEFINITION_INVALID', {
+        message: `The idle time of the tunnel ${name} has to be a whole number from ${MIN_IDLE_TIMEOUT_MS} to ${MAX_IDLE_TIMEOUT_MS}`,
+      })
   }
 }
 
@@ -87,13 +93,16 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
   let stopStatus: (() => void) | undefined
   let isConnected = false
   let isSettled = false
-  let failure: { error: unknown } | undefined
+  let isClosed = false
   let closing: Promise<void> | undefined
   let checkTimer: ReturnType<typeof setTimeout> | undefined
   let isChecking = false
 
   const hub = (): LogHub => {
-    if (hubView == null) throw new Error('The group has no hub connection yet')
+    if (hubView == null)
+      throw DeviceErrors.create('HUB_UNAVAILABLE', {
+        message: 'The group has no hub connection yet',
+      })
     return hubView.hub
   }
   const topics = createTunnelTopicOpener({ hub, localDID, logger })
@@ -121,7 +130,7 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
 
   const entries = () => [...outgoing.keys(), ...acceptor.entries()]
   const watchPeers = () => {
-    if (checkTimer != null || isChecking || failure != null) return
+    if (checkTimer != null || isChecking || isClosed) return
     checkTimer = setTimeout(() => void checkPeers(), PEER_CHECK_MS)
   }
   const checkPeers = async () => {
@@ -134,7 +143,7 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
         try {
           await assertTunnelPeer(context, peer)
         } catch (error) {
-          const isLapsed = error instanceof TunnelClosedError && error.reason === 'lapsed'
+          const isLapsed = error instanceof TunnelClosedError && error.detail === 'lapsed'
           entry.end({ error, notify: isLapsed })
         }
       }),
@@ -143,7 +152,7 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
     if (entries().length > 0) watchPeers()
   }
   const listen = () => {
-    if (!servesAny || hubView == null || !isSettled || failure != null) return
+    if (!servesAny || hubView == null || !isSettled || isClosed) return
     if (params.isMoving()) incoming.close()
     else incoming.listen()
   }
@@ -153,10 +162,11 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
   const shutDown = async (error: unknown) => {
     clearTimeout(checkTimer)
     incoming.close()
-    const reason = error instanceof HubChangingError ? 'hub' : 'stopped'
-    const closed = new TunnelClosedError(reason, { cause: error })
+    const refusal = params.refusal()
+    const detail = DeviceErrors.isDirect(refusal, 'HUB_CHANGING') ? 'hub' : 'stopped'
+    const closed = new TunnelClosedError(detail, { cause: error })
     for (const [entry, { isOpen }] of [...outgoing])
-      entry.end({ error: isOpen ? closed : error, notify: true })
+      entry.end({ error: isOpen ? closed : refusal, notify: true })
     const sessions = entries()
     acceptor.end({ error: closed, notify: true })
     const limit = new AbortController()
@@ -172,7 +182,7 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
 
   return {
     attach: (source) => {
-      if (failure != null || hubView != null || !params.hasHub) return
+      if (isClosed || hubView != null || !params.hasHub) return
       hubView = createGroupHub(source)
       isConnected = !('connected' in source) || source.connected !== false
       stopStatus = source.events?.on('status', ({ type }) => {
@@ -189,13 +199,13 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
     },
     moving: listen,
     epochChanged: (changes) => {
-      if (failure != null) return
+      if (isClosed) return
       acceptor.epochChanged(changes)
       for (const entry of [...outgoing.keys()]) entry.epochChanged(changes)
       listen()
     },
     displaced: () => {
-      if (failure != null) return
+      if (isClosed) return
       acceptor.epochChanged(null)
       endAll({ error: new TunnelClosedError('removed'), notify: false })
       listen()
@@ -207,9 +217,11 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
       signal,
     }: OpenTunnelRequest) => {
       if (!Object.hasOwn(definitions, protocol))
-        throw new Error(`Unknown tunnel protocol: ${protocol}`)
+        throw DeviceErrors.create('TUNNEL_PROTOCOL_UNKNOWN', {
+          message: `Unknown tunnel protocol: ${protocol}`,
+        })
       if (!params.hasHub) throw new NoHubError('A tunnel needs a group with a hub')
-      if (failure != null) throw failure.error
+      if (isClosed) throw params.refusal()
       if (params.isMoving()) throw new HubChangingError(groupID)
       signal?.throwIfAborted()
       const attempt = openTunnelAttempt({
@@ -230,7 +242,7 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
     },
     close: (error) => {
       if (closing == null) {
-        failure = { error }
+        isClosed = true
         closing = shutDown(error)
       }
       return closing

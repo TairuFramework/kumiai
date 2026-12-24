@@ -81,7 +81,7 @@ for (const anchored of [false, true]) {
     await f.admin.remove(device.did)
     expect(await reading).toMatchObject({
       name: 'TunnelClosedError',
-      reason: expect.stringMatching(/^(removed|peer)$/),
+      detail: expect.stringMatching(/^(removed|peer)$/),
     })
     expect(await own).toMatchObject({ name: 'TunnelClosedError' })
     await expect(
@@ -118,7 +118,7 @@ for (const anchored of [false, true]) {
     const refused = outcome(f.connect(0, 1))
     await waitFor(() => expect(answers).toHaveLength(2))
     answers[1]?.resolve(false)
-    expect(await refused).toMatchObject({ name: 'TunnelRefusedError', reason: 'refused' })
+    expect(await refused).toMatchObject({ name: 'TunnelRefusedError', detail: 'refused' })
     await files.dispose()
   }, 120_000)
 

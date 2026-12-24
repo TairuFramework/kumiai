@@ -76,7 +76,10 @@ export function openTunnelAttempt({
     session?.close({ kind: 'error', error, notify })
   }
   const timeOut = () =>
-    end({ error: new TunnelTimeoutError(memberDID, { cause: lastError }), notify: true })
+    end({
+      error: new TunnelTimeoutError(memberDID, lastError == null ? {} : { cause: lastError }),
+      notify: true,
+    })
   const stopUserSignal = onAbort(userSignal, () => end({ error: userSignal?.reason, notify: true }))
 
   const createOpening = () =>
@@ -100,7 +103,7 @@ export function openTunnelAttempt({
   ): Promise<AcceptedOpening> => {
     const accepted = defer<TunnelSession>()
     const answers: Array<Uint8Array> = []
-    let answerTopic: TunnelTopic | undefined
+    let opened: TunnelTopic | undefined
     let keys: TunnelSession | undefined
     let reading = false
     let publishing = false
@@ -148,12 +151,12 @@ export function openTunnelAttempt({
       }
     }
     try {
-      await openReadyTopic({
+      const answerTopic = await openReadyTopic({
         context,
         signal: roundSignal,
         topicID: opening.answerTopicID,
         opened: (topic) => {
-          answerTopic = topic
+          opened = topic
         },
         retried: (error) => {
           lastError = error
@@ -169,11 +172,10 @@ export function openTunnelAttempt({
       repeat = setInterval(publish, OPENING_REPEAT_MS)
       const result = await raceSignal(accepted.promise, roundSignal)
       clearTimeout(answerTimer)
-      if (answerTopic == null) throw new Error('Missing answer topic')
       return { keys: result, answerTopic }
     } catch (error) {
       keys?.dispose()
-      void answerTopic?.release()
+      void opened?.release()
       throw error
     } finally {
       clearInterval(repeat)

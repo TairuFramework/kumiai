@@ -1,6 +1,7 @@
 import { concatBytes } from '@sozai/bytes'
 import { fromUTF, toUTF } from '@sozai/codec'
 
+import { DeviceErrors } from './error-registry.js'
 import { WAITING_FRAME_BYTES, WAITING_FRAMES } from './tunnel-limits.js'
 
 const MESSAGE = 0
@@ -15,8 +16,18 @@ export type TunnelFrame =
   | { kind: 'end'; clean: boolean }
 
 export function encodeTunnelMessage(value: unknown): Uint8Array {
-  const text = JSON.stringify(value)
-  if (text === undefined) throw new TypeError('A tunnel message must be a JSON value')
+  let text: string | undefined
+  let failure: ErrorOptions = {}
+  try {
+    text = JSON.stringify(value)
+  } catch (cause) {
+    failure = { cause }
+  }
+  if (text === undefined)
+    throw DeviceErrors.create('TUNNEL_VALUE_INVALID', {
+      ...failure,
+      message: 'A tunnel message must be a JSON value',
+    })
   return concatBytes([Uint8Array.of(MESSAGE), fromUTF(text)])
 }
 

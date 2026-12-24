@@ -108,7 +108,8 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     tunnel: async (request) => {
       check()
       const { tunnels } = runtime()
-      if (tunnels == null) throw new Error('Tunnels are unavailable')
+      if (tunnels == null)
+        throw DeviceErrors.create('GROUP_PEER_MISSING', { message: 'Group has no active peer' })
       return tunnels.open(request)
     },
     stalledFrames: () => {

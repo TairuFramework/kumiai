@@ -25,7 +25,7 @@ function heldAccept() {
     new Promise((resolve) => calls.push({ params, answer: resolve }))
   return { calls, accept }
 }
-const closed = (reason: string) => expect.objectContaining({ name: 'TunnelClosedError', reason })
+const closed = (detail: string) => expect.objectContaining({ name: 'TunnelClosedError', detail })
 const kinds = (answers: Array<KnockAnswer>) =>
   answers.map((answer) => ('reason' in answer ? answer.reason : 'accepted'))
 const OTHER = 'test/other'
@@ -288,7 +288,7 @@ test('accept has 5 s and counts until it settles', async () => {
     'refused',
     'refused',
   ])
-  expect(calls[0]?.params.signal.aborted).toBe(true)
+  expect(calls[0]?.params.signal.reason).toMatchObject({ reason: 'TUNNEL_ACCEPT_TIMEOUT' })
   await pass(30_000)
   const late = await f.knock(1)
   await until(() => late.answers.length === 1)

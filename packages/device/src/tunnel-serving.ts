@@ -2,6 +2,7 @@ import type { TransportType } from '@enkaku/transport'
 import { raceSignal } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
+import { DeviceErrors } from './error-registry.js'
 import { UNREAD_TIMEOUT_MS } from './tunnel-limits.js'
 import type { DeviceTunnelSession } from './tunnel-session.js'
 import type { TunnelServer } from './tunnel-types.js'
@@ -21,7 +22,9 @@ function startServer({ session, serve }: ServeTunnelParams): TunnelServer {
     !('dispose' in server) ||
     typeof server.dispose !== 'function'
   )
-    throw new TypeError('A tunnel has to be served by an object with dispose()')
+    throw DeviceErrors.create('TUNNEL_SERVER_INVALID', {
+      message: 'A tunnel has to be served by an object with dispose()',
+    })
   return server as TunnelServer
 }
 

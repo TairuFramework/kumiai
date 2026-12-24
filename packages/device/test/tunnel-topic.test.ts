@@ -120,6 +120,7 @@ test('a receiver that ends by itself fails the topic', async () => {
   await topic.ready
   f.hub.endReceivers(DID)
   await vi.waitFor(() => expect(f.onFailed).toHaveBeenCalledOnce())
+  expect(f.onFailed.mock.calls[0]?.[0]).toMatchObject({ reason: 'HUB_RECEIVE_ENDED' })
   await topic.release()
 })
 

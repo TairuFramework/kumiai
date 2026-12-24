@@ -62,7 +62,7 @@ async function setup(size = 1) {
   return { world, alice, bob, listener, open, sentTo, openings, request, expectReleased }
 }
 type Fixture = Awaited<ReturnType<typeof setup>>
-const closed = (reason: string) => expect.objectContaining({ name: 'TunnelClosedError', reason })
+const closed = (detail: string) => expect.objectContaining({ name: 'TunnelClosedError', detail })
 
 test('an accepted opening gives a transport and frees its place', async () => {
   const f = await setup()
@@ -85,11 +85,11 @@ test('an accepted opening gives a transport and frees its place', async () => {
   await f.expectReleased()
 })
 
-test.each(['refused', 'busy', 'unsupported'] as const)('a refusal rejects: %s', async (reason) => {
+test.each(['refused', 'busy', 'unsupported'] as const)('a refusal rejects: %s', async (detail) => {
   const f = await setup()
   const { attempt } = f.open()
-  await (await f.request()).refuse(reason)
-  await expect(attempt.transport).rejects.toMatchObject({ name: 'TunnelRefusedError', reason })
+  await (await f.request()).refuse(detail)
+  await expect(attempt.transport).rejects.toMatchObject({ name: 'TunnelRefusedError', detail })
   await attempt.finished
   await f.expectReleased()
 })
@@ -377,7 +377,7 @@ test('an abort after the opening ends the session', async () => {
   const reason = new Error('enough')
   controller.abort(reason)
   await expect(transport.read()).rejects.toBe(reason)
-  await expect(session.transport.read()).rejects.toMatchObject({ reason: 'peer' })
+  await expect(session.transport.read()).rejects.toMatchObject({ detail: 'peer' })
   await attempt.finished
   await f.expectReleased()
 })

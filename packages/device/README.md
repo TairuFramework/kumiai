@@ -457,37 +457,50 @@ After a clean end from the other side it first gives the server up to 5 seconds 
 
 `group.tunnel()` resolves when the other device accepted. That does not prove that its server runs: if `serve` fails, the transport reports an error. It rejects with:
 
-| Error | Meaning |
-| --- | --- |
-| `TunnelRefusedError` | The other device refused. `reason` is `refused`, `busy` (its sessions or `accept` calls are at a limit) or `unsupported` (it does not serve this protocol) |
-| `TunnelTimeoutError` | No answer within 10 seconds, or no session within 30 seconds. `cause` has the last error of the hub |
-| `TunnelMemberError` | `memberDID` is not another current member |
-| `TunnelClosedError` | The other device was removed or replaced while the tunnel opened |
-| `TopicDeniedError`, `AuthorizationDeniedError`, `RetentionExceededError` | The hub refused a topic or a message |
-| `NoHubError`, `HubChangingError` | The group has no hub, or is moving to another one |
-| The reason of `signal` | The call was aborted. An abort after the call resolved ends the session |
+| Error | Reason | Category | Meaning |
+| --- | --- | --- | --- |
+| `TunnelRefusedError` | `TUNNEL_REFUSED` | `KM04` | `accept` of the other device refused |
+| `TunnelRefusedError` | `TUNNEL_BUSY` | `KM07` | The sessions or `accept` calls of the other device are at a limit. Try again later |
+| `TunnelRefusedError` | `TUNNEL_UNSUPPORTED` | `KM11` | The other device does not serve this protocol |
+| `TunnelTimeoutError` | `TUNNEL_TIMEOUT` | `KM08` | No answer within 10 seconds, or no session within 30 seconds. `cause` has the last error of the hub |
+| `TunnelMemberError` | `MEMBER_UNKNOWN` | `KM05` | `memberDID` is not another current member |
+| `TunnelClosedError` | `TUNNEL_PEER_REMOVED` | `KM06` | The other device was removed or replaced while the tunnel opened |
+| Hub refusal | `TOPIC_DENIED`, `AUTHORIZATION_DENIED` (`HubErrors`) | `KM04` | The hub does not allow this device to use the topic |
+| Hub refusal | `RETENTION_EXCEEDED` (`HubErrors`) | `KM02` | The hub does not keep messages as long as asked |
+| `NoHubError` | `HUB_REQUIRED` | `KM11` | The group has no hub |
+| Unknown name | `TUNNEL_PROTOCOL_UNKNOWN` | `KM02` | `tunnels` does not name the protocol |
+| The reason of `signal` | | | The call was aborted. An abort after the call resolved ends the session |
+
+Match a hub refusal by its reason with `HubErrors` from `@kumiai/hub-protocol`: an error that the hub sent is a `RequestError`, not one of the hub error classes.
+When the group moves, rejoins, stops or is forgotten, a call that is still opening rejects like a new call, for example with `HUB_CHANGING` or `GROUP_REJOINING`. No session was open, so it is safe to call again.
 
 A session ends cleanly when either side disposes of its transport. Messages sent before are still delivered, and the readable side of the other device ends after them.
 A resolved write means that the hub took the message, and a resolved `dispose()` that this side is done. Neither proves that the other side read the messages: let it answer when you need to know.
 If the hub does not take the end within 5 seconds, `dispose()` still resolves, and the other side reports an error later.
 
-Every other end is reported to reads and writes. They reject with the original error when the hub refused a topic or a message, when your `signal` was aborted, when a message could not be encoded, or when `serve` failed on this side.
-Otherwise they reject with a `TunnelClosedError`, whose `reason` says why:
+Every other end is reported to reads and writes. They reject with the original error when the hub refused a topic or a message, when your `signal` was aborted, or when `serve` failed on this side.
+A message that is not a JSON value ends the session with `TUNNEL_VALUE_INVALID` (`KM02`).
+Otherwise they reject with a `TunnelClosedError`. `detail` is a short name of its reason:
 
-| `reason` | Meaning |
-| --- | --- |
-| `ended` | The session is over, and this message was not sent |
-| `idle` | No message for `idleTimeoutMs`, or no sign of life from the other side while this one was sending |
-| `expired` | The session is 24 hours old |
-| `removed`, `lapsed` | The other device left the group, was replaced or changed its keys, or its credentials are no longer valid |
-| `refused` | `refreshTunnels()` ended it |
-| `missing`, `invalid`, `overflow` | Messages were lost or cannot be read, or the app did not read them fast enough |
-| `peer` | The other side ended with an error, or did not get ready |
-| `hub` | The group moved to another hub, or the hub did not take the last messages in time |
-| `stopped` | The group stopped. `cause` has its error |
+| Reason | `detail` | Category | Meaning |
+| --- | --- | --- | --- |
+| `TUNNEL_ENDED` | `ended` | `KM10` | The session is over, and this message was not sent |
+| `TUNNEL_IDLE` | `idle` | `KM09` | No message for `idleTimeoutMs`, or no sign of life from the other side while this one was sending |
+| `TUNNEL_EXPIRED` | `expired` | `KM09` | The session is 24 hours old |
+| `TUNNEL_PEER_REMOVED` | `removed` | `KM06` | The other device left the group, was replaced or changed its keys |
+| `TUNNEL_PEER_LAPSED` | `lapsed` | `KM04` | The credentials of the other device are no longer valid, or could not be checked. `cause` has the error of a failed check |
+| `TUNNEL_ACCESS_REVOKED` | `refused` | `KM04` | `refreshTunnels()` ended it |
+| `TUNNEL_FRAME_MISSING` | `missing` | `KM09` | Messages were lost |
+| `TUNNEL_FRAME_INVALID` | `invalid` | `KM09` | A message cannot be read |
+| `TUNNEL_OVERFLOW` | `overflow` | `KM09` | The app did not read the messages fast enough |
+| `TUNNEL_PEER_FAILED` | `peer` | `KM09` | The other side ended with an error, or did not get ready |
+| `TUNNEL_HUB_LOST` | `hub` | `KM09` | The group moved to another hub, or the hub did not take the last messages in time |
+| `TUNNEL_STOPPED` | `stopped` | `KM10` | The group stopped. `cause` has its error |
 
 An `@enkaku` client wraps this error in its own, so look at `cause`. A request can have run on the other side although its session ended with an error.
 A commit that keeps both devices does not disturb a session.
+One case differs: when the reply of the hub or of the storage to a commit was lost, the device finishes that commit later and cannot tell which members it changed.
+It then ends its sessions with `TUNNEL_PEER_REMOVED`, and you can open new tunnels.
 A removed device loses its sessions when this device applies the commit. A hub that holds the commit back can delay that, so a session can go on for up to 24 hours, and the removed device can open new ones until then.
 Credentials that lapse without a commit are noticed within about a minute.
 
