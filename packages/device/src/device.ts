@@ -1,5 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
-import { createKeyedQueue, createMutex, raceSignal } from '@sozai/async'
+import { createKeyedQueue, createMutex, defer, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
 import type { DeviceGroupCommits } from './commits.js'
@@ -31,6 +31,12 @@ import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
 import { createTaskScope } from './tasks.js'
+
+type RestartPass = {
+  covers: (groupID: string) => boolean
+  run: () => Promise<void>
+  started: () => Promise<void>
+}
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   params: CreateDeviceParams<TScope, Protocols>,
@@ -187,8 +193,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
   )
   let disposing: Promise<void> | undefined
+  const starts = new WeakMap<GroupRuntime<Protocols>, Promise<void>>()
   const start = (groupID: string, runtime: GroupRuntime<Protocols>) => {
-    return work
+    const started = work
       .run(async () => {
         try {
           await runtime.start()
@@ -206,6 +213,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       })
       .catch(() => {})
+    starts.set(runtime, started)
+    return started
   }
   const restarts = new Map<string, RestartGroup>()
   const commits = new Map<string, DeviceGroupCommits>()
@@ -383,49 +392,80 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
   })
-  const prepareRestarts = () => {
-    const pending = [...failures.keys()].map((groupID) => ({
-      groupID,
-      runtime: runtimes.get(groupID),
-      restart: restarts.get(groupID),
-    }))
-    return async () => {
-      await Promise.all(
-        pending.map(async ({ groupID, runtime, restart }) => {
-          work.signal.throwIfAborted()
-          if (!failures.has(groupID) || runtimes.get(groupID) !== runtime || restart == null) return
-          try {
-            await control(groupID, async () => {
-              if (failures.has(groupID) && runtimes.get(groupID) === runtime) await restart()
-            })
-          } catch (error) {
-            if (work.signal.aborted) throw error
-            params.logger?.warn('Group restart failed', { groupID, error })
-          }
-        }),
-      )
+  const prepareRestarts = (): RestartPass => {
+    const planned = new Map([...failures.keys()].map((groupID) => [groupID, runtimes.get(groupID)]))
+    const attempted = new Set<string>()
+    const isPlanned = (groupID: string) =>
+      planned.has(groupID) && planned.get(groupID) === runtimes.get(groupID)
+    const attempt = async (groupID: string) => {
+      const restart = restarts.get(groupID)
+      if (restart == null || !failures.has(groupID) || !isPlanned(groupID)) return
+      attempted.add(groupID)
+      await restart()
+    }
+    return {
+      covers: (groupID) => attempted.has(groupID) || isPlanned(groupID),
+      run: async () => {
+        await Promise.all(
+          [...planned.keys()].map(async (groupID) => {
+            work.signal.throwIfAborted()
+            try {
+              if (failures.has(groupID) && isPlanned(groupID))
+                await control(groupID, () => attempt(groupID))
+            } catch (error) {
+              if (work.signal.aborted) throw error
+              params.logger?.warn('Group restart failed', { groupID, error })
+            } finally {
+              planned.delete(groupID)
+            }
+          }),
+        )
+      },
+      started: async () => {
+        const limit = defer<void>()
+        const timer = setTimeout(limit.resolve, 5000)
+        try {
+          const outcomes = [...attempted].map((groupID) => {
+            const runtime = runtimes.get(groupID)
+            return runtime == null ? undefined : starts.get(runtime)
+          })
+          await raceSignal(Promise.race([Promise.all(outcomes), limit.promise]), work.signal)
+        } finally {
+          clearTimeout(timer)
+        }
+      },
     }
   }
   const creating = new Set<string>()
   let changing: Promise<void> | undefined
   let changeAgain = false
   let retrying: Promise<void> | undefined
-  let retryingAgain: Promise<void> | undefined
-  const retry = (): Promise<void> => {
-    work.signal.throwIfAborted()
-    retrying = raceSignal(
-      (async () => {
-        const restart = prepareRestarts()
-        const retried = hubs.retry()
-        mover.retry()
-        await retried
-        await restart()
-      })(),
-      work.signal,
-    ).finally(() => {
+  let retryAgain = false
+  let pass: RestartPass | undefined
+  const retry = async () => {
+    const current = prepareRestarts()
+    pass = current
+    const retried = hubs.retry()
+    mover.retry()
+    await retried
+    await current.run()
+    await current.started()
+  }
+  const runRetries = async () => {
+    try {
+      do {
+        retryAgain = false
+        try {
+          work.signal.throwIfAborted()
+          await raceSignal(retry(), work.signal)
+        } catch (error) {
+          if (!retryAgain || work.signal.aborted) throw error
+        }
+      } while (retryAgain)
+    } finally {
       retrying = undefined
-    })
-    return retrying
+      pass = undefined
+    }
   }
   const joinQueue = createMutex()
   const device: Device<Protocols> = {
@@ -486,7 +526,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           mover.retry()
           await raceSignal(checked, signal)
           if (signal.aborted) return
-          void work.run(prepareRestarts()).catch((error) => {
+          void work.run(prepareRestarts().run).catch((error) => {
             if (!work.signal.aborted) params.logger?.warn('Network restart failed', { error })
           })
           if (!changeAgain) return
@@ -502,14 +542,10 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
     retryHubs: () =>
       work.run(async () => {
-        if (retrying == null) return await retry()
-        retryingAgain ??= retrying
-          .catch(() => {})
-          .then(() => {
-            retryingAgain = undefined
-            return retry()
-          })
-        await retryingAgain
+        if (retrying == null) retrying = runRetries()
+        else if ([...failures.keys()].some((groupID) => pass?.covers(groupID) !== true))
+          retryAgain = true
+        await retrying
       }),
     dispose: () => {
       stopDecrypt()

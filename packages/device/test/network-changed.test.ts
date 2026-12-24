@@ -290,21 +290,74 @@ test('retryHubs called while another retry runs restarts a group that failed in 
   expect(later).toHaveLength(2)
 })
 
-test('retryHubs ends although a listener retries a group that fails every time', async () => {
+test('groups that fail every time come to rest although a listener always calls retryHubs', async () => {
   const f = await fixture()
   vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const retryNow = vi.fn(async () => true)
+  f.hub.retryNow = retryNow
+  let attempts = 0
   const handlers = vi.fn(() => {
+    if (++attempts > 200) return {}
     throw new Error('permanent handler failure')
   })
   const device = await createDevice({ ...f.params, handlers })
   cleanup.push(() => device.dispose())
-  await device.createGroup({ groupID: 'failed' })
-  await expect.poll(() => device.failedGroups().length).toBe(1)
-  let retries = 0
+  await device.createGroup({ groupID: 'first' })
+  await device.createGroup({ groupID: 'second' })
+  await expect.poll(() => device.failedGroups().length).toBe(2)
+  const retries: Array<Promise<void>> = []
   device.events.on('groupFailed', () => {
-    if (++retries < 50) void device.retryHubs()
+    retries.push(device.retryHubs())
   })
-  await device.retryHubs()
-  expect(retries).toBeLessThan(50)
-  await expect.poll(() => retries).toBe(50)
+  const failed = attempts
+  for (const pass of [1, 2]) {
+    await device.retryHubs()
+    await Promise.all(retries)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(attempts).toBe(failed + 2 * pass)
+    expect(retries).toHaveLength(2 * pass)
+    expect(retryNow).toHaveBeenCalledTimes(pass)
+  }
+  expect(device.failedGroups()).toHaveLength(2)
+})
+
+test('retries of the hubs never overlap while one hands over to the next', async () => {
+  const f = await fixture(false)
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const held = Promise.withResolvers<void>()
+  let running = 0
+  let most = 0
+  const calls: Array<Promise<void>> = []
+  const callAtEveryTurn = async () => {
+    for (let turn = 0; turn < 50; turn++) {
+      calls.push(device.retryHubs())
+      await Promise.resolve()
+    }
+  }
+  const retry = vi.spyOn(f.connections, 'retry').mockImplementation(async () => {
+    most = Math.max(most, ++running)
+    if (retry.mock.calls.length === 1) await held.promise
+    else await new Promise((resolve) => setImmediate(resolve))
+    running--
+    if (retry.mock.calls.length === 1) void callAtEveryTurn()
+  })
+  let broken = true
+  const handlers = vi.fn(() => {
+    if (broken) throw new Error('not ready')
+    return {}
+  })
+  const device = await createDevice({ ...f.params, handlers })
+  cleanup.push(() => device.dispose())
+  const first = device.retryHubs()
+  await expect.poll(() => running).toBe(1)
+  await device.createGroup({ groupID: 'late' })
+  await expect.poll(() => device.failedGroups().length).toBe(1)
+  broken = false
+  const second = device.retryHubs()
+  held.resolve()
+  await Promise.all([first, second])
+  await Promise.all(calls)
+  expect(calls).toHaveLength(50)
+  expect(most).toBe(1)
+  expect(device.failedGroups()).toEqual([])
 })
