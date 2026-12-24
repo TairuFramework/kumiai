@@ -104,6 +104,7 @@ The retained record, anchor and MLS tombstone prevent old invites or another anc
 
 To bring back a member that the group still lists, an admin first calls `group.remove(did)`, which also demotes an admin, and then `group.invite(request, …)` with the role the member should have.
 Without the removal, `invite` rejects with `signature keys not unique` and changes nothing.
+In a group managed by its creator, only the creator can do both steps, and a member removed by a manager cannot come back: see "Groups managed by their creator".
 A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
 The transaction consumes the request, clears membership stores, retains loss receipts, and runs `joined` with `cause: 'rejoin'`.
 If only the restart after it fails, `join` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.
@@ -132,6 +133,9 @@ Existing error classes keep their names. Some have two reasons, because the call
 | Rejoin | `GROUP_REJOIN_INTERRUPTED` | `KM09` | A rejoin cut off a call that may have been handled |
 | Removal | `GROUP_NOT_ACTIVE` | `KM02` | The call was refused because the device is not in the group |
 | Removal | `GROUP_REMOVED` | `KM10` | The removal stopped a running call |
+| Creator-managed group | `CREATOR_MANAGED_ANCHORED` | `KM01` | A group managed by its creator cannot be anchored to its hub. `createGroup()` did nothing, or `join()` kept the request |
+| Creator-managed group | `REMOVAL_PERMANENT` | `KM02` | A removal by a manager is final and needs `permanent: true`. Nothing was sent |
+| Creator-managed group | `GROUP_STATE_UNPROVEN` | `KM08` | This device cannot prove that it applied every commit. Nothing was sent. Try again when `health().recovery` is `idle` |
 | `GroupForgottenError` | `GROUP_FORGOTTEN` | `KM05` | The group does not exist any more |
 | `GroupForgottenError` | `GROUP_FORGET_INTERRUPTED` | `KM10` | `forget()` stopped a running call |
 
@@ -389,6 +393,50 @@ An entry with the same store ID and another URL changes only the address. The lo
 A hub allows one receive connection per device. While some groups of a hub use the old address and others the new one, the device has two connections, and each one interrupts the other.
 Groups may then miss live messages, and logged messages arrive later. This ends when all groups of that hub have moved, so move them together.
 The device closes the connection to an address when its last group has left it.
+
+## Groups managed by their creator
+
+Pass `creatorManaged: true` when only one device should decide who is in a group:
+
+```ts
+const group = await device.createGroup({ hub: hubURL, anchored: false, creatorManaged: true })
+```
+
+The setting is part of the group and never changes. `group.creatorManaged` reads it on every member.
+It needs `anchored: false`, or no hub. It does not support device registration.
+
+| | Creator | Manager (role `admin`) | Member |
+| --- | --- | --- | --- |
+| Invite, and choose the role | yes | no | no |
+| Change roles | yes | no | no |
+| Change the hub | yes | no | no |
+| Remove a member | yes | yes, for good | no |
+| Remove a manager | yes | no | no |
+| Remove the creator | no | no | no |
+| Commit ledger entries of the app | yes | yes | no |
+
+Other calls reject with `COMMIT_DENIED`, and `setHub` with `HUB_CHANGE_DENIED`.
+
+**A removal by a manager is final.** The manager must say so, or the call rejects with `REMOVAL_PERMANENT`:
+
+```ts
+await group.remove(memberDID, { permanent: true })
+```
+
+Every member then keeps the DID in `snapshot().removedDIDs`, and an invite for it rejects with `RemovedMemberError`, also for the creator.
+The person needs a device with a new identity to come back.
+The creator removes without `permanent`, and can invite a member it removed itself again.
+If a removal is lost, `commitLost` reports it once and the device does not repeat it: call `remove` again.
+
+**Nobody can replace the creator.** If its device is lost, or forgets the group, nobody can invite, change roles or change the hub any more. The remaining members can keep using the group, or start a new one.
+
+A device can miss the content of a commit, for example because its hub has deleted it. In these groups it then does not act on a list of members that may be wrong:
+
+- Commits, invites, removals and `setHub` reject at once with `GROUP_STATE_UNPROVEN`. Messages are still accepted.
+- `health().recovery` is `stranded`, and the device recovers with the help of the creator or a manager that is online. It keeps trying until one answers.
+- Lost commits are reported through `commitLost` only after that.
+
+Each command first reads the commit log to its end, so it needs a hub that answers.
 
 ## Recovery and health
 
