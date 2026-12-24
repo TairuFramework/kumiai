@@ -15,6 +15,7 @@ import type { RegistryMutations } from './registry-mutations.js'
 import type { RegistrySenderLease } from './registry-sender-lease.js'
 import type { RegistrySnapshots } from './registry-snapshots.js'
 import {
+  createStaleStateError,
   type DeleteHandleParams,
   GroupHandleConflictError,
   type LoadRequiredParams,
@@ -359,6 +360,18 @@ export class RegistryLifecycle<TScope> {
   }: LoadRequiredParams<TScope>): Promise<RestoredHandle> {
     const { restored } = await this.loadRow({ scope, groupID, generation })
     if (restored == null) throw new MissingGroupMLSStateError(groupID)
+    const entry = this.#params.core.entries.get(groupID)
+    if (
+      scope === this.#params.core.scopes.base &&
+      this.#params.core.generation(groupID) === generation &&
+      entry?.handle == null &&
+      entry?.intent == null &&
+      this.#params.snapshots.isBehindPublished(groupID, {
+        epoch: Number(restored.handle.epoch),
+        stateVersion: restored.stateVersion,
+      })
+    )
+      throw createStaleStateError(groupID)
     return restored
   }
 

@@ -370,6 +370,13 @@ export class GroupStateUncertainError extends CodedError {
   }
 }
 
+export function createStaleStateError(groupID: string, options?: ErrorOptions): CodedError {
+  return GroupStateErrors.create('GROUP_STATE_STALE', {
+    ...options,
+    message: `Cached MLS state for group ${groupID} is not the stored state; reload the group`,
+  })
+}
+
 export class NoPublishedAdmissionError extends Error {
   constructor(groupID: string) {
     super(`No published MLS admission for group ${groupID}`)

@@ -138,7 +138,7 @@ A false precondition refuses replacement without saving.
 `refresh(groupID)` reloads through the base scope for host work after commit.
 Use `GroupStateErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
 
-Cold transaction-scope reads publish restored state to the shared cache before commit. A rollback can leave that state cached, including a tombstone.
+Cold transaction-scope reads publish restored state to the shared cache before commit. A rollback can leave that state cached, including a tombstone. `reload(groupID)` drops it.
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
 A newer epoch can revive a deleted group. A replayed old Welcome cannot.
 
@@ -184,6 +184,11 @@ only for the attempt that counts, and returns `{ result, accepted }`.
 `reload(groupID)` returns `{ dropped }`. The promise rejects if received frames cannot be saved with an error that is
 neither `08` nor `09`. The cached state stays in use then, and a later `reload` tries again.
 A version conflict (`GroupHandleConflictError`) is retried like `08` and `09`, for as long as it lasts.
+
+`encrypt`, or an operation that has to load the state, rejects with the reason `GROUP_STATE_STALE` of `GroupStateErrors`
+when the registry's view of the group does not match the store:
+another registry moved the group to a new epoch, or a cold read cached the state of a transaction that rolled back.
+The operation did not run. Call `reload(groupID)`, then try again.
 
 A custom `HandleAccess` must implement `encrypt(params)`. An access over a registry calls `registry.encrypt`.
 

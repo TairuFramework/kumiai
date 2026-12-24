@@ -6,8 +6,10 @@ import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryMutations } from './registry-mutations.js'
 import {
   type AwaitRowOwnerParams,
+  createStaleStateError,
   type EncryptMessageParams,
   GroupHandleConflictError,
+  MissingGroupMLSStateError,
   type ObservedSenderMarkParams,
   type RenewSenderLeaseParams,
   SENDER_LEASE_RENEW_BELOW,
@@ -43,6 +45,10 @@ export class RegistrySenderLease<TScope> {
     if (record == null || hwm <= record.mark) return
     record.mark = hwm
     record.next = Math.max(record.next, hwm)
+  }
+
+  releaseUnused(groupID: string): void {
+    if (this.#records.get(groupID)?.limit === 0) this.#records.delete(groupID)
   }
 
   restoredSenderTarget({ groupID, epoch, hwm }: ObservedSenderMarkParams): number {
@@ -185,14 +191,28 @@ export class RegistrySenderLease<TScope> {
     })
     const store = await this.#params.core.scopes.store(this.#params.core.scopes.base)
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
-    const hwm = await store.reserveSenderGenerations({
-      groupID,
-      epoch: reservation.epoch,
-      current: reservation.current,
-      size: SENDER_LEASE_SIZE,
-      expectedHWM: reservation.expectedHWM,
-      senderState,
-    })
+    let hwm: number | null
+    try {
+      hwm = await store.reserveSenderGenerations({
+        groupID,
+        epoch: reservation.epoch,
+        current: reservation.current,
+        size: SENDER_LEASE_SIZE,
+        expectedHWM: reservation.expectedHWM,
+        senderState,
+      })
+    } catch (error) {
+      const stored = await store.get(groupID).then(
+        (row) => ({ row }),
+        () => null,
+      )
+      if (stored == null) throw error
+      const { row } = stored
+      if (row == null || row.deleted) throw new MissingGroupMLSStateError(groupID, { cause: error })
+      if (storedEpoch(row) !== reservation.epoch)
+        throw createStaleStateError(groupID, { cause: error })
+      throw error
+    }
     if (hwm != null) {
       const record = this.#recordOf({ groupID, epoch: reservation.epoch })
       if (record != null) {
