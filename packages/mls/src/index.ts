@@ -113,6 +113,7 @@ export {
   type FoldEnvelopeParams,
   foldEnvelope,
 } from './envelope-fold.js'
+export { MLSErrors } from './error-registry.js'
 export {
   ClientStateReservationError,
   DecryptSenderMismatchError,
@@ -346,6 +347,7 @@ export {
   type AssertRecoveryBindingParams,
   assertRecoveryBinding,
   attestedTreeTime,
+  isCommitRejectionReason,
   leafExpiry,
 } from './lifecycle.js'
 export type {

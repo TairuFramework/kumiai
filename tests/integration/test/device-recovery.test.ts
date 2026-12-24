@@ -201,18 +201,13 @@ for (const anchored of [false, true]) {
         expect(
           (await b.snapshot()).ledger.filter((entry) => entry.token === retained),
         ).toHaveLength(1)
+        expect((await b.snapshot()).ledger.filter((entry) => entry.token === owed)).toHaveLength(1)
         expect(await (await f.storage.group(f.storage.base, b.id)).appOutbox.list()).toEqual([])
         expect((await (await f.storage.device(f.storage.base)).groups.get(b.id))?.receipts).toEqual(
           [],
         )
       },
       { timeout: 25_000 },
-    )
-    await vi.waitFor(
-      async () => {
-        expect((await b.snapshot()).ledger.filter((entry) => entry.token === owed)).toHaveLength(1)
-      },
-      { timeout: 10_000 },
     )
     expect(losses).toHaveBeenCalledTimes(1)
     expect(states).toContain('running')

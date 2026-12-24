@@ -1,4 +1,4 @@
-import { HUB_ERROR_CODES, RateLimitedError } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import { createTokenBucket, type TokenBucket } from '@sozai/async'
 import type { Now } from '@sozai/runtime'
 
@@ -25,14 +25,6 @@ export function createRequestPacer(params: RequestPacerParams): RequestPacer {
   })
 }
 
-const LEGACY_REFUSAL = 'EK01'
-
-export function rateLimitCode(error: unknown): string | null {
-  for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    if (cause instanceof RateLimitedError || cause.name === 'RateLimitedError')
-      return HUB_ERROR_CODES.rateLimited
-    const code = (cause as { code?: unknown }).code
-    if (code === HUB_ERROR_CODES.rateLimited || code === LEGACY_REFUSAL) return code
-  }
-  return null
+export function isRateLimited(error: unknown): boolean {
+  return HubErrors.is(error, 'RATE_LIMITED')
 }

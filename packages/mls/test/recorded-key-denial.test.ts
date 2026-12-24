@@ -90,7 +90,7 @@ async function fixture(deny = true) {
 
 test('refuses to admit a leaf whose grant is signed by a key the recorded head denies', async () => {
   const f = await fixture()
-  await expect(f.verify()).rejects.toMatchObject({ reason: 'denied-issuer' })
+  await expect(f.verify()).rejects.toMatchObject({ detail: 'denied-issuer' })
 })
 
 test('admits a leaf whose grant is signed by a key that was rotated away but not denied', async () => {
@@ -141,7 +141,7 @@ test.each(['holder', 'parent'] as const)(
           holderGrantDigest: grant.capabilityDigest,
         },
       }),
-    ).rejects.toMatchObject({ reason: 'denied-issuer' })
+    ).rejects.toMatchObject({ detail: 'denied-issuer' })
   },
 )
 
@@ -218,7 +218,7 @@ test('Welcome receiver validation refuses its own leaf when the recorded log den
   const f = await recordedGroup()
   await expect(validateWelcomeTree(f.joined)).rejects.toMatchObject({
     name: 'LeafBindingError',
-    reason: 'denied-issuer',
+    detail: 'denied-issuer',
   })
 })
 
@@ -238,7 +238,7 @@ test('external rejoin refuses its own grant signed by a denied controller key', 
         controller: f.binding,
       }),
     ),
-  ).rejects.toMatchObject({ name: 'LeafBindingError', reason: 'denied-issuer' })
+  ).rejects.toMatchObject({ name: 'LeafBindingError', detail: 'denied-issuer' })
 })
 
 test('a new device joins by Welcome while such a leaf is in the group', async () => {
@@ -310,5 +310,5 @@ test('such a leaf cannot renew its credential with a grant signed by the denied 
         binding,
       }),
     ),
-  ).rejects.toMatchObject({ reason: 'denied-issuer' })
+  ).rejects.toMatchObject({ detail: 'denied-issuer' })
 })

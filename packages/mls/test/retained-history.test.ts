@@ -155,6 +155,6 @@ test('a genuine fork in the current generation stays refused', async () => {
   const recorded = logOf([inception, old, reset, next])
   const { group } = await pipelineGroup({ controllerLog: recorded })
   const log = logOf([inception, reset, fork])
-  await expect(controllerLogDelta({ group, log })).rejects.toMatchObject({ reason: 'detached' })
+  await expect(controllerLogDelta({ group, log })).rejects.toMatchObject({ detail: 'detached' })
   expect(prefixRelation({ recorded, prefix: log.chain })).toBe('forked')
 })

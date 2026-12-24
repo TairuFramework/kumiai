@@ -1,5 +1,6 @@
 import { RequestError, RequestTimeoutError } from '@enkaku/client'
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { EnkakuErrors } from '@enkaku/protocol'
 import { decodeFrame, encodeFrame } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
@@ -77,7 +78,7 @@ describe('unrouted directed tag is NACKed, not silently dropped', () => {
     expect(DEFAULT_DIRECTED_REQUEST_TIMEOUT_MS).toBe(30_000)
     expect(rejected).toBeInstanceOf(RequestError)
     expect((rejected as RequestError).name).not.toBe('RequestTimeoutError')
-    expect((rejected as RequestError & { code?: string }).code).toBe('EK08')
+    expect(EnkakuErrors.isDirect(rejected, 'INVALID_MESSAGE')).toBe(true)
 
     await a.dispose()
     await b.dispose()

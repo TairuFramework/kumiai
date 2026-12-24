@@ -6,21 +6,25 @@ import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryMutations } from './registry-mutations.js'
 import {
   type AwaitRowOwnerParams,
+  type EncryptMessageParams,
   GroupHandleConflictError,
+  type ObservedSenderMarkParams,
   type RenewSenderLeaseParams,
-  type RestoredSenderTargetParams,
   SENDER_LEASE_RENEW_BELOW,
   SENDER_LEASE_RETRIES,
   SENDER_LEASE_SIZE,
-  type SenderFloor,
+  type SenderEpochParams,
   SenderLeaseRequiredError,
   SenderLeaseSupersededError,
+  type SenderRecord,
   type SenderStateSnapshotParams,
+  type SkipGenerationsParams,
   storedEpoch,
+  type TakeGenerationParams,
 } from './registry-types.js'
 
 export type RegistrySenderLeaseParams<TScope> = {
-  facade: Pick<GroupHandleRegistry<TScope>, 'invalidate' | 'flushReceives' | 'readHandle'>
+  facade: Pick<GroupHandleRegistry<TScope>, 'invalidate' | 'flushReceives'>
   mutations: RegistryMutations<TScope>
   core: RegistryCore<TScope>
   durableOpen: RegistryDurableOpen<TScope>
@@ -28,104 +32,115 @@ export type RegistrySenderLeaseParams<TScope> = {
 
 export class RegistrySenderLease<TScope> {
   #params: RegistrySenderLeaseParams<TScope>
-  #senderFloors: Map<string, SenderFloor> = new Map()
+  #records: Map<string, SenderRecord> = new Map()
 
   constructor(params: RegistrySenderLeaseParams<TScope>) {
     this.#params = params
   }
 
-  get senderFloors() {
-    return this.#senderFloors
+  observe({ groupID, epoch, hwm }: ObservedSenderMarkParams): void {
+    const record = this.#recordOf({ groupID, epoch })
+    if (record == null || hwm <= record.mark) return
+    record.mark = hwm
+    record.next = Math.max(record.next, hwm)
   }
 
-  async withSenderHandle<T>(groupID: string, fn: (handle: GroupHandle) => Promise<T>): Promise<T> {
+  skipTo({ groupID, epoch, generation }: SkipGenerationsParams): void {
+    const record = this.#recordOf({ groupID, epoch })
+    if (record != null) record.next = Math.max(record.next, generation)
+  }
+
+  restoredSenderTarget({ groupID, epoch, hwm }: ObservedSenderMarkParams): number {
+    const record = this.#records.get(groupID)
+    if (record?.epoch !== epoch) return hwm
+    return hwm > record.mark ? Math.max(record.next, hwm) : record.next
+  }
+
+  #recordOf({ groupID, epoch }: SenderEpochParams): SenderRecord | null {
+    const held = this.#records.get(groupID)
+    if (held?.epoch === epoch) return held
+    if (held != null && held.epoch > epoch) return null
+    const record = { epoch, next: 0, limit: 0, mark: 0 }
+    this.#records.set(groupID, record)
+    return record
+  }
+
+  #take({ groupID, entry, handle }: TakeGenerationParams<TScope>): number | null {
+    if (this.#params.core.entries.get(groupID) !== entry || entry.handle !== handle) return null
+    const epoch = Number(handle.epoch)
+    const record = this.#recordOf({ groupID, epoch })
+    if (record == null) throw new GroupHandleConflictError(groupID)
+    const generation = Math.max(record.next, handle.senderGeneration())
+    if (record.limit - generation < SENDER_LEASE_RENEW_BELOW)
+      throw new SenderLeaseRequiredError({
+        epoch,
+        current: generation,
+        expectedHWM: record.mark,
+      })
+    record.next = generation + 1
+    return generation
+  }
+
+  async encrypt({ groupID, ...message }: EncryptMessageParams): Promise<Uint8Array> {
     let retries = 0
-    for (let attempt = 0; ; attempt++) {
+    for (;;) {
       try {
-        return await this.#params.mutations.withLockedHandle({
+        const frame = await this.#params.mutations.withLockedHandle({
           groupID,
           fn: async (entry) => {
             const handle = entry.handle as GroupHandle
-            const epoch = Number(handle.epoch)
-            const floor = this.#senderFloors.get(groupID)
-            if (floor?.epoch === epoch && handle.senderGeneration() < floor.generation) {
-              await handle.advanceSenderGeneration({ target: floor.generation })
-            }
-            const current = handle.senderGeneration()
-            const lease = entry.senderLease
-            if (
-              lease == null ||
-              lease.epoch !== epoch ||
-              lease.hwm - current < SENDER_LEASE_RENEW_BELOW
-            ) {
-              throw new SenderLeaseRequiredError({
-                epoch,
-                current,
-                expectedHWM: lease?.epoch === epoch ? lease.hwm : 0,
-              })
-            }
+            await handle.advanceSenderGeneration({ target: 0 })
+            const generation = this.#take({ groupID, entry, handle })
+            if (generation == null) return { result: null, persist: false }
             entry.mutations++
-            try {
-              return { result: await fn(handle), persist: false }
-            } finally {
-              this.#senderFloors.set(groupID, {
-                epoch,
-                hwm: lease.hwm,
-                generation: handle.senderGeneration(),
-              })
-            }
+            await handle.advanceSenderGeneration({ target: generation })
+            if (handle.senderGeneration() !== generation)
+              throw new Error(`Sender generation was not prepared for group ${groupID}`)
+            const frame = await handle.encrypt(message)
+            if (handle.senderGeneration() !== generation + 1)
+              throw new Error(`Sender generation changed during encryption for group ${groupID}`)
+            return { result: frame, persist: false }
           },
         })
+        if (frame != null) return frame
       } catch (error) {
-        if (error instanceof SenderLeaseRequiredError) {
-          const entry = this.#params.core.entries.get(groupID)
-          if (entry == null) continue
-          const { epoch, expectedHWM } = error.reservation
-          if (entry.senderLease?.epoch === epoch && entry.senderLease.hwm > expectedHWM) {
-            continue
-          }
-          const renewal =
-            entry.senderRenewal ??
-            this.#renewSenderLease({ groupID, entry, reservation: error.reservation })
-          entry.senderRenewal = renewal
-          let renewed = false
-          let conflict: GroupHandleConflictError | null = null
-          try {
-            renewed = await renewal
-          } catch (renewalError) {
-            if (
-              !(renewalError instanceof GroupHandleConflictError) ||
-              retries >= SENDER_LEASE_RETRIES
-            )
-              throw renewalError
-            conflict = renewalError
-          } finally {
-            if (entry.senderRenewal === renewal) entry.senderRenewal = null
-          }
-          if (conflict != null) {
-            retries++
-            await this.#awaitRowOwner({ groupID, entry, conflict })
-            if (
-              this.#params.core.entries.get(groupID) === entry &&
-              entry.intent == null &&
-              entry.receiverDirty === 0 &&
-              !this.#params.durableOpen.openStaging.has(groupID)
-            ) {
-              this.#params.facade.invalidate(groupID)
-            }
-            continue
-          }
-          if (!renewed) {
-            if (retries < SENDER_LEASE_RETRIES) {
-              retries++
-              continue
-            }
-            throw new SenderLeaseSupersededError('Sender lease superseded', { cause: error })
-          }
-          continue
+        if (!(error instanceof SenderLeaseRequiredError)) throw error
+        const entry = this.#params.core.entries.get(groupID)
+        if (entry == null) continue
+        const { epoch, expectedHWM } = error.reservation
+        const held = this.#records.get(groupID)
+        if (held?.epoch === epoch && held.mark > expectedHWM) continue
+        const renewal =
+          entry.senderRenewal ??
+          this.#renewSenderLease({ groupID, entry, reservation: error.reservation })
+        entry.senderRenewal = renewal
+        let renewed = false
+        let conflict: GroupHandleConflictError | null = null
+        try {
+          renewed = await renewal
+        } catch (renewalError) {
+          if (
+            !(renewalError instanceof GroupHandleConflictError) ||
+            retries >= SENDER_LEASE_RETRIES
+          )
+            throw renewalError
+          conflict = renewalError
+        } finally {
+          if (entry.senderRenewal === renewal) entry.senderRenewal = null
         }
-        if (!(error instanceof SenderLeaseSupersededError) || attempt > 0) throw error
-        this.#params.facade.invalidate(groupID)
+        if (conflict != null) {
+          await this.#awaitRowOwner({ groupID, entry, conflict })
+          if (
+            this.#params.core.entries.get(groupID) === entry &&
+            entry.intent == null &&
+            entry.receiverDirty === 0 &&
+            !this.#params.durableOpen.openStaging.has(groupID)
+          ) {
+            this.#params.facade.invalidate(groupID)
+          }
+        } else if (!renewed && retries >= SENDER_LEASE_RETRIES)
+          throw new SenderLeaseSupersededError('Sender lease superseded', { cause: error })
+        if (!renewed) retries++
       }
     }
   }
@@ -183,48 +198,24 @@ export class RegistrySenderLease<TScope> {
       expectedHWM: reservation.expectedHWM,
       senderState,
     })
-    if (hwm == null) {
-      const row = await store.get(groupID)
-      const localHWM = entry.senderLease?.epoch === reservation.epoch ? entry.senderLease.hwm : 0
-      if (
-        row != null &&
-        !row.deleted &&
-        storedEpoch(row) === reservation.epoch &&
-        row.senderGenerationHWM <= localHWM &&
-        localHWM > reservation.expectedHWM
-      ) {
-        return true
+    if (hwm != null) {
+      const record = this.#recordOf({ groupID, epoch: reservation.epoch })
+      if (record != null) {
+        record.next = Math.max(record.next, reservation.current)
+        record.limit = Math.max(record.limit, hwm)
+        record.mark = Math.max(record.mark, hwm)
       }
-      if (
-        row != null &&
-        !row.deleted &&
-        storedEpoch(row) === reservation.epoch &&
-        row.senderGenerationHWM > localHWM
-      ) {
-        if (this.#params.core.entries.get(groupID) === entry)
-          this.#params.facade.invalidate(groupID)
-        return false
-      }
-      throw new Error(`Sender lease reservation changed without an advance for group ${groupID}`)
+      return true
     }
-    await this.#params.facade.readHandle({
-      groupID,
-      fn: (handle) => {
-        if (Number(handle.epoch) !== reservation.epoch) return
-        if (this.#params.core.entries.get(groupID) === entry)
-          entry.senderLease = { epoch: reservation.epoch, hwm }
-        const floor = this.#senderFloors.get(groupID)
-        this.#senderFloors.set(groupID, {
-          epoch: reservation.epoch,
-          hwm,
-          generation:
-            floor?.epoch === reservation.epoch
-              ? Math.max(floor.generation, reservation.current)
-              : reservation.current,
-        })
-      },
-    })
-    return true
+    const row = await store.get(groupID)
+    if (row == null || row.deleted || storedEpoch(row) !== reservation.epoch) {
+      if (this.#params.core.entries.get(groupID) === entry) this.#params.facade.invalidate(groupID)
+      return false
+    }
+    this.observe({ groupID, epoch: reservation.epoch, hwm: row.senderGenerationHWM })
+    if (row.senderGenerationHWM <= reservation.expectedHWM)
+      throw new Error(`Sender lease reservation changed without an advance for group ${groupID}`)
+    return false
   }
 
   #senderStateSnapshot({
@@ -249,10 +240,5 @@ export class RegistrySenderLease<TScope> {
       return undefined
     }
     return { mlsState: serializeGroupState(handle).mlsState, stateVersion: entry.durableVersion }
-  }
-
-  restoredSenderTarget({ groupID, epoch, hwm }: RestoredSenderTargetParams): number {
-    const floor = this.#senderFloors.get(groupID)
-    return floor?.epoch === epoch && floor.hwm === hwm ? floor.generation : hwm
   }
 }

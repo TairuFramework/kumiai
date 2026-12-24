@@ -3,12 +3,8 @@ import { commitLedgerEntries, HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/ml
 import { createKeyedQueue } from '@sozai/async'
 
 import type { DeviceGroupCommits } from './commits.js'
-import type {
-  CreateDeviceParams,
-  DeviceCommitParams,
-  DeviceEventMap,
-  DeviceProtocols,
-} from './device-types.js'
+import type { CreateDeviceParams, DeviceCommitParams, DeviceProtocols } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import {
   AnchoredHubChangeError,
   GroupForgottenError,
@@ -34,7 +30,6 @@ export type DeviceHubChangeParams<TScope, Protocols extends DeviceProtocols> = {
   control<TValue>(groupID: string, fn: () => Promise<TValue>): Promise<TValue>
   commits: Map<string, DeviceGroupCommits>
   runtimes: Map<string, GroupRuntime<Protocols>>
-  emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
 }
 type HubTarget = { groupID: string; hubURL: string }
 
@@ -48,7 +43,6 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
   control,
   commits,
   runtimes,
-  emit,
 }: DeviceHubChangeParams<TScope, Protocols>) {
   const { storage } = device
   const did = normalizeDID(device.identity.id)
@@ -58,14 +52,16 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
   const readChangeable = async (groupID: string): Promise<GroupRecord> => {
     const record = await (await storage.device(storage.base)).groups.get(groupID)
     if (record == null || record.status === 'forgotten') throw new GroupForgottenError()
-    if (record.status !== 'active') throw new Error('Group is not active')
+    if (record.status !== 'active')
+      throw DeviceErrors.create('GROUP_NOT_ACTIVE', { message: 'Group is not active' })
     if (record.anchored) throw new AnchoredHubChangeError(groupID)
     return record
   }
   const activeGroup = (groupID: string) => {
     const runtime = runtimes.get(groupID)
     const groupCommits = commits.get(groupID)
-    if (runtime == null || groupCommits == null) throw new Error('Group is not active')
+    if (runtime == null || groupCommits == null)
+      throw DeviceErrors.create('GROUP_NOT_ACTIVE', { message: 'Group is not active' })
     return { runtime, groupCommits }
   }
   const leaveLocalLog = async ({ groupID, hubURL }: HubTarget) => {
@@ -77,8 +73,12 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
       const { runtime, groupCommits } = activeGroup(groupID)
       if (!isAlone((await registry.snapshot(groupID)).members))
         throw new HubChangeUnsupportedError(groupID)
-      const release = groupCommits.hold(new HubChangingError(groupID))
+      const resume = groupCommits.hold(new HubChangingError(groupID))
       let sends: RefusedSends | undefined
+      const release = () => {
+        sends?.release()
+        resume()
+      }
       try {
         await runtime.run((peer) => groupCommits.replay(peer))
         sends = await hubs.refuseSends({ groupID, commits: groupCommits })
@@ -88,6 +88,7 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
           expected: record,
           hubURL,
           source,
+          release,
           verify: async (tx) => {
             const alone = await registry.registry.readHandle({
               groupID,
@@ -96,11 +97,8 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
             })
             if (!alone) throw new HubChangeUnsupportedError(groupID)
           },
-          onSwitched: () =>
-            emit('hubChanged', { groupID, previousURL: record.designatedHubURL, hubURL }),
         })
       } finally {
-        sends?.release()
         release()
       }
     })
@@ -110,13 +108,18 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
     const snapshot = await registry.snapshot(groupID)
     if (snapshot.anchor?.controller != null) throw new HubChangeUnsupportedError(groupID)
     if (snapshot.roster.roles.get(did) !== 'admin')
-      throw new Error('Only an admin may change the hub')
+      throw DeviceErrors.create('HUB_CHANGE_DENIED', {
+        message: 'Only an admin may change the hub',
+      })
     if (record.hubChange != null)
       throw new HubMovePendingError({ groupID, hubURL: record.hubChange.hubURL })
     if (record.designatedHubURL === hubURL) return
     const { source, serverDID } = await hubs.checkHub({ groupID, hubURL })
     const { hubStoreID } = source
-    if (hubStoreID == null) throw new Error(`Hub ${hubURL} has no store ID`)
+    if (hubStoreID == null)
+      throw DeviceErrors.create('HUB_IDENTITY_MISSING', {
+        message: `Hub ${hubURL} has no store ID`,
+      })
     const { runtime, groupCommits } = activeGroup(groupID)
     const token = await signLedgerEntry({
       identity: device.identity,

@@ -222,7 +222,7 @@ test('Welcome admission rejudges an altered leaf capability after permissive eng
     }
     const admitted = await joinEngineWelcome({ ...params, context: await resolveMLSContext() })
     expect(admitted.capabilityTokens).toContain(altered)
-    await expect(processWelcome(params)).rejects.toMatchObject({ reason: 'signature-invalid' })
+    await expect(processWelcome(params)).rejects.toMatchObject({ detail: 'signature-invalid' })
     expect(rejudge).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ stage: 'full', mode: 'rejudge' }),

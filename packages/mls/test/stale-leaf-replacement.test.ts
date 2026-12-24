@@ -81,10 +81,10 @@ test('assertNewerBinding orders a membership binding against a capability bindin
   expect(bindingIssuedAt(membership, fixtureLookup())).toBe(120)
   expect(() => assertNewerBinding(leafFacts(next), leafFacts(old), fixtureLookup())).not.toThrow()
   expect(() => assertNewerBinding(leafFacts(old), leafFacts(next), fixtureLookup())).toThrow(
-    expect.objectContaining({ reason: 'renewal-order' }),
+    expect.objectContaining({ detail: 'renewal-order' }),
   )
   expect(() => assertNewerBinding(leafFacts(next), leafFacts(next), fixtureLookup())).toThrow(
-    expect.objectContaining({ reason: 'renewal-order' }),
+    expect.objectContaining({ detail: 'renewal-order' }),
   )
 })
 
@@ -349,7 +349,7 @@ test('a Remove paired with an Add of a different DID stays unauthorised', async 
         fixtureCarriedTokens(encode(mlsMessageEncoder, forged.commit)),
       message: encode(mlsMessageEncoder, forged.commit),
     }),
-  ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
+  ).rejects.toMatchObject({ name: 'CommitRejectedError', detail: 'invalid' })
   expect(engineState(carolGroup)).toEqual(snapshot)
 })
 
@@ -401,7 +401,7 @@ test.each([
     }),
   ).rejects.toMatchObject({
     name: 'LeafBindingError',
-    reason,
+    detail: reason,
   })
   expect(engineState(author)).toEqual(authorSnapshot)
 
@@ -421,7 +421,7 @@ test.each([
       (error: unknown) => error,
     )
   expect(rejected).toMatchObject({ name: 'CommitRejectedError' })
-  expect((rejected as Error).cause).toMatchObject({ name: 'LeafBindingError', reason })
+  expect((rejected as Error).cause).toMatchObject({ name: 'LeafBindingError', detail: reason })
   expect(engineState(carolGroup)).toEqual(snapshot)
   expect(carolGroup.findMemberLeafIndex(bob.id)).toBe(staleIndex)
 })
@@ -440,7 +440,7 @@ test("a key package under the live leaf's own binding cannot evict that leaf", a
     }),
   ).rejects.toMatchObject({
     name: 'LeafBindingError',
-    reason: 'renewal-order',
+    detail: 'renewal-order',
   })
   expect(engineState(author)).toEqual(authorSnapshot)
 
@@ -462,7 +462,7 @@ test("a key package under the live leaf's own binding cannot evict that leaf", a
   expect(rejected).toMatchObject({ name: 'CommitRejectedError' })
   expect((rejected as Error).cause).toMatchObject({
     name: 'LeafBindingError',
-    reason: 'renewal-order',
+    detail: 'renewal-order',
   })
   expect(engineState(carolGroup)).toEqual(snapshot)
   expect(carolGroup.findMemberLeafIndex(bob.id)).toBe(staleIndex)
@@ -633,7 +633,7 @@ test('membership key package replaces a stale leaf only when newer', async () =>
       keyPackage: publicPackageBytes(bundle.publicPackage),
       invite: f.invite,
     })
-    if (iat <= 100) await expect(result).rejects.toMatchObject({ reason: 'renewal-order' })
+    if (iat <= 100) await expect(result).rejects.toMatchObject({ detail: 'renewal-order' })
     else {
       const { newGroup } = await result
       expect(leavesOf(newGroup, f.bob.id)).toHaveLength(1)
@@ -660,6 +660,6 @@ test('membership renewal with an older iat is refused', async () => {
       previous: ownedLeaf(f.old),
     }),
   ).rejects.toMatchObject({
-    reason: 'renewal-order',
+    detail: 'renewal-order',
   })
 })

@@ -114,7 +114,7 @@ async function setup(plainOnly = false, seed = true) {
   const groupID = handle.groupID
   if (seed) await registry.seed({ groupID, handle, scope: scopes.base })
   calls.length = 0
-  const probe = async (held: GroupHandle) => {
+  const probe = async (held: Pick<GroupHandle, 'resolveControllerChain'>) => {
     expect(
       await resolveControllerHead({
         controllerID: binding.id,
@@ -207,10 +207,12 @@ test('a rolled back transaction leaves the shared handle on the base resolver', 
   f.calls.length = 0
   await f.registry.withReceiveHandle(f.groupID, async (handle) => {
     await f.probe(handle)
-    expect(serializeGroupState(handle)).toEqual(before)
     return { result: undefined, accepted: 0 }
   })
   expect(f.calls).toEqual([f.scopes.base])
+  expect(await f.registry.readHandle({ groupID: f.groupID, fn: serializeGroupState })).toEqual(
+    before,
+  )
 })
 
 test('a host with only the plain resolver keeps using it in every scope', async () => {

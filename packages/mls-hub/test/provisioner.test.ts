@@ -1,4 +1,5 @@
 import type { UploadLastResortKeyPackageParams } from '@kumiai/hub-client'
+import { HubErrors } from '@kumiai/hub-protocol'
 import { LAST_RESORT_LIFETIME_DAYS, UnsupportedCiphersuiteError } from '@kumiai/mls'
 import { fromB64 } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -947,7 +948,7 @@ describe('ensureProvisioned failure paths', () => {
   test('a refusal throws instead of returning', async () => {
     const store = createMemoryLastResortStore()
     vi.spyOn(hub.client, 'uploadLastResortKeyPackage').mockRejectedValue(
-      Object.assign(new Error('denied'), { code: 'HUB_AUTHORIZATION_DENIED' }),
+      HubErrors.create('AUTHORIZATION_DENIED', { message: 'denied' }),
     )
     const provisioner = createLastResortProvisioner({
       now: Date.now,
@@ -973,7 +974,7 @@ describe('ensureProvisioned failure paths', () => {
       },
     })
     vi.spyOn(hub.client, 'uploadLastResortKeyPackage').mockRejectedValue(
-      Object.assign(new Error('denied'), { code: 'HUB_AUTHORIZATION_DENIED' }),
+      HubErrors.create('AUTHORIZATION_DENIED', { message: 'denied' }),
     )
     const provisioner = createLastResortProvisioner({
       now: Date.now,

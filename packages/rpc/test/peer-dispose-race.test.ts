@@ -946,7 +946,10 @@ describe('dispose against a lane op parked before the mux mailbox-publish route'
     recorder.start()
     releaseWrap()
 
-    await expect(op).rejects.toBeInstanceOf(PeerDisposedError)
+    await expect(op).rejects.toMatchObject({
+      reason: 'CONNECTION_LOST',
+      cause: expect.any(PeerDisposedError),
+    })
     await disposing
     await owned
     expect(recorder.calls()).toEqual([])

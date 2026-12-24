@@ -1,8 +1,9 @@
 import { createMultiKeyIdentity } from '@kokuin/token'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { encodeGroupAnchor, signLedgerEntry } from '@kumiai/mls'
-import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createLedgerEntrySlot, GroupHandleRegistry } from '@kumiai/mls-rpc'
 import { createRealGroupFactory, type MemoryScope, type RealMember } from '@kumiai/mls-rpc-testing'
+import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
@@ -15,6 +16,7 @@ import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import * as runtimeModule from '../src/group-runtime.js'
 import * as connections from '../src/hub-connections.js'
 import * as snapshots from '../src/snapshot.js'
+import { createUnconfirmedStorage } from './fixtures/unconfirmed-storage.js'
 
 const protocols = { app: { ping: { type: 'event' as const, retain: 'log' as const } } }
 const handlers = () => ({ app: { ping: async () => {} } })
@@ -842,3 +844,52 @@ test('forget removes a group transactionally and invalidates retained surfaces',
     await device.dispose()
   }
 }, 30_000)
+
+test('a group whose state cannot be saved before a reload fails until the reload succeeds', async () => {
+  const { storage, failCommit } = createUnconfirmedStorage(await createMemoryDeviceWorld().open())
+  const identity = await createMultiKeyIdentity({
+    writeSeed: crypto.getRandomValues(new Uint8Array(32)),
+    authoritySeed: crypto.getRandomValues(new Uint8Array(32)),
+    agreementSeed: crypto.getRandomValues(new Uint8Array(32)),
+  })
+  const StorageErrors = defineErrors('ST', { ROW_INVALID: 'invalid', REPLY_LOST: 'outcomeUnknown' })
+  let interrupted = false
+  const device = await createDevice({
+    identity,
+    runtime: createRuntime(),
+    storage,
+    protocols,
+    handlers,
+    hooks: {
+      stateChanged: async () => {
+        if (interrupted) return
+        interrupted = true
+        failCommit('applied', StorageErrors.create('REPLY_LOST'))
+      },
+    },
+  })
+  const failed = Promise.withResolvers<{ groupID: string; error: unknown }>()
+  device.events.on('groupFailed', failed.resolve)
+  const group = await device.createGroup({ groupID: 'unsaved' })
+  const invalid = StorageErrors.create('ROW_INVALID')
+  const reload = vi.spyOn(GroupHandleRegistry.prototype, 'reload')
+  reload.mockImplementation(() => ({ dropped: Promise.reject(invalid) }))
+  const token = await signLedgerEntry({
+    identity,
+    entry: { type: 'app.value', groupID: group.id, subject: identity.id, value: 'one' },
+  })
+  const committing = group.commitLedger({ tokens: [token] }).catch(() => {})
+  expect(await failed.promise).toEqual({ groupID: group.id, error: invalid })
+  await committing
+  expect(group.health().blocked).toEqual({ reason: 'failed', error: invalid })
+  await device.retryHubs()
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() =>
+    expect(device.failedGroups()).toEqual([{ groupID: group.id, error: invalid }]),
+  )
+  reload.mockRestore()
+  await device.retryHubs()
+  await vi.waitFor(() => expect(group.health()).toMatchObject({ running: true, blocked: null }))
+  expect((await group.snapshot()).ledger.map((entry) => entry.token)).toContain(token)
+  await device.dispose()
+})

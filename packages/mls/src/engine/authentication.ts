@@ -348,7 +348,7 @@ export function checkHolderEvidence({
   } catch (cause) {
     if (
       cause instanceof LeafBindingError &&
-      cause.reason === 'lifetime-cap' &&
+      cause.detail === 'lifetime-cap' &&
       readCapability(resolveToken({ digest: binding.holderGrantDigest, lookup: tokens })).payload
         .mbr != null
     )
@@ -580,7 +580,7 @@ export async function verifyLeafCredential({
       } catch (cause) {
         if (
           cause instanceof LeafBindingError &&
-          (cause.reason === 'lifetime-cap' || cause.reason === 'denied-issuer')
+          (cause.detail === 'lifetime-cap' || cause.detail === 'denied-issuer')
         )
           throw cause
         const error = new LeafBindingError('holder-evidence-mismatch')

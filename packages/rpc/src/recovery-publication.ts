@@ -1,4 +1,4 @@
-import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { getHubErrorReason } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 
 import type { OpenRecoveryRecord } from './recovery-record.js'
@@ -43,10 +43,9 @@ export async function publishDelegatedAttempt({
   try {
     return { kind: 'accepted', position: (await publish()).sequenceID }
   } catch (error) {
-    const code = hubErrorCodeOf(error)
-    if (code === HUB_ERROR_CODES.headMismatch || code === HUB_ERROR_CODES.superseded)
-      return { kind: 'refused' }
-    if (code !== HUB_ERROR_CODES.invalidStatement) throw error
+    const reason = getHubErrorReason(error)
+    if (reason === 'HEAD_MISMATCH' || reason === 'SUPERSEDED') return { kind: 'refused' }
+    if (reason !== 'INVALID_STATEMENT') throw error
   }
   const info = await chain.info({
     chainID: delegated.chainID,
@@ -58,7 +57,7 @@ export async function publishDelegatedAttempt({
   try {
     return { kind: 'accepted', position: (await publish()).sequenceID }
   } catch (cause) {
-    if (hubErrorCodeOf(cause) === HUB_ERROR_CODES.invalidStatement) {
+    if (getHubErrorReason(cause) === 'INVALID_STATEMENT') {
       const error = new RecoveryConsistencyError({
         publishID: record.publishID,
         child: delegated.child,

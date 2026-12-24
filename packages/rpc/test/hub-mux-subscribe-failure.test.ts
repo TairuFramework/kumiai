@@ -1,5 +1,7 @@
+import { RequestError } from '@enkaku/client'
 import {
   AuthorizationDeniedError,
+  HubErrors,
   NotSubscribedError,
   RetentionExceededError,
   TopicDeniedError,
@@ -280,7 +282,7 @@ describe('a subscribe the hub refuses', () => {
     expect(failures[0]?.error).toBeInstanceOf(TopicDeniedError)
   })
 
-  test('a refusal carrying only the topic-denied name (not the class) is still permanent (two-copies tunnel path)', async () => {
+  test('a refusal carrying a topic-denied reason from a second copy is still permanent (two-copies tunnel path)', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
@@ -291,9 +293,8 @@ describe('a subscribe the hub refuses', () => {
     })
     mux.start()
 
-    const nameOnly = new Error('policy says no')
-    nameOnly.name = 'TopicDeniedError'
-    hub.refuseSubscribeWith('topic:authz2', nameOnly)
+    const refusal = HubErrors.create('TOPIC_DENIED')
+    hub.refuseSubscribeWith('topic:authz2', refusal)
     mux.retainTopic('topic:authz2', { retention: 50 })
     await flush()
 
@@ -657,8 +658,12 @@ test('targeted rearm retries a local factory refusal with the retained factory',
 
 test.each([
   new TopicDeniedError('topic refused'),
-  Object.assign(new Error('topic refused'), { name: 'TopicDeniedError' }),
-])('a topic refusal is latched permanently by class or name', async (error) => {
+  new AuthorizationDeniedError(),
+  new RetentionExceededError(),
+  new RequestError(HubErrors.params('TOPIC_DENIED')),
+  new RequestError(HubErrors.params('AUTHORIZATION_DENIED')),
+  new RequestError(HubErrors.params('RETENTION_EXCEEDED')),
+])('a topic refusal is latched permanently locally or remotely', async (error) => {
   const hub = new FakeHub()
   const failures: Array<SubscribeFailure> = []
   const mux = createHubMux({

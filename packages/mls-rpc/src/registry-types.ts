@@ -2,14 +2,15 @@ import type { CryptoProvider } from '@kokuin/crypto'
 import {
   type GroupAnchor,
   type GroupHandle,
+  type GroupHandleEncryptParams,
   type GroupHandleEvents,
   type GroupStateMismatchError,
   type HubValue,
   type LeafBinding,
-  LeafLapsedError,
   type LedgerEntryResolver,
   type LedgerEntrySink,
   type LedgerLogEntry,
+  MLSErrors,
   type ResolveControllerChain,
   type RosterState,
   type SerializedGroupState,
@@ -17,10 +18,12 @@ import {
 } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
 import type { Mutex } from '@sozai/async'
+import { CodedError } from '@sozai/error'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import type { DecryptFailure } from './encryptor.js'
+import { GroupStateErrors } from './error-registry.js'
 import type {
   GroupStateHooks,
   GroupStatePrecondition,
@@ -44,6 +47,14 @@ export type WithHandleParams<T, TScope> = {
   fn: (handle: GroupHandle, persist: (handle: GroupHandle) => Promise<void>) => Promise<T>
   scope?: TScope
 }
+
+export type ReceiveHandle = Omit<GroupHandle, 'encrypt' | 'advanceSenderGeneration' | 'clone'>
+
+export type ReceiveOutcome<T> = { result: T; accepted: number }
+
+export type ReceiveFn<T> = (
+  handle: ReceiveHandle,
+) => Promise<ReceiveOutcome<T> | { finish: () => ReceiveOutcome<T> }>
 
 export type ReadHandleParams<T, TScope> = {
   groupID: string
@@ -150,7 +161,18 @@ export type PublishEpochParams = {
   members?: ReadonlySet<string>
 }
 
-export type RestoredSenderTargetParams = { groupID: string; epoch: number; hwm: number }
+export type SenderEpochParams = { groupID: string; epoch: number }
+
+export type SkipGenerationsParams = SenderEpochParams & { generation: number }
+export type ObservedSenderMarkParams = SenderEpochParams & { hwm: number }
+
+export type TakeGenerationParams<TScope> = {
+  groupID: string
+  entry: Entry<TScope>
+  handle: GroupHandle
+}
+
+export type EncryptMessageParams = GroupHandleEncryptParams & { groupID: string }
 
 export type RestoreSharedParams<TScope> = { scope: TScope; groupID: string; generation: number }
 
@@ -179,12 +201,14 @@ export type StateMismatch = {
   field: GroupStateMismatchError['field']
 }
 
-export class MissingGroupMLSStateError extends Error {
-  get code() {
-    return 'GROUP_MLS_STATE_MISSING'
-  }
-  constructor(groupID: string) {
-    super(`No MLS state for group ${groupID}`)
+export class MissingGroupMLSStateError extends CodedError {
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(
+      GroupStateErrors.params('GROUP_MLS_STATE_MISSING', {
+        ...options,
+        message: `No MLS state for group ${groupID}`,
+      }),
+    )
     this.name = 'MissingGroupMLSStateError'
   }
 }
@@ -246,7 +270,7 @@ export async function advanceRestoredSender(handle: GroupHandle, target: number)
   try {
     await handle.advanceSenderGeneration({ target })
   } catch (error) {
-    if (!(error instanceof LeafLapsedError)) throw error
+    if (!MLSErrors.isDirect(error, 'LEAF_LAPSED')) throw error
   }
 }
 
@@ -267,7 +291,6 @@ export function scheduleTimer(callback: () => void, delayMs: number): { cancel()
 export type Entry<TScope> = {
   handle: GroupHandle | null
   mutex: Mutex
-  senderLease: { epoch: number; hwm: number } | null
   senderRenewal: Promise<boolean> | null
   writeGate: Promise<void> | null
   intent: TransactionIntent<TScope> | null
@@ -279,10 +302,12 @@ export type Entry<TScope> = {
   receiverFlushing: number
   receiverTimer: ScheduledTask | null
   receiverFlush: Promise<void> | null
-  uncertainOpen: { epoch: number; stateVersion: number } | null
+  uncertainOpen: { epoch: number; stateVersion: number; failure?: { error: unknown } } | null
   uncertainOpenRead: Promise<void> | null
   uncertainOpenDelay: number
   mutations: number
+  active: boolean
+  retirement: Promise<void> | null
 }
 
 export type AdoptionEvents = {
@@ -310,15 +335,28 @@ export class GroupHandleRegistryDisposedError extends Error {
   }
 }
 
-export class GroupHandleConflictError extends Error {
-  constructor(groupID: string) {
-    super(`MLS state persist was superseded for group ${groupID}; retry the operation`)
+export class GroupHandleLockedError extends Error {}
+
+export class GroupHandleConflictError extends CodedError {
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(
+      GroupStateErrors.params('GROUP_HANDLE_CONFLICT', {
+        ...options,
+        message: `MLS state persist was superseded for group ${groupID}; retry the operation`,
+      }),
+    )
+    this.name = 'GroupHandleConflictError'
   }
 }
 
-export class GroupStateUncertainError extends Error {
-  constructor(groupID: string) {
-    super(`MLS state for group ${groupID} is uncertain; retry the operation`)
+export class GroupStateUncertainError extends CodedError {
+  constructor(groupID: string, options?: ErrorOptions) {
+    super(
+      GroupStateErrors.params('GROUP_STATE_UNCERTAIN', {
+        ...options,
+        message: `MLS state for group ${groupID} is uncertain; retry the operation`,
+      }),
+    )
     this.name = 'GroupStateUncertainError'
   }
 }
@@ -354,7 +392,7 @@ export type PublishedControlSnapshot = {
 
 export type RestoredHandle = { handle: GroupHandle; stateVersion: number; senderHWM: number }
 
-export type SenderFloor = { epoch: number; hwm: number; generation: number }
+export type SenderRecord = { epoch: number; next: number; limit: number; mark: number }
 
 export type RegistryHandleEvents = {
   [Event in keyof GroupHandleEvents]: { groupID: string; data: GroupHandleEvents[Event] }

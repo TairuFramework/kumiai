@@ -1,7 +1,9 @@
 import type { CommitJournal, CommitKind } from '@kumiai/rpc'
 
 import { decodeCommitRecord } from './commit-record.js'
+import { DeviceErrors } from './error-registry.js'
 import { GroupRecordConflictError } from './errors.js'
+import type { CommitReceipt } from './records.js'
 import type { DeviceStorage } from './storage.js'
 
 export type DeviceCommitNotice = {
@@ -22,6 +24,21 @@ export type DeviceCommitJournalParams<TScope> = {
   groupID: string
   hooks?: CommitHooks<TScope>
 }
+type OwedEntryParams = {
+  entry: Pick<CommitReceipt, 'kind' | 'bodies'>
+  receipts: Array<CommitReceipt>
+}
+
+function isOwed({ entry, receipts }: OwedEntryParams): boolean {
+  if (entry.kind !== 'ledger' || entry.bodies.length === 0) return false
+  return receipts.some(
+    (receipt) =>
+      receipt.kind === 'ledger' &&
+      receipt.outcome !== 'rebuilding' &&
+      entry.bodies.every((body) => receipt.bodies.includes(body)),
+  )
+}
+
 export function createDeviceCommitJournal<TScope>({
   storage,
   groupID,
@@ -35,7 +52,10 @@ export function createDeviceCommitJournal<TScope>({
     },
     put: async (entry) => {
       const record = decodeCommitRecord(entry.journal)
-      if (record.kind !== entry.kind) throw new Error('Commit journal kind differs')
+      if (record.kind !== entry.kind)
+        throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
+          message: 'Commit journal kind differs',
+        })
       await storage.withTransaction(storage.base, async (tx) => {
         const existing = await (await storage.group(tx, groupID)).commitJournal.get()
         if (existing != null) decodeCommitRecord(existing.journal)
@@ -52,7 +72,8 @@ export function createDeviceCommitJournal<TScope>({
         })
         const records = (await storage.device(tx)).groups
         const group = await records.get(groupID)
-        if (group == null) throw new Error('Group record missing')
+        if (group == null)
+          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
         if (
           group.receipts.some((receipt) => receipt.outcome === 'rebuilding') &&
           !(await records.replace({
@@ -74,16 +95,18 @@ export function createDeviceCommitJournal<TScope>({
         decodeCommitRecord(entry.journal)
         const records = (await storage.device(tx)).groups
         const group = await records.get(groupID)
-        if (group == null) throw new Error('Group record missing')
+        if (group == null)
+          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
         if (params.outcome !== 'installed' && group.installedPublishID !== entry.publishID) {
           const receipts = group.receipts.filter((receipt) => receipt.publishID !== entry.publishID)
-          receipts.push({
-            publishID: entry.publishID,
-            outcome: params.outcome,
-            kind: entry.kind,
-            bodies: entry.bodies,
-            journal: entry.journal,
-          })
+          if (!isOwed({ entry, receipts }))
+            receipts.push({
+              publishID: entry.publishID,
+              outcome: params.outcome,
+              kind: entry.kind,
+              bodies: entry.bodies,
+              journal: entry.journal,
+            })
           if (!(await records.replace({ ...group, receipts })))
             throw new GroupRecordConflictError(groupID)
         }

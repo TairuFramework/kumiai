@@ -1,12 +1,13 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { encodeSignedHubStatement } from '@kumiai/hub-chain'
 import { toB64U } from '@sozai/codec'
+import { hasCategory } from '@sozai/error'
 
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import { isHeadMismatch } from './commit.js'
 import type { AppliedRecovery, GroupMLS } from './crypto.js'
 import { asLogPosition } from './cursor.js'
-import { PeerDisposedError } from './errors.js'
+import { asDisposed, asUnknownOutcome, PeerDisposedError } from './errors.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import { type HostBoundary, wrapPendingRecovery } from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
@@ -190,6 +191,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     reportBlock(error, error instanceof RecoveryConsistencyError ? 'consistency' : source)
   }
   let recoveryBackoff = 1000
+  let adoptions = 0
   let queuedFresh: { epoch: number; heal: boolean } | null = null
   const clearRecoveryRetry = (): void => {
     if (recoveryRetryTimer != null) clearTimeout(recoveryRetryTimer)
@@ -525,6 +527,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                     if (flow.owns(record.publishID)) owner.discard = null
                   }
                   if (advanced) {
+                    adoptions++
                     state.stranded = false
                     state.healRequested = false
                     state.unresolvedRecoveryPublication = false
@@ -594,8 +597,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               try {
                 record.position = (await publish()).sequenceID
               } catch (error) {
-                if (state.disposed)
-                  throw new PeerDisposedError('Peer is disposed', { cause: error })
+                if (state.disposed) throw asDisposed(error, 'RECOVERY_INTERRUPTED')
                 if (!isHeadMismatch(error)) throw error
                 const successor = await recoveryRecord.lookupRecordSuccessor({ record, commits })
                 if (successor.kind === 'lost' || successor.kind === 'trimmed') {
@@ -815,6 +817,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             state.pendingRecovery = null
             state.unresolvedRecoveryPublication = false
             state.retryRecoveryAdoption = null
+            adoptions++
           }
           await state.retryRecoveryAdoption()
 
@@ -912,6 +915,17 @@ export function createRecovery(params: RecoveryParams): Recovery {
     return attempt
   }
 
+  const hasOpenPublication = async (): Promise<boolean> => {
+    if (state.pendingRecovery != null) return true
+    if (recoveryJournal == null) return false
+    try {
+      const stored = await recoveryJournal.get()
+      return stored != null && !stored.abandoned
+    } catch {
+      return true
+    }
+  }
+
   const recover = async (): Promise<{ advanced: boolean; reenact: Array<string> }> => {
     assertLogOpen()
     state.consistencyBlock = null
@@ -920,10 +934,20 @@ export function createRecovery(params: RecoveryParams): Recovery {
     refusalHeld = false
     if (recoveryRetryTimer != null) state.healRequested = true
     clearRecoveryRetry()
-    const { advanced } = await runRecovery('consumer')
-    if (!advanced) assertLogOpen()
-    const reenact = await owed.drainOwed()
-    return { advanced, reenact }
+    const adoptedBefore = adoptions
+    try {
+      const { advanced } = await runRecovery('consumer')
+      if (!advanced) assertLogOpen()
+      const reenact = await owed.drainOwed()
+      return { advanced, reenact }
+    } catch (error) {
+      if (
+        !hasCategory(error, 'unavailable') ||
+        (adoptions === adoptedBefore && !(await hasOpenPublication()))
+      )
+        throw error
+      throw asUnknownOutcome(error, 'RECOVERY_INTERRUPTED')
+    }
   }
 
   const healIfRequested = async (): Promise<void> => {

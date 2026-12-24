@@ -31,6 +31,8 @@ contract every implementation and every double must pass.
 `sealEntries`/`openEntries` fail silently: keyed off anything but the epoch secret, they still
 work while a removed member keeps reading the app topic and later ledger-entry blobs.
 
+Use `PeerErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 Constraints the suite pins:
 - **`epoch()` is a hint; decisions use the epoch a result reports**, read under the host's handle
   lock: `exportSecret` returns `{ secret, epoch }`, `sealEntries` `{ sealed, epoch }`, `unwrap`
@@ -364,7 +366,7 @@ Anchored peers require at runtime the MLS port, durable `adoptionObligations` an
 `hub.chain` (optional in the shared parameter type). Only the creator needs `registrationStore`:
 startup registers its exact signed genesis and clears the record only after acknowledgement.
 Other peers verify genesis through chain information. A crashed, unregistered creator that lost
-its record gets `HUB_NODE_UNKNOWN` - genesis cannot be reconstructed.
+its record gets `KM05 NODE_UNKNOWN` - genesis cannot be reconstructed.
 
 Before opening member publication the peer verifies genesis and controller history, proves the
 installed epoch, saves `AnchorSlot.proved` and binds its topics with `deriveBoundTopicID`

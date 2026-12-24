@@ -68,7 +68,7 @@ test('fails with controller-head-unavailable when the resolver returns null', as
   const f = await fixture()
   f.answers.clear()
   await expect(resolveControllerHead(f)).rejects.toMatchObject({
-    reason: 'controller-head-unavailable',
+    reason: 'CONTROLLER_HEAD_UNAVAILABLE',
   })
 })
 test('accepts an older head on the recorded chain', async () => {
@@ -200,7 +200,7 @@ test.each([false, true])(
           judging: () => ({ registry, stage: 'full', mode: 'admit' }),
         },
       }),
-    ).rejects.toMatchObject({ reason: 'generation-floor' })
+    ).rejects.toMatchObject({ detail: 'generation-floor' })
   },
 )
 
@@ -234,7 +234,7 @@ test.each([false, true])(
           judging: () => ({ registry, stage: 'full', mode: 'admit' }),
         },
       }),
-    ).rejects.toMatchObject({ reason: 'denied-issuer' })
+    ).rejects.toMatchObject({ detail: 'denied-issuer' })
   },
 )
 test('member resolution refuses a head the recorded log does not contain', async () => {
@@ -280,7 +280,7 @@ test('verifyManagementCapability reports an unavailable head apart from a refusa
   }
   await expect(
     verifyManagementCapability({ ...params, resolveControllerChain: async () => null }),
-  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
   expect(
     await verifyManagementCapability({
       ...params,
@@ -454,7 +454,7 @@ test('a standard-group Welcome with another controller leaf resolves before acce
           params.controllerID === f.foreignControllerID ? null : f.resolveControllerChain(params),
       },
     }),
-  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
   const joined = await processWelcome({
     identity: f.bob,
     invite: f.invite,
@@ -476,7 +476,7 @@ test('keeps a commit unprocessed and the cursor unmoved when the head is unavail
       message: f.committed.commitMessage,
       resolveCarriedTokens: async () => f.committed.carriedTokens,
     }),
-  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
   expect(serializeGroupState(receiver)).toEqual(before)
   expect(receiver.epoch).toBe(f.group.epoch)
 })
@@ -659,7 +659,7 @@ test('only verified heads are cached within the operation', async () => {
   ).rejects.toThrow()
   await expect(
     resolveControllerHead({ ...f, controllerID: 'did:kokuin:foreign', controllerHeadCache }),
-  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
 })
 
 test('a later event cannot supply the key for a committed older head', async () => {
@@ -750,7 +750,7 @@ test('late head unavailability with a cold cache rolls back receiver acceptance 
         resolveCarriedTokens: async () => f.committed.carriedTokens,
       })
       .catch((error: unknown) => error)
-    expect(error).toMatchObject({ reason: 'controller-head-unavailable' })
+    expect(error).toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
     expect(error).toBe(original)
     expect(serializeGroupState(receiver)).toEqual(before)
     expect(receiver.registry).toEqual(registry)
@@ -1039,7 +1039,7 @@ test.each([true, false])(
         f.chain,
       )
       expect(resolveControllerChain).not.toHaveBeenCalled()
-    } else await expect(result).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+    } else await expect(result).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
   },
 )
 
@@ -1071,7 +1071,7 @@ test.each(['valid', 'damaged', 'unrelated'] as const)(
           controllerHeadCache: onlyDamaged,
           resolveControllerChain: async () => null,
         }),
-      ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+      ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
     }
   },
 )
@@ -1116,7 +1116,7 @@ test('external recovery refuses a supplied ledger controller log with a changed 
       ledgerEntries: f.own.ledgerTokens.map((token) => (token === seed.token ? damaged : token)),
       options: { capabilityTokens: f.tokens, resolveControllerChain },
     }),
-  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
   expect(resolveControllerChain).toHaveBeenCalled()
 })
 
@@ -1346,7 +1346,7 @@ test('failed in-flight lookups are retried and resolver identities stay isolated
   expect(calls).toBe(2)
   await expect(
     resolveControllerHead({ ...params, resolveControllerChain: async () => null }),
-  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  ).rejects.toMatchObject({ reason: 'CONTROLLER_HEAD_UNAVAILABLE' })
 })
 
 test('identical lookups stay shared while the returned chain is being verified', async () => {

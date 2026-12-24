@@ -7,6 +7,7 @@ import type {
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { DeviceGroup, DeviceProtocols, GroupHealth, GroupPresence } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import { GroupForgottenError, HubChangingError } from './errors.js'
 import type { GroupRuntime } from './group-runtime.js'
 import type { GroupRecord } from './records.js'
@@ -58,9 +59,8 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     health,
     recover: async () => {
       check()
+      if (runtime().status().stopped) throw runtime().refusal()
       if (runtime().status().closed) throw new HubChangingError(record().groupID)
-      const status = runtime().status()
-      if (status.stopped) throw status.error
       return recover()
     },
     get status() {
@@ -69,12 +69,16 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     },
     forget: async () => {
       check()
-      if (forget == null) throw new Error('Forget unavailable')
+      if (forget == null)
+        throw DeviceErrors.create('GROUP_OPERATION_UNSUPPORTED', { message: 'Forget unavailable' })
       await forget()
     },
     setHub: async ({ hub }) => {
       check()
-      if (setHub == null) throw new Error('Hub change unavailable')
+      if (setHub == null)
+        throw DeviceErrors.create('GROUP_OPERATION_UNSUPPORTED', {
+          message: 'Hub change unavailable',
+        })
       await setHub(hub)
     },
     get id() {
@@ -116,7 +120,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
             (value) => value.topicID === frame.topicID && value.position === frame.position,
           )
         )
-          throw new Error('Unknown stalled frame')
+          throw DeviceErrors.create('STALLED_FRAME_UNKNOWN', { message: 'Unknown stalled frame' })
         await peer.dropAppFrame({ topicID: frame.topicID, position: frame.position })
       }),
   }

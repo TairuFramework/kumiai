@@ -5,6 +5,7 @@ import { parse } from '@sozai/json'
 import { asType, createValidator, type Schema } from '@sozai/schema'
 
 import type { DeviceControllerChains } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 
 export type DeviceCommitRecord = {
   controllerChains?: DeviceControllerChains
@@ -120,7 +121,8 @@ export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
       ...(value.invite === undefined ? {} : { invite: fromB64U(value.invite) }),
     }
   } catch (cause) {
-    throw new Error('Unreadable device commit record; group is blocked and record retained', {
+    throw DeviceErrors.create('COMMIT_RECORD_UNREADABLE', {
+      message: 'Unreadable device commit record; group is blocked and record retained',
       cause,
     })
   }

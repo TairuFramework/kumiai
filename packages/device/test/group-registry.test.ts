@@ -7,14 +7,21 @@ import {
   createInvite,
   createKeyPackageBundle,
   encodeGroupAnchor,
+  GroupHandle,
   processWelcome,
   removeMember,
   restoreGroupState,
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
-import { buildLedgerCommit, createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildLedgerCommit,
+  createLedgerEntrySlot,
+  GroupHandleConflictError,
+  type GroupHandleRegistry,
+} from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
@@ -22,8 +29,11 @@ import { encodeCommitRecord } from '../src/commit-record.js'
 import { AnchorMismatchError, HubStoreMismatchError } from '../src/errors.js'
 import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
 import type { GroupRecord } from '../src/records.js'
+import type { DeviceStorage } from '../src/storage.js'
+import { type CommitFault, createUnconfirmedStorage } from './fixtures/unconfirmed-storage.js'
 
 async function fixture(anchored = false) {
+  const unconfirmed = createUnconfirmedStorage(await createMemoryDeviceWorld().open())
   const hubKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x
   if (hubKey == null) throw new Error('Missing hub public key')
   const real = await createRealGroupFactory(
@@ -37,7 +47,7 @@ async function fixture(anchored = false) {
         }
       : {},
   )(0, 'registry-hooks')
-  const storage = await createMemoryDeviceWorld().open()
+  const { storage } = unconfirmed
   const group = real.committer.handle
   const record: GroupRecord = {
     groupID: group.groupID,
@@ -120,6 +130,7 @@ async function fixture(anchored = false) {
   return {
     real,
     storage,
+    failCommit: unconfirmed.failCommit,
     group,
     candidate,
     pending,
@@ -261,9 +272,10 @@ test('sender reservations and unchanged saves produce no app effect', async () =
   await f.device
     .access(f.group.groupID)
     .mutate((handle, persist) => handle.reserveHandshakeGeneration(persist))
-  await f.device.registry.withSenderHandle(f.group.groupID, (handle) =>
-    handle.encrypt({ plaintext: new Uint8Array([1]) }),
-  )
+  await f.device.registry.encrypt({
+    groupID: f.group.groupID,
+    plaintext: new Uint8Array([1]),
+  })
   expect(f.effects).toEqual([])
   await f.device.registry.dispose()
 })
@@ -819,3 +831,200 @@ for (const kind of ['remoteCommit', 'ledgerBootstrap'] as const) {
     })
   }
 }
+
+const StorageErrors = defineErrors('ST', { WRITE_INTERRUPTED: 'outcomeUnknown' })
+
+for (const fault of ['rolled back', 'applied'] satisfies Array<CommitFault>)
+  test.each([
+    ['a coded error', () => StorageErrors.create('WRITE_INTERRUPTED')],
+    ['a plain error', () => Object.assign(new Error('closed'), { code: 'CONNECTION_CLOSED' })],
+  ])(`memory follows storage when a commit is ${fault} and rejects with %s`, async (_, error) => {
+    const f = await fixture()
+    const { groupID } = f.group
+    const failure = error()
+    const installed = Number(fault === 'applied' ? f.candidate.epoch : f.group.epoch)
+    f.failCommit(fault, failure)
+    await expect(f.pending.onAccepted()).rejects.toBe(failure)
+    expect((await f.device.snapshot(groupID)).epoch).toBe(installed)
+    expect(await f.device.registry.readHandle({ groupID, fn: ({ epoch }) => Number(epoch) })).toBe(
+      installed,
+    )
+    expect(f.device.registry.groupEpoch(groupID)).toBe(installed)
+    await f.pending.onAccepted()
+    const row = await (await f.storage.store(f.storage.base)).get(groupID)
+    expect(row?.deleted === false && row.serialized.epoch).toBe(Number(f.candidate.epoch))
+    expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+    expect(f.effects).toEqual(fault === 'applied' ? [] : ['ownCommit'])
+    await f.device.registry.dispose()
+  })
+
+test('a base save works after the cached state was dropped', async () => {
+  const f = await fixture()
+  const { groupID } = f.group
+  f.failCommit('applied', new Error('closed'))
+  await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+  await f.device.registry.withHandleReplacing({
+    groupID,
+    fn: async (handle) => ({ result: undefined, updated: handle }),
+  })
+  expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+  await f.device.registry.dispose()
+})
+
+test('work holding the old handle cannot replace a state whose commit was unconfirmed', async () => {
+  const f = await fixture()
+  const { groupID } = f.group
+  const reading = Promise.withResolvers<void>()
+  const read = Promise.withResolvers<void>()
+  const reader = f.device.registry.readHandle({
+    groupID,
+    fn: async (handle) => {
+      reading.resolve()
+      await read.promise
+      return Number(handle.epoch)
+    },
+  })
+  const writing = Promise.withResolvers<void>()
+  const write = Promise.withResolvers<void>()
+  const writer = f.device.registry
+    .withHandleReplacing({
+      groupID,
+      fn: async (handle) => {
+        writing.resolve()
+        await write.promise
+        return { result: undefined, updated: handle }
+      },
+    })
+    .catch((error: unknown) => error)
+  await Promise.all([reading.promise, writing.promise])
+  f.failCommit('applied', new Error('closed'))
+  await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+  read.resolve()
+  write.resolve()
+  expect(await reader).toBe(Number(f.group.epoch))
+  expect(await writer).toBeInstanceOf(GroupHandleConflictError)
+  const queued = f.device.registry.withHandleReplacing({
+    groupID,
+    fn: async (handle) => ({ result: Number(handle.epoch), updated: handle }),
+  })
+  expect(await queued).toBe(Number(f.candidate.epoch))
+  const row = await (await f.storage.store(f.storage.base)).get(groupID)
+  expect(row?.deleted === false && row.serialized.epoch).toBe(Number(f.candidate.epoch))
+  expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+  await f.device.registry.dispose()
+})
+
+type SendDuringCommitParams<TScope> = {
+  storage: DeviceStorage<TScope>
+  registry: GroupHandleRegistry<TScope>
+  groupID: string
+  until: Promise<unknown>
+}
+
+async function sendDuringCommit<TScope>({
+  storage,
+  registry,
+  groupID,
+  until,
+}: SendDuringCommitParams<TScope>) {
+  const plaintext = new Uint8Array([1])
+  await registry.encrypt({ groupID, plaintext })
+  const transaction = storage.withTransaction.bind(storage)
+  const sent = Promise.withResolvers<void>()
+  vi.spyOn(storage, 'withTransaction').mockImplementationOnce((scope, fn) =>
+    transaction(scope, async (tx) => {
+      const result = await fn(tx)
+      const entered = Promise.withResolvers<void>()
+      const encrypt = GroupHandle.prototype.encrypt
+      vi.spyOn(GroupHandle.prototype, 'encrypt').mockImplementationOnce(async function (
+        this: GroupHandle,
+        message,
+      ) {
+        entered.resolve()
+        await until
+        return encrypt.call(this, message)
+      })
+      const send = registry.encrypt({ groupID, plaintext })
+      send.then(() => sent.resolve(), sent.reject)
+      await entered.promise
+      return result
+    }),
+  )
+  return { sent: sent.promise }
+}
+
+test('a snapshot read while an unconfirmed state reloads is not kept', async () => {
+  const f = await fixture()
+  const { groupID } = f.group
+  const { registry } = f.device
+  const reload = vi.spyOn(registry, 'reload')
+  const resume = Promise.withResolvers<void>()
+  const { sent } = await sendDuringCommit({
+    storage: f.storage,
+    registry,
+    groupID,
+    until: resume.promise,
+  })
+  f.failCommit('applied', new Error('closed'))
+  await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+  const during = f.device.snapshot(groupID)
+  resume.resolve()
+  await Promise.all([sent, during])
+  await reload.mock.results[0]?.value.dropped
+  expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+  await registry.dispose()
+})
+
+test.each(['unconfirmed', 'confirmed'])(
+  'a snapshot that ends after a commit is not kept (%s)',
+  async (commit) => {
+    const f = await fixture()
+    const { groupID } = f.group
+    const { registry } = f.device
+    f.failCommit('rolled back', new Error('refused'))
+    await expect(f.pending.onAccepted()).rejects.toThrow('refused')
+    const read = registry.readHandle.bind(registry)
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    vi.spyOn(registry, 'readHandle').mockImplementationOnce(({ fn, ...params }) =>
+      read({
+        ...params,
+        fn: async (handle) => {
+          reading.resolve()
+          await resume.promise
+          return fn(handle)
+        },
+      }),
+    )
+    const late = f.device.snapshot(groupID)
+    await reading.promise
+    if (commit === 'unconfirmed') {
+      f.failCommit('applied', new Error('closed'))
+      await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+    } else await f.pending.onAccepted()
+    resume.resolve()
+    expect((await late).epoch).toBe(Number(f.group.epoch))
+    expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+    await registry.dispose()
+  },
+)
+
+test('a send may wait for the transaction whose rejection reloads its group', async () => {
+  const f = await fixture()
+  const { groupID } = f.group
+  const { registry } = f.device
+  const reload = vi.spyOn(registry, 'reload')
+  const rejected = Promise.withResolvers<void>()
+  const { sent } = await sendDuringCommit({
+    storage: f.storage,
+    registry,
+    groupID,
+    until: rejected.promise,
+  })
+  f.failCommit('applied', new Error('closed'))
+  await expect(f.pending.onAccepted().finally(rejected.resolve)).rejects.toThrow('closed')
+  await sent
+  await reload.mock.results[0]?.value.dropped
+  expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
+  await registry.dispose()
+})

@@ -8,7 +8,7 @@ import {
   deriveChainID,
   deriveNodeID,
   digestSignedHubStatement,
-  HubStatementError,
+  HubChainErrors,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import type {
@@ -26,6 +26,7 @@ import type {
 } from '@kumiai/hub-protocol'
 import {
   EpochKeyMismatchError,
+  HubErrors,
   InvalidPayloadError,
   InvalidStatementError,
   liveTip,
@@ -103,7 +104,7 @@ function statementOperation<TValue>(operation: () => TValue): TValue {
   try {
     return operation()
   } catch (cause) {
-    if (cause instanceof HubStatementError || cause instanceof TypeError) {
+    if (HubChainErrors.isDirect(cause, 'HUB_STATEMENT_INVALID') || cause instanceof TypeError) {
       throw new InvalidStatementError('Invalid signed hub statement', { cause })
     }
     throw cause
@@ -194,7 +195,7 @@ export function createChainLayer({
     try {
       return await cache.view(binding.chainID)
     } catch (cause) {
-      if (cause instanceof NodeUnknownError) {
+      if (HubErrors.isDirect(cause, 'NODE_UNKNOWN')) {
         throw new Error(`Missing chain row for bound topic ${topicID}`, { cause })
       }
       throw cause
@@ -238,7 +239,8 @@ export function createChainLayer({
     try {
       verifyHubStatement({ signed, publicKey: node.key, kind: 'proof' })
     } catch (cause) {
-      if (cause instanceof HubStatementError) throw new EpochKeyMismatchError(nodeID, { cause })
+      if (HubChainErrors.isDirect(cause, 'HUB_STATEMENT_INVALID'))
+        throw new EpochKeyMismatchError(nodeID, { cause })
       throw cause
     }
     const result = await store.recordProof({ chainID, did, nodeID })

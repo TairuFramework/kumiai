@@ -14,19 +14,16 @@ export {
 } from './chain-rules.js'
 export { keyPackageDigest } from './digest.js'
 export { discoveryTopic } from './discovery.js'
-export type { HubErrorFromCodeParams } from './errors.js'
+export { type HubErrorReason, HubErrors } from './error-registry.js'
 export {
   AuthorizationDeniedError,
   ChainExistsError,
   ControllerStaleError,
   EpochKeyMismatchError,
+  getHubErrorReason,
   HeadMismatchError,
-  HUB_ERROR_CODES,
   HubError,
-  type HubErrorCode,
   type HubRetryKind,
-  hubErrorCodeOf,
-  hubErrorFromCode,
   hubRetryKind,
   InvalidPayloadError,
   InvalidStatementError,

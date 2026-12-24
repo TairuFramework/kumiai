@@ -17,6 +17,7 @@ import {
   type DIDMethodResolverResolveMemberParams,
   normalizeDID,
 } from '@kokuin/token'
+import { CodedError } from '@sozai/error'
 
 import {
   asControllerLog,
@@ -25,6 +26,7 @@ import {
   hasChainRevoke,
 } from './controller-log.js'
 import type { ControllerHeadRef, ResolveControllerChain } from './credential.js'
+import { MLSErrors } from './error-registry.js'
 import { LeafBindingError } from './errors.js'
 import { recordedProjectionFold } from './recorded-fold.js'
 import { type DeviceRegistry, denySetOf, recordedLogOf } from './registry.js'
@@ -116,13 +118,11 @@ export function createRegistryControllerResolver(
   }
 }
 
-export class ControllerHeadUnavailableError extends Error {
-  get reason(): 'controller-head-unavailable' {
-    return 'controller-head-unavailable'
-  }
-
+export class ControllerHeadUnavailableError extends CodedError {
   constructor() {
-    super('controller-head-unavailable')
+    super(
+      MLSErrors.params('CONTROLLER_HEAD_UNAVAILABLE', { message: 'controller-head-unavailable' }),
+    )
     this.name = 'ControllerHeadUnavailableError'
   }
 }

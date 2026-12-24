@@ -98,7 +98,7 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
     }),
   ).rejects.toMatchObject({
     name: 'CommitRejectedError',
-    reason: 'invalid',
+    detail: 'invalid',
   })
   expect(
     await commitSelfRemovals({
@@ -207,7 +207,7 @@ test('forgedSelfRemovalRefused', async () => {
     }),
   ).rejects.toMatchObject({
     name: 'CommitRejectedError',
-    reason: 'invalid',
+    detail: 'invalid',
     senderLeafIndex: sender,
     proposals: [{ kind: 'remove', removed: target, sender: { kind: 'member', leafIndex: sender } }],
   })
@@ -218,7 +218,7 @@ test('forgedSelfRemovalRefused', async () => {
         fixtureCarriedTokens(encode(mlsMessageEncoder, forgedProposal.message)),
       message: encode(mlsMessageEncoder, forgedProposal.message),
     }),
-  ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
+  ).rejects.toMatchObject({ name: 'CommitRejectedError', detail: 'invalid' })
   expect(engineState(author)).toEqual(snapshot)
   expect(author.findMemberLeafIndex(author.credential.id)).toBe(target)
   const forgedPending = await deriveGroup({

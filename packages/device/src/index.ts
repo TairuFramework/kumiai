@@ -1,6 +1,7 @@
 export type { DeviceCommitNotice } from './commit-journal.js'
 export { createDevice } from './device.js'
 export * from './device-types.js'
+export { DeviceErrors } from './error-registry.js'
 export * from './errors.js'
 export type { StateChange, StateChangeCause } from './group-registry.js'
 export { hubAliasURL } from './hub-alias.js'

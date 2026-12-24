@@ -139,7 +139,7 @@ test('a wrong-chain resolver answer cannot prevent cold deletion', async () => {
   try {
     await expect(
       f.registry.readHandle({ groupID: f.groupID, fn: (handle) => handle }),
-    ).rejects.toMatchObject({ reason: 'controller-mismatch' })
+    ).rejects.toMatchObject({ detail: 'controller-mismatch' })
     await f.registry.deleteHandle({ groupID: f.groupID, scope: f.scopes.base })
     expect(f.seen).toHaveLength(1)
     expect(await f.store.get(f.groupID)).toBeUndefined()

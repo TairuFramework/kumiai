@@ -62,6 +62,8 @@ The [lifecycle reference](../../docs/reference/mls-lifecycle.md) describes ancho
 
 Mutating returned maps, sets, proposal arrays or extension bytes does not change handle state.
 
+Use `MLSErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 `readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID` and `treeHash` bytes, plus a bigint `epoch`.
 It decodes v3 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
 

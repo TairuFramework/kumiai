@@ -286,7 +286,7 @@ describe('authenticated proof attachment', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
   })
 
   test('rejects a proof for the wrong controller', async () => {
@@ -309,7 +309,7 @@ describe('authenticated proof attachment', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'wrong-controller' })
+    ).rejects.toMatchObject({ detail: 'wrong-controller' })
   })
 
   test.each(['capability', 'signature', 'skip'] as const)(
@@ -361,7 +361,7 @@ describe('authenticated proof attachment', () => {
             },
           }),
         }),
-      ).rejects.toMatchObject({ reason: kind === 'capability' ? 'no-rev' : 'not-authority-signed' })
+      ).rejects.toMatchObject({ detail: kind === 'capability' ? 'no-rev' : 'not-authority-signed' })
     },
   )
 
@@ -382,7 +382,7 @@ describe('authenticated proof attachment', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'detached' })
+    ).rejects.toMatchObject({ detail: 'detached' })
   })
 
   test('requires a reset entry before a suffix can advance generation', async () => {
@@ -403,7 +403,7 @@ describe('authenticated proof attachment', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'needs-reset' })
+    ).rejects.toMatchObject({ detail: 'needs-reset' })
   })
 
   test('compares the declared effects with the tree-derived effects', async () => {
@@ -425,7 +425,7 @@ describe('authenticated proof attachment', () => {
             },
           }),
         }),
-      ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+      ).rejects.toMatchObject({ detail: 'effects-mismatch' })
     }
   })
 
@@ -455,7 +455,7 @@ describe('authenticated proof attachment', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'too-large' })
+    ).rejects.toMatchObject({ detail: 'too-large' })
   })
 
   test('a seeded group requires reset before a re-parented revoke', async () => {
@@ -477,7 +477,7 @@ describe('authenticated proof attachment', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'needs-reset' })
+    ).rejects.toMatchObject({ detail: 'needs-reset' })
   })
 
   test('allows a first revoke re-parented on a recorded reset', async () => {
@@ -746,7 +746,7 @@ describe('live effect derivation', () => {
           },
         },
       }),
-    ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
   })
 
   test('reset replaces the recorded chain, raises floors and survives replay without its old tree', async () => {
@@ -802,7 +802,7 @@ describe('live effect derivation', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'generation-floor' })
+    ).rejects.toMatchObject({ detail: 'generation-floor' })
     const restored = await restoreFromState({
       state: engineState(replay),
       credential: replay.credential,
@@ -899,7 +899,7 @@ describe('proof boundary cases', () => {
         signaturePublicKey: identity.writeKey.publicKey,
       })
       await expect(verifying).rejects.toBeInstanceOf(LeafBindingError)
-      await expect(verifying).rejects.toMatchObject({ reason: 'controller-mismatch' })
+      await expect(verifying).rejects.toMatchObject({ detail: 'controller-mismatch' })
     },
   )
 
@@ -936,7 +936,7 @@ describe('proof boundary cases', () => {
       signaturePublicKey: identity.writeKey.publicKey,
     })
     await expect(verifying).rejects.toBeInstanceOf(LeafBindingError)
-    await expect(verifying).rejects.toMatchObject({ reason: 'controller-mismatch' })
+    await expect(verifying).rejects.toMatchObject({ detail: 'controller-mismatch' })
   })
 
   test('an empty first proof has no revocation', async () => {
@@ -956,7 +956,7 @@ describe('proof boundary cases', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
   })
 
   test('a later full chain cannot substitute for an attached suffix', async () => {
@@ -977,7 +977,7 @@ describe('proof boundary cases', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'detached' })
+    ).rejects.toMatchObject({ detail: 'detached' })
   })
 
   test('a second reset to the same generation cannot raise its floor', async () => {
@@ -999,7 +999,7 @@ describe('proof boundary cases', () => {
     await expect(
       verifyLifecycleProof({ group: recorded.group, verified: entry }),
     ).rejects.toMatchObject({
-      reason: 'generation-floor',
+      detail: 'generation-floor',
     })
   })
 
@@ -1020,7 +1020,7 @@ describe('proof boundary cases', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'wrong-controller' })
+    ).rejects.toMatchObject({ detail: 'wrong-controller' })
   })
 
   test('a shrinking proof remains possible when the pre-commit history exceeds the horizon', async () => {
@@ -1277,7 +1277,7 @@ describe('lifecycle ledger pipeline', () => {
       }).entry,
     })
     await expect(enact(members.group, [token])).rejects.toMatchObject({
-      reason: 'effects-mismatch',
+      detail: 'effects-mismatch',
     })
     publish(tokens, [token])
     const message = await rawEnact(members.group, [token])
@@ -1394,7 +1394,7 @@ describe('lifecycle ledger pipeline', () => {
           },
         }),
       }),
-    ).rejects.toMatchObject({ reason: 'too-large' })
+    ).rejects.toMatchObject({ detail: 'too-large' })
   })
 })
 
@@ -1460,7 +1460,7 @@ describe('deny-gaining rotate proofs', () => {
     const chain: Array<SignedEvent> = [inception]
     chain.push(await rotateChain({ seed: controllerSeed, profile: 0, did: controllerID, chain }))
     await expect(async () => await authenticate({ proof: chain })).rejects.toThrow(
-      expect.objectContaining({ reason: 'effects-mismatch' }),
+      expect.objectContaining({ detail: 'effects-mismatch' }),
     )
   })
 
@@ -1528,7 +1528,7 @@ describe('deny-gaining rotate proofs', () => {
     expect(isControllerLog(asControllerLog([inception, chainRevoke(crit)]))).toBe(false)
     await expect(
       async () => await authenticate({ proof: [inception, chainRevoke(crit)] }),
-    ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+    ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
   })
 
   test('a reset carrying a denial cannot prove a revoke without recorded history', async () => {
@@ -1539,7 +1539,7 @@ describe('deny-gaining rotate proofs', () => {
       snapshot: { members: [], deny: [target] },
     })
     await expect(async () => await authenticate({ proof: [inception, reset] })).rejects.toThrow(
-      expect.objectContaining({ reason: 'needs-reset' }),
+      expect.objectContaining({ detail: 'needs-reset' }),
     )
   })
 })
@@ -1611,7 +1611,7 @@ describe('controller-log deny proofs', () => {
     f.value.effects = [{ ...f.claim, ref: { event: f.author.add } }]
     await expect(verifyLifecycleProof({ group: f.group, verified: f.entry })).rejects.toMatchObject(
       {
-        reason: 'effects-mismatch',
+        detail: 'effects-mismatch',
       },
     )
   })
@@ -1631,7 +1631,7 @@ describe('controller-log deny proofs', () => {
     f.value.proof = { chain: [], events: [f.rev, second] }
     await expect(verifyLifecycleProof({ group: f.group, verified: f.entry })).rejects.toMatchObject(
       {
-        reason: 'effects-mismatch',
+        detail: 'effects-mismatch',
       },
     )
   })
@@ -1655,7 +1655,7 @@ describe('controller-log deny proofs', () => {
     await expect(
       async () =>
         await authenticateLifecycleProof({ controllerID: f.did, verified: f.entry, registry }),
-    ).rejects.toThrow(expect.objectContaining({ reason: 'not-endorsed' }))
+    ).rejects.toThrow(expect.objectContaining({ detail: 'not-endorsed' }))
   })
 
   test('partial closure refused', async () => {
@@ -1668,7 +1668,7 @@ describe('controller-log deny proofs', () => {
       async () =>
         await authenticateLifecycleProof({ controllerID: f.did, verified: f.entry, registry }),
     ).rejects.toThrow(
-      expect.objectContaining({ constructor: RevokeProofError, reason: 'effects-mismatch' }),
+      expect.objectContaining({ constructor: RevokeProofError, detail: 'effects-mismatch' }),
     )
   })
 
@@ -1694,7 +1694,7 @@ describe('controller-log deny proofs', () => {
           registry: f.group.registry,
           options: { crypto },
         }),
-    ).rejects.toThrow(expect.objectContaining({ reason: 'too-large' }))
+    ).rejects.toThrow(expect.objectContaining({ detail: 'too-large' }))
   }, 120_000)
 
   test('deny read from head, not states.at(-1)', async () => {
@@ -1797,7 +1797,7 @@ test('reset carrying a new denial in its snapshot is ingested with a snapshot re
   await expect(
     async () =>
       await authenticateLifecycleProof({ controllerID, verified: entry, registry: group.registry }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
 })
 
 test('reset snapshot denial evicts a leaf with a current-generation prefix', async () => {

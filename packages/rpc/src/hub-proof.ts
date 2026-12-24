@@ -7,7 +7,7 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { getHubErrorReason } from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
@@ -164,7 +164,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
         throw new RollbackSuspectedError(saved)
     } catch (error) {
       check()
-      if (hubErrorCodeOf(error) === HUB_ERROR_CODES.nodeUnknown) {
+      if (getHubErrorReason(error) === 'NODE_UNKNOWN') {
         const rollback = new RollbackSuspectedError(saved)
         rollback.cause = error
         throw rollback

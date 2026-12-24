@@ -101,7 +101,7 @@ Decisions and invariants. The [peer README](../../packages/rpc/README.md#hub-anc
   calling host `persist`. Ordinary `createGroupPeer` activates through the immutable hub anchor.
 - Anchored peers require the MLS port, authenticated `hub.chain` and durable
   `adoptionObligations`, including controllerless anchors. Only the creator needs
-  `registrationStore`. A missing unregistered creator record yields `HUB_NODE_UNKNOWN`.
+  `registrationStore`. A missing unregistered creator record yields `KM05 NODE_UNKNOWN`.
 - Each installed epoch is proved and `AnchorSlot.proved` saved before reliance. All four lanes bind
   once, historical reads are guarded, and each node drains under its own coverage before advance.
 - Controller secrets stay with the host. Signers route by algorithm-tagged `genesisKey`; deferred

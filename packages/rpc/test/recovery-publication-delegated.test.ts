@@ -13,7 +13,8 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import { createHubLike } from '@kumiai/hub-client'
-import { type HubProtocol, hubErrorFromCode, MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
+import type { HubErrorReason } from '@kumiai/hub-protocol'
+import { HubErrors, type HubProtocol, MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { drainUntil } from '@kumiai/rpc-testing'
 import { toB64U } from '@sozai/codec'
@@ -68,7 +69,10 @@ const record: OpenRecoveryRecord = {
   abandoned: false,
   attempt,
 }
-const error = (code: string) => hubErrorFromCode({ code, message: 'opaque' }) ?? new Error(code)
+const error = (reason: HubErrorReason | 'transport failure') =>
+  reason === 'transport failure'
+    ? new Error(reason)
+    : HubErrors.create(reason, { message: 'opaque' })
 const info = (state: 'live' | null) =>
   chainInfo([{ nodeID: 'child', state, adoptedChild: null, head: null }])
 
@@ -81,23 +85,26 @@ test('accepts and returns the position', async () => {
   })
 })
 
-test.each(['HUB_HEAD_MISMATCH', 'HUB_SUPERSEDED'])('%s refuses without a lookup', async (code) => {
-  const s = scriptedChain()
-  s.publications.push(error(code))
-  expect(await publishDelegatedAttempt({ ...s, record })).toEqual({ kind: 'refused' })
-  expect(s.calls).toEqual(['publish'])
-})
+test.each(['HEAD_MISMATCH', 'SUPERSEDED'] as const)(
+  '%s refuses without a lookup',
+  async (reason) => {
+    const s = scriptedChain()
+    s.publications.push(error(reason))
+    expect(await publishDelegatedAttempt({ ...s, record })).toEqual({ kind: 'refused' })
+    expect(s.calls).toEqual(['publish'])
+  },
+)
 
 test('an invalid statement with an unknown child refuses', async () => {
   const s = scriptedChain()
-  s.publications.push(error('HUB_INVALID_STATEMENT'))
+  s.publications.push(error('INVALID_STATEMENT'))
   s.lookups.push(info(null))
   expect(await publishDelegatedAttempt({ ...s, record })).toEqual({ kind: 'refused' })
 })
 
 test('an invalid statement with a known child replays the same bytes once', async () => {
   const s = scriptedChain()
-  s.publications.push(error('HUB_INVALID_STATEMENT'), '002')
+  s.publications.push(error('INVALID_STATEMENT'), '002')
   s.lookups.push(info('live'))
   expect(await publishDelegatedAttempt({ ...s, record })).toEqual({
     kind: 'accepted',
@@ -112,7 +119,7 @@ test('an invalid statement with a known child replays the same bytes once', asyn
 
 test('a second invalid statement with a known child raises a consistency error', async () => {
   const s = scriptedChain()
-  s.publications.push(error('HUB_INVALID_STATEMENT'), error('HUB_INVALID_STATEMENT'))
+  s.publications.push(error('INVALID_STATEMENT'), error('INVALID_STATEMENT'))
   s.lookups.push(info('live'))
   await expect(publishDelegatedAttempt({ ...s, record })).rejects.toMatchObject({
     name: 'RecoveryConsistencyError',
@@ -126,34 +133,34 @@ test('a second invalid statement with a known child raises a consistency error',
 test('a failed lookup keeps the attempt', async () => {
   const s = scriptedChain()
   const failure = new Error('lookup failed')
-  s.publications.push(error('HUB_INVALID_STATEMENT'))
+  s.publications.push(error('INVALID_STATEMENT'))
   s.lookups.push(failure)
   await expect(publishDelegatedAttempt({ ...s, record })).rejects.toBe(failure)
 })
 
 test('a lookup reply without the child keeps the attempt', async () => {
   const s = scriptedChain()
-  s.publications.push(error('HUB_INVALID_STATEMENT'))
+  s.publications.push(error('INVALID_STATEMENT'))
   s.lookups.push(chainInfo([]))
   await expect(publishDelegatedAttempt({ ...s, record })).rejects.toThrow()
 })
 
-test.each(['HUB_HEAD_MISMATCH', 'HUB_SUPERSEDED', 'HUB_NODE_UNKNOWN', 'HUB_RATE_LIMITED'])(
+test.each(['HEAD_MISMATCH', 'SUPERSEDED', 'NODE_UNKNOWN', 'RATE_LIMITED'] as const)(
   '%s on the second replay keeps the attempt',
-  async (code) => {
+  async (reason) => {
     const s = scriptedChain()
-    const failure = error(code)
-    s.publications.push(error('HUB_INVALID_STATEMENT'), failure)
+    const failure = error(reason)
+    s.publications.push(error('INVALID_STATEMENT'), failure)
     s.lookups.push(info('live'))
     await expect(publishDelegatedAttempt({ ...s, record })).rejects.toBe(failure)
   },
 )
 
-test.each(['HUB_NODE_UNKNOWN', 'HUB_RATE_LIMITED', 'transport failure'])(
+test.each(['NODE_UNKNOWN', 'RATE_LIMITED', 'transport failure'] as const)(
   '%s keeps the attempt',
-  async (code) => {
+  async (reason) => {
     const s = scriptedChain()
-    const failure = error(code)
+    const failure = error(reason)
     s.publications.push(failure)
     await expect(publishDelegatedAttempt({ ...s, record })).rejects.toBe(failure)
     expect(s.calls).toEqual(['publish'])
@@ -267,7 +274,7 @@ test('queued app reads refused for missing proof do not delay delegated recovery
   const s = await delegatedPeers({ queuedApp: true })
   expect(await s.alice.appOutbox.list()).toHaveLength(1)
   s.refuseCommitReads()
-  await expect(s.alice.peer.resync()).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+  await expect(s.alice.peer.resync()).rejects.toMatchObject({ reason: 'PROOF_REQUIRED' })
   s.lookups.push(liveParent())
   s.publications.push('001')
   s.verdicts.push('confirmed')
@@ -348,11 +355,7 @@ test('a queued app entry is delivered after a restart finishes an adopted anchor
 test('three refusals end the attempt with backoff', async () => {
   const s = await delegatedPeers()
   s.lookups.push(liveParent(), liveParent(), liveParent())
-  s.publications.push(
-    error('HUB_HEAD_MISMATCH'),
-    error('HUB_SUPERSEDED'),
-    error('HUB_HEAD_MISMATCH'),
-  )
+  s.publications.push(error('HEAD_MISMATCH'), error('SUPERSEDED'), error('HEAD_MISMATCH'))
   await s.alice.peer.recover()
   expect(s.requests).toHaveLength(3)
   expect(s.published).toHaveLength(3)
@@ -373,11 +376,7 @@ const startedCount = (s: DelegatedPeers) =>
 
 const refuseThree = async (s: DelegatedPeers) => {
   s.lookups.push(liveParent(), liveParent(), liveParent())
-  s.publications.push(
-    error('HUB_HEAD_MISMATCH'),
-    error('HUB_SUPERSEDED'),
-    error('HUB_HEAD_MISMATCH'),
-  )
+  s.publications.push(error('HEAD_MISMATCH'), error('SUPERSEDED'), error('HEAD_MISMATCH'))
   await s.alice.peer.recover()
   s.setReply(false)
   expect(s.requests).toHaveLength(3)
@@ -428,10 +427,10 @@ test('a queued fresh request still runs when the peer has not caught up', async 
 
 const waitForFresh = async (s: DelegatedPeers) => {
   s.lookups.push(liveParent())
-  s.publications.push(error('HUB_RATE_LIMITED'))
+  s.publications.push(error('RATE_LIMITED'))
   await expect(s.finish()).rejects.toThrow()
   s.setReply(false)
-  s.publications.push(error('HUB_HEAD_MISMATCH'))
+  s.publications.push(error('HEAD_MISMATCH'))
   await vi.advanceTimersByTimeAsync(1000)
   await drainUntil({
     done: () =>
@@ -495,7 +494,7 @@ test('a heal requested by a lifted block still runs after the peer catches up', 
 test('an unresolved recovery publication keeps a caught-up fresh request', async () => {
   const s = await delegatedPeers()
   s.lookups.push(liveParent())
-  s.publications.push(error('HUB_RATE_LIMITED'))
+  s.publications.push(error('RATE_LIMITED'))
   await expect(s.finish()).rejects.toThrow()
   s.setReply(false)
   await publishCommit({
@@ -505,7 +504,7 @@ test('an unresolved recovery publication keeps a caught-up fresh request', async
     recoverySecret: new Uint8Array(32).fill(0x93),
     epoch: 1,
   })
-  s.publications.push(error('HUB_HEAD_MISMATCH'))
+  s.publications.push(error('HEAD_MISMATCH'))
   const requestsPublished = () =>
     vi
       .mocked(s.hub.publish)
@@ -626,7 +625,7 @@ test.each(['lookup', 'signing', 'put', 'timeout', 'application'])(
 test('a live consistency error blocks recovery and arms no timer', async () => {
   const s = await delegatedPeers()
   s.lookups.push(liveParent(), liveParent())
-  s.publications.push(error('HUB_INVALID_STATEMENT'), error('HUB_INVALID_STATEMENT'))
+  s.publications.push(error('INVALID_STATEMENT'), error('INVALID_STATEMENT'))
   await expect(s.finish()).rejects.toBeInstanceOf(RecoveryConsistencyError)
   const stored = s.alice.recoveryJournal?.record()
   expect(stored).not.toBeNull()
@@ -773,7 +772,7 @@ test('a group without a hub anchor publishes without a transition', async () => 
 test('a head mismatch clears the attempt, keeps the intent and uses a fresh delegation', async () => {
   const s = await delegatedPeers({ owed: ['role:carol=admin'] })
   s.lookups.push(liveParent(), liveParent())
-  s.publications.push(error('HUB_HEAD_MISMATCH'), '002')
+  s.publications.push(error('HEAD_MISMATCH'), '002')
   const clear = s.alice.recoveryJournal.clear.bind(s.alice.recoveryJournal)
   const cleared: Array<string> = []
   vi.spyOn(s.alice.recoveryJournal, 'clear').mockImplementation(async (publishID) => {
@@ -827,7 +826,7 @@ test('a refused confirmation releases the candidate and request once', async () 
 test('the scripted hub rejects invalid bindings before consuming a valid publication result', async () => {
   const s = await delegatedPeers()
   s.lookups.push(liveParent())
-  s.publications.push(error('HUB_RATE_LIMITED'))
+  s.publications.push(error('RATE_LIMITED'))
   await expect(s.finish()).rejects.toThrow()
   const publication = s.published[0]
   if (publication?.transition == null) throw new Error('Missing publication')
@@ -1045,7 +1044,7 @@ test.each(['localFactory', 'hub'] as const)(
         ...publication,
         transition: { ...publication.transition, rotation: new Uint8Array([99]) },
       }),
-    ).rejects.toMatchObject({ code: 'HUB_INVALID_STATEMENT' })
+    ).rejects.toMatchObject({ reason: 'INVALID_STATEMENT' })
     const publish = adapter.publish.bind(adapter)
     const lostAcknowledgement = new Error('Accepted delegated publish acknowledgement lost')
     vi.spyOn(adapter, 'publish').mockImplementationOnce(async (params) => {

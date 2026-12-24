@@ -37,6 +37,7 @@
   },
   "dependencies": {
     "@enkaku/client": "catalog:",
+    "@enkaku/http-fetch": "catalog:",
     "@enkaku/protocol": "catalog:",
     "@enkaku/server": "catalog:",
     "@enkaku/transport": "catalog:",
@@ -50,6 +51,7 @@
     "@sozai/async": "catalog:",
     "@sozai/bytes": "catalog:",
     "@sozai/codec": "catalog:",
+    "@sozai/error": "catalog:",
     "@sozai/event": "catalog:",
     "@sozai/log": "catalog:",
     "@sozai/runtime": "catalog:",

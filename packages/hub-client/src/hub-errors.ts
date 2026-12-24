@@ -1,46 +1,62 @@
-import { RequestError, ServerAuthenticationError } from '@enkaku/client'
-import { ErrorCodes } from '@enkaku/protocol'
-import {
-  AuthorizationDeniedError,
-  HUB_ERROR_CODES,
-  hubErrorFromCode,
-  RetentionExceededError,
-  TopicDeniedError,
-} from '@kumiai/hub-protocol'
+import { RequestError } from '@enkaku/client'
+import { HTTPTransportErrors } from '@enkaku/http-fetch'
+import { EnkakuErrors } from '@enkaku/protocol'
+import { getHubErrorReason, HubErrors } from '@kumiai/hub-protocol'
+import { getErrorDetails } from '@sozai/error'
 
-export function asHubError(error: unknown): unknown {
-  if (error instanceof RequestError) {
-    return hubErrorFromCode({ code: error.code, message: error.message }) ?? error
-  }
-  return error
-}
-
-export function rethrowHubError(error: unknown): never {
-  throw asHubError(error)
-}
-
-export function hubAnswered(result: PromiseSettledResult<unknown>): boolean {
-  return result.status === 'fulfilled' || result.reason instanceof RequestError
-}
-
-export function isPermanentSubscribeFailure(error: unknown): boolean {
+export function isHubReply(error: unknown): boolean {
+  if (getHubErrorReason(error) != null) return true
+  if (getErrorDetails(error)?.namespace !== 'EK') return error instanceof RequestError
   return (
-    error instanceof RetentionExceededError ||
-    error instanceof TopicDeniedError ||
-    (error instanceof Error &&
-      (error.name === 'RetentionExceededError' || error.name === 'TopicDeniedError'))
+    !EnkakuErrors.isDirect(error, 'CONNECTION_FAILED', 'CONNECTION_LOST', 'CLIENT_CLOSED') &&
+    !isReplyAuthenticationFailure(error) &&
+    !isHTTPFailure(error)
   )
 }
 
-export function isAccessDenied(error: unknown): boolean {
-  if (error instanceof ServerAuthenticationError)
-    return error.code === ErrorCodes.REPLY_IDENTITY_MISMATCH
-  if (error instanceof AuthorizationDeniedError) return true
-  if (typeof error !== 'object' || error == null || !('code' in error)) return false
+export function isReplyAuthenticationFailure(error: unknown): boolean {
   return (
-    error.code === ErrorCodes.ACCESS_DENIED ||
-    error.code === HUB_ERROR_CODES.authorizationDenied ||
-    error.code === 'FORBIDDEN' ||
-    error.code === 'UNAUTHORIZED'
+    !(error instanceof RequestError) &&
+    EnkakuErrors.isDirect(
+      error,
+      'REPLY_UNSIGNED',
+      'REPLY_INVALID_SIGNATURE',
+      'REPLY_IDENTITY_MISMATCH',
+      'REPLY_UNBOUND',
+    )
+  )
+}
+
+export function isReplyIdentityMismatch(error: unknown): boolean {
+  return (
+    isReplyAuthenticationFailure(error) && EnkakuErrors.isDirect(error, 'REPLY_IDENTITY_MISMATCH')
+  )
+}
+
+export function isHTTPFailure(error: unknown): boolean {
+  return HTTPTransportErrors.isDirect(
+    error,
+    'HTTP_INVALID',
+    'HTTP_UNAUTHENTICATED',
+    'HTTP_DENIED',
+    'HTTP_NOT_FOUND',
+    'HTTP_LIMITED',
+    'HTTP_OUTCOME_UNKNOWN',
+  )
+}
+
+export function hubAnswered(result: PromiseSettledResult<unknown>): boolean {
+  return result.status === 'fulfilled' || isHubReply(result.reason)
+}
+
+export function isPermanentSubscribeFailure(error: unknown): boolean {
+  return HubErrors.isDirect(error, 'RETENTION_EXCEEDED', 'TOPIC_DENIED')
+}
+
+export function isAccessDenied(error: unknown): boolean {
+  return (
+    EnkakuErrors.isDirect(error, 'ACCESS_DENIED', 'TOKEN_EXPIRED') ||
+    HubErrors.isDirect(error, 'AUTHORIZATION_DENIED') ||
+    isReplyIdentityMismatch(error)
   )
 }

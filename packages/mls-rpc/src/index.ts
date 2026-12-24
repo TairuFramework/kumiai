@@ -52,6 +52,7 @@ export {
   type MLSEncryptorParams,
   type MLSEncryptorRegistry,
 } from './encryptor.js'
+export { GroupStateErrors } from './error-registry.js'
 export { assertExportLabel } from './export-labels.js'
 export * from './group-handle-access.js'
 export * from './group-handle-registry.js'

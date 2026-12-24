@@ -166,7 +166,7 @@ test('a KeyPackage without its closure is refused with capability-missing', asyn
       invite,
       keyPackage: publicPackageBytes(bundle.publicPackage),
     }),
-  ).rejects.toMatchObject({ reason: 'capability-missing' })
+  ).rejects.toMatchObject({ detail: 'capability-missing' })
 })
 
 test('renewal carries new tokens; missing and uncited companions reject atomically', async () => {
@@ -199,14 +199,14 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
       resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serialized, capabilityTokenHistory: JSON.stringify(history) },
     }),
-  ).rejects.toMatchObject({ reason: 'capability-missing' })
+  ).rejects.toMatchObject({ detail: 'capability-missing' })
   const missing = added.newGroup.clone()
   await expect(
     missing.processMessage({
       message: result.commitMessage,
       resolveCarriedTokens: async () => result.carriedTokens.slice(1),
     }),
-  ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'capability-missing' } })
+  ).rejects.toMatchObject({ detail: 'binding', cause: { detail: 'capability-missing' } })
   expect(missing.epoch).toBe(added.newGroup.epoch)
   const extra = await delegatedMember(81)
   await expect(
@@ -214,7 +214,7 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
       message: result.commitMessage,
       resolveCarriedTokens: async () => [...result.carriedTokens, ...extra.capabilityTokens],
     }),
-  ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'capability-invalid' } })
+  ).rejects.toMatchObject({ detail: 'binding', cause: { detail: 'capability-invalid' } })
   await added.newGroup.processMessage({
     message: result.commitMessage,
     resolveCarriedTokens: async () => result.carriedTokens,
@@ -251,7 +251,7 @@ test('restore rehashes tokens and member removal drops unreferenced closure toke
       resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serialized, capabilityTokens: JSON.stringify(tokens) },
     }),
-  ).rejects.toMatchObject({ reason: 'capability-missing' })
+  ).rejects.toMatchObject({ detail: 'capability-missing' })
   const index = restored.findMemberLeafIndex((await agent(61)).id)
   if (index == null) throw new Error('Missing member')
   const removed = await removeMember({
@@ -293,7 +293,7 @@ test('PrivateMessage commits reject token fields in the control envelope', async
   })
   await expect(
     group.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
-  ).rejects.toMatchObject({ reason: 'capability-invalid' })
+  ).rejects.toMatchObject({ detail: 'capability-invalid' })
   expect(group.epoch).toBe(0n)
 })
 
@@ -349,7 +349,7 @@ test.each([true, false])(
           capabilityTokens: renewal.capabilityTokens,
         },
       }),
-    ).rejects.toMatchObject({ reason: 'capability-invalid' })
+    ).rejects.toMatchObject({ detail: 'capability-invalid' })
   },
 )
 
@@ -435,7 +435,7 @@ test.each(['tampered', 'stripped', 'uncited'] as const)(
         resync: true,
       }),
     ).rejects.toMatchObject({
-      reason: kind === 'stripped' ? 'capability-missing' : 'capability-invalid',
+      detail: kind === 'stripped' ? 'capability-missing' : 'capability-invalid',
     })
   },
 )
@@ -488,5 +488,5 @@ test('restore rejects an uncited token in a retained historical epoch', async ()
       resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...serialized, capabilityTokenHistory: JSON.stringify(history) },
     }),
-  ).rejects.toMatchObject({ reason: 'capability-invalid' })
+  ).rejects.toMatchObject({ detail: 'capability-invalid' })
 })
