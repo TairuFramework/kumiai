@@ -194,7 +194,6 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
       if (error instanceof RecoveryRecordError) return
       throw error
     }
-    for (const token of released) handedOwed.delete(token)
   }
 
   const retainUnadoptedIntent = async (

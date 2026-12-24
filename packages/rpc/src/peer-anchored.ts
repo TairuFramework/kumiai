@@ -162,7 +162,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
       abandoned: () => recoveryJournal.abandoned(),
       forgetAbandonedBefore: (record) => recoveryJournal.forgetAbandonedBefore(record),
       getIntent: () => owed.readIntentBytes(),
-      putIntent: (bytes) => owed.updateIntent(recoveryJournal, () => decodeOwedIntent(bytes)),
+      putIntent: (bytes) =>
+        owed.updateIntent(recoveryJournal, (current) => ({
+          ...decodeOwedIntent(bytes),
+          owed: current?.owed ?? [],
+        })),
       clearIntent: () => owed.updateIntent(recoveryJournal, () => null),
     }
     state.commitTopicID = group.commitTopicID
