@@ -46,6 +46,7 @@ export type OwedIntent = {
   settleHeldEntries: (params: { port: GroupMLS; bootstrapEntries?: Array<string> }) => Promise<void>
   settleClosed: (params: SettleClosedIntentParams) => Promise<void>
   drainOwed: () => Promise<Array<string>>
+  release: (tokens: Array<string>) => Promise<void>
   retainUnadoptedIntent: (
     record: OpenRecoveryRecord,
     recoveryJournal: RecoveryJournal,
@@ -177,6 +178,25 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
     }
   }
 
+  const release = async (tokens: Array<string>): Promise<void> => {
+    if (recoveryJournal == null) return
+    const released = new Set(tokens)
+    try {
+      await updateIntent(recoveryJournal, (current) => {
+        if (current == null) return null
+        const owed = current.owed.filter((token) => !released.has(token))
+        if (owed.length === current.owed.length) return current
+        if (owed.length === 0 && current.awaitingBootstrap == null && current.inFlight == null)
+          return null
+        return { ...current, owed }
+      })
+    } catch (error) {
+      if (error instanceof RecoveryRecordError) return
+      throw error
+    }
+    for (const token of released) handedOwed.delete(token)
+  }
+
   const retainUnadoptedIntent = async (
     record: OpenRecoveryRecord,
     recoveryJournal: RecoveryJournal,
@@ -198,6 +218,7 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
     settleHeldEntries,
     settleClosed,
     drainOwed,
+    release,
     retainUnadoptedIntent,
     readIntentBytes: async () => {
       if (intentUncertain) await loadIntent()

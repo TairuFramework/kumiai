@@ -266,7 +266,12 @@ Automatic healing and calls to `recover()` share one in-flight attempt. Joiners 
 error. They do not start another attempt. Owed `reenact` entries stay owed until the applied MLS
 ledger holds them. `recover()`, `commit()` and `replay()` hand each out at most once per peer
 instance, so a direct `recover()` can return entries from an earlier automatic heal. After a
-restart the same entries can come back: re-enact them idempotently.
+restart the same entries can come back: re-enact them idempotently, or release them first.
+
+`releaseReenact(tokens)` removes entries from the stored intent. Call it once the host has durably taken
+over an entry, and before it reports the outcome of that entry. A released entry is not handed out again,
+also after a restart. If the call rejects, the entry may still be stored: call it again. Unknown tokens are ignored.
+An intent that cannot be read is left as it is, so its entries can come back after the host repairs it.
 
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`

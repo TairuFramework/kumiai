@@ -861,6 +861,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     replay: commitLane.replay,
     leaveLog: closedLog.leaveLog,
     recover: recovery.recover,
+    releaseReenact: async (tokens) => {
+      await ready
+      assertLive()
+      await owed.release(tokens)
+    },
     resync: async () => {
       await ready
       assertLive()

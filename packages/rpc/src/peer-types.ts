@@ -236,6 +236,7 @@ export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>>
     replay: () => Promise<LaneResult>
     leaveLog: (params: GroupPeerLeaveLogParams) => Promise<LaneResult>
     recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
+    releaseReenact: (tokens: Array<string>) => Promise<void>
     resync: () => Promise<void>
     anchorEpoch: () => number
     reauthorize: () => void
