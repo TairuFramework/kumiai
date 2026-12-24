@@ -142,6 +142,26 @@ Cold transaction-scope reads publish restored state to the shared cache before c
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
 A newer epoch can revive a deleted group. A replayed old Welcome cannot.
 
+### The store contract
+
+A `GroupStateStore` keeps one row per group. The row holds the state, its version and the sender mark
+(`senderGenerationHWM`). Every implementation must follow these rules:
+
+- `reserveSenderGenerations` is one atomic compare-and-swap on the mark, also between connections and processes.
+  Of several calls with the same `expectedHWM`, at most one gets a range.
+- A reservation through the base scope is committed on its own before it resolves. It is never part of an open
+  transaction, so a rollback cannot undo it. A store with a single connection may wait for the open transaction.
+  With such a store, do not await `encrypt` inside a transaction.
+- A resolved reservation survives a crash of the process and a loss of power. Check the durability setting of the
+  database: some defaults can lose the last commits.
+- The mark is never lowered within an epoch. A reservation does not change `stateVersion`, so a save must keep the mark
+  that is stored when it writes, not the one that it read earlier. A save to a newer epoch sets the mark to 0.
+- `delete` leaves a tombstone with the epoch and version. Never remove the tombstone.
+- Never restore a row from an older copy, such as a backup or a cloned disk. Let the device rejoin the group instead.
+
+Run `testGroupStateStoreConformance` and `testGroupStateScopesConformance` from `@kumiai/rpc-conformance` against every
+implementation. They cannot check durability or restored copies.
+
 ### Sending and receiving
 
 `encrypt({ groupID, plaintext, aad })` encrypts one message. It allocates one sender generation per encryption,

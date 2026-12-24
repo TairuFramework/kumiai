@@ -386,6 +386,27 @@ export function testGroupStateStoreConformance<TStore extends ConformanceGroupSt
       expect(await store.get('g')).toMatchObject({ senderGenerationHWM: 14, stateVersion: 0 })
     })
 
+    test('racing reservations from one mark grant their range once', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: 8 }, () =>
+          store.reserveSenderGenerations({
+            groupID: 'g',
+            epoch: 1,
+            current: 0,
+            size: 64,
+            expectedHWM: 0,
+          }),
+        ),
+      )
+      const granted = outcomes.flatMap((outcome) =>
+        outcome.status === 'fulfilled' && outcome.value != null ? [outcome.value] : [],
+      )
+      expect(granted).toEqual([64])
+      expect(await store.get('g')).toMatchObject({ senderGenerationHWM: 64 })
+    })
+
     test('a reservation throws on a stale epoch, a missing or deleted row, or bad arguments', async () => {
       const store = await params.createStore()
       await store.save({ groupID: 'g', serialized: state(2, 10), stateVersion: 0, expected: null })
