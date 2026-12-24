@@ -1,0 +1,317 @@
+import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import type { HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
+import type { StoredMessage } from '@kumiai/hub-protocol'
+import { createMemoryStore } from '@kumiai/hub-server'
+import type {
+  HubConnectionGate,
+  HubPublishParams,
+  HubReceiveSubscription,
+} from '@kumiai/hub-tunnel'
+import { signLedgerEntry } from '@kumiai/mls'
+import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import {
+  decodeCommitFrame,
+  decodeHandshakeFrame,
+  encodeCommitFrame,
+  encodeHandshakeFrame,
+  HANDSHAKE_KIND,
+} from '@kumiai/rpc'
+import { toB64U } from '@sozai/codec'
+import { EventEmitter } from '@sozai/event'
+import type { Logger } from '@sozai/log'
+import { createRuntime } from '@sozai/runtime'
+import { afterEach, expect, vi } from 'vitest'
+
+import { createDevice } from '../../src/device.js'
+import type { Device, DeviceGroup, DeviceHooks } from '../../src/device-types.js'
+import { createLocalLogHub } from '../../src/local-log-hub.js'
+import type { GroupRecord } from '../../src/records.js'
+import type { DeviceStorage } from '../../src/storage.js'
+
+export const teamURL = 'https://team.example/'
+export const nextURL = 'https://next.example/'
+export const teamProtocols = {
+  app: { note: { type: 'event' as const, retain: 'log' as const } },
+}
+export type TeamProtocols = typeof teamProtocols
+export type TeamDevice = Device<TeamProtocols>
+export type TeamGroup = DeviceGroup<TeamProtocols>
+type MemoryStorage = Awaited<ReturnType<ReturnType<typeof createMemoryDeviceWorld>['open']>>
+type RequestKind = 'info' | 'publish' | 'fetch'
+
+export const cleanup: Array<() => unknown> = []
+afterEach(async () => {
+  vi.useRealTimers()
+  for (const close of cleanup.splice(0).reverse()) await close()
+  vi.restoreAllMocks()
+})
+export const waitFor = (callback: () => unknown) => vi.waitFor(callback, { timeout: 25_000 })
+
+const kindOf = (payload: Uint8Array): number | undefined => {
+  try {
+    return decodeHandshakeFrame(payload).kind
+  } catch {
+    return undefined
+  }
+}
+const withoutEntries = (payload: Uint8Array): Uint8Array =>
+  encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({
+      commit: decodeCommitFrame(decodeHandshakeFrame(payload).payload).commit,
+      sealedEntries: new Uint8Array(),
+    }),
+  })
+
+async function createTeamHub(serverDID: string) {
+  const store = createMemoryStore()
+  const log = createLocalLogHub({ store })
+  const storeID = await store.storeID()
+  const unread = new Map<string, Set<string>>()
+  const requests: Array<{ did: string; kind: RequestKind }> = []
+  const commits: Array<{ did: string; topicID: string; sequenceID: string }> = []
+  const recoveryRequests: Array<string> = []
+  const recoveryReplies: Array<string> = []
+  const hub = {
+    storeID,
+    serverDID,
+    blind: new Set<string>(),
+    down: new Set<string>(),
+    commits,
+    recoveryRequests,
+    recoveryReplies,
+    beforeCommit: async (_params: HubPublishParams): Promise<void> => {},
+    beforeFetch: async (_did: string, _topicID: string): Promise<void> => {},
+    count: (did: string, kind?: RequestKind) =>
+      requests.filter((request) => request.did === did && (kind ?? request.kind) === request.kind)
+        .length,
+    trim: async (before: string) => {
+      const topicID = commits[0]?.topicID
+      if (topicID == null) throw new Error('Missing commit')
+      await store.trim({ topicID, before })
+    },
+    lease: (localDID: string): ReconnectingDeviceHub => {
+      const did = normalizeDID(localDID)
+      const events = new EventEmitter<{ status: HubLikeEvent }>()
+      const subscriptions = new Set<HubReceiveSubscription>()
+      let gate: HubConnectionGate | undefined
+      let released = false
+      const request = (kind: RequestKind) => {
+        if (released) throw new Error('Hub lease disposed')
+        requests.push({ did, kind })
+        if (hub.down.has(did)) throw new TypeError('hub connection refused')
+      }
+      const read = (message: StoredMessage): StoredMessage =>
+        unread.get(toB64U(message.payload))?.has(did) === true
+          ? { ...message, payload: withoutEntries(message.payload) }
+          : message
+      const refuse = async () => {
+        throw new Error('Unexpected chain call')
+      }
+      return {
+        events,
+        chain: {
+          audience: serverDID,
+          register: refuse,
+          bind: refuse,
+          prove: refuse,
+          info: refuse,
+          control: refuse,
+        },
+        get connected() {
+          return !released && !hub.down.has(did)
+        },
+        get connectionGate() {
+          return gate
+        },
+        info: async () => {
+          request('info')
+          return { storeID }
+        },
+        publish: async (params) => {
+          request('publish')
+          const kind = kindOf(params.payload)
+          if (kind === HANDSHAKE_KIND.recoveryRequest) recoveryRequests.push(did)
+          if (kind === HANDSHAKE_KIND.recoveryReply) recoveryReplies.push(did)
+          if (kind !== HANDSHAKE_KIND.commit) return await log.publish(params)
+          await hub.beforeCommit(params)
+          unread.set(toB64U(params.payload), new Set(hub.blind))
+          const { sequenceID } = await log.publish(params)
+          commits.push({ did, topicID: params.topicID, sequenceID })
+          return { sequenceID }
+        },
+        fetchTopic: async (params) => {
+          request('fetch')
+          await hub.beforeFetch(did, params.topicID)
+          const result = await log.fetchTopic(params)
+          return { ...result, messages: result.messages.map(read) }
+        },
+        subscribe: (params) => log.subscribe(params),
+        unsubscribe: async (params) => {
+          await log.unsubscribe?.(params)
+        },
+        receive: (params) => {
+          const subscription = log.receive(params)
+          subscriptions.add(subscription)
+          return {
+            return: () => subscription.return?.(),
+            async *[Symbol.asyncIterator]() {
+              for await (const message of subscription) yield read(message)
+            },
+          }
+        },
+        pinStoreID: (expectedStoreID) => {
+          gate ??= { expectedStoreID, ready: async () => {}, drained: async () => {} }
+        },
+        reconnect: async () => !hub.down.has(did),
+        retryNow: async () => !hub.down.has(did),
+        dispose: async () => {
+          released = true
+          for (const subscription of subscriptions) subscription.return?.()
+        },
+      }
+    },
+  }
+  return hub
+}
+export type TeamHub = Awaited<ReturnType<typeof createTeamHub>>
+
+export type OpenMemberParams = {
+  storage?: DeviceStorage<MemoryScope>
+  hooks?: DeviceHooks<MemoryScope>
+  logger?: Logger
+}
+type CreateMemberParams = { hub: TeamHub; next: TeamHub; identity?: MultiKeyIdentity }
+
+async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
+  const identity = params.identity ?? (await randomDeviceIdentity())
+  const base = await createMemoryDeviceWorld().open()
+  const did = normalizeDID(identity.id)
+  const lost: Array<{ kind: string; removed: Array<string>; publishID: string }> = []
+  const ports = (groupID: string) => base.group(base.base, groupID)
+  const read = async (groupID: string): Promise<GroupRecord> => {
+    const record = await (await base.device(base.base)).groups.get(groupID)
+    if (record == null) throw new Error('Missing record')
+    return record
+  }
+  return {
+    identity,
+    did,
+    base: base as MemoryStorage,
+    lost,
+    read,
+    ports,
+    cursor: async (groupID: string) => (await ports(groupID)).appOutbox.getCommitCursor(),
+    write: async (groupID: string, changes: Partial<GroupRecord>) => {
+      const { groups } = await base.device(base.base)
+      expect(await groups.replace({ ...(await read(groupID)), ...changes })).toBe(true)
+    },
+    sign: (groupID: string, entry: { type: string; subject: string; value: unknown }) =>
+      signLedgerEntry({ identity, entry: { groupID, ...entry } }),
+    open: async ({ storage = base, hooks, logger }: OpenMemberParams = {}): Promise<TeamDevice> => {
+      const device = await createDevice({
+        identity,
+        storage,
+        runtime: createRuntime({
+          fetch: async () => Response.json({ did: hub.serverDID, protocols: {} }),
+        }),
+        protocols: teamProtocols,
+        handlers: () => ({ app: { note: async () => {} } }),
+        hooks: {
+          ...hooks,
+          commitLost: async (tx, commit) => {
+            await hooks?.commitLost?.(tx, commit)
+            storage.onCommit(tx, () => {
+              lost.push(commit)
+            })
+          },
+        },
+        logger,
+        hubs: {
+          acquire: ({ hubURL }) => (hubURL === nextURL ? next : hub).lease(did),
+        },
+      })
+      cleanup.push(() => device.dispose().catch(() => {}))
+      return device
+    },
+  }
+}
+export type TeamMember = Awaited<ReturnType<typeof createTeamMember>>
+
+export const groupOf = (device: TeamDevice, groupID: string): TeamGroup => {
+  const group = device.group(groupID)
+  if (group == null) throw new Error('Missing group')
+  return group
+}
+export const active = (...groups: Array<TeamGroup>) =>
+  waitFor(() => {
+    for (const group of groups)
+      expect(group.health()).toMatchObject({
+        activation: 'active',
+        blocked: null,
+        recovery: 'idle',
+        running: true,
+      })
+  })
+export const together = (...groups: Array<TeamGroup>) =>
+  waitFor(async () => {
+    const [first, ...others] = await Promise.all(groups.map((group) => group.snapshot()))
+    for (const snapshot of others) {
+      expect(snapshot.epoch).toBe(first?.epoch)
+      expect(snapshot.ledger.map(({ token }) => token)).toEqual(
+        first?.ledger.map(({ token }) => token),
+      )
+    }
+  })
+
+export type JoinTeamParams = {
+  from: TeamGroup
+  device: TeamDevice
+  permission?: 'admin' | 'member'
+}
+export async function joinTeam({ from, device, permission }: JoinTeamParams): Promise<TeamGroup> {
+  const { request } = await device.prepareJoin()
+  const group = await device.join(await from.invite(request, { permission }))
+  await active(group)
+  return group
+}
+
+export async function createHubs() {
+  const serverDID = (await randomDeviceIdentity()).id
+  return { hub: await createTeamHub(serverDID), next: await createTeamHub(serverDID) }
+}
+
+export async function createTeam({ creatorManaged = true }: { creatorManaged?: boolean } = {}) {
+  const { hub, next } = await createHubs()
+  const addMember = () => createTeamMember({ hub, next })
+  const creator = await addMember()
+  const manager = await addMember()
+  const member = await addMember()
+  const creatorDevice = await creator.open()
+  const managerDevice = await manager.open()
+  const memberDevice = await member.open()
+  const creatorGroup = await creatorDevice.createGroup({
+    hub: teamURL,
+    anchored: false,
+    ...(creatorManaged ? { creatorManaged: true } : {}),
+  })
+  await active(creatorGroup)
+  const managerGroup = await joinTeam({
+    from: creatorGroup,
+    device: managerDevice,
+    permission: 'admin',
+  })
+  const memberGroup = await joinTeam({ from: creatorGroup, device: memberDevice })
+  await together(creatorGroup, managerGroup, memberGroup)
+  return {
+    hub,
+    next,
+    groupID: creatorGroup.id,
+    addMember,
+    creator: { ...creator, device: creatorDevice, group: creatorGroup },
+    manager: { ...manager, device: managerDevice, group: managerGroup },
+    member: { ...member, device: memberDevice, group: memberGroup },
+  }
+}
+export type Team = Awaited<ReturnType<typeof createTeam>>

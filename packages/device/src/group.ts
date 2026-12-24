@@ -6,6 +6,7 @@ import type {
 } from '@kumiai/rpc'
 
 import type { DeviceGroupCommits } from './commits.js'
+import { isCreatorManaged } from './creator-managed.js'
 import type { DeviceGroup, DeviceProtocols, GroupHealth, GroupPresence } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { GroupForgottenError, HubChangingError } from './errors.js'
@@ -86,6 +87,9 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     },
     get anchored() {
       return record().anchored
+    },
+    get creatorManaged() {
+      return isCreatorManaged(record())
     },
     get hubURL() {
       return record().designatedHubURL

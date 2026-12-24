@@ -16,6 +16,7 @@ export const DeviceErrors = defineErrors('KM', {
   GROUP_SENDS_PENDING: 'unavailable',
   GROUP_COMMANDS_PENDING: 'unavailable',
   GROUP_OPERATION_UNSUPPORTED: 'unsupported',
+  CREATOR_MANAGED_ANCHORED: 'unsupported',
   GROUP_CREATION_INCOMPLETE: 'internal',
   GROUP_RECORD_MISSING: 'notFound',
   GROUP_RECORD_CONFLICT: 'conflict',

@@ -8,6 +8,7 @@ export type GroupSnapshot = ControlSnapshot & {
   epoch: number
   members: Array<GroupMember>
   ownDID: string | null
+  removedDIDs: Set<string>
 }
 
 export type SnapshotChange = {
@@ -41,6 +42,7 @@ export function snapshotOf(handle: GroupHandle): GroupSnapshot {
         return binding == null ? [] : [[did, binding] as const]
       }),
     ),
+    removedDIDs: new Set(handle.removedDIDs),
     revokedDIDs: new Set(handle.revokedDevices().map(({ device }) => normalizeDID(device))),
     terminalRevokedDIDs: new Set(
       [...handle.registry.devices]

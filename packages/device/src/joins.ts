@@ -12,6 +12,7 @@ import {
 import { equalBytes } from '@sozai/bytes'
 import { fromUTF, toB64U } from '@sozai/codec'
 
+import { refuseAnchored } from './creator-managed.js'
 import type { CreateDeviceParams, DeviceProtocols, InviteDetails } from './device-types.js'
 import {
   decodePendingBundle,
@@ -133,6 +134,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         group.roster.roles.get(normalizeDID(body.inviter)) !== 'admin'
       )
         throw DeviceErrors.create('WELCOME_MISMATCH', { message: 'Welcome differs from invite' })
+      if (anchored && group.anchor.creatorManaged === true) refuseAnchored()
       const anchor = encodeGroupAnchor(group.anchor)
       const hub = {
         designatedHubURL: hubURL,
