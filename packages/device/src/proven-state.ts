@@ -69,9 +69,7 @@ export function createProvenState<TScope>({
     (await storage.group(storage.base, groupID)).appOutbox.getCommitCursor()
   return {
     check,
-    confirm: () => {
-      if (creatorManaged) onProof?.('current')
-    },
+    confirm: () => onProof?.('current'),
     assertCurrent: async (peer) => {
       if ((await check(peer)) === 'stranded') throw createUnprovenError()
     },

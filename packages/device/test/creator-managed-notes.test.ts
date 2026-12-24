@@ -137,6 +137,47 @@ test('a note is kept until its release is saved', async () => {
   expect(await ordinary.withhold([note, entry])).toEqual([note, entry])
 }, 60_000)
 
+async function openCommits(f: Team, creatorManaged: boolean) {
+  const storage = f.manager.base
+  const runtime = createRuntime()
+  const registry = createDeviceGroupRegistry({ storage, runtime })
+  await registry.snapshot(f.groupID)
+  const events: Array<string> = []
+  let published = 0
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.manager.identity,
+      runtime,
+      storage,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: {
+        commitLost: async (_tx, { publishID }) => {
+          events.push(publishID)
+        },
+      },
+    },
+    registry,
+    groupID: f.groupID,
+    creatorManaged,
+    onProof: (state) => {
+      events.push(state)
+    },
+  })
+  const publish = async (build: GroupPeerCommitParams['build']): Promise<Array<string>> => {
+    const { commit, bodies, tokens, kind, journal, onAccepted } = await build()
+    const publishID = `commit-${++published}`
+    const entry = { commit, bodies, tokens, kind, journal }
+    const epoch = registry.registry.groupEpoch(f.groupID) ?? 0
+    await commits.journal.put({ ...entry, publishID, expectedHead: null, epoch })
+    await commits.journal.markAccepted({ publishID, sequenceID: '000000000009' })
+    await onAccepted()
+    await commits.journal.clear({ publishID, outcome: 'installed' })
+    return bodies
+  }
+  return { commits, registry, events, publish }
+}
+
 test.each([
   ['replay', false],
   ['recover', false],
@@ -149,31 +190,7 @@ test.each([
     const f = await createTeam()
     await f.manager.device.dispose()
     const { note, entry } = await loseRemoval(f, 'lost')
-    const storage = f.manager.base
-    const runtime = createRuntime()
-    const registry = createDeviceGroupRegistry({ storage, runtime })
-    await registry.snapshot(f.groupID)
-    const events: Array<string> = []
-    const commits = createDeviceGroupCommits({
-      device: {
-        identity: f.manager.identity,
-        runtime,
-        storage,
-        protocols: {},
-        handlers: () => ({}),
-        hooks: {
-          commitLost: async (_tx, { publishID }) => {
-            events.push(publishID)
-          },
-        },
-      },
-      registry,
-      groupID: f.groupID,
-      creatorManaged: true,
-      onProof: (state) => {
-        events.push(state)
-      },
-    })
+    const { commits, registry, events, publish } = await openCommits(f, true)
     const result = { advanced: true, reenact: isAlone ? [note] : [note, entry] }
     const written: Array<Array<string>> = []
     const peer = {
@@ -185,14 +202,7 @@ test.each([
         if (tokens.includes(note)) events.push('note')
       },
       commit: async ({ build }: GroupPeerCommitParams) => {
-        const { commit, bodies, tokens, kind, journal, onAccepted } = await build()
-        const publishID = `commit-${written.push(bodies)}`
-        const entry = { commit, bodies, tokens, kind, journal }
-        const epoch = registry.registry.groupEpoch(f.groupID) ?? 0
-        await commits.journal.put({ ...entry, publishID, expectedHead: null, epoch })
-        await commits.journal.markAccepted({ publishID, sequenceID: '000000000009' })
-        await onAccepted()
-        await commits.journal.clear({ publishID, outcome: 'installed' })
+        written.push(await publish(build))
         return path === 'commit' && written.length === 1 ? { reenact: result.reenact } : {}
       },
     }
@@ -228,4 +238,35 @@ test('a note owed when the group moves to another hub is dropped', async () => {
   expect(f.manager.lost.map(({ publishID }) => publishID)).toEqual(['lost'])
   await waitFor(async () => expect(await digestsOf(f)).toContain(ledgerEntryDigest(entry)))
   expect(await digestsOf(f)).not.toContain(ledgerEntryDigest(note))
+}, 60_000)
+
+test('an ordinary group commits with an unproven cursor and reports no proof', async () => {
+  const f = await createTeam({ creatorManaged: false })
+  await f.manager.device.dispose()
+  const { appOutbox } = await f.manager.ports(f.groupID)
+  const cursor = await appOutbox.getCommitCursor()
+  if (cursor == null) throw new Error('Missing cursor')
+  await appOutbox.putCommitCursor({ ...cursor, unproven: true })
+  const { commits, registry, events, publish } = await openCommits(f, false)
+  const written: Array<Array<string>> = []
+  const result = { advanced: true, reenact: [] }
+  const peer = {
+    catchUpCommits: async () => {
+      throw new Error('Unexpected catch-up of an ordinary group')
+    },
+    replay: async () => result,
+    recover: async () => result,
+    releaseReenact: async () => {},
+    commit: async ({ build }: GroupPeerCommitParams) => {
+      written.push(await publish(build))
+      return {}
+    },
+  }
+  const entry = await entryOf(f, 'mine')
+  await commits.replay(peer)
+  await commits.recover(peer, () => true)
+  await commits.commitLedger(peer, { tokens: [entry] })
+  expect(written).toEqual([[entry]])
+  expect(events).toEqual([])
+  await registry.registry.dispose()
 }, 60_000)

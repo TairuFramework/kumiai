@@ -1,11 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
-import {
-  commitLedgerEntries,
-  type GroupAnchor,
-  HUB_ENTRY_TYPE,
-  isGroupCreator,
-  signLedgerEntry,
-} from '@kumiai/mls'
+import { commitLedgerEntries, HUB_ENTRY_TYPE, isGroupCreator, signLedgerEntry } from '@kumiai/mls'
 import { createKeyedQueue } from '@sozai/async'
 
 import type { DeviceGroupCommits } from './commits.js'
@@ -63,12 +57,6 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
     if (record.anchored) throw new AnchoredHubChangeError(groupID)
     return record
   }
-  const assertMayMove = (anchor: GroupAnchor | null) => {
-    if (anchor?.creatorManaged === true && !isGroupCreator(anchor, did))
-      throw DeviceErrors.create('HUB_CHANGE_DENIED', {
-        message: 'Only the creator may change the hub',
-      })
-  }
   const activeGroup = (groupID: string) => {
     const runtime = runtimes.get(groupID)
     const groupCommits = commits.get(groupID)
@@ -123,8 +111,11 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
       throw DeviceErrors.create('HUB_CHANGE_DENIED', {
         message: 'Only an admin may change the hub',
       })
-    assertMayMove(snapshot.anchor)
     if (snapshot.anchor?.creatorManaged === true) {
+      if (!isGroupCreator(snapshot.anchor, did))
+        throw DeviceErrors.create('HUB_CHANGE_DENIED', {
+          message: 'Only the creator may change the hub',
+        })
       const refused = activeGroup(groupID).groupCommits.refusal()
       if (refused != null) throw refused
     }
@@ -149,7 +140,6 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
     })
     const { membership } = record
     const build: DeviceCommitParams['build'] = async ({ group }) => {
-      assertMayMove(group.anchor)
       const latest = await readChangeable(groupID)
       if (
         latest.hubChange != null ||

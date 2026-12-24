@@ -457,3 +457,20 @@ test('a recovery that RPC ran asks for a new proof', () => {
   control.caughtUp()
   expect(control.state().recovery).toBe('idle')
 })
+
+test('a recovery of the device asks for a new proof itself', async () => {
+  const { control, run, onAdvanced } = setup()
+  run.mockImplementationOnce(async () => {
+    const event = { groupID: 'group', attemptID: 'own', trigger: 'automatic' as const }
+    control.observe({ ...event, phase: 'started' })
+    control.observe({ ...event, phase: 'succeeded' })
+    expect(control.state().recovery).toBe('running')
+    control.caughtUp()
+    return { advanced: true }
+  })
+  control.report('unproven')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(onAdvanced).not.toHaveBeenCalled()
+  expect(control.state().recovery).toBe('idle')
+})

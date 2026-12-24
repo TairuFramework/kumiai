@@ -140,7 +140,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       if (disposed || !params.eligible()) return
       if (reason === 'unproven') {
         unproven = true
-        if (state.recovery === 'idle' && !held()) update({ recovery: 'stranded', refused: false })
+        if (state.recovery === 'idle') update({ recovery: 'stranded', refused: false })
         schedule()
         return
       }
