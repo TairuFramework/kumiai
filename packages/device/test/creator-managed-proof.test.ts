@@ -325,3 +325,71 @@ test('a move of an ordinary group drops the cursor of the old hub', async () => 
   await waitFor(() => expect(group.hubURL).toBe(nextURL))
   expect((await f.manager.cursor(f.groupID))?.unproven).toBeUndefined()
 }, 60_000)
+
+test.each(['the creator', 'a member'] as const)(
+  'a commit that %s skips while it is idle starts a recovery',
+  async (role) => {
+    const f = await createTeam()
+    const other = await f.addMember()
+    const device = await other.open()
+    const group = await joinTeam({ from: f.creator.group, device })
+    await together(f.creator.group, f.manager.group, f.member.group, group)
+    const reader = role === 'the creator' ? f.creator : { did: other.did, device, group }
+    const mayReply = defer<void>()
+    f.hub.beforeReply = () => mayReply.promise
+    const states: Array<string> = []
+    reader.device.events.on('healthChanged', ({ health }) => {
+      states.push(health.recovery)
+    })
+    await skipRemoval(f, reader)
+    await waitFor(() => expect(f.hub.recoveryRequests).toContain(reader.did))
+    expect(states[0]).toBe('stranded')
+    expect(reader.group.health().recovery).toBe('running')
+    mayReply.resolve()
+    await active(reader.group)
+    await together(f.manager.group, reader.group)
+    expect((await reader.group.snapshot()).removedDIDs).toEqual(new Set([f.member.did]))
+  },
+  60_000,
+)
+
+test('an ordinary group does not recover because of an unproven cursor', async () => {
+  const f = await createTeam({ creatorManaged: false })
+  const states = new Set<string>()
+  f.creator.device.events.on('healthChanged', ({ health }) => {
+    states.add(health.recovery)
+  })
+  f.hub.blind.add(f.creator.did)
+  await f.manager.group.commitLedger({
+    tokens: [
+      await f.manager.sign(f.groupID, {
+        type: 'example',
+        subject: f.manager.did,
+        value: 'skipped',
+      }),
+    ],
+  })
+  f.hub.blind.clear()
+  await waitFor(async () => expect((await f.creator.cursor(f.groupID))?.unproven).toBe(true))
+  await f.creator.group.snapshot()
+  expect(f.creator.group.health().recovery).toBe('idle')
+  expect([...states].filter((state) => state !== 'idle')).toEqual([])
+  expect(f.hub.recoveryRequests).toEqual([])
+}, 60_000)
+
+test('every member helps while the creator is the only admin', async () => {
+  const f = await createTeam()
+  await f.creator.group.remove(f.manager.did)
+  await isRemoved(f.manager.group)
+  await together(f.creator.group, f.member.group)
+  await f.creator.device.dispose()
+  const { appOutbox } = await f.creator.ports(f.groupID)
+  const cursor = await appOutbox.getCommitCursor()
+  if (cursor == null) throw new Error('Missing cursor')
+  await appOutbox.putCommitCursor({ ...cursor, unproven: true })
+  const group = groupOf(await f.creator.open(), f.groupID)
+  await waitFor(() => expect(f.hub.recoveryRequests).toContain(f.creator.did))
+  await active(group)
+  expect(new Set(f.hub.recoveryReplies)).toEqual(new Set([f.member.did]))
+  await together(group, f.member.group)
+}, 60_000)

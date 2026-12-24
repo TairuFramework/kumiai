@@ -22,6 +22,7 @@ import {
   presenceProtocols,
 } from './presence-protocol.js'
 import type { PresenceRecords } from './presence-records.js'
+import { watchOutbox } from './proven-state.js'
 
 export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols> = {
   presenceRecords: PresenceRecords
@@ -43,6 +44,7 @@ export type DevicePeerNotices = {
   onActivated?: GroupPeerMLSParams['onActivated']
   onSecurityNotice?: GroupPeerMLSParams['onSecurityNotice']
   onReconcile?: () => void
+  onUnproven?: () => void
   onHubFailure: (error: unknown) => void
   onAppDeliveryStalled: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryStalled']>
   onAppDeliveryResumed: NonNullable<GroupPeerParams<DeviceProtocols>['onAppDeliveryResumed']>
@@ -120,7 +122,8 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       runtime: device.runtime,
       onControllerChains: access.controllerChains,
     }),
-    appOutbox: ports.appOutbox,
+    appOutbox:
+      params.onUnproven == null ? ports.appOutbox : watchOutbox(ports.appOutbox, params.onUnproven),
     appOutboxLimit: 1024,
     journal: params.commits.journal,
     recoveryJournal: ports.recoveryJournal,

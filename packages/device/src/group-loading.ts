@@ -384,6 +384,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             onRecovery: (event) => created.recovery?.observe(event),
             onReconcile: () => created.reconcile(),
             ...(record.anchored ? {} : { isLogClosed }),
+            ...(creatorManaged
+              ? {
+                  onUnproven: () => load.report(record.groupID, 'unproven'),
+                }
+              : {}),
             onHubFailure: (error) => {
               if (!signal.aborted) hubFailed(error)
             },

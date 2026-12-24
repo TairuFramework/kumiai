@@ -270,3 +270,36 @@ test('an ordinary group commits with an unproven cursor and reports no proof', a
   expect(events).toEqual([])
   await registry.registry.dispose()
 }, 60_000)
+
+test.each(['replay', 'recover'] as const)(
+  'a commit skipped after the check of %s keeps the report',
+  async (path) => {
+    const f = await createTeam()
+    await f.manager.device.dispose()
+    const { appOutbox } = await f.manager.ports(f.groupID)
+    const cursor = await appOutbox.getCommitCursor()
+    if (cursor == null) throw new Error('Missing cursor')
+    const { commits, registry, events } = await openCommits(f, true)
+    const result = { advanced: true, reenact: [] }
+    let isSkipped = true
+    const peer = {
+      catchUpCommits: async () => {
+        if (isSkipped) await appOutbox.putCommitCursor({ ...cursor, unproven: true })
+        return 'current' as const
+      },
+      replay: async () => result,
+      recover: async () => result,
+      releaseReenact: async () => {},
+      commit: async () => ({}),
+    }
+    const run = () => (path === 'replay' ? commits.replay(peer) : commits.recover(peer, () => true))
+    await run()
+    expect(events).toEqual([])
+    isSkipped = false
+    await appOutbox.putCommitCursor(cursor)
+    await run()
+    expect(events).toEqual(['current'])
+    await registry.registry.dispose()
+  },
+  60_000,
+)

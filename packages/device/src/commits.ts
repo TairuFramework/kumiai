@@ -573,7 +573,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           const state = await proven.check(peer)
           if (state === 'stranded') return
           await settle(peer)
-          if (state === 'current') proven.confirm()
+          if (state === 'current') await proven.confirm()
         })
       commands = run
       return run
@@ -650,7 +650,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             await retainReenact({ peer, result: {} })
             const state = await proven.check(peer)
             if (state !== 'stranded') await settle(peer)
-            if (state === 'current') proven.confirm()
+            if (state === 'current') await proven.confirm()
           } catch (error) {
             throw asUnknownOutcome(error, 'RECOVERY_INTERRUPTED')
           }

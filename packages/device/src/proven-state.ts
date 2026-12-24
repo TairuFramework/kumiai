@@ -1,4 +1,4 @@
-import type { CommitCatchUp, CommitCursor, GroupPeer } from '@kumiai/rpc'
+import type { AppOutbox, CommitCatchUp, CommitCursor, GroupPeer } from '@kumiai/rpc'
 
 import type { DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -19,6 +19,20 @@ export function readProvenPosition({
   if (cursor == null || cursor.unproven === true || cursor.stranded === true) return undefined
   if (cursor.epoch !== epoch || cursor.source !== logSource) return undefined
   return cursor.position ?? undefined
+}
+
+export function watchOutbox(outbox: AppOutbox, onUnproven: () => void): AppOutbox {
+  return {
+    getCommitCursor: () => outbox.getCommitCursor(),
+    putCommitCursor: async (cursor) => {
+      await outbox.putCommitCursor(cursor)
+      if (cursor?.unproven === true) onUnproven()
+    },
+    put: (entry) => outbox.put(entry),
+    list: () => outbox.list(),
+    remove: (seq) => outbox.remove(seq),
+    clear: () => outbox.clear(),
+  }
 }
 
 export type MoveCursorParams = {
@@ -47,7 +61,7 @@ export type ProvenStateParams<TScope> = {
 }
 export type ProvenState = {
   check(peer: ProvingPeer): Promise<CommitCatchUp | undefined>
-  confirm(): void
+  confirm(): Promise<void>
   assertCurrent(peer: ProvingPeer): Promise<void>
   assertStored(): Promise<void>
   logPosition(params: { epoch: number; logSource: string }): Promise<string | undefined>
@@ -69,7 +83,9 @@ export function createProvenState<TScope>({
     (await storage.group(storage.base, groupID)).appOutbox.getCommitCursor()
   return {
     check,
-    confirm: () => onProof?.('current'),
+    confirm: async () => {
+      if ((await readCursor())?.unproven !== true) onProof?.('current')
+    },
     assertCurrent: async (peer) => {
       if ((await check(peer)) === 'stranded') throw createUnprovenError()
     },
