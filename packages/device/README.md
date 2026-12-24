@@ -357,7 +357,7 @@ If only the start on the new hub fails, `setHub` still resolves, and the group i
 
 ## Moving a group to another hub
 
-`await group.setHub({ hub })` also moves an unanchored group with members from one hub to another. Only an admin may call it.
+`await group.setHub({ hub })` also moves an unanchored group with members from one hub to another. Only an admin may call it, and in a group managed by its creator only the creator.
 **Every member needs a release with this feature before the first move.** An older device refuses the commit that moves the group and stays behind.
 
 The device checks the new hub, then commits a signed `kumiai.hub` entry with the hub's URL, store ID and server DID on the old hub.
@@ -379,7 +379,8 @@ Members notice this:
 | `HubUnavailableError` | The new hub did not answer in time. Nothing has changed |
 | `HubChangingError` | `HUB_CHANGING`: another move was accepted first, and this one was not. `HUB_CHANGE_INTERRUPTED`: this move was committed, and another one replaced it |
 | `HubMovePendingError` | `HUB_MOVE_PENDING`: the move is committed but not finished, and `cause` has the last failure, which can be a storage read that failed after the commit. The device keeps trying. `HUB_MOVE_ACTIVE`: an earlier move is still under way, and this call did nothing |
-| `HUB_CHANGE_DENIED` | This device is not an admin |
+| `HUB_CHANGE_DENIED` | This device is not an admin, or not the creator of a group managed by its creator |
+| `GROUP_STATE_UNPROVEN` | Only in groups managed by their creator: this device may have missed a commit and recovers first. Nothing has changed |
 
 An error of category `09` means that the move may still happen. If its commit was accepted, the group moves and `hubChanged` fires.
 
@@ -388,6 +389,7 @@ A member that cannot reach the new hub, or finds another server DID or store the
 
 Keep the old hub running until every member has followed. A member that has not read the move cannot follow without the old hub: remove it from the group, then invite it again. Its rejoin takes the new hub from the invite.
 The same is true for a member that needs another member's help to recover, for example because the old hub has deleted commits it missed. Once the others have left the old hub, nobody there can help: it stays on the old hub with `health().recovery` at `stranded` until an admin removes it and invites it again.
+In a group managed by its creator, only the creator can do this. A manager must not remove such a member, because that is final.
 
 An entry with the same store ID and another URL changes only the address. The log, its positions and open commits stay.
 A hub allows one receive connection per device. While some groups of a hub use the old address and others the new one, the device has two connections, and each one interrupts the other.
@@ -426,13 +428,14 @@ await group.remove(memberDID, { permanent: true })
 Every member then keeps the DID in `snapshot().removedDIDs`, and an invite for it rejects with `RemovedMemberError`, also for the creator.
 The person needs a device with a new identity to come back.
 The creator removes without `permanent`, and can invite a member it removed itself again.
+For the creator, and in other groups, `permanent: true` rejects with `GROUP_OPERATION_UNSUPPORTED`.
 If a removal is lost, `commitLost` reports it once and the device does not repeat it: call `remove` again.
 
 **Nobody can replace the creator.** If its device is lost, or forgets the group, nobody can invite, change roles or change the hub any more. The remaining members can keep using the group, or start a new one.
 
 A device can miss the content of a commit, for example because its hub has deleted it. In these groups it then does not act on a list of members that may be wrong:
 
-- Commits, invites, removals and `setHub` reject at once with `GROUP_STATE_UNPROVEN`. Messages are still accepted.
+- Commits, invites, removals and `setHub` reject at once with `GROUP_STATE_UNPROVEN`. The app can still send messages, but other members may be unable to read those sent before the recovery.
 - `health().recovery` is `stranded`, and the device recovers with the help of the creator or a manager that is online. It keeps trying until one answers.
 - Lost commits are reported through `commitLost` only after that.
 
@@ -441,6 +444,7 @@ Each command first reads the commit log to its end, so it needs a hub that answe
 ## Recovery and health
 
 Recovery runs automatically when RPC detects a stranded group, or the device detects lost decrypt state or a state mismatch.
+In a group managed by its creator, it also runs when the device may have missed a commit, and only the creator and managers can help.
 Device reports coalesce during recovery and its 60-second cooldown. A failed attempt is repeated after a wait that doubles up to ten minutes. Refusals hold automatic attempts. Renewal holds end when the epoch changes.
 `await group.recover()` retries immediately, clears those holds and joins an existing attempt. Local groups reject with `NoHubError`.
 Recovery preserves owed ledger entries and settles commit receipts through the usual application hooks.
