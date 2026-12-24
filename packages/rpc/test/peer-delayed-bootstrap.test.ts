@@ -2,19 +2,27 @@ import { BroadcastClient } from '@kumiai/broadcast'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, type MockInstance, test, vi } from 'vitest'
 
+import type { PendingAppFrame } from '../src/crypto.js'
 import { PeerDisposedError } from '../src/errors.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
+import { decodeOwedIntent, RecoveryRecordError } from '../src/recovery-record.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { createFakeCrypto } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, type FakeCryptoOptions } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 const members = ['alice', 'bob', 'carol']
 const owed = 'circle:x=Alice'
 
-async function setup(byte: number, onStrand?: (observation: StrandObservation) => void) {
+const unknownFrame = { topicID: 'unknown', position: '000000000001' }
+
+async function setup(
+  byte: number,
+  onStrand?: (observation: StrandObservation) => void,
+  pending?: FakeCryptoOptions['pending'],
+) {
   const hub = new FakeHub()
   const rs = new Uint8Array(32).fill(byte)
   let lying = true
@@ -36,7 +44,11 @@ async function setup(byte: number, onStrand?: (observation: StrandObservation) =
   })
   await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['circle:x=Bob'] }) })
 
-  const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
+  const aliceCrypto = createFakeCrypto({
+    epoch: 1,
+    localDID: 'alice',
+    ...(pending == null ? {} : { pending }),
+  })
   const aliceMLS = createMemoryGroupMLS({
     recoverySecret: rs,
     epoch: 1,
@@ -110,6 +122,163 @@ describe('delayed ledger bootstrap', () => {
     await disposal
     expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(0)
     await bob.peer.dispose()
+  })
+
+  test('a recovery without a full ledger finishes later although nothing else happens', async () => {
+    const { alice, bob, events, stopLying } = await setup(0xcd)
+    expect(await alice.peer.recover()).toEqual({ advanced: false, reenact: [] })
+    expect(events.map((event) => event.phase)).toEqual(['started', 'failed'])
+    stopLying()
+    await expect
+      .poll(() => events.map((event) => event.phase), { timeout: 8000 })
+      .toEqual(['started', 'failed', 'bootstrapped'])
+    expect(new Set(events.map((event) => event.attemptID)).size).toBe(1)
+    expect((await alice.peer.replay()).reenact).toEqual([owed])
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+  }, 15_000)
+
+  type OpenBootstrap = Awaited<ReturnType<typeof setup>>
+  const wakeups: Array<[string, (state: OpenBootstrap) => Promise<unknown>]> = [
+    [
+      'a delivery on the commit topic',
+      async ({ hub, rs }) =>
+        await hub.publish({
+          senderDID: 'zoe',
+          topicID: commitTopic(rs),
+          payload: new Uint8Array([0]),
+        }),
+    ],
+    [
+      'a delivery whose ledger check fails',
+      async ({ hub, rs, alice }) => {
+        const failed = Promise.withResolvers<void>()
+        vi.spyOn(alice.mls, 'isLedgerComplete').mockImplementationOnce(async () => {
+          failed.resolve()
+          throw new Error('store unavailable')
+        })
+        await hub.publish({
+          senderDID: 'zoe',
+          topicID: commitTopic(rs),
+          payload: new Uint8Array([0]),
+        })
+        await failed.promise
+      },
+    ],
+    [
+      'a refused commit',
+      async ({ alice }) =>
+        await expect(
+          alice.peer.commit({
+            build: buildLedgerCommit({ member: alice, tokens: ['circle:x=Late'] }),
+          }),
+        ).rejects.toThrow('ledger is incomplete'),
+    ],
+    [
+      'a queued app message',
+      async ({ hub, rs, alice }) => {
+        await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'queued' } })
+        await hub.publish({
+          senderDID: 'zoe',
+          topicID: commitTopic(rs),
+          retain: 'log',
+          payload: new Uint8Array([0]),
+        })
+      },
+    ],
+    ['a dropped app frame', async ({ alice }) => await alice.peer.dropAppFrame(unknownFrame)],
+    [
+      'a repaired recovery record',
+      async ({ alice }) => {
+        const get = vi
+          .spyOn(alice.recoveryJournal, 'get')
+          .mockRejectedValue(
+            new RecoveryRecordError({ publishID: 'broken', cause: new Error('malformed') }),
+          )
+        await alice.peer.replay()
+        get.mockRestore()
+        await alice.peer.replay()
+      },
+    ],
+  ]
+  test.each(wakeups)(
+    '%s while the ledger is missing starts no second rejoin',
+    async (name, wake) => {
+      const rows = new Map<string, PendingAppFrame>()
+      if (name === 'a dropped app frame')
+        rows.set('unknown', {
+          frame: { id: 'unknown', protocol: 'removed', segment: 1, ...unknownFrame },
+          payload: new Uint8Array([1]),
+          senderDID: 'bob',
+        })
+      const pending =
+        rows.size === 0
+          ? undefined
+          : {
+              persistOpened: async (_state: Uint8Array, record: PendingAppFrame) =>
+                void rows.set(record.frame.id, record),
+              list: async () => [...rows.values()],
+              complete: async (id: string) => void rows.delete(id),
+            }
+      const state = await setup(0xc9, undefined, pending)
+      const { alice, bob, events, recoveryRequests, stopLying } = state
+      expect(await alice.peer.recover()).toEqual({ advanced: false, reenact: [] })
+      expect(events.at(-1)).toMatchObject({ phase: 'failed', reason: 'bootstrap-failed' })
+      const requests = recoveryRequests()
+      await wake(state)
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      stopLying()
+      await expect
+        .poll(() => events.map((event) => event.phase), { timeout: 8000 })
+        .toContain('bootstrapped')
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      expect(recoveryRequests()).toBe(requests)
+      expect(events.filter((event) => event.phase === 'started')).toHaveLength(1)
+      await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+    },
+    20_000,
+  )
+
+  test('a rejoin whose ledger check fails is completed without a second rejoin', async () => {
+    const { alice, bob, events, stopLying } = await setup(0xcf)
+    stopLying()
+    const isLedgerComplete = alice.mls.isLedgerComplete.bind(alice.mls)
+    let failed = false
+    vi.spyOn(alice.mls, 'isLedgerComplete').mockImplementation(async () => {
+      if (!failed && events.length > 0 && alice.mls.epoch() > 2) {
+        failed = true
+        throw new Error('store unavailable')
+      }
+      return await isLedgerComplete()
+    })
+    await expect(alice.peer.recover()).rejects.toThrow('store unavailable')
+    await expect
+      .poll(() => events.map((event) => event.phase), { timeout: 8000 })
+      .toEqual(['started', 'failed', 'bootstrapped'])
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    expect(events).toHaveLength(3)
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+  }, 15_000)
+
+  test('a recovery whose last write loses its reply is reported as bootstrapped once', async () => {
+    const state = await setup(0xcc)
+    const { alice, bob, events } = state
+    state.stopLying()
+    const put = alice.recoveryJournal.putIntent.bind(alice.recoveryJournal)
+    let lost = false
+    vi.spyOn(alice.recoveryJournal, 'putIntent').mockImplementation(async (intent) => {
+      await put(intent)
+      if (lost || decodeOwedIntent(intent).awaitingBootstrap != null) return
+      lost = true
+      throw new Error('reply lost')
+    })
+    await expect(alice.peer.recover()).rejects.toThrow('reply lost')
+    await expect
+      .poll(() => events.map((event) => event.phase), { timeout: 5000 })
+      .toEqual(['started', 'failed', 'bootstrapped'])
+    expect(new Set(events.map((event) => event.attemptID)).size).toBe(1)
+    expect((await alice.peer.replay()).reenact).toEqual([owed])
+    expect(events).toHaveLength(3)
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
   })
 
   test('an adopted rejoin records its commit before acceptance rejects', async () => {

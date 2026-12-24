@@ -29,7 +29,7 @@ export type LogDeliveryParams = {
   held: () => boolean
   stopped?: () => boolean
   probe: () => Promise<CoveredFetchResult>
-  pull: () => Promise<void>
+  pull: () => Promise<boolean>
   heal: () => Promise<void>
   seal: (entry: AppOutboxEntry) => Promise<SealedLogFrame>
   put: (entry: AppOutboxEntry) => Promise<void>
@@ -211,8 +211,9 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
       }
     }
     if (headPastFloor(result.head, params.floor())) {
-      await params.pull()
-      if (!params.floor().covered && !params.held() && publications.size > 0) await params.heal()
+      const isComplete = await params.pull()
+      if (isComplete && !params.floor().covered && !params.held() && publications.size > 0)
+        await params.heal()
     }
     if (
       [...publications.values()].some((publication) => publication.epoch !== params.floor().epoch)

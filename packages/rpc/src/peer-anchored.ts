@@ -28,6 +28,7 @@ import type { AppDelivery } from './peer-app-delivery.js'
 import type { CommitLane } from './peer-commit-lane.js'
 import type { PeerLane } from './peer-lane.js'
 import type { OwedIntent } from './peer-owed-intent.js'
+import type { PeerPass } from './peer-pass.js'
 import type { Recovery } from './peer-recovery.js'
 import type { RecoveryRecord } from './peer-recovery-record.js'
 import type { PeerRendezvous } from './peer-rendezvous.js'
@@ -85,6 +86,7 @@ export type AnchoredParams = {
   recoveryRecord: RecoveryRecord
   recovery: Recovery
   appDelivery: AppDelivery
+  pass: PeerPass
   appLane: AppLane
   appliedByEpoch: Map<number, AppliedCommit & { confirmationEpoch?: number }>
   abort: AbortController
@@ -119,6 +121,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     recoveryRecord,
     recovery,
     appDelivery,
+    pass,
     appLane,
     appliedByEpoch,
     abort,
@@ -162,7 +165,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
       abandoned: () => recoveryJournal.abandoned(),
       forgetAbandonedBefore: (record) => recoveryJournal.forgetAbandonedBefore(record),
       getIntent: () => owed.readIntentBytes(),
-      putIntent: (bytes) => owed.updateIntent(recoveryJournal, () => decodeOwedIntent(bytes)),
+      putIntent: (bytes) =>
+        owed.updateIntent(recoveryJournal, (current) => ({
+          ...decodeOwedIntent(bytes),
+          owed: current?.owed ?? [],
+        })),
       clearIntent: () => owed.updateIntent(recoveryJournal, () => null),
     }
     state.commitTopicID = group.commitTopicID
@@ -313,7 +320,9 @@ export function createAnchored(params: AnchoredParams): Anchored {
         return result
       },
       afterAdvance: prepare,
-      onWalked: ({ unsettled }) => appDelivery.setWalkRetry(unsettled),
+      onWalked: ({ unsettled }) => {
+        if (unsettled) pass.owe()
+      },
       onStranded: () => {
         state.healRequested = true
         lane.post(() => void recovery.healIfRequested())
@@ -339,7 +348,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       if (!appPullOwed) return
       appPullOwed = false
       if (crypto.pending != null) {
-        appDelivery.requestAppPull()
+        pass.request()
         return
       }
       void lane
@@ -348,7 +357,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
         })
         .catch(() => {
           if (state.disposed) return
-          if (active.isPublishing()) appDelivery.requestAppPull()
+          if (active.isPublishing()) pass.request()
           else appPullOwed = true
         })
     }
@@ -416,7 +425,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
         return next
       },
       runInLane: lane.runSerial,
-      onRetryOwned: appDelivery.holdWalkRetry,
+      onRetryOwned: pass.hold,
       replayJournal: async () => {
         await replayJournal()
       },

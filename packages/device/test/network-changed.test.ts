@@ -5,6 +5,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { createDevice } from '../src/device.js'
+import * as groupPeerModule from '../src/group-peer.js'
 import * as connectionsModule from '../src/hub-connections.js'
 import { createDeviceHubConnections } from '../src/hub-connections.js'
 import { checkHubConnection, createHubRegistry } from '../src/hub-registry.js'
@@ -257,4 +258,157 @@ test('disposal cancels a network retry when a closed hub never answers', async (
   } finally {
     clearTimeout(timer)
   }
+})
+
+test('retryHubs called while another retry runs restarts a group that failed in between', async () => {
+  const f = await fixture(false)
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const held = Promise.withResolvers<boolean>()
+  const retryNow = vi.fn(() => held.promise)
+  f.hub.retryNow = retryNow
+  let broken = true
+  const handlers = vi.fn(() => {
+    if (broken) throw new Error('not ready')
+    return {}
+  })
+  const device = await createDevice({ ...f.params, handlers })
+  cleanup.push(() => device.dispose())
+  const first = device.retryHubs()
+  await expect.poll(() => retryNow.mock.calls.length).toBe(1)
+  const later: Array<Promise<void>> = []
+  device.events.on('groupFailed', () => {
+    broken = false
+    later.push(device.retryHubs(), device.retryHubs())
+  })
+  await device.createGroup({ groupID: 'late' })
+  await expect.poll(() => later.length).toBe(2)
+  const attempts = handlers.mock.calls.length
+  held.resolve(true)
+  await Promise.all([first, ...later])
+  expect(device.failedGroups()).toEqual([])
+  await expect.poll(() => handlers.mock.calls.length).toBe(attempts + 1)
+  expect(retryNow).toHaveBeenCalledTimes(2)
+  expect(later).toHaveLength(2)
+})
+
+test('groups that fail every time come to rest although a listener always calls retryHubs', async () => {
+  const f = await fixture()
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const retryNow = vi.fn(async () => true)
+  f.hub.retryNow = retryNow
+  let attempts = 0
+  const handlers = vi.fn(() => {
+    if (++attempts > 200) return {}
+    throw new Error('permanent handler failure')
+  })
+  const device = await createDevice({ ...f.params, handlers })
+  cleanup.push(() => device.dispose())
+  await device.createGroup({ groupID: 'first' })
+  await device.createGroup({ groupID: 'second' })
+  await expect.poll(() => device.failedGroups().length).toBe(2)
+  const retries: Array<Promise<void>> = []
+  device.events.on('groupFailed', () => {
+    retries.push(device.retryHubs())
+  })
+  const failed = attempts
+  for (const pass of [1, 2]) {
+    await device.retryHubs()
+    await Promise.all(retries)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(attempts).toBe(failed + 2 * pass)
+    expect(retries).toHaveLength(2 * pass)
+    expect(retryNow).toHaveBeenCalledTimes(pass)
+  }
+  expect(device.failedGroups()).toHaveLength(2)
+})
+
+test('retries of the hubs never overlap while one hands over to the next', async () => {
+  const f = await fixture(false)
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const held = Promise.withResolvers<void>()
+  let running = 0
+  let most = 0
+  const calls: Array<Promise<void>> = []
+  const callAtEveryTurn = async () => {
+    for (let turn = 0; turn < 50; turn++) {
+      calls.push(device.retryHubs())
+      await Promise.resolve()
+    }
+  }
+  const retry = vi.spyOn(f.connections, 'retry').mockImplementation(async () => {
+    most = Math.max(most, ++running)
+    if (retry.mock.calls.length === 1) await held.promise
+    else await new Promise((resolve) => setImmediate(resolve))
+    running--
+    if (retry.mock.calls.length === 1) void callAtEveryTurn()
+  })
+  let broken = true
+  const handlers = vi.fn(() => {
+    if (broken) throw new Error('not ready')
+    return {}
+  })
+  const device = await createDevice({ ...f.params, handlers })
+  cleanup.push(() => device.dispose())
+  const first = device.retryHubs()
+  await expect.poll(() => running).toBe(1)
+  await device.createGroup({ groupID: 'late' })
+  await expect.poll(() => device.failedGroups().length).toBe(1)
+  broken = false
+  const second = device.retryHubs()
+  held.resolve()
+  await Promise.all([first, second])
+  await Promise.all(calls)
+  expect(calls).toHaveLength(50)
+  expect(most).toBe(1)
+  expect(device.failedGroups()).toEqual([])
+})
+
+test('a run of retries ends when two groups take long to fail and a listener always calls retryHubs', async () => {
+  const f = await fixture()
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const starts = { first: 0, second: 0 }
+  const delays = { first: 0, second: 3000 }
+  const buildPeer = groupPeerModule.buildDeviceGroupPeer
+  vi.spyOn(groupPeerModule, 'buildDeviceGroupPeer').mockImplementation(async (params) => {
+    const { id } = params.group
+    if (id !== 'first' && id !== 'second') return await buildPeer(params)
+    const delay = starts[id]++ === 0 ? delays[id] : 6000
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
+    throw new Error('permanent start failure')
+  })
+  const device = await createDevice(f.params)
+  cleanup.push(() => device.dispose())
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  await device.createGroup({ groupID: 'first' })
+  for (let turn = 0; turn < 200 && device.failedGroups().length === 0; turn++)
+    await new Promise((resolve) => setImmediate(resolve))
+  expect(device.failedGroups()).toHaveLength(1)
+  void device.createGroup({ groupID: 'second' })
+  for (let turn = 0; turn < 200 && starts.second === 0; turn++)
+    await new Promise((resolve) => setImmediate(resolve))
+  let ended = 0
+  let startsAtEnd: typeof starts | undefined
+  const callsDuringRun: Array<Promise<void>> = []
+  device.events.on('groupFailed', () => {
+    if (startsAtEnd == null)
+      callsDuringRun.push(
+        device.retryHubs().then(
+          () => void ended++,
+          () => {},
+        ),
+      )
+  })
+  const run = device.retryHubs().then(() => {
+    startsAtEnd = { ...starts }
+  })
+  run.catch(() => {})
+  for (let second = 0; second < 60 && startsAtEnd == null; second++) {
+    await vi.advanceTimersByTimeAsync(1000)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(startsAtEnd).toEqual({ first: 2, second: 2 })
+  expect(callsDuringRun).toHaveLength(2)
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(ended).toBe(2)
 })

@@ -132,6 +132,43 @@ test.each(['SUPERSEDED', 'HEAD_MISMATCH', 'INVALID_STATEMENT'] as const)(
   },
 )
 
+test('a release between the read and the write of a refused stored attempt stays in effect', async () => {
+  const { s, stored } = await storedAttempt()
+  await s.alice.peer.dispose()
+  const journal = s.alice.recoveryJournal
+  await journal.putIntent(awaitingIntent(stored.publishID, ['released', 'kept']))
+  s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
+  s.lookups.push(new Error('lookup unavailable'), new Error('lookup unavailable'))
+  await s.restart()
+  await expect(s.alice.peer.replay()).rejects.toThrow('lookup unavailable')
+  expect(journal.record()).toEqual(stored)
+  s.publications.length = 0
+  s.publications.push(failure('SUPERSEDED'))
+  const getRecord = journal.get.bind(journal)
+  const getIntent = journal.getIntent.bind(journal)
+  let release: Promise<void> | undefined
+  vi.spyOn(journal, 'get')
+    .mockImplementationOnce(getRecord)
+    .mockImplementationOnce(async () => {
+      vi.spyOn(journal, 'putIntent').mockRejectedValueOnce(new Error('disk full'))
+      await expect(s.alice.peer.releaseReenact(['released'])).rejects.toThrow('disk full')
+      vi.spyOn(journal, 'getIntent').mockImplementationOnce(async () => {
+        release = s.alice.peer.releaseReenact(['released'])
+        return await getIntent()
+      })
+      return await getRecord()
+    })
+  await s.alice.peer.replay()
+  expect(release).toBeDefined()
+  await release
+  expect(journal.record()).toBeNull()
+  expect(decodeOwedIntent(journal.intent() ?? new Uint8Array())).toEqual({
+    owed: ['kept'],
+    inFlight: ['role:carol=admin'],
+    awaitingBootstrap: null,
+  })
+})
+
 test('a failed lookup keeps the record', async () => {
   const { s, stored } = await storedAttempt()
   s.publications.push(failure('INVALID_STATEMENT'), failure('INVALID_STATEMENT'))
@@ -386,9 +423,9 @@ test('removing the row lifts a consistency block without recover', async () => {
   expect(s.published).toHaveLength(3)
 })
 
-function awaitingIntent(publishID: string) {
+function awaitingIntent(publishID: string, owed: Array<string> = []) {
   return encodeOwedIntent({
-    owed: [],
+    owed,
     awaitingBootstrap: {
       publishID,
       attemptID: 'stored-attempt',

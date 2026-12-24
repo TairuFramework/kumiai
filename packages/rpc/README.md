@@ -214,6 +214,17 @@ peer cannot tell an entry whose `onAccepted` already ran from one whose process 
 Welcome goes out again - at-least-once, by design. Replay skips `adoptJournalled` when the installed
 epoch is past the journal's framing epoch (unanchored) or the installed child matches (anchored).
 
+A pass over the commit log that fails, for example because a journal read fails, is tried again after
+a wait that doubles up to one minute, until it works or the peer is disposed. A pass is the whole
+sequence: journal replay, ledger check, the end of a rejoin that waits for its ledger, the commit walk and
+the delivery of app messages. It then listens on the topics of the installed epoch if it does not yet do so.
+Only a pass that completes all of it ends the retry. There is one retry at a time, and it also asks again for
+a ledger that is incomplete, also after a recovery that ended without one. If an unanchored peer
+fails to start with an `unavailable` or `outcomeUnknown` error before it opens its commit log, the start
+is tried again in the same way, and calls made in between reject with the error of the last start.
+A failed start of an anchored peer is not tried again once its anchor has been read.
+Both are reported through the `kumiai.rpc` logger.
+
 The peer requests **28 days** of retention for both the commit and app logs by default, two days
 below the reference hub ceiling. A hub refuses retention above its ceiling rather than clamping.
 
@@ -241,7 +252,9 @@ peer's `localEpoch`, a `kind`, and a `confidence`. `claimedEpoch` comes from the
 `consumer`) stay the same. A failure has reason `no-responder`, `deadline`, `bootstrap-failed`,
 `disposed`, `log-closed` or `error`; `error` includes the thrown value. Success means both the rejoin and ledger
 bootstrap completed. If a rejoin landed but bootstrap failed, a later lane operation can finish it
-and emit `bootstrapped` with that failed attempt's ID. This closes the stranded episode.
+and emit `bootstrapped` with that failed attempt's ID. This closes the stranded episode. The event is sent
+once, also when the write that ends the bootstrap was stored but its reply was lost. It is not kept across a
+restart: a peer that stops between that write and the event does not send it later.
 
 `started` is dispatched asynchronously as the attempt begins, before any rendezvous reply or
 terminal event is required. It can arrive while the attempt is waiting on a port call; an observer
@@ -259,7 +272,12 @@ Automatic healing and calls to `recover()` share one in-flight attempt. Joiners 
 error. They do not start another attempt. Owed `reenact` entries stay owed until the applied MLS
 ledger holds them. `recover()`, `commit()` and `replay()` hand each out at most once per peer
 instance, so a direct `recover()` can return entries from an earlier automatic heal. After a
-restart the same entries can come back: re-enact them idempotently.
+restart the same entries can come back: re-enact them idempotently, or release them first.
+
+`releaseReenact(tokens)` removes entries from the stored intent. Call it once the host has durably taken
+over an entry, and before it reports the outcome of that entry. A released entry is not handed out again,
+also after a restart. If the call rejects, the entry may still be stored: call it again. Unknown tokens are ignored.
+An intent that cannot be read is left as it is, so its entries can come back after the host repairs it.
 
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
@@ -454,6 +472,7 @@ Behaviour:
 
 - Startup, reconnect and adoptedRotation checks can lift security blocks. `hostRequest` never does.
 - Transient failures keep retry armed, with or without duties. Until a first check succeeds, publication stays blocked.
+- During genesis verification only a `GroupMLS.readEpoch()` that itself rejects with an `unavailable` or `outcomeUnknown` error counts as transient (`HubActivationError` with phase `genesis` and `isTemporary` true). The group stays blocked until verification passes. Every other genesis failure stops the checks, and a category found only in the `cause` of the error does not count.
 - Signer faults report failed without blocking publication.
 - After approval following null, call `peer.reconcileAdoptions()`, or standalone `reconcile({ trigger: 'hostRequest' })`. Requests during a pass coalesce into one further pass. A transient `hostRequest` failure restores the preceding state and rejects to the caller.
 - A changed statement or key aborts the open request and queues at most one replacement, so a changing hub cannot cause a signing loop.

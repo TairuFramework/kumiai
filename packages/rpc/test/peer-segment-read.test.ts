@@ -6,6 +6,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 import { encodeAppAAD } from '../src/app-aad.js'
 import { createAppLane } from '../src/app-lane.js'
 import { PeerDisposedError } from '../src/errors.js'
+import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { createHubMux, type FetchGuard } from '../src/hub-mux.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createAnchoredApplyFixture, disposeAnchoredApply } from './fixtures/anchored-apply.js'
@@ -447,23 +448,23 @@ describe('no read is requested', () => {
     const { member } = await rejoinWithoutLedger(hub)
     const fetched = vi.spyOn(hub, 'fetchTopic')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const timers = vi.spyOn(globalThis, 'setTimeout')
     const reads = () =>
       fetched.mock.calls.filter(
         ([params]) => params.subscriberDID === 'alice' && params.topicID === chatTopic(3),
       )
     const recovering = member.peer.recover().then((result) => {
-      timers.mockClear()
-      return { result, fetches: fetched.mock.calls.length, published: hub.published.length }
+      return { result, published: hub.published.length }
     })
     await vi.advanceTimersByTimeAsync(300_000)
-    const { result, fetches, published } = await recovering
+    const { result, published } = await recovering
     expect(result.advanced).toBe(false)
     expect(member.mls.epoch()).toBe(3)
     expect(reads()).toEqual([])
-    expect(timers).not.toHaveBeenCalled()
-    expect(fetched).toHaveBeenCalledTimes(fetches)
-    expect(hub.published).toHaveLength(published)
+    const sent = hub.published.slice(published).filter(({ senderDID }) => senderDID === 'alice')
+    expect(sent.length).toBeGreaterThan(2)
+    expect(new Set(sent.map(({ payload }) => decodeHandshakeFrame(payload).kind))).toEqual(
+      new Set([HANDSHAKE_KIND.ledgerRequest]),
+    )
   })
 
   test('by a lane that ends its read because the log closed', async () => {

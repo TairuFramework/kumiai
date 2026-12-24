@@ -76,6 +76,11 @@ export function createPeerLane(params: PeerLaneParams): PeerLane {
     }
   }
 
+  const healAfterRepair = (wasBlocked: boolean): void => {
+    if (!wasBlocked || recoveryBlock() != null || state.bootstrapHealRequested) return
+    queueMicrotask(() => void healIfRequested())
+  }
+
   let commitTail: Promise<void> = Promise.resolve()
   const runSerial = <T>(fn: () => Promise<T>): Promise<T> => {
     let wasBlocked = false
@@ -98,13 +103,13 @@ export function createPeerLane(params: PeerLaneParams): PeerLane {
     return op.then(
       (value) => {
         flushHostOutbox()
-        if (wasBlocked && recoveryBlock() == null) queueMicrotask(() => void healIfRequested())
+        healAfterRepair(wasBlocked)
         state.logDelivery?.trigger()
         return value
       },
       (error: unknown) => {
         flushHostOutbox()
-        if (wasBlocked && recoveryBlock() == null) queueMicrotask(() => void healIfRequested())
+        healAfterRepair(wasBlocked)
         state.logDelivery?.trigger()
         throw error
       },

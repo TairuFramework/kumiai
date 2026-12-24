@@ -59,6 +59,8 @@ import { createFakeCrypto, fakeEpochSecret } from './fake-crypto.js'
 import { createMemoryGroupMLS, type MemoryGroupMLS, memoryNextLineage } from './memory-group-mls.js'
 import { createMemoryAppOutbox } from './outbox.js'
 
+const installedGeneration = {}
+
 export async function recoveryFlowFixture(
   options: { localEpoch?: number; parentEpoch?: number; distinctBranches?: boolean } = {},
 ) {
@@ -354,7 +356,7 @@ export async function recoveryFlowFixture(
       suppress: undefined,
       runtime: undefined,
       appLogRetentionSeconds: 60,
-      anchor: () => slot.anchor,
+      installed: () => ({ anchor: slot.anchor, epoch: 0, generation: installedGeneration }),
       sealBarrier: () => undefined,
       sealError: () => undefined,
       isDisposed: () => controller.signal.aborted,
