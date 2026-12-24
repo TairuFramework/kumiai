@@ -422,6 +422,10 @@ entries the commit appended, repeats kept. `MissingLedgerEntriesError`, resolver
 faults propagate: map them to a throw from `processCommit`, never to `advanced: false`, which the peer
 steps over as a commit it will never apply.
 
+## Recovery in groups managed by their creator
+
+In a group with `creatorManaged`, `applyRecovery` returns `null` for a reply that is not from an admin in the roster of the requester, and for a reply whose ledger lacks a removal note that the requester already holds. A `confirmed` verdict from anyone but such an admin is `advisory`. While the roster has no admin besides the creator, every current member counts. An incomplete ledger can hide a manager, so then only the known admins count. `trustedResponders()` returns the DIDs that count, or `null` in groups without the setting.
+
 ## Recovery secret
 
 `exportRecoverySecret` defaults to `deriveRecoverySecret`, the anchor KDF. A host whose groups

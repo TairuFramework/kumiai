@@ -8,6 +8,7 @@ import {
   confirmationTag,
   type DeviceRegistry,
   type GroupHandle,
+  isGroupCreator,
   joinGroupExternal,
   LeafBindingError,
   MLSErrors,
@@ -43,6 +44,16 @@ export type VerdictJudgeParams = {
   sourceTree: TreeView
   known: DeviceRegistry
   requestID: string
+  trustedResponders: Array<string> | null
+}
+
+export async function readTrustedResponders(group: GroupHandle): Promise<Array<string> | null> {
+  const { anchor, roster } = group
+  if (anchor.creatorManaged !== true) return null
+  const members = group.listMembers().map(({ id }) => normalizeDID(id))
+  const admins = members.filter((did) => roster.roles.get(did) === 'admin')
+  const hasManager = admins.some((did) => !isGroupCreator(anchor, did))
+  return hasManager || !(await group.isLedgerComplete()) ? admins : members
 }
 
 type BoundRecoveryCommit = { position: string; commitDigest: string; tag?: string }
@@ -165,6 +176,8 @@ export function createRecoveryBindingState({
       return binding != null && (await usable(group, binding)) ? 'ready' : 'renewal-required'
     },
     async join(group: GroupHandle, reply: RecoveryReply) {
+      const trustedResponders = await readTrustedResponders(group)
+      if (trustedResponders?.includes(normalizeDID(reply.signer)) === false) return null
       if (!prepared) {
         prepared = true
         binding = held(group)
@@ -182,6 +195,10 @@ export function createRecoveryBindingState({
           resync: true,
           controller,
           beforeBinding: async ({ pending, source }) => {
+            for (const did of group.removedDIDs) {
+              if (!source.removedDIDs.has(did))
+                throw new Error('The recovery reply lacks a known removal')
+            }
             if (group.anchor.controller == null) return
             await assertRetainsKnownEffects({
               controller: group.anchor.controller,
@@ -212,19 +229,21 @@ export function createRecoveryBindingState({
             resolveLedgerEntries: group.resolveLedgerEntries,
             onLedgerEntries: group.onLedgerEntries,
           },
-          ...(group.anchor.controller == null ? {} : { ledgerEntries: reply.ledger }),
+          ...(group.anchor.controller == null && group.anchor.creatorManaged !== true
+            ? {}
+            : { ledgerEntries: reply.ledger }),
         })
       }
       const candidate = async (binding?: RecoveryBindingResult) => {
         const result = await build(binding)
         const carried = current(result.group)
         const id = carried == null ? undefined : bindingID(carried)
-        return { ...result, markBindingUnusable: () => markBindingUnusable(id) }
+        return { ...result, trustedResponders, markBindingUnusable: () => markBindingUnusable(id) }
       }
       try {
         return await candidate(binding)
       } catch (error) {
-        if (MLSErrors.isDirect(error, 'CONTROLLER_HEAD_UNAVAILABLE')) throw error
+        if (MLSErrors.isDirect(error, 'CONTROLLER_HEAD_UNAVAILABLE', 'REMOVED_MEMBER')) throw error
         if (
           !signerEligible ||
           group.anchor.controller == null ||
@@ -255,7 +274,7 @@ export function createRecoveryBindingState({
 }
 
 export function createVerdictJudge(params: VerdictJudgeParams) {
-  const { group, sourceTree, known, requestID, now } = params
+  const { group, sourceTree, known, requestID, now, trustedResponders } = params
   let tuple: BoundRecoveryCommit | undefined
   return {
     async confirmationKey({ position, commitDigest }: PendingRecoveryConfirmationKeyParams) {
@@ -291,7 +310,10 @@ export function createVerdictJudge(params: VerdictJudgeParams) {
         }))
           ? 'authoritative'
           : 'advisory'
-      if (verdict.verdict === 'confirmed') return 'authoritative'
+      if (verdict.verdict === 'confirmed')
+        return trustedResponders?.includes(normalizeDID(signer)) === false
+          ? 'advisory'
+          : 'authoritative'
       for (const leaf of sourceTree.leaves()) {
         try {
           if (normalizeDID(parseMLSCredentialIdentity(leaf.identity).id) === normalizeDID(signer))

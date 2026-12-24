@@ -23,7 +23,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes, equalBytes } from '@sozai/bytes'
 import { fromB64U, toB64U } from '@sozai/codec'
 
-import { readGroupAnchorExtension, readHubAnchorKeys } from './anchor.js'
+import { type GroupAnchor, readGroupAnchorExtension, readHubAnchorKeys } from './anchor.js'
 import { nativeContext } from './engine/native-state.js'
 import {
   type CanonicalGroupInfo,
@@ -231,13 +231,17 @@ type AttestedGroupInfo = {
   ledger?: Uint8Array
 }
 
-function unframeAttestedGroupInfo(bytes: Uint8Array, lifecycle: boolean): AttestedGroupInfo {
+function repliesWithLedger(anchor: GroupAnchor): boolean {
+  return anchor.controller != null || anchor.creatorManaged === true
+}
+
+function unframeAttestedGroupInfo(bytes: Uint8Array, withLedger: boolean): AttestedGroupInfo {
   if (bytes.length < 4) throw new Error('attested GroupInfo frame is truncated')
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const length = view.getUint32(0, false)
   if (4 + length > bytes.length) throw new Error('attested GroupInfo frame is truncated')
   const attestation = new TextDecoder().decode(bytes.subarray(4, 4 + length))
-  if (!lifecycle) return { attestation, groupInfo: bytes.slice(4 + length) }
+  if (!withLedger) return { attestation, groupInfo: bytes.slice(4 + length) }
   if (8 + length > bytes.length) throw new Error('attested GroupInfo frame is truncated')
   const groupInfoLength = view.getUint32(4 + length, false)
   const end = 8 + length + groupInfoLength
@@ -518,8 +522,9 @@ export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8A
       parentKey: encodeMultibase(delegated.parentKey),
     }
   }
-  const ledger =
-    group.anchor.controller == null ? undefined : encodeLedgerTokens(await group.getLedger())
+  const ledger = repliesWithLedger(group.anchor)
+    ? encodeLedgerTokens(await group.getLedger())
+    : undefined
 
   const signed = await authorityIdentity(identity).signAuthorityToken<ResponderAttestation>({
     payload: {
@@ -741,7 +746,7 @@ export async function openRecoveryGroupInfo(
   try {
     ;({ attestation, groupInfo, ledger } = unframeAttestedGroupInfo(
       plaintext,
-      group.anchor.controller != null,
+      repliesWithLedger(group.anchor),
     ))
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).

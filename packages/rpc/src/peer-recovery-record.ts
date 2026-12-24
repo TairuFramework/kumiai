@@ -184,6 +184,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
       port,
       ratchet: async () => {
         state.stranded = false
+        state.commitsUnproven = false
         state.healRequested = false
       },
       identity: {

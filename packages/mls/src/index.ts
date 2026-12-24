@@ -42,6 +42,12 @@ export { effectDelta, type FoldOk, ingestControllerLog } from './controller-inge
 export type { MemberDropIndicesParams } from './controller-log.js'
 export { currentChainSegment, memberDropIndices } from './controller-log.js'
 export {
+  type CreatorRuleParams,
+  type CreatorRuleResult,
+  checkCreatorRule,
+  isGroupCreator,
+} from './creator-rule.js'
+export {
   type ControllerBinding,
   type ControllerHeadRef,
   didFromCredential,
@@ -129,6 +135,8 @@ export {
   type LeafLapsedReason,
   RecoveryKnowledgeError,
   type RecoveryKnowledgeReason,
+  RemovedMemberError,
+  type RemovedMemberErrorParams,
   RevokeProofError,
   type RevokeProofReason,
   StandaloneProposalRefusedError,
@@ -375,9 +383,10 @@ export {
   type RemovedEffect,
   type RemovedMember,
 } from './member-root.js'
-export type { DefaultCommitPolicyParams } from './policy.js'
+export type { CheckCreatorManagedChangeParams, DefaultCommitPolicyParams } from './policy.js'
 export {
   type CommitPolicyContext,
+  checkCreatorManagedChange,
   defaultCommitPolicy,
   MissingLedgerEntriesError,
 } from './policy.js'
@@ -462,6 +471,12 @@ export {
   registrySeed,
   revocationOf,
 } from './registry.js'
+export {
+  type EnactedRemoval,
+  isRemovalValue,
+  REMOVAL_ENTRY_TYPE,
+  type RemovalValue,
+} from './removal-entry.js'
 export type { FoldAdminRosterParams, FoldRosterParams } from './roster.js'
 export {
   type AdminRosterState,
@@ -473,6 +488,7 @@ export {
   ROLE_ENTRY_TYPE,
   type RoleValue,
   type RosterState,
+  type RosterValue,
   roleReducer,
   selectRoleEntries,
 } from './roster.js'

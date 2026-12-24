@@ -1,6 +1,6 @@
 import { Transport, type TransportType } from '@enkaku/transport'
 import type { ChainNodeStatus, HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
-import { AbortInterruption, TimeoutInterruption } from '@sozai/async'
+import { AbortInterruption, raceSignal, TimeoutInterruption } from '@sozai/async'
 import type { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
 import type { FromSchema } from '@sozai/schema'
@@ -225,6 +225,7 @@ export function createHubTunnelTransport<R, W>(
 
   let abortHandler: (() => void) | undefined
   let torndown = false
+  const lifetime = new AbortController()
   let readableController: ReadableStreamDefaultController<R> | undefined
   let lastActivity = monotonicNow()
   let idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -301,9 +302,10 @@ export function createHubTunnelTransport<R, W>(
     await publish()
   }
 
-  const releaseResources = (): void => {
+  const releaseResources = (error?: unknown): void => {
     if (torndown) return
     torndown = true
+    lifetime.abort(error ?? new Error('Hub tunnel transport torn down'))
     clearIdleTimer()
     clearReconnectTimer()
     if (unsubscribeEvents != null) {
@@ -327,7 +329,7 @@ export function createHubTunnelTransport<R, W>(
 
   const teardown = (error?: unknown): void => {
     if (torndown) return
-    releaseResources()
+    releaseResources(error)
     void sendSessionEnd().catch(() => {})
     if (error !== undefined && readableController != null) {
       try {
@@ -470,7 +472,7 @@ export function createHubTunnelTransport<R, W>(
           'hub-tunnel: cannot send before session is established',
         )
       }
-      await subscribed
+      await raceSignal(subscribed, lifetime.signal).catch(() => {})
       if (torndown) {
         throw new Error('Hub tunnel transport torn down')
       }
@@ -482,11 +484,12 @@ export function createHubTunnelTransport<R, W>(
         body: value as unknown as Extract<HubFrame, { kind: 'message' }>['body'],
       }
       try {
-        await hub.publish({
+        const published = hub.publish({
           senderDID: localDID,
           topicID: sendTopicID,
           payload: encodeFrame(frame),
         })
+        await raceSignal(published, lifetime.signal)
       } catch (cause) {
         teardown(new Error('Hub tunnel write failed', { cause }))
         throw cause

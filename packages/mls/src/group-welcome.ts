@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
 import { advanceTokenSet, citedTokenDigests, tokenSetOf } from './capability-tokens.js'
+import { assertCreatorManagedMembers } from './creator-managed-join.js'
 import type { ControllerBinding, MemberCredential } from './credential.js'
 import { createControllerHeadCache } from './embedded-resolver.js'
 import { joinEngineExternal, joinEngineWelcome } from './engine/join.js'
@@ -11,6 +12,7 @@ import { LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import {
+  assertCreatorManagedChange,
   buildCommitPolicyContext,
   createGroupHandle,
   engineStateFor,
@@ -106,6 +108,15 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
       throw new Error('processWelcome: the invite carries no role entry naming this identity')
   }
   await group.applyLedgerEntries(invite.ledgerEntries, { ...params, controllerHeadCache })
+  assertCreatorManagedMembers({
+    anchor: group.anchor,
+    groupID: group.groupID,
+    ownDID: identity.id,
+    members: group.listMembers(),
+    roster: group.roster,
+    removed: group.removedDIDs,
+    ledgerComplete: true,
+  })
   await validateWelcomeTree(group, {
     controllerHeadCache,
     registry: group.registry,
@@ -226,6 +237,16 @@ export async function joinGroupExternal(
       yield: params.yield,
       pending: group,
     })
+  } else {
+    assertCreatorManagedMembers({
+      anchor,
+      groupID: before.groupID,
+      ownDID: identity.id,
+      members: before.listMembers(),
+      roster: before.roster,
+      removed: before.removedDIDs,
+      ledgerComplete: false,
+    })
   }
   advanceTokenSet({
     held: new Map(),
@@ -243,6 +264,14 @@ export async function joinGroupExternal(
     controller: controller,
     nowSeconds: Math.floor(params.now() / 1000),
   })
+  const policyContext = buildCommitPolicyContext(before, {
+    baseRoster: before.roster,
+    candidateRoster: before.roster,
+    entryIDs: [],
+    enactedDeviceEntries: [],
+    enactedRemovals: [],
+    externalCommitDID: identity.id,
+  })
   const gate = await prepareGate({
     controllerHeadCache,
     tokens: { held: before.capabilityTokens, carried: tokenSetOf(options?.capabilityTokens ?? []) },
@@ -250,14 +279,11 @@ export async function joinGroupExternal(
     group: before,
     entries: [],
     candidateRegistry: before.registry,
-    context: buildCommitPolicyContext(before, {
-      baseRoster: before.roster,
-      candidateRoster: before.roster,
-      entryIDs: [],
-      enactedDeviceEntries: [],
-    }),
+    context: policyContext,
   })
-  await gate.check(facts(engineStateFor(before)))
+  const incoming = facts(engineStateFor(before))
+  await gate.check(incoming)
+  assertCreatorManagedChange(incoming, policyContext)
   await gate.postApply(newState)
   await validateWelcomeTree(group, {
     controllerHeadCache,

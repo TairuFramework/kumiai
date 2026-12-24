@@ -873,6 +873,7 @@ test.each(['direct', 'membership'] as const)(
         candidateRoster: f.group.roster,
         entryIDs: [],
         enactedDeviceEntries: [],
+        enactedRemovals: [],
       }),
     })
     const check = async () =>

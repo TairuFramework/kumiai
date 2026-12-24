@@ -195,6 +195,7 @@ export {
 } from './ledger-entries.js'
 export type { AppOutboxCleared, EpochFloor } from './log-delivery.js'
 export {
+  type CommitCatchUp,
   createGroupPeer,
   type GroupPeer,
   type GroupPeerAdoptionMethods,

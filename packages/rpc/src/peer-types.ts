@@ -216,6 +216,8 @@ export type GroupPeerCommitParams = {
   holdLogSends?: true
 }
 
+export type CommitCatchUp = 'current' | 'stranded' | 'closed'
+
 export type GroupPeerLeaveLogParams = {
   read: boolean
 }
@@ -234,6 +236,7 @@ export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>>
     retryAppDelivery: (topicID?: string) => Promise<void>
     commit: (params: GroupPeerCommitParams) => Promise<LaneResult>
     replay: () => Promise<LaneResult>
+    catchUpCommits: () => Promise<CommitCatchUp>
     leaveLog: (params: GroupPeerLeaveLogParams) => Promise<LaneResult>
     recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
     releaseReenact: (tokens: Array<string>) => Promise<void>

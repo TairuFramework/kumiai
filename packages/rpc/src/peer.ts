@@ -20,6 +20,7 @@ import { hubPublicationProof } from './hub-proof.js'
 import { createAnchorRotation } from './peer-anchor-rotation.js'
 import { createAnchored } from './peer-anchored.js'
 import { createAppDelivery } from './peer-app-delivery.js'
+import { createCatchUp } from './peer-catch-up.js'
 import { createCommitCursor } from './peer-commit-cursor.js'
 import { createCommitLane } from './peer-commit-lane.js'
 import { createCommitWalk } from './peer-commit-walk.js'
@@ -50,6 +51,7 @@ import { createTopicResolver } from './topic-resolver.js'
 const report = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
 
 export {
+  type CommitCatchUp,
   DEFAULT_APP_LOG_RETENTION_SECONDS,
   DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
   type GroupPeer,
@@ -354,6 +356,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     replayJournal: () => replayJournal(),
     rebuildEpoch,
     reconcileCommits: () => commitWalk.reconcileCommits(),
+    whenCurrent: (run) => catchUp.whenCurrent(run),
     isStranded,
     isLogClosed,
   })
@@ -587,6 +590,28 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       ledgerBootstrap.finishGathers()
       handshakes.closeLog()
     },
+  })
+
+  const catchUp = createCatchUp({
+    state,
+    host: params,
+    lane,
+    commitCursor,
+    commitWalk,
+    ledgerBootstrap,
+    localDID,
+    monotonicNow,
+    recoveryTimeoutMs,
+    configured: () => configured,
+    ready: () => ready,
+    replayJournal,
+    rebuildEpoch,
+    isEpochOutdated: epochRuntime.isOutdated,
+    owePass: pass.owe,
+    recoveryBlock: recovery.recoveryBlock,
+    healIfRequested: recovery.healIfRequested,
+    isLogClosed,
+    assertLive,
   })
 
   const { composeAnchored } = createAnchored({
@@ -848,6 +873,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
     commit: commitLane.commit,
     replay: commitLane.replay,
+    catchUpCommits: catchUp.catchUpCommits,
     leaveLog: closedLog.leaveLog,
     recover: recovery.recover,
     releaseReenact: async (tokens) => {

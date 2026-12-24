@@ -34,6 +34,7 @@ export type GroupAnchor = {
   hubGenesis?: string
   hubInitialController?: string
   salt?: string
+  creatorManaged?: true
   app?: unknown
 }
 
@@ -117,6 +118,9 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
   if ('salt' in record && (typeof record.salt !== 'string' || !CANONICAL_SALT.test(record.salt))) {
     return null
   }
+  if ('creatorManaged' in record && (record.creatorManaged !== true || 'controller' in record)) {
+    return null
+  }
 
   const anchor: GroupAnchor = { creatorDID: record.creatorDID, version: record.version }
   if (typeof record.controller === 'string') anchor.controller = record.controller
@@ -127,6 +131,7 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
   if (typeof record.hubInitialController === 'string')
     anchor.hubInitialController = record.hubInitialController
   if (typeof record.salt === 'string') anchor.salt = record.salt
+  if (record.creatorManaged === true) anchor.creatorManaged = true
   if (record.version <= CURRENT_VERSION && 'app' in record && record.app !== undefined) {
     anchor.app = record.app
   }
@@ -143,6 +148,7 @@ export function buildGroupAnchorExtension(anchor: GroupAnchor): GroupExtension {
 export type BuildCurrentGroupAnchorExtensionParams = {
   creatorDID: string
   hub?: HubAnchorKeys
+  creatorManaged?: boolean
   app?: unknown
   runtime?: Runtime
 }
@@ -150,6 +156,7 @@ export type BuildCurrentGroupAnchorExtensionParams = {
 export function buildCurrentGroupAnchorExtension({
   creatorDID,
   hub,
+  creatorManaged,
   app,
   runtime,
 }: BuildCurrentGroupAnchorExtensionParams): GroupExtension {
@@ -164,6 +171,7 @@ export function buildCurrentGroupAnchorExtension({
             ? {}
             : { hubInitialController: toB64U(hub.initialControllerKey) }),
         }),
+    ...(creatorManaged === true ? { creatorManaged } : {}),
     app,
   })
 }

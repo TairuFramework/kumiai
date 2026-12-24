@@ -19,6 +19,7 @@ import {
   type TokenSet,
   tokenSetOf,
 } from './capability-tokens.js'
+import { assertCreatorManagedMembers } from './creator-managed-join.js'
 import type { ResolveControllerChain } from './credential.js'
 import {
   type GroupMember,
@@ -135,6 +136,8 @@ import {
 import type { ProofRef } from './member-root.js'
 import {
   type CommitPolicyContext,
+  checkCreatorManagedChange,
+  creatorManagedRefusal,
   defaultCommitPolicy,
   MissingLedgerEntriesError,
 } from './policy.js'
@@ -153,6 +156,7 @@ import {
   recordedLogOf,
   revocationOf,
 } from './registry.js'
+import { type EnactedRemoval, enactedRemovalsIn } from './removal-entry.js'
 import type { RosterState } from './roster.js'
 import type {
   CommitPolicy,
@@ -172,6 +176,7 @@ type FoldedControl = {
   roster: RosterState
   registry: DeviceRegistry
   hub: HubValue | null
+  removed: ReadonlySet<string>
   admission: SendAdmission | undefined
 }
 type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedControl }
@@ -327,6 +332,7 @@ type CommitCapture = {
   rejected?: RejectedCommit
   proofError?: RevokeProofError
   bindingError?: LeafBindingError
+  ruleError?: Error
   reason?: CommitRejectionReason
 }
 
@@ -597,6 +603,7 @@ export class GroupHandle {
   #roster: RosterState
   #registry: DeviceRegistry
   #hub: HubValue | null
+  #removed: ReadonlySet<string>
   #admission: SendAdmission | undefined
   #lastTransition: LeafTransition | null
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
@@ -636,6 +643,7 @@ export class GroupHandle {
         roster: source.#roster,
         registry: source.#registry,
         hub: source.#hub,
+        removed: source.#removed,
         admission: source.#admission,
       })
       this.#anchor = snapshot.anchor
@@ -644,6 +652,7 @@ export class GroupHandle {
       this.#roster = snapshot.roster
       this.#registry = snapshot.registry
       this.#hub = snapshot.hub
+      this.#removed = snapshot.removed
       this.#admission = Object.freeze(snapshot.admission)
       for (const [index, held] of source.#ledger.entries()) {
         const copied = this.#ledger[index]
@@ -662,6 +671,7 @@ export class GroupHandle {
       this.#roster = control.roster
       this.#registry = control.registry
       this.#hub = control.hub
+      this.#removed = control.removed
       this.#admission = control.admission
     }
     const anchor = this.#anchor
@@ -869,6 +879,10 @@ export class GroupHandle {
     return this.#hub == null ? null : { ...this.#hub }
   }
 
+  get removedDIDs(): ReadonlySet<string> {
+    return this.#removed
+  }
+
   async settleAdvisory(): Promise<'ok' | 'prompt' | 'blocked'> {
     const controller = this.#anchor.controller
     const log =
@@ -1064,6 +1078,7 @@ export class GroupHandle {
       this.#roster = folded.roster
       this.#registry = registry
       this.#hub = folded.hub
+      this.#removed = folded.removed
       this.#admission = admission
       if (this.#pendingControlEvents != null) {
         this.emitControlEvents(appended.filter(({ entry }) => entry.type === DEVICE_ENTRY_TYPE))
@@ -1163,6 +1178,7 @@ export class GroupHandle {
         roster: this.#roster,
         registry: this.#registry,
         hub: this.#hub,
+        removed: this.#removed,
         admission: this.#admission,
       }
       const folded =
@@ -1178,6 +1194,15 @@ export class GroupHandle {
             yield: opts?.yield,
           },
         }))
+      assertCreatorManagedMembers({
+        anchor: this.#anchor,
+        groupID: this.groupID,
+        ownDID: this.#credential.id,
+        members: this.#iterateMembers(),
+        roster: folded.roster,
+        removed: folded.removed,
+        ledgerComplete: true,
+      })
       const registry = await registryWithTreeBindings({
         registry: folded.registry,
         tree: stateLeafTree(this.#checkpoint.state),
@@ -1214,6 +1239,7 @@ export class GroupHandle {
       this.#roster = folded.roster
       this.#registry = registry
       this.#hub = folded.hub
+      this.#removed = folded.removed
       this.#admission = admission
       try {
         await opts?.persist?.(this)
@@ -1225,6 +1251,7 @@ export class GroupHandle {
         this.#roster = previous.roster
         this.#registry = previous.registry
         this.#hub = previous.hub
+        this.#removed = previous.removed
         this.#admission = previous.admission
         throw error
       }
@@ -1312,20 +1339,24 @@ export class GroupHandle {
   ): Promise<{ frame: Uint8Array; epoch: bigint }> {
     if (options?.persist == null) throw new Error('Self-removal requires persistence')
     return mutexFor(this).run(async () => {
+      const context = buildCommitPolicyContext(this, {
+        baseRoster: this.#roster,
+        candidateRoster: this.#roster,
+        entryIDs: [],
+        enactedDeviceEntries: [],
+        enactedRemovals: [],
+      })
       const gate = await prepareLifecycleGate({
         controllerHeadCache: createControllerHeadCache(),
         group: this,
         yield: options?.yield,
         entries: [],
         candidateRegistry: this.#registry,
-        context: buildCommitPolicyContext(this, {
-          baseRoster: this.#roster,
-          candidateRoster: this.#roster,
-          entryIDs: [],
-          enactedDeviceEntries: [],
-        }),
+        context,
       })
-      await gate.check(selfRemovalFacts(this.#checkpoint.state))
+      const incoming = selfRemovalFacts(this.#checkpoint.state)
+      await gate.check(incoming)
+      assertCreatorManagedChange(incoming, context)
       const prior = this.#checkpoint
       const transition = await reserveHandshake({ ...prior, context: this.#context })
       this.#checkpoint = { state: transition.next, reservation: transition.reservation }
@@ -1530,6 +1561,7 @@ export class GroupHandle {
     let candidateRoster: RosterState = this.#roster
     let candidateRegistry: DeviceRegistry = this.#registry
     let candidateHub = this.#hub
+    let candidateRemoved = this.#removed
     let surfaced: Array<VerifiedLedgerEntry> = []
     let acceptedEntries: Array<LedgerLogEntry> = []
     let envelopeIDs: Array<string> = []
@@ -1587,9 +1619,11 @@ export class GroupHandle {
             tokens,
             crypto: this.#crypto,
             yield: opts?.yield,
+            anchor: this.#anchor,
             baseRoster: this.#roster,
             baseRegistry: this.#registry,
             baseHub: this.#hub,
+            baseRemoved: this.#removed,
             entries: ordered,
             groupID: this.groupID,
             context:
@@ -1607,6 +1641,7 @@ export class GroupHandle {
             candidateRoster = foldResult.roster
             candidateRegistry = foldResult.registry
             candidateHub = foldResult.hub
+            candidateRemoved = foldResult.removed
             surfaced = foldResult.surfaced
             acceptedEntries = ordered
 
@@ -1654,6 +1689,7 @@ export class GroupHandle {
       candidateRoster,
       entryIDs: envelopeIDs,
       enactedDeviceEntries,
+      enactedRemovals: enactedRemovalsIn(acceptedEntries.map(({ verified }) => verified)),
       ...(externalCommitDID !== undefined && { externalCommitDID }),
     })
 
@@ -1727,6 +1763,10 @@ export class GroupHandle {
         return 'reject'
       }
       const projected = toIncomingChange(incoming)
+      if (checkCreatorManagedChange({ incoming: projected, context }) === 'reject') {
+        capture.ruleError = creatorManagedRefusal()
+        return 'reject'
+      }
       if (callerPolicy != null) return callerPolicy(projected, context)
       return this.#anchor.controller == null
         ? defaultCommitPolicy({ incoming: projected, context })
@@ -1786,6 +1826,7 @@ export class GroupHandle {
       this.#roster = candidateRoster
       this.#registry = registry
       this.#hub = candidateHub
+      this.#removed = candidateRemoved
       this.#admission = admission
       const emit = () => {
         this.#notifyAccepted(
@@ -1992,7 +2033,7 @@ export class GroupHandle {
           senderLeafIndex: capture.rejected?.senderLeafIndex,
           reason: capture.reason ?? 'policy',
         })
-        const cause = capture.proofError ?? capture.bindingError
+        const cause = capture.proofError ?? capture.bindingError ?? capture.ruleError
         if (cause != null) rejection.cause = cause
         throw rejection
       }
@@ -2029,6 +2070,7 @@ export class GroupHandle {
       const previousRoster = this.#roster
       const previousRegistry = this.#registry
       const previousHub = this.#hub
+      const previousRemoved = this.#removed
       const previousTransition = this.#lastTransition
       this.#lastTransition =
         leafTransition({
@@ -2058,6 +2100,7 @@ export class GroupHandle {
         this.#roster = previousRoster
         this.#registry = previousRegistry
         this.#hub = previousHub
+        this.#removed = previousRemoved
         this.#admission = previousAdmission
         this.#lastTransition = previousTransition
         throw error
@@ -2076,6 +2119,7 @@ export function buildCommitPolicyContext(
     candidateRoster: RosterState
     entryIDs: Array<string>
     enactedDeviceEntries: Array<{ subject: string; op: DeviceOp }>
+    enactedRemovals: Array<EnactedRemoval>
     externalCommitDID?: string
   },
 ): CommitPolicyContext {
@@ -2103,8 +2147,27 @@ export function buildCommitPolicyContext(
     enactedDeviceEntries: args.enactedDeviceEntries,
     enactsOnlyDeviceEntries:
       args.entryIDs.length > 0 && args.enactedDeviceEntries.length === args.entryIDs.length,
+    removedDIDs: handle.removedDIDs,
+    enactedRemovals: args.enactedRemovals,
+    ...(handle.anchor.creatorManaged === true && { creatorDID: handle.anchor.creatorDID }),
     ...(args.externalCommitDID !== undefined && { externalCommitDID: args.externalCommitDID }),
   }
+}
+
+export function assertCreatorManagedChange(
+  facts: IncomingFacts,
+  context: CommitPolicyContext,
+): void {
+  if (context.creatorDID == null) return
+  const incoming = toIncomingChange(facts)
+  if (checkCreatorManagedChange({ incoming, context }) === 'accept') return
+  const committer = incoming.kind === 'commit' ? incoming.committer : incoming.proposal.sender
+  const rejection = new CommitRejectedError({
+    proposals: incoming.kind === 'commit' ? incoming.proposals : [incoming.proposal],
+    senderLeafIndex: committer?.kind === 'member' ? committer.leafIndex : undefined,
+  })
+  rejection.cause = creatorManagedRefusal()
+  throw rejection
 }
 
 export type DeriveGroupParams = {
@@ -2225,7 +2288,14 @@ async function createGroupHandleWithControl({
   const seeded: FoldedGroupHandleParams = {
     ...params,
     crypto,
-    [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, hub: folded.hub, admission },
+    [FOLDED_CONTROL]: {
+      anchor,
+      roster: folded.roster,
+      registry,
+      hub: folded.hub,
+      removed: folded.removed,
+      admission,
+    },
   }
   return new GroupHandle(constructionToken(seeded))
 }

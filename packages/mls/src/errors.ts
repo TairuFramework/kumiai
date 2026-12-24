@@ -262,3 +262,29 @@ export class UnsupportedCiphersuiteError extends CodedError {
     return this.#ciphersuite
   }
 }
+
+export type RemovedMemberErrorParams = { groupID: string; memberDID: string }
+
+export class RemovedMemberError extends CodedError {
+  #groupID: string
+  #memberDID: string
+
+  constructor({ groupID, memberDID }: RemovedMemberErrorParams) {
+    super(
+      MLSErrors.params('REMOVED_MEMBER', {
+        message: `'${memberDID}' was removed from group '${groupID}' and cannot join it again`,
+      }),
+    )
+    this.name = 'RemovedMemberError'
+    this.#groupID = groupID
+    this.#memberDID = memberDID
+  }
+
+  get groupID(): string {
+    return this.#groupID
+  }
+
+  get memberDID(): string {
+    return this.#memberDID
+  }
+}

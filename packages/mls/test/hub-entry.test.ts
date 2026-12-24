@@ -284,6 +284,8 @@ const REFUSED: Array<[string, FoldInput, RegExp]> = [
 describe('foldEnvelope and kumiai.hub', () => {
   const base = {
     tokens: fixtureLookup(),
+    anchor: { version: 1, creatorDID: CREATOR },
+    baseRemoved: new Set<string>(),
     baseRoster: { roles: new Map([[normalizeDID(CREATOR), 'admin' as const]]) },
     baseRegistry: registrySeed(),
     groupID: GROUP_ID,
@@ -381,7 +383,12 @@ describe('authority that changes before a hub entry', () => {
   const late = hubInput({ issuer: Device, value: HUB_B, entryID: 'late' })
 
   test('a commit takes the hub of a device of an admin until the device is revoked', async () => {
-    const base = { tokens: fixtureLookup(), groupID: GROUP_ID }
+    const base = {
+      tokens: fixtureLookup(),
+      anchor,
+      baseRemoved: new Set<string>(),
+      groupID: GROUP_ID,
+    }
     const accepted = await foldEnvelope({
       ...base,
       baseRoster: { roles: new Map([[normalizeDID(CREATOR), 'admin']]) },

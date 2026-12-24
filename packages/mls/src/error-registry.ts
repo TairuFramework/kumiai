@@ -4,6 +4,7 @@ export const MLSErrors = defineErrors('KM', {
   CONTROLLER_HEAD_UNAVAILABLE: 'unavailable',
   LEAF_BINDING_INVALID: 'invalid',
   LEAF_LAPSED: 'invalid',
+  REMOVED_MEMBER: 'denied',
   REVOKE_PROOF_INVALID: 'invalid',
   COMMIT_REJECTED: 'invalid',
   GROUP_STATE_MISMATCH: 'invalid',

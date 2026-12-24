@@ -43,6 +43,7 @@ import {
   createVerdictJudge,
   type RecoveryBinding,
   type RecoveryCandidate,
+  readTrustedResponders,
 } from './recovery.js'
 
 export const groupHandleAccess = new WeakMap<GroupMLS, HandleAccess>()
@@ -248,6 +249,9 @@ export function createGroupMLSWithKeySource({
     },
     async prepareRecovery(): Promise<'ready' | 'renewal-required'> {
       return await access.read((group) => recovery.prepare(group))
+    },
+    async trustedResponders(): Promise<Array<string> | null> {
+      return await access.read(readTrustedResponders)
     },
     async readEpoch(): Promise<number> {
       return await access.read((group) => Number(group.epoch))
@@ -468,6 +472,7 @@ export function createGroupMLSWithKeySource({
           sourceTree: rejoined.sourceTree,
           known: rejoined.knownRegistry,
           requestID,
+          trustedResponders: rejoined.trustedResponders,
         })
         const signer = await createDelegatedRotationSigner({
           child: rejoined.group,
