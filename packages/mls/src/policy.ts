@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
-import { decodeHubStatement, encodeSignedHubStatement, HubStatementError } from '@kumiai/hub-chain'
+import { decodeHubStatement, encodeSignedHubStatement, HubChainErrors } from '@kumiai/hub-chain'
 import { equalBytes } from '@sozai/bytes'
+import { CodedError } from '@sozai/error'
 
 import {
   decodeGroupAnchor,
@@ -90,7 +91,7 @@ export function evaluateGroupContextExtensions(
         if (statement.kind !== 'controllerHandover' || BigInt(statement.epoch) !== context.epoch)
           return 'reject'
       } catch (error) {
-        if (error instanceof HubStatementError) return 'reject'
+        if (HubChainErrors.isDirect(error, 'HUB_STATEMENT_INVALID')) return 'reject'
         throw error
       }
     }
@@ -376,11 +377,15 @@ export function creatorManagedRefusal(): Error {
   return new Error('the change breaks a rule of a group managed by its creator')
 }
 
-export class MissingLedgerEntriesError extends Error {
+export class MissingLedgerEntriesError extends CodedError {
   #ids: Array<string>
 
   constructor(ids: Array<string>) {
-    super(`ledger entries could not be resolved: ${ids.join(', ')}`)
+    super(
+      HubChainErrors.params('LEDGER_ENTRIES_MISSING', {
+        message: `ledger entries could not be resolved: ${ids.join(', ')}`,
+      }),
+    )
     this.name = 'MissingLedgerEntriesError'
     this.#ids = ids
   }

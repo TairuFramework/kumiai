@@ -1,20 +1,55 @@
-import { RequestTimeoutError } from '@enkaku/client'
-import { ErrorCodes } from '@enkaku/protocol'
-import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { HTTPTransportErrors } from '@enkaku/http-fetch'
+import { EnkakuErrors } from '@enkaku/protocol'
+import { getHubErrorReason } from '@kumiai/hub-protocol'
+import { getErrorDetails } from '@sozai/error'
 
-const UNANSWERED_CODES = new Set<unknown>([
-  ErrorCodes.HANDLER_ERROR,
-  ErrorCodes.CONTROLLER_LIMIT,
-  ErrorCodes.HANDLER_LIMIT,
-  ErrorCodes.TIMEOUT,
-  ErrorCodes.REQUEST_ABORTED,
-])
+export function isPlainError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'Error' || error.name === 'CodedError')
+}
+
+export function isReplyAuthenticationFailure(error: unknown): boolean {
+  return EnkakuErrors.isDirect(
+    error,
+    'REPLY_UNSIGNED',
+    'REPLY_INVALID_SIGNATURE',
+    'REPLY_IDENTITY_MISMATCH',
+    'REPLY_UNBOUND',
+  )
+}
+
+function isHTTPFailure(error: unknown): boolean {
+  return HTTPTransportErrors.isDirect(
+    error,
+    'HTTP_INVALID',
+    'HTTP_UNAUTHENTICATED',
+    'HTTP_DENIED',
+    'HTTP_NOT_FOUND',
+    'HTTP_LIMITED',
+    'HTTP_OUTCOME_UNKNOWN',
+  )
+}
 
 export function isUnansweredLookup(error: unknown): boolean {
-  const code = hubErrorCodeOf(error)
-  if (code != null) return code === HUB_ERROR_CODES.rateLimited
-  if (error instanceof RequestTimeoutError) return true
-  if (!(error instanceof Error)) return false
-  if ('code' in error) return UNANSWERED_CODES.has(error.code)
-  return error.name === 'Error'
+  const reason = getHubErrorReason(error)
+  if (reason !== null) return reason === 'RATE_LIMITED'
+  if (
+    isReplyAuthenticationFailure(error) ||
+    EnkakuErrors.isDirect(error, 'REPLAY_DETECTED', 'INVALID_ERROR_REPLY')
+  )
+    return false
+  if (isHTTPFailure(error)) return true
+  const details = getErrorDetails(error)
+  if (details?.namespace === 'EK')
+    return EnkakuErrors.hasCategory(
+      error,
+      'internal',
+      'limited',
+      'unavailable',
+      'outcomeUnknown',
+      'cancelled',
+      'unsupported',
+    )
+  if (details?.namespace === 'KK') return details.category === 'unavailable'
+  if (error instanceof Error && 'code' in error && !details) return false
+  return isPlainError(error)
 }

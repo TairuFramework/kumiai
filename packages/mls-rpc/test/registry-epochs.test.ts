@@ -121,6 +121,8 @@ test.each(['staged open', 'transaction refresh', 'receiver drain'] as const)(
     expect(fork.treeHash).not.toEqual(live.treeHash)
     const observed = vi.fn()
     const off = registry.onStateMismatch(observed)
+    const displaced = vi.fn()
+    registry.onHandleDisplaced(displaced)
     const saves: Array<number | undefined> = []
     s.member.store.intercept('save', () => async (params) => {
       saves.push(params.expected?.stateVersion)
@@ -163,6 +165,7 @@ test.each(['staged open', 'transaction refresh', 'receiver drain'] as const)(
       await registry.readHandle({ groupID: s.groupID, fn: (handle) => handle.treeHash }),
     ).toEqual(fork.treeHash)
     expect(s.member.store.count('get')).toBe(reads + 1)
+    expect(displaced).toHaveBeenCalledExactlyOnceWith(s.groupID)
     expect(state).toEqual(durable)
     expect(saves.every((version) => version === 0)).toBe(true)
     expect(observed).toHaveBeenCalledExactlyOnceWith({ groupID: s.groupID, field: 'treeHash' })

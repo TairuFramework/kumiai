@@ -83,7 +83,8 @@ Commit methods wait up to 30 seconds for replay and settlement, then reject with
 Unreadable journals and receipts retain their bytes and block the group.
 Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
-A ledger receipt that this device cannot commit is also reported lost.
+A ledger receipt that this device is refused to commit, for example because it is no longer an admin, is also reported lost.
+If storage or the hub fails while the device tries, it keeps the receipt and tries again. Entries that are still in a stored receipt after a restart are not reported a second time. An attempt to commit such an entry again adds no receipt of its own, so `commitLost` reports the entry once, under the publish ID of its receipt.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.
 An open journal means that the commit may still take effect: the command rejects, for example after a lost reply, a refusal by the hub or a throwing `stateChanged` hook.
 The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
@@ -107,6 +108,43 @@ Equal or older invites consume their request without changing membership. A forg
 
 Tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
+
+## Errors
+
+`DeviceErrors` matches the errors this package throws, for example `DeviceErrors.isDirect(error, 'COMMIT_LOST')`.
+Existing error classes keep their names. Some have two reasons, because the caller must act differently:
+
+| Class | Reason | Category | Meaning |
+| --- | --- | --- | --- |
+| `HubUnavailableError` | `HUB_UNAVAILABLE` | `KM08` | The call was not made. Try again later |
+| `HubUnavailableError` | `COMMIT_OUTCOME_UNKNOWN` (`PeerErrors`) | `KM09` | The commit was sent and may take effect |
+| `HubUnavailableError` | `HUB_CALL_INTERRUPTED` | `KM09` | A move left a hub that had not answered. The call may have been handled |
+| `HubChangingError` | `HUB_CHANGING` | `KM08` | The call was refused while the group changes its hub |
+| `HubChangingError` | `HUB_CHANGE_INTERRUPTED` | `KM09` | A hub change cut off a call that may have been handled, or another move replaced a committed one |
+| `HubMovePendingError` | `HUB_MOVE_ACTIVE` | `KM08` | `setHub()` was refused because an earlier move is still under way |
+| `HubMovePendingError` | `HUB_MOVE_PENDING` | `KM09` | The move is committed and continues in the background |
+| Rejoin | `GROUP_REJOINING` | `KM08` | The call was refused while the group rejoins |
+| Rejoin | `GROUP_REJOIN_INTERRUPTED` | `KM09` | A rejoin cut off a call that may have been handled |
+| Removal | `GROUP_NOT_ACTIVE` | `KM02` | The call was refused because the device is not in the group |
+| Removal | `GROUP_REMOVED` | `KM10` | The removal stopped a running call |
+| `GroupForgottenError` | `GROUP_FORGOTTEN` | `KM05` | The group does not exist any more |
+| `GroupForgottenError` | `GROUP_FORGET_INTERRUPTED` | `KM10` | `forget()` stopped a running call |
+
+A commit that fails because the hub is unavailable while its journal entry stays open also rejects with `COMMIT_OUTCOME_UNKNOWN`,
+with the original error as `cause`. Do not repeat such a commit before `stateChanged` or `commitLost` reports its outcome.
+Match it with `PeerErrors` from `@kumiai/rpc`.
+
+`group.recover()` rejects with `RECOVERY_INTERRUPTED` (`KM09`, in `PeerErrors`) once a recovery that can still take effect exists.
+Before that, an unavailable hub gives a `KM08` error.
+
+A throwing settlement hook rejects with `SETTLEMENT_HOOK_FAILED`. Read the hook's own error from `cause`: its code is not matched through the wrapper.
+Shutdown failures reject with a `ShutdownError` (`SHUTDOWN_FAILED`). Its `errors` lists every failure at one level, including those of groups and hubs.
+
+Settlement retries hub refusals, request errors, failed network calls, and any error of category `08` (unavailable) or `09` (outcome unknown).
+A failed network call is recognized where the request is made. Any other `TypeError`, for example from a storage adapter, fails the group.
+The text of an error is not read, so a custom hub registry must keep the errors of `@kumiai/hub-client` intact.
+It does not retry errors that mean the group is being stopped or replaced, or a reply that failed authentication.
+It is safe to repeat a settlement write that may have been applied: the group state is read from storage again, and lost ledger entries are stored once.
 
 ## Storage
 
@@ -134,6 +172,14 @@ used through the base scope only. One device at a time may use a storage. The po
 **When a write counts.** A refused write returns `false`. A write that returned `true` counts only once `withTransaction`
 resolves: a database may find a conflict as late as the commit, and must then undo the whole transaction. Making the second
 writer wait for a row lock, and then refusing it, is equally correct.
+
+**Lost connections.** An adapter throws an error of category `08` when the operation did not run, and of category `09` when it may
+have run, for example when the connection is lost during a write or a transaction commit. Define them with `defineErrors` from
+`@sozai/error`, and never report `08` for a write that may have run. Settlement does not retry a plain error: the group fails.
+After any error at a transaction commit, the device reads the group state from storage again, so its memory follows what was stored.
+
+**Sender reservations.** `store(scope)` returns a `GroupStateStore`. Its `reserveSenderGenerations` has rules about
+atomicity, transactions and durability. See "The store contract" in the `@kumiai/mls-rpc` README.
 
 `pendingFrames` must share its data with `GroupStateStore.saveOpened`, which writes the group state and a frame together.
 
@@ -284,7 +330,7 @@ is this device, and trimming could drop a commit it has not read.
 It is for unanchored groups that have no hub and no other member. Calling it again with the same hub does nothing.
 The device first checks the hub for up to 30 seconds. It then settles open commits on the local log, stops the group, saves the new hub in one
 transaction, and starts the group again. Unsent messages, owed ledger entries and messages waiting for a handler are kept.
-`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once the choice is saved. The hub may still be connecting then: see `group.health()`.
+`hubChanged` fires with `groupID`, `previousURL` and `hubURL` once per switch, when the choice is saved and the group has started again. If storage only confirms the switch later, or the group only starts again in `retryHubs()`, the event fires then. It is not kept for the next start of the app, which reads `group.hubURL`. A listener can already send and commit. The hub may still be connecting then: see `group.health()`.
 
 | Error | Meaning |
 | --- | --- |
@@ -293,9 +339,9 @@ transaction, and starts the group again. Unsent messages, owed ledger entries an
 | `HubUnavailableError` | The hub did not answer in time |
 | `HubChangingError` | Rejects other calls on the group, not `setHub` itself: a commit or `dispatch` made during the change, or another call that the stop cut off |
 
-A `dispatch` in the short moment while the group switches rejects with `HubChangingError`. It was not accepted, so it is safe to send it again afterwards.
+A `dispatch` in the short moment while the group switches rejects with `HubChangingError` (`HUB_CHANGING`). It was not accepted, so it is safe to send it again afterwards.
 The group stops only when earlier dispatches have settled. If that takes more than 30 seconds, `setHub` rejects and the group keeps running.
-A `request`, `gather` or `to` that the stop cuts off also rejects with `HubChangingError`, but its result is unknown: the other side may have handled it.
+A `request`, `gather` or `to` that the stop cuts off also rejects with `HubChangingError` (`HUB_CHANGE_INTERRUPTED`), but its result is unknown: the other side may have handled it.
 A handler or hook must not await `setHub` for its own group, because the change waits for that handler or hook to finish.
 A rejected call normally leaves the group on the log it had, and `group.hubURL` tells which one is saved. After a failure or a crash, the app calls it again.
 If only the start on the new hub fails, `setHub` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.
@@ -311,20 +357,22 @@ Every member that reads this commit follows without help from the app. It leaves
 
 Members notice this:
 
-- `hubChanged` fires on each device when it has switched and started again. `group.health().move` is set until then.
-- Commits, invites and removals reject with `HubChangingError`. Nothing was accepted: call again after `hubChanged`.
+- `hubChanged` fires on each device when it has switched and started again, once per switch, also when storage confirms the switch only later or `retryHubs()` starts the group. `group.health().move` is set until then.
+- Commits, invites and removals reject with `HubChangingError` (`HUB_CHANGING`). Nothing was accepted: call again after `hubChanged`.
+- A running call that the move cuts off rejects with a `KM09` error, because it may have been handled. This is `HUB_CHANGE_INTERRUPTED`, or `HUB_CALL_INTERRUPTED` if the old hub did not answer within 30 seconds.
 - Logged messages wait in the outbox and are sent on the new hub. A handler may see a message twice.
-- `group.recover()` rejects with `HubChangingError`, and presence pauses.
+- `group.recover()` rejects with `HubChangingError`, and presence pauses. The reason is `HUB_CHANGE_INTERRUPTED` if the recovery had already started.
 
 | Error of `setHub` | Meaning |
 | --- | --- |
 | `AnchoredHubChangeError` | The group is anchored |
 | `HubChangeUnsupportedError` | The group has a controller |
 | `HubUnavailableError` | The new hub did not answer in time. Nothing has changed |
-| `HubChangingError` | Another move was accepted first, or replaced this one |
-| `HubMovePendingError` | The move is committed but not finished, or an earlier one is still under way. `cause` has the last failure. The device keeps trying |
+| `HubChangingError` | `HUB_CHANGING`: another move was accepted first, and this one was not. `HUB_CHANGE_INTERRUPTED`: this move was committed, and another one replaced it |
+| `HubMovePendingError` | `HUB_MOVE_PENDING`: the move is committed but not finished, and `cause` has the last failure, which can be a storage read that failed after the commit. The device keeps trying. `HUB_MOVE_ACTIVE`: an earlier move is still under way, and this call did nothing |
+| `HUB_CHANGE_DENIED` | This device is not an admin |
 
-Another error can mean that the result of the commit is unknown. If the commit was accepted, the group still moves and `hubChanged` fires.
+An error of category `09` means that the move may still happen. If its commit was accepted, the group moves and `hubChanged` fires.
 
 A member that cannot reach the new hub, or finds another server DID or store there, stays where it is and writes to neither hub.
 `health().move.error` says why. It tries again after a wait that doubles up to one minute, and at once after `networkChanged()` or `retryHubs()`.
@@ -351,7 +399,7 @@ Its independent fields report:
 - `activation`: `active`, `pending` or `refused`.
 - `recovery`: `idle`, `running`, `stranded` or `renewalRequired`.
 - `running`: whether this group currently has a usable peer.
-- `blocked`: `null`, or a reason of `hub`, `settlement`, `hook`, `recoveryRefused` or `failed`, with an optional error. Settling without an error is not a block.
+- `blocked`: `null`, or a reason of `hub`, `settlement`, `hook`, `recoveryRefused` or `failed`, with an optional error. Settling without an error is not a block. After three passes in a row that end at the commit deadline, a `settlement` block carries `SETTLEMENT_STALLED`, with the last error in `cause`, and the device logs an error. The device keeps the owed entries and keeps trying.
 - `move`: `null`, or a move to another hub with its `hubURL`, `step` (`leaving`, `checking` or `switching`) and the `error` of the last attempt.
 
 Local and unanchored groups are active after replay. An anchored group is active once the hub has accepted its proof for the current epoch. A commit that still waits for a controller signature does not change this.

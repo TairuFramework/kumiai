@@ -1,3 +1,4 @@
+import { HubErrors } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
 import type { ConformanceDeviceStorage } from './storage.js'
@@ -59,9 +60,9 @@ export function testLocalLog<TScope>(
       expect((await log.publish({ ...p, publishID: 'first', expectedHead: null })).sequenceID).toBe(
         first.sequenceID,
       )
-      await expect(
-        log.publish({ ...p, publishID: 'bad', expectedHead: null }),
-      ).rejects.toMatchObject({ name: 'HeadMismatchError' })
+      await expect(log.publish({ ...p, publishID: 'bad', expectedHead: null })).rejects.toSatisfy(
+        (error) => HubErrors.isDirect(error, 'HEAD_MISMATCH'),
+      )
       const second = await log.publish({
         ...p,
         publishID: 'second',

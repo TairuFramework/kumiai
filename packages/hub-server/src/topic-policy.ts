@@ -1,5 +1,5 @@
 import type { HubStore } from '@kumiai/hub-protocol'
-import { discoveryTopic, StaleViewError } from '@kumiai/hub-protocol'
+import { discoveryTopic, HubErrors } from '@kumiai/hub-protocol'
 import type { Now } from '@sozai/runtime'
 
 import type { AuthorizeDecision, AuthorizeRequest } from './authorize.js'
@@ -84,7 +84,7 @@ export function createTopicPolicy(params: CreateTopicPolicyParams): TopicPolicy 
           return pending.messages.some((message) => message.sequenceID === sequenceID)
         } catch (error) {
           reportStoreError({ method: 'wake', did, error })
-          if (!(error instanceof StaleViewError)) return false
+          if (!HubErrors.isDirect(error, 'STALE_VIEW')) return false
         }
       }
     } catch (error) {

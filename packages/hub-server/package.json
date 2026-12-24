@@ -53,7 +53,8 @@
     "@kokuin/crypto": "catalog:",
     "@kokuin/crypto-node": "catalog:",
     "@kumiai/hub-conformance": "workspace:^",
-    "@kumiai/hub-wake": "workspace:^"
+    "@kumiai/hub-wake": "workspace:^",
+    "@sozai/error": "catalog:"
   },
   "publishConfig": {
     "access": "public"

@@ -62,8 +62,8 @@ and carries the child epoch and public key. Its signed statement has `handover: 
 Each member's `ConformanceGroupCrypto` requires `hubEpochKey()`, `signHubProof(params)` and
 `signHubDelegation(params)`, returning promises of `ConformanceHubEpochKey` and
 `ConformanceHubEpochSignature` respectively. Members at the same epoch share a hub key. Signing
-uses the locked epoch, and `exportSecret` must refuse both `kumiai/hub-epoch-key/v1` and
-`kumiai/ledger-entries/v1` at every length.
+uses the locked epoch, and `exportSecret` must refuse `kumiai/hub-epoch-key/v1`,
+`kumiai/ledger-entries/v1` and every label that starts with `kumiai/tunnel/`, at every length.
 
 The crypto factory takes `{ size, id, hub? }`, with `hub` defaulting to `true`.
 When enabled, anchor the public key from `hubKeyPairFromSeed(new Uint8Array(32).fill(7))`;

@@ -36,6 +36,50 @@ function state(byte: number): ConformanceGroupState {
   }
 }
 
+function openedRecord(): ConformancePendingAppFrame {
+  return {
+    frame: { id: 'f', topicID: 'topic', protocol: 'protocol', segment: 0, position: '1' },
+    payload: new Uint8Array([1]),
+    senderDID: 'did:key:sender',
+  }
+}
+
+const TRANSACTION_STEPS = 32
+
+type ReservationOutcome = { granted: number | null } | { error: unknown }
+
+function startReservation(store: ConformanceGroupStateStore): Promise<ReservationOutcome> {
+  return store
+    .reserveSenderGenerations({ groupID: 'g', epoch: 1, current: 0, size: 64, expectedHWM: 0 })
+    .then(
+      (granted) => ({ granted }),
+      (error: unknown) => ({ error }),
+    )
+}
+
+async function runTransactionSteps(store: ConformanceGroupStateStore): Promise<void> {
+  for (let step = 0; step < TRANSACTION_STEPS; step++) await store.get('g')
+}
+
+async function expectReservationKept(
+  store: ConformanceGroupStateStore,
+  reservation: ReservationOutcome,
+): Promise<void> {
+  const row = await store.get('g')
+  if (row == null || row.deleted) throw new Error('missing group state')
+  const mark = row.senderGenerationHWM
+  if ('granted' in reservation) expect(mark).toBe(reservation.granted)
+  expect(
+    await store.reserveSenderGenerations({
+      groupID: 'g',
+      epoch: 1,
+      current: mark,
+      size: 64,
+      expectedHWM: mark,
+    }),
+  ).toBe(mark + 64)
+}
+
 export function testGroupStateScopesConformance<TScope, TStore extends ConformanceGroupStateStore>(
   params: GroupStateScopesConformanceParams<TScope, TStore>,
 ): void {
@@ -237,17 +281,7 @@ export function testGroupStateScopesConformance<TScope, TStore extends Conforman
               serialized: state(2),
               stateVersion: 1,
               expected: { epoch: 1, stateVersion: 0 },
-              record: {
-                frame: {
-                  id: 'f',
-                  topicID: 'topic',
-                  protocol: 'protocol',
-                  segment: 0,
-                  position: '1',
-                },
-                payload: new Uint8Array([1]),
-                senderDID: 'did:key:sender',
-              },
+              record: openedRecord(),
             }),
           ).toBe(true)
           throw new Error('boom')
@@ -275,6 +309,66 @@ export function testGroupStateScopesConformance<TScope, TStore extends Conforman
       }
       expect(await base.get('g')).toMatchObject({ serialized: state(2), stateVersion: 1 })
     })
+
+    test.each([
+      { access: 'read', write: false },
+      { access: 'wrote', write: true },
+    ])(
+      'a base reservation stays when a transaction that $access the group rolls back',
+      async ({ write }) => {
+        const scopes = await params.createScopes()
+        const base = await scopes.store(scopes.base)
+        await base.save({ groupID: 'g', serialized: state(1), stateVersion: 0, expected: null })
+        const boom = new Error('boom')
+        let reservation: Promise<ReservationOutcome> | undefined
+        await expect(
+          scopes.withTransaction(scopes.base, async (tx) => {
+            const store = await scopes.store(tx)
+            await store.get('g')
+            if (write)
+              await store.save({
+                groupID: 'g',
+                serialized: state(2),
+                stateVersion: 1,
+                expected: { epoch: 1, stateVersion: 0 },
+              })
+            reservation = startReservation(base)
+            await runTransactionSteps(store)
+            throw boom
+          }),
+        ).rejects.toBe(boom)
+        if (reservation == null) throw new Error('missing reservation')
+        await expectReservationKept(base, await reservation)
+      },
+    )
+
+    test.each(['save', 'saveOpened'] as const)(
+      'a base reservation made between the read and the %s of a transaction is kept',
+      async (method) => {
+        const scopes = await params.createScopes()
+        const base = await scopes.store(scopes.base)
+        await base.save({ groupID: 'g', serialized: state(1), stateVersion: 0, expected: null })
+        let reservation: Promise<ReservationOutcome> | undefined
+        await scopes
+          .withTransaction(scopes.base, async (tx) => {
+            const store = await scopes.store(tx)
+            await store.get('g')
+            reservation = startReservation(base)
+            await runTransactionSteps(store)
+            const next = {
+              groupID: 'g',
+              serialized: state(2),
+              stateVersion: 1,
+              expected: { epoch: 1, stateVersion: 0 },
+            }
+            if (method === 'save') await store.save(next)
+            else await store.saveOpened({ ...next, record: openedRecord() })
+          })
+          .catch(() => {})
+        if (reservation == null) throw new Error('missing reservation')
+        await expectReservationKept(base, await reservation)
+      },
+    )
 
     const concurrentCases = [
       {

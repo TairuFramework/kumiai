@@ -10,6 +10,7 @@ import {
   revocationOf,
   type SendAdmission,
 } from '@kumiai/mls'
+import { toB64U } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 
 import type { DecryptFailure } from './encryptor.js'
@@ -21,6 +22,7 @@ import type { RegistrySenderLease } from './registry-sender-lease.js'
 import {
   type AdoptionEvents,
   type ControlSnapshot,
+  type EpochChangeListener,
   type InstallCommittedIntentParams,
   MissingGroupMLSStateError,
   NoPublishedAdmissionError,
@@ -37,6 +39,12 @@ export type RegistrySnapshotsParams<TScope> = {
   senderLease: RegistrySenderLease<TScope>
 }
 
+type PublishedTree = {
+  epoch: bigint
+  lineage: number
+  treeHash: string
+}
+
 export class RegistrySnapshots<TScope> {
   #params: RegistrySnapshotsParams<TScope>
   #handleEvents = new EventEmitter<RegistryHandleEvents>()
@@ -48,8 +56,8 @@ export class RegistrySnapshots<TScope> {
   #unavailableEpochs: Set<string> = new Set()
   #stateMismatchListeners: Set<(mismatch: StateMismatch) => void> = new Set()
   #decryptFailureListeners: Set<(failure: DecryptFailure) => void> = new Set()
-  #epochListeners: Set<(groupID: string, epoch: number, members?: ReadonlySet<string>) => void> =
-    new Set()
+  #publishedTrees: Map<string, PublishedTree> = new Map()
+  #epochListeners: Set<EpochChangeListener> = new Set()
   #lineages: Map<string, number> = new Map()
   #displacedListeners: Set<(groupID: string) => void> = new Set()
 
@@ -219,22 +227,24 @@ export class RegistrySnapshots<TScope> {
     return value
   }
 
+  isBehindPublished(groupID: string, version: GroupStateVersion | null): boolean {
+    const published = this.#publishedVersions.get(groupID)
+    if (published == null) return false
+    return (
+      version == null ||
+      version.epoch < published.epoch ||
+      (version.epoch === published.epoch && version.stateVersion < published.stateVersion)
+    )
+  }
+
   publishCommitted(
     groupID: string,
     state:
       | { handle: GroupHandle; version: GroupStateVersion; senderHWM?: number }
       | { handle: null; version: GroupStateVersion | null },
   ): boolean {
-    const previous = this.#publishedVersions.get(groupID)
     const version = state.version
-    if (
-      previous != null &&
-      (version == null ||
-        version.epoch < previous.epoch ||
-        (version.epoch === previous.epoch && version.stateVersion < previous.stateVersion))
-    ) {
-      return false
-    }
+    if (this.isBehindPublished(groupID, version)) return false
     if (version != null) this.#publishedVersions.set(groupID, version)
     if (state.handle == null) {
       const entry = this.#params.core.entries.get(groupID)
@@ -243,7 +253,7 @@ export class RegistrySnapshots<TScope> {
       this.#controlSnapshots.delete(groupID)
       this.#admissions.delete(groupID)
       this.#unavailableEpochs.delete(groupID)
-      this.#params.senderLease.senderFloors.delete(groupID)
+      this.#publishedTrees.delete(groupID)
       this.#committedAbsent.add(groupID)
       this.#params.core.generations.set(groupID, this.#params.core.generation(groupID) + 1)
       return true
@@ -255,12 +265,12 @@ export class RegistrySnapshots<TScope> {
     const replacing = entry.handle !== state.handle
     entry.handle = state.handle
     if (replacing) {
-      entry.senderLease =
-        state.senderHWM == null ? null : { epoch: version.epoch, hwm: state.senderHWM }
       entry.receiverDirty = 0
       entry.receiverGenerationRanges.clear()
       entry.receiverSpentGenerations.clear()
     }
+    if (state.senderHWM != null)
+      this.#params.senderLease.observe({ groupID, epoch: version.epoch, hwm: state.senderHWM })
     entry.durableEpoch = version.epoch
     entry.durableVersion = version.stateVersion
     this.#committedAbsent.delete(groupID)
@@ -337,9 +347,7 @@ export class RegistrySnapshots<TScope> {
     return { ...admission }
   }
 
-  onEpochChanged(
-    listener: (groupID: string, epoch: number, members?: ReadonlySet<string>) => void,
-  ): () => void {
+  onEpochChanged(listener: EpochChangeListener): () => void {
     this.#epochListeners.add(listener)
     return () => {
       this.#epochListeners.delete(listener)
@@ -390,8 +398,18 @@ export class RegistrySnapshots<TScope> {
     const epoch = Number(handle.epoch)
     const previous = this.#epochs.get(groupID)
     const recovering = this.#unavailableEpochs.has(groupID)
+    const published = this.#publishedTrees.get(groupID)
+    const tree: PublishedTree = {
+      epoch: handle.epoch,
+      lineage: this.handleLineage(groupID),
+      treeHash: toB64U(handle.treeHash),
+    }
     this.#admissions.set(groupID, handle.sendAdmission())
     this.#epochs.set(groupID, epoch)
+    this.#publishedTrees.set(groupID, tree)
+    const sameLineage = published?.lineage === tree.lineage
+    if (sameLineage && published.epoch === tree.epoch && published.treeHash !== tree.treeHash)
+      this.notifyDisplaced(groupID)
     if (members === undefined) this.#unavailableEpochs.add(groupID)
     else this.#unavailableEpochs.delete(groupID)
     if (
@@ -400,9 +418,20 @@ export class RegistrySnapshots<TScope> {
     ) {
       return
     }
+    const transition = handle.lastTransition
+    const changes =
+      members !== undefined &&
+      !recovering &&
+      sameLineage &&
+      transition?.groupID === groupID &&
+      transition.fromEpoch === published.epoch &&
+      transition.fromTreeHash === published.treeHash &&
+      transition.toEpoch === tree.epoch
+        ? transition.changes
+        : null
     for (const listener of this.#epochListeners) {
       try {
-        listener(groupID, epoch, members)
+        listener(groupID, epoch, members, changes)
       } catch (error) {
         this.#params.core.logger.warn('epoch-change listener threw', { groupID, epoch, error })
       }
@@ -421,6 +450,12 @@ export class RegistrySnapshots<TScope> {
     this.#controlSnapshots.delete(groupID)
     this.#committedAbsent.delete(groupID)
     this.#params.core.generations.set(groupID, this.#params.core.generation(groupID) + 1)
+  }
+
+  forget(groupID: string): void {
+    this.invalidate(groupID)
+    this.#publishedVersions.delete(groupID)
+    this.#params.senderLease.releaseUnused(groupID)
   }
 
   installCommittedIntent({ groupID, entry, intent }: InstallCommittedIntentParams<TScope>): void {

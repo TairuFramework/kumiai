@@ -10,7 +10,7 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
   HubChainInfo,
@@ -288,7 +288,7 @@ export async function delegatedPeers(
     ) {
       refusedReads.push(params.topicID)
       script.calls.push({ refusedRead: params.topicID })
-      throw hubErrorFromCode({ code: 'HUB_PROOF_REQUIRED', message: 'Chain proof required' })
+      throw HubErrors.create('PROOF_REQUIRED', { message: 'Chain proof required' })
     }
     return fetch(params)
   })
@@ -366,8 +366,7 @@ export async function delegatedPeers(
         result = await script.publish()
         await hub.authorizePublication(params)
       } catch (error) {
-        childLookup =
-          error instanceof Error && 'code' in error && error.code === 'HUB_INVALID_STATEMENT'
+        childLookup = HubErrors.isDirect(error, 'INVALID_STATEMENT')
         throw error
       }
       hub.acceptScriptedTransition(params, result.sequenceID)

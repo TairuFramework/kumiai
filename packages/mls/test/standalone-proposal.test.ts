@@ -35,7 +35,11 @@ import {
   restoreFromState,
 } from './fixtures/engine.js'
 
-const refused = { name: 'StandaloneProposalRefusedError', code: 'STANDALONE_PROPOSAL_REFUSED' }
+const refused = {
+  name: 'StandaloneProposalRefusedError',
+  code: 'KM02',
+  reason: 'STANDALONE_PROPOSAL_REFUSED',
+}
 
 async function pair() {
   const alice = await randomIdentity()

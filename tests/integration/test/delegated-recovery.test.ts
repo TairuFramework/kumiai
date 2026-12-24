@@ -228,7 +228,7 @@ async function setup({
           expect(failure).toMatchObject({
             topicID,
             permanent: false,
-            error: { code: 'HUB_PROOF_REQUIRED' },
+            error: { code: 'KM02', data: { reason: 'PROOF_REQUIRED' } },
           })
         }
       }
@@ -305,7 +305,8 @@ async function setup({
   const requester = make(bob, b, bobMLS)
   if (rendezvousOnly || unadopted)
     await expect(finish(requester.peer.resync())).rejects.toMatchObject({
-      code: 'HUB_NODE_UNKNOWN',
+      code: 'KM05',
+      data: { reason: 'NODE_UNKNOWN' },
     })
   else await finish(requester.peer.resync())
   async function acceptedWithoutAdoption() {
@@ -431,7 +432,7 @@ test('a rejoiner with only rendezvous authority recovers', async () => {
   const s = await setup({ rendezvousOnly: true })
   await expect(
     s.b.adapter.fetchTopic({ subscriberDID: s.bob.identity.id, topicID: s.topicID, bound: true }),
-  ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+  ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
   expect(await finish(s.requester.peer.recover())).toMatchObject({ advanced: true })
   expect(s.bob.handle.epoch).toBe(s.alice.handle.epoch)
   expect(s.requester.delegatedPublications[0]?.params.topicID).toBe(s.topicID)
@@ -461,7 +462,9 @@ test.each([301, -601])('a responder clock %s is refused and backs off', async (s
   expect(s.bob.handle.epoch).toBe(epoch)
   expect(s.requester.errors).toHaveLength(3)
   expect(s.requester.errors).toEqual(
-    expect.arrayContaining([expect.objectContaining({ code: 'HUB_INVALID_STATEMENT' })]),
+    expect.arrayContaining([
+      expect.objectContaining({ code: 'KM02', data: { reason: 'INVALID_STATEMENT' } }),
+    ]),
   )
 })
 
@@ -658,7 +661,9 @@ for (const adopted of [false, true]) {
       await finish(restarted.peer.replay())
       expect(restarted.journal.record()).toBeNull()
       expect(restarted.errors).toEqual(
-        expect.arrayContaining([expect.objectContaining({ code: 'HUB_INVALID_STATEMENT' })]),
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'KM02', data: { reason: 'INVALID_STATEMENT' } }),
+        ]),
       )
       release.resolve()
       await finish(landed.promise)

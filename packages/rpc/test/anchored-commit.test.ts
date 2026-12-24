@@ -8,7 +8,7 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { HUB_ERROR_CODES, hubErrorFromCode } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
@@ -225,24 +225,24 @@ test('crash between rejection clears retains safe duty and lost intent', async (
 })
 
 test.each([
-  [HUB_ERROR_CODES.rateLimited, 'same'],
-  [HUB_ERROR_CODES.staleEpoch, 'refresh'],
-  [HUB_ERROR_CODES.controllerStale, 'refresh'],
-  [HUB_ERROR_CODES.nodeUnknown, 'refresh'],
-  [HUB_ERROR_CODES.topicNotBound, 'refresh'],
-  [HUB_ERROR_CODES.invalidStatement, 'blocked'],
-  [HUB_ERROR_CODES.epochKeyMismatch, 'blocked'],
-  [HUB_ERROR_CODES.superseded, 'lost'],
-  [HUB_ERROR_CODES.headMismatch, 'lost'],
+  ['RATE_LIMITED', 'same'],
+  ['STALE_EPOCH', 'refresh'],
+  ['CONTROLLER_STALE', 'refresh'],
+  ['NODE_UNKNOWN', 'refresh'],
+  ['TOPIC_NOT_BOUND', 'refresh'],
+  ['INVALID_STATEMENT', 'blocked'],
+  ['EPOCH_KEY_MISMATCH', 'blocked'],
+  ['SUPERSEDED', 'lost'],
+  ['HEAD_MISMATCH', 'lost'],
 ] as const)(
   'replay refusal kinds preserve ambiguous and security evidence',
-  async (code, expectedDecision) => {
+  async (reason, expectedDecision) => {
     const h = fixture()
     await h.journal.put(h.entry)
     const originalJournal = await h.journal.get()
     const decision = await h.lane.replayRefusal({
       entry: h.entry,
-      error: hubErrorFromCode({ code, message: code }),
+      error: HubErrors.create(reason, { message: reason }),
     })
     expect(decision).toBe(expectedDecision)
     if (expectedDecision !== 'lost') {

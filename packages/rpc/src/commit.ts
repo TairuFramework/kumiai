@@ -1,7 +1,10 @@
 import type { SignedEvent } from '@kokuin/controller'
 import type { SignedHubStatement } from '@kumiai/hub-chain'
-import { HeadMismatchError } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import type { HubPublishTransition } from '@kumiai/hub-tunnel'
+import { CodedError } from '@sozai/error'
+
+import { PeerErrors } from './error-registry.js'
 
 export type CommitKind = 'ledger' | 'invite' | 'remove'
 
@@ -58,23 +61,26 @@ export type LostCommit =
 
 export type LaneResult = { lost?: LostCommit; reenact?: Array<string> }
 
-export class CommitDeadlineError extends Error {
+export class CommitDeadlineError extends CodedError {
   override name = 'CommitDeadlineError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(PeerErrors.params('COMMIT_DEADLINE', { ...options, message }))
+  }
 }
 
 export class JournalEpochError extends Error {
   override name = 'JournalEpochError'
 }
 
-export class RecoveryRequiredError extends Error {
+export class RecoveryRequiredError extends CodedError {
   override name = 'RecoveryRequiredError'
+  constructor(message = '', options?: ErrorOptions) {
+    super(PeerErrors.params('RECOVERY_REQUIRED', { ...options, message }))
+  }
 }
 
 export function isHeadMismatch(error: unknown): boolean {
-  return (
-    error instanceof HeadMismatchError ||
-    (error instanceof Error && error.name === 'HeadMismatchError')
-  )
+  return HubErrors.isDirect(error, 'HEAD_MISMATCH')
 }
 
 export type RotationTranscript = {

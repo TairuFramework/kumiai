@@ -4,7 +4,7 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  type GroupHandle,
+  GroupHandle,
   LeafLapsedError,
   processWelcome,
   renewLeaf,
@@ -512,9 +512,10 @@ test('a lapsed leaf restores as stored', async () => {
 
 test('a renewal whose receive flush loses its compare-and-swap still sends', async () => {
   const s = await setup()
-  const frame = await s.alice.registry.withSenderHandle(s.groupID, (handle) =>
-    handle.encrypt({ plaintext: bytes('inbound') }),
-  )
+  const frame = await s.alice.registry.encrypt({
+    groupID: s.groupID,
+    plaintext: bytes('inbound'),
+  })
   await s.bob.registry.withReceiveHandle(s.groupID, async (handle) => ({
     result: await handle.decrypt({ message: frame }),
     accepted: 1,
@@ -531,9 +532,7 @@ test('a renewal whose receive flush loses its compare-and-swap still sends', asy
       expected: { epoch: state.serialized.epoch, stateVersion: state.stateVersion },
     }),
   ).toBe(true)
-  const reply = await s.bob.registry.withSenderHandle(s.groupID, (handle) =>
-    handle.encrypt({ plaintext: bytes('reply') }),
-  )
+  const reply = await s.bob.registry.encrypt({ groupID: s.groupID, plaintext: bytes('reply') })
   expect(text((await sender.decrypt({ message: reply })).payload)).toBe('reply')
 })
 
@@ -544,9 +543,7 @@ for (const exhaust of [false, true]) {
       : 'a renewal that keeps losing its compare-and-swap still sends',
     async () => {
       const s = await setup()
-      const sender = s.group.real.members[0]?.handle
-      if (sender == null) throw new Error('missing sender')
-      const inbound = await sender.encrypt({ plaintext: bytes('inbound') })
+      const inbound = await s.aliceCrypto.wrap({ bytes: bytes('inbound') })
       await s.bob.registry.withReceiveHandle(s.groupID, async (handle) => ({
         result: await handle.decrypt({ message: inbound }),
         accepted: 1,
@@ -565,11 +562,10 @@ for (const exhaust of [false, true]) {
         }
         return next(params)
       })
-      const encrypt = vi.fn((handle: GroupHandle) => handle.encrypt({ plaintext: bytes('reply') }))
+      const encrypt = vi.spyOn(GroupHandle.prototype, 'encrypt')
+      const send = () => s.bob.registry.encrypt({ groupID: s.groupID, plaintext: bytes('reply') })
       if (exhaust) {
-        await expect(s.bob.registry.withSenderHandle(s.groupID, encrypt)).rejects.toBeInstanceOf(
-          GroupHandleConflictError,
-        )
+        await expect(send()).rejects.toBeInstanceOf(GroupHandleConflictError)
         expect(conflicts).toBeGreaterThan(0)
         expect(conflicts).toBeLessThanOrEqual(36)
         expect(encrypt).not.toHaveBeenCalled()
@@ -582,9 +578,9 @@ for (const exhaust of [false, true]) {
           })),
         ).rejects.toThrow()
       } else {
-        const reply = await s.bob.registry.withSenderHandle(s.groupID, encrypt)
+        const reply = await send()
         expect(conflicts).toBe(3)
-        expect(text((await sender.decrypt({ message: reply })).payload)).toBe('reply')
+        expect(text((await s.aliceCrypto.unwrap({ bytes: reply })).payload)).toBe('reply')
         stop()
       }
     },
@@ -597,11 +593,7 @@ test('each restart consumes one lease', async () => {
   const frames: Array<Uint8Array> = []
   for (let launch = 0; launch < 5; launch++) {
     frames.push(
-      await s
-        .restart()
-        .withSenderHandle(s.groupID, (handle) =>
-          handle.encrypt({ plaintext: bytes(`launch ${launch}`) }),
-        ),
+      await s.restart().encrypt({ groupID: s.groupID, plaintext: bytes(`launch ${launch}`) }),
     )
     const state = await s.stored()
     const stored = await restoreGroupState({
@@ -617,7 +609,7 @@ test('each restart consumes one lease', async () => {
     expect(text((await receiver.decrypt({ message: frame })).payload)).toBe(`launch ${launch}`)
 })
 
-test('a reopened sender never reuses an application generation', async () => {
+test('a reopened sender continues after the generations it reserved', async () => {
   const s = await setup()
   const firstPayload = bytes('before reopening')
   const firstFrame = await s.aliceCrypto.wrap({ bytes: firstPayload })
@@ -636,10 +628,7 @@ test('a crash mid-lease resumes at the mark and the receiver accepts the gap', a
   )
   const reserved = (await s.stored()).senderGenerationHWM
   expect(reserved).toBe(64)
-  await s.alice.registry.readHandle({
-    groupID: s.groupID,
-    fn: (handle) => handle.encrypt({ plaintext: bytes('lost at crash') }),
-  })
+  await s.alice.registry.encrypt({ groupID: s.groupID, plaintext: bytes('lost at crash') })
   const reopenedRegistry = s.restart()
   const nextGeneration = await s.read(reopenedRegistry)
   expect(nextGeneration).toBeGreaterThanOrEqual(reserved ?? 0)
@@ -708,17 +697,11 @@ test('concurrent wraps share one lease without restoring the handle', async () =
 test('a sender reserves 64 generations and the receiver opens the next frame', async () => {
   const s = await setup()
   const payload = bytes('after an unpublished lease')
-  const frame = await s.alice.registry.readHandle({
-    groupID: s.groupID,
-    fn: async (handle) => {
-      const copy = handle.clone()
-      for (let index = 0; index < 64; index++) await copy.encrypt({ plaintext: new Uint8Array() })
-      expect(copy.senderGeneration()).toBe(64)
-      expect(handle.senderGeneration()).toBe(0)
-      for (let index = 0; index < 64; index++) await handle.encrypt({ plaintext: new Uint8Array() })
-      return await handle.encrypt({ plaintext: payload })
-    },
-  })
+  await s.alice.registry.encrypt({ groupID: s.groupID, plaintext: new Uint8Array() })
+  expect((await s.stored()).senderGenerationHWM).toBe(64)
+  const restarted = s.restart()
+  expect(await s.read(restarted)).toBe(64)
+  const frame = await restarted.encrypt({ groupID: s.groupID, plaintext: payload })
   expect((await s.bobCrypto.unwrap({ bytes: frame })).payload).toEqual(payload)
   await s.bob.registry.flushReceives(s.groupID)
 })

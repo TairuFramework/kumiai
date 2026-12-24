@@ -192,10 +192,15 @@ type ProtocolSurfaceOf<
 
 export type InternalSurface = {
   dispatch: (prc: string, config?: { data?: Record<string, unknown> }) => Promise<void>
-  request: (prc: string, config?: { param?: unknown } & RequestOptions) => Promise<unknown>
+  request: (
+    prc: string,
+    config?: { param?: unknown } & RequestOptions,
+    signal?: AbortSignal,
+  ) => Promise<unknown>
   gather: (
     prc: string,
     config?: { param?: unknown } & GatherOptions,
+    signal?: AbortSignal,
   ) => Promise<Array<GatheredReply>>
   to: (memberDID: string) => Promise<Client<ProtocolDefinition>>
 }

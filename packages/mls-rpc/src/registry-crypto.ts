@@ -109,14 +109,12 @@ export function createRegistryGroupCrypto<TScope>(
   const epoch = (): number => registry.groupEpoch(groupID) ?? initialEpoch
 
   const lineage = registry.handleLineage(groupID)
-  const wrap: GroupCrypto['wrap'] = async ({ bytes, ...opts }) => {
+  const wrap: GroupCrypto['wrap'] = async ({ bytes, aad }) => {
     await params.beforeWrap?.()
     if (registry.handleLineage(groupID) !== lineage) {
       return Promise.reject(new DisplacedGroupHandleError(groupID))
     }
-    return registry.withSenderHandle(groupID, (handle) =>
-      handle.encrypt({ plaintext: bytes, aad: opts?.aad }),
-    )
+    return registry.encrypt({ groupID, plaintext: bytes, aad })
   }
 
   const unwrapCache = new Map<string, Promise<GroupUnwrapResult>>()
@@ -154,15 +152,22 @@ export function createRegistryGroupCrypto<TScope>(
               results.push({ ok: true, value })
             } catch (error) {
               results.push({ ok: false, error })
-              const sealedEpoch = frameEpoch(item.bytes)
-              registry.reportDecryptFailure?.({
-                groupID,
-                ...(sealedEpoch == null ? {} : { epoch: sealedEpoch }),
-                error,
-              })
             }
           }
-          return { result: results, accepted: results.filter((outcome) => outcome.ok).length }
+          return {
+            finish: () => {
+              results.forEach((outcome, index) => {
+                if (outcome.ok) return
+                const sealedEpoch = frameEpoch((chunk[index] as PendingUnwrap).bytes)
+                registry.reportDecryptFailure?.({
+                  groupID,
+                  ...(sealedEpoch == null ? {} : { epoch: sealedEpoch }),
+                  error: outcome.error,
+                })
+              })
+              return { result: results, accepted: results.filter((outcome) => outcome.ok).length }
+            },
+          }
         })
         outcomes.forEach((outcome, index) => {
           const item = chunk[index] as PendingUnwrap

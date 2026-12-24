@@ -27,7 +27,6 @@ import {
 } from './fixtures/encryptor-group.js'
 import { EncryptorTestRegistry } from './fixtures/encryptor-registry.js'
 import { FakeHub } from './fixtures/fake-hub.js'
-import { createRegistryCryptoGroup } from './fixtures/registry-world.js'
 
 const STALE = 'MLS stale or nameless frame is not an outstanding reply'
 
@@ -59,10 +58,7 @@ async function aliceDialer(groupID: string) {
 }
 
 async function rotatedDialerWithEpochEvents() {
-  const fixture = await createRegistryCryptoGroup('roster-observation')
-  const group = fixture.group.real
-  const bob = group.members[0]
-  if (bob == null) throw new Error('missing peer')
+  const { group, bob } = await encryptorGroup('roster-observation')
   const groupID = group.committer.handle.groupID
   const registry = new EncryptorTestRegistry()
   registry.track(group.committer.handle)
@@ -117,10 +113,10 @@ async function rotatedDialerWithEpochEvents() {
       invite,
     })
   ).newGroup
-  vi.spyOn(registry, 'withReceiveHandle').mockImplementation(
-    async (_groupID, fn) => (await fn(group.committer.handle)).result,
-  )
-  for (const member of fixture.group.members) await member.registry.dispose()
+  vi.spyOn(registry, 'withReceiveHandle').mockImplementation(async (_groupID, fn) => {
+    const outcome = await fn(group.committer.handle)
+    return ('finish' in outcome ? outcome.finish() : outcome).result
+  })
   return {
     dialer,
     dispose,
@@ -364,7 +360,10 @@ describe('MLSEncryptor across epochs', () => {
     await registry.applyCommits(groupID, [await buildRealCommit(group)])
 
     for (const frame of givenUp) {
-      await expect(dialer.decrypt(frame)).rejects.toBeInstanceOf(RetiredFrameError)
+      await expect(dialer.decrypt(frame)).rejects.toMatchObject({
+        name: RetiredFrameError.name,
+        reason: 'FRAME_RETIRED',
+      })
     }
     expect(registry.failures).toEqual([])
     expect(await dialer.decrypt(sealedReused)).toEqual(reusedReply)

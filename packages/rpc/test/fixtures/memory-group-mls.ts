@@ -7,6 +7,7 @@ import {
   deriveNodeID,
   digestSignedHubStatement,
   encodeSignedHubStatement,
+  HubChainErrors,
   type HubKeyPair,
   hubKeyPairFromSeed,
   signHubStatement,
@@ -18,6 +19,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 import { constantTimeEqual, equalBytes } from '@sozai/bytes'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 
 import type {
@@ -183,10 +185,14 @@ export type MemoryGroupMLSOptions = {
   onAdvance?: (epoch: number) => void
 }
 
-export class MissingLedgerEntriesError extends Error {
+export class MissingLedgerEntriesError extends CodedError {
   ids: Array<string>
   constructor(ids: Array<string>) {
-    super(`missing ledger entries: ${ids.join(', ')}`)
+    super(
+      HubChainErrors.params('LEDGER_ENTRIES_MISSING', {
+        message: `missing ledger entries: ${ids.join(', ')}`,
+      }),
+    )
     this.name = 'MissingLedgerEntriesError'
     this.ids = ids
   }

@@ -1,9 +1,4 @@
-import {
-  type ChannelHandler,
-  HandlerError,
-  type ProcedureHandlers,
-  type RequestHandler,
-} from '@enkaku/server'
+import type { ChannelHandler, ProcedureHandlers, RequestHandler } from '@enkaku/server'
 import { normalizeDID } from '@kokuin/token'
 import type {
   FetchTopicResult,
@@ -17,18 +12,18 @@ import type {
 import {
   AuthorizationDeniedError,
   discoveryTopic,
-  HUB_ERROR_CODES,
-  hubErrorCodeOf,
+  HubErrors,
   InvalidPayloadError,
   InvalidStatementError,
   KeyPackageFetchLimitError,
   keyPackageDigest,
   MAX_TOPIC_PAGE_SIZE,
   NodeUnknownError,
-  NotSubscribedError,
   ProofRequiredError,
-  StaleViewError,
+  RateLimitedError,
+  TopicDeniedError,
   TopicNotBoundError,
+  WakeNotSupportedError,
   wakeRecipientKeyProblem,
 } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
@@ -36,7 +31,7 @@ import { getLogger, getReporter } from '@sozai/log'
 import type { Now } from '@sozai/runtime'
 
 import { type AuthorizeHook, normalizeAuthorizeDecision } from './authorize.js'
-import type { PublishAuthorization, ReadAction, ReadAuthorization } from './chain.js'
+import type { ReadAction, ReadAuthorization } from './chain.js'
 import { DEFAULT_DISCOVERY_LIMITS, type DiscoveryOptions, validateQuotaLimit } from './discovery.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
 import { ReceiveCredit, ReceivePump } from './receive-pump.js'
@@ -193,18 +188,6 @@ function getClientDID(ctx: { message: { payload: Record<string, unknown> } }): s
   return normalizeDID(iss)
 }
 
-function rethrowAsHandlerError(error: unknown): never {
-  const code = hubErrorCodeOf(error)
-  if (code != null) {
-    throw new HandlerError({
-      code,
-      message: error instanceof Error ? error.message : code,
-      cause: error,
-    })
-  }
-  throw error
-}
-
 function decodeRequiredStatement(value: string): Uint8Array {
   try {
     return fromB64(value)
@@ -326,35 +309,27 @@ export function createPolicyHandlers(
     binding?: TopicBinding | null
     rateLimitMessage?: string
   }): Promise<ReadAuthorization> {
-    try {
-      const binding =
-        params.binding === undefined ? await cache.binding(params.topicID) : params.binding
-      if ((binding !== null || params.requireBound !== undefined) && params.rateLimitMessage)
-        consumeDID(params.did, params.rateLimitMessage)
-      if (params.requireBound !== undefined && binding?.chainID !== params.requireBound)
-        throw new TopicNotBoundError('Topic is not bound to the expected chain')
-      return await chain.authorizeRead({
-        requireBound: params.requireBound,
-        binding,
-        action: params.action,
-        node: params.node,
-        did: params.did,
-        topicID: params.topicID,
-        get proof() {
-          return decodeStatement(params.proof)
-        },
-      })
-    } catch (error) {
-      rethrowAsHandlerError(error)
-    }
+    const binding =
+      params.binding === undefined ? await cache.binding(params.topicID) : params.binding
+    if ((binding !== null || params.requireBound !== undefined) && params.rateLimitMessage)
+      consumeDID(params.did, params.rateLimitMessage)
+    if (params.requireBound !== undefined && binding?.chainID !== params.requireBound)
+      throw new TopicNotBoundError('Topic is not bound to the expected chain')
+    return chain.authorizeRead({
+      requireBound: params.requireBound,
+      binding,
+      action: params.action,
+      node: params.node,
+      did: params.did,
+      topicID: params.topicID,
+      get proof() {
+        return decodeStatement(params.proof)
+      },
+    })
   }
 
   function consumeDID(did: string, message = 'Request rate limit exceeded for DID'): void {
-    if (!didLimiter.tryConsume(did))
-      throw new HandlerError({
-        code: HUB_ERROR_CODES.rateLimited,
-        message,
-      })
+    if (!didLimiter.tryConsume(did)) throw new RateLimitedError(message)
   }
 
   return {
@@ -363,110 +338,81 @@ export function createPolicyHandlers(
       return { storeID: await storeID }
     }) as RequestHandler<HubProtocol, 'hub/v1/info'>,
     'hub/v1/chain/register': (async (ctx) => {
-      try {
-        consumeDID(getClientDID(ctx))
-        return await chain.register({
-          did: getClientDID(ctx),
-          genesisKey: decodeRequiredStatement(ctx.param.genesisKey),
-          genesis: decodeRequiredStatement(ctx.param.genesis),
-        })
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      consumeDID(getClientDID(ctx))
+      return chain.register({
+        did: getClientDID(ctx),
+        genesisKey: decodeRequiredStatement(ctx.param.genesisKey),
+        genesis: decodeRequiredStatement(ctx.param.genesis),
+      })
     }) as RequestHandler<HubProtocol, 'hub/v1/chain/register'>,
     'hub/v1/chain/bind': (async (ctx) => {
-      try {
-        consumeDID(getClientDID(ctx))
-        return await chain.bind({ ...ctx.param, did: getClientDID(ctx) })
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      consumeDID(getClientDID(ctx))
+      return chain.bind({ ...ctx.param, did: getClientDID(ctx) })
     }) as RequestHandler<HubProtocol, 'hub/v1/chain/bind'>,
     'hub/v1/chain/prove': (async (ctx) => {
-      try {
-        consumeDID(getClientDID(ctx))
-        return await chain.prove({
-          did: getClientDID(ctx),
-          proof: decodeRequiredStatement(ctx.param.proof),
-        })
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      consumeDID(getClientDID(ctx))
+      return chain.prove({
+        did: getClientDID(ctx),
+        proof: decodeRequiredStatement(ctx.param.proof),
+      })
     }) as RequestHandler<HubProtocol, 'hub/v1/chain/prove'>,
     'hub/v1/chain/info': (async (ctx) => {
       consumeDID(getClientDID(ctx))
-      try {
-        return await chain.info({ ...ctx.param, did: getClientDID(ctx) })
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      return chain.info({ ...ctx.param, did: getClientDID(ctx) })
     }) as RequestHandler<HubProtocol, 'hub/v1/chain/info'>,
     'hub/v1/chain/control': (async (ctx) => {
       consumeDID(getClientDID(ctx))
-      try {
-        return await chain.control({ statement: decodeRequiredStatement(ctx.param.statement) })
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      return chain.control({ statement: decodeRequiredStatement(ctx.param.statement) })
     }) as RequestHandler<HubProtocol, 'hub/v1/chain/control'>,
     'hub/v1/publish': (async (ctx) => {
       const { topicID, payload } = ctx.param
       const senderDID = getClientDID(ctx)
-      let authorization: PublishAuthorization
-      try {
-        const binding = await cache.binding(topicID)
-        if (ctx.param.node !== undefined && binding?.kind !== 'member')
-          throw new InvalidStatementError('Node requires a member topic')
-        const replay = await chain.findReplay({
-          binding,
-          did: senderDID,
-          topicID,
-          publishID: ctx.param.publishID,
-          get rotation() {
-            return decodeStatement(ctx.param.rotation)
-          },
-        })
-        if (replay !== null) return { sequenceID: replay }
-        if (binding !== null) {
-          consumeDID(senderDID, 'Publish rate limit exceeded for DID')
-          if (!topicLimiter.tryConsume(topicID))
-            throw new HandlerError({
-              code: HUB_ERROR_CODES.rateLimited,
-              message: 'Publish rate limit exceeded for topic',
-            })
-        }
-        authorization = await chain.authorizePublish({
-          node: ctx.param.node,
-          binding,
-          did: senderDID,
-          topicID,
-          publishID: ctx.param.publishID,
-          expectedHead: ctx.param.expectedHead,
-          retain: ctx.param.retain,
-          get rotation() {
-            return decodeStatement(ctx.param.rotation)
-          },
-          get handover() {
-            return decodeStatement(ctx.param.handover)
-          },
-          get delegation() {
-            return decodeStatement(ctx.param.delegation)
-          },
-          get proof() {
-            return decodeStatement(ctx.param.proof)
-          },
-        })
-      } catch (error) {
-        rethrowAsHandlerError(error)
+      const binding = await cache.binding(topicID)
+      if (ctx.param.node !== undefined && binding?.kind !== 'member')
+        throw new InvalidStatementError('Node requires a member topic')
+      const replay = await chain.findReplay({
+        binding,
+        did: senderDID,
+        topicID,
+        publishID: ctx.param.publishID,
+        get rotation() {
+          return decodeStatement(ctx.param.rotation)
+        },
+      })
+      if (replay !== null) return { sequenceID: replay }
+      if (binding !== null) {
+        consumeDID(senderDID, 'Publish rate limit exceeded for DID')
+        if (!topicLimiter.tryConsume(topicID))
+          throw new RateLimitedError('Publish rate limit exceeded for topic')
       }
+      const authorization = await chain.authorizePublish({
+        node: ctx.param.node,
+        binding,
+        did: senderDID,
+        topicID,
+        publishID: ctx.param.publishID,
+        expectedHead: ctx.param.expectedHead,
+        retain: ctx.param.retain,
+        get rotation() {
+          return decodeStatement(ctx.param.rotation)
+        },
+        get handover() {
+          return decodeStatement(ctx.param.handover)
+        },
+        get delegation() {
+          return decodeStatement(ctx.param.delegation)
+        },
+        get proof() {
+          return decodeStatement(ctx.param.proof)
+        },
+      })
       let payloadBytes: Uint8Array
       try {
         payloadBytes = fromB64(payload)
       } catch (error) {
-        rethrowAsHandlerError(
-          new InvalidPayloadError(
-            error instanceof Error ? error.message : 'Invalid base64 payload encoding',
-          ),
+        throw new InvalidPayloadError(
+          error instanceof Error ? error.message : 'Invalid base64 payload encoding',
+          { cause: error },
         )
       }
       const retain =
@@ -475,7 +421,7 @@ export function createPolicyHandlers(
         ? { kind: 'none' as const }
         : await classify({ did: senderDID, topicID })
       const refuseDiscovery = () => {
-        throw new HandlerError({ code: 'EK02', message: 'Not authorized to publish to topic' })
+        throw new AuthorizationDeniedError('Not authorized to publish to topic')
       }
       if (discovery.kind === 'other' && params.discovery?.allowSender !== undefined) {
         let allowed = false
@@ -498,18 +444,12 @@ export function createPolicyHandlers(
           })),
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: 'EK02',
-          message: decision.reason ?? 'Not authorized to publish to topic',
-        })
+        throw new AuthorizationDeniedError(decision.reason ?? 'Not authorized to publish to topic')
       }
       if (!authorization.bound) {
         consumeDID(senderDID, 'Publish rate limit exceeded for DID')
         if (!topicLimiter.tryConsume(topicID))
-          throw new HandlerError({
-            code: HUB_ERROR_CODES.rateLimited,
-            message: 'Publish rate limit exceeded for topic',
-          })
+          throw new RateLimitedError('Publish rate limit exceeded for topic')
       }
       if (discovery.kind === 'other') {
         const windowMs = discoveryLimits.windowMs
@@ -539,43 +479,30 @@ export function createPolicyHandlers(
           })
         const quota = await store.consumeQuota({ charges })
         if (quota.exceeded !== null)
-          throw new HandlerError({
-            code: HUB_ERROR_CODES.rateLimited,
-            message: 'Discovery publish rate limit exceeded',
-          })
+          throw new RateLimitedError('Discovery publish rate limit exceeded')
         if (!(await store.getSubscribers({ topicID })).includes(discovery.ownerDID))
           refuseDiscovery()
       }
       if (discovery.kind !== 'none' && retain !== undefined && retain !== 'mailbox')
         refuseDiscovery()
-      let sequenceID: string
-      let nodeID: string | null
-      let deduped: boolean
-      try {
-        const attribution = (await params.resolveAttribution?.({
-          message: ctx.message,
-          senderDID,
-        })) ?? {
-          account: senderDID,
-          actor: senderDID,
-          via: 'direct',
-        }
-        const result = await store.publish({
-          senderDID,
-          attribution,
-          topicID,
-          payload: payloadBytes,
-          retain,
-          ...(authorization.bound ? { chain: authorization.chain } : {}),
-          ...('expectedHead' in ctx.param ? { expectedHead: ctx.param.expectedHead } : {}),
-          publishID: ctx.param.publishID,
-        })
-        sequenceID = result.sequenceID
-        nodeID = result.nodeID
-        deduped = result.deduped
-      } catch (error) {
-        rethrowAsHandlerError(error)
+      const attribution = (await params.resolveAttribution?.({
+        message: ctx.message,
+        senderDID,
+      })) ?? {
+        account: senderDID,
+        actor: senderDID,
+        via: 'direct',
       }
+      const { sequenceID, nodeID, deduped } = await store.publish({
+        senderDID,
+        attribution,
+        topicID,
+        payload: payloadBytes,
+        retain,
+        ...(authorization.bound ? { chain: authorization.chain } : {}),
+        ...('expectedHead' in ctx.param ? { expectedHead: ctx.param.expectedHead } : {}),
+        publishID: ctx.param.publishID,
+      })
 
       if (!deduped) {
         const logPosition = retain === 'log' ? { logPosition: sequenceID } : {}
@@ -622,39 +549,31 @@ export function createPolicyHandlers(
         proof: ctx.param.proof,
         rateLimitMessage: 'Subscribe rate limit exceeded for DID',
       })
-      if (allowed.kind === 'denied')
-        rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
+      if (allowed.kind === 'denied') throw new ProofRequiredError('Chain proof required')
       const decision = normalizeAuthorizeDecision(
         allowed.kind === 'unbound'
           ? await authorizeUnbound({ action: 'subscribe', did: clientDID, topicID, retention })
           : true,
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.topicDenied,
-          message: decision.reason ?? 'Not authorized to subscribe to topic',
-        })
+        throw new TopicDeniedError(decision.reason ?? 'Not authorized to subscribe to topic')
       }
       if (allowed.kind === 'unbound') consumeDID(clientDID, 'Subscribe rate limit exceeded for DID')
-      try {
-        const generation = await store.subscribe({
-          requireBound: ctx.param.requireBound,
-          subscriberDID: clientDID,
-          topicID,
-          retention,
-          ...(allowed.kind === 'unbound' && params.discovery !== undefined
-            ? { discovery: topicID === discoveryTopic(clientDID) ? 'owner' : 'other' }
-            : {}),
-          ...('binding' in allowed ? { chain: allowed.binding } : {}),
-        })
-        return { subscribed: true, generation }
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      const generation = await store.subscribe({
+        requireBound: ctx.param.requireBound,
+        subscriberDID: clientDID,
+        topicID,
+        retention,
+        ...(allowed.kind === 'unbound' && params.discovery !== undefined
+          ? { discovery: topicID === discoveryTopic(clientDID) ? 'owner' : 'other' }
+          : {}),
+        ...('binding' in allowed ? { chain: allowed.binding } : {}),
+      })
+      return { subscribed: true, generation }
     }) as RequestHandler<HubProtocol, 'hub/v1/subscribe'>,
     'hub/v1/topic/fetch': (async (ctx) => {
       if (ctx.param.node !== undefined && ctx.param.liveHead === true)
-        rethrowAsHandlerError(new InvalidPayloadError('Live head has no node selector'))
+        throw new InvalidPayloadError('Live head has no node selector')
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
       let allowed = await authorizeRead({
@@ -666,18 +585,14 @@ export function createPolicyHandlers(
         proof: ctx.param.proof,
         rateLimitMessage: 'Fetch rate limit exceeded for DID',
       })
-      if (allowed.kind === 'denied')
-        rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
+      if (allowed.kind === 'denied') throw new ProofRequiredError('Chain proof required')
       const decision = normalizeAuthorizeDecision(
         allowed.kind === 'unbound'
           ? await authorizeUnbound({ action: 'topic/fetch', did: subscriberDID, topicID })
           : true,
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.topicDenied,
-          message: decision.reason ?? 'Not authorized to fetch topic',
-        })
+        throw new TopicDeniedError(decision.reason ?? 'Not authorized to fetch topic')
       }
       for (let attempt = 0; ; attempt++) {
         try {
@@ -717,10 +632,10 @@ export function createPolicyHandlers(
             } catch (error) {
               if (
                 messages.length === 0 ||
-                !(error instanceof StaleViewError || error instanceof NotSubscribedError)
+                !HubErrors.isDirect(error, 'STALE_VIEW', 'NOT_SUBSCRIBED')
               )
                 throw error
-              if (error instanceof StaleViewError) {
+              if (HubErrors.isDirect(error, 'STALE_VIEW')) {
                 const binding = await store.getTopicBinding({ topicID })
                 if (
                   ctx.param.requireBound !== undefined &&
@@ -806,24 +721,24 @@ export function createPolicyHandlers(
           }
           return { messages, head: metadata?.head ?? null, oldest: metadata?.oldest ?? null, gap }
         } catch (error) {
-          if (error instanceof StaleViewError) {
+          if (HubErrors.isDirect(error, 'STALE_VIEW')) {
             if (attempt === 1)
-              rethrowAsHandlerError(new AuthorizationDeniedError('Chain view changed during fetch'))
+              throw new AuthorizationDeniedError('Chain view changed during fetch', {
+                cause: error,
+              })
             const binding = await store.getTopicBinding({ topicID })
             if (ctx.param.requireBound !== undefined && binding?.chainID !== ctx.param.requireBound)
-              rethrowAsHandlerError(
-                new TopicNotBoundError('Topic is not bound to the expected chain', {
-                  cause: error,
-                }),
-              )
+              throw new TopicNotBoundError('Topic is not bound to the expected chain', {
+                cause: error,
+              })
             if (
               allowed.kind !== 'unbound' &&
               (binding?.chainID !== allowed.binding.chainID ||
                 binding?.kind !== allowed.binding.kind)
             )
-              rethrowAsHandlerError(
-                new AuthorizationDeniedError('Topic binding changed during fetch'),
-              )
+              throw new AuthorizationDeniedError('Topic binding changed during fetch', {
+                cause: error,
+              })
             allowed = await authorizeRead({
               action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
               requireBound: ctx.param.requireBound,
@@ -833,10 +748,12 @@ export function createPolicyHandlers(
               node: ctx.param.node,
             })
             if (allowed.kind !== 'bound' && allowed.kind !== 'liveHead')
-              rethrowAsHandlerError(new AuthorizationDeniedError('Chain read no longer authorised'))
+              throw new AuthorizationDeniedError('Chain read no longer authorised', {
+                cause: error,
+              })
             continue
           }
-          rethrowAsHandlerError(error)
+          throw error
         }
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/topic/fetch'>,
@@ -844,21 +761,14 @@ export function createPolicyHandlers(
       const { topicID, expectedGeneration } = ctx.param
       const clientDID = getClientDID(ctx)
       if (!didLimiter.tryConsume(clientDID)) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.rateLimited,
-          message: 'Unsubscribe rate limit exceeded for DID',
-        })
+        throw new RateLimitedError('Unsubscribe rate limit exceeded for DID')
       }
-      try {
-        const unsubscribed = await store.unsubscribe({
-          subscriberDID: clientDID,
-          topicID,
-          expectedGeneration,
-        })
-        return { unsubscribed: expectedGeneration == null || unsubscribed }
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      const unsubscribed = await store.unsubscribe({
+        subscriberDID: clientDID,
+        topicID,
+        expectedGeneration,
+      })
+      return { unsubscribed: expectedGeneration == null || unsubscribed }
     }) as RequestHandler<HubProtocol, 'hub/v1/unsubscribe'>,
     'hub/v1/receive': (async (ctx) => {
       const clientDID = getClientDID(ctx)
@@ -868,10 +778,7 @@ export function createPolicyHandlers(
         await authorize({ action: 'receive', did: clientDID }),
       )
       if (!connectDecision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
-          message: connectDecision.reason ?? 'Not authorized to receive',
-        })
+        throw new AuthorizationDeniedError(connectDecision.reason ?? 'Not authorized to receive')
       }
 
       registry.register(clientDID)
@@ -1172,18 +1079,14 @@ export function createPolicyHandlers(
       if (lastResort === true) {
         const [only, ...rest] = keyPackages
         if (only == null || rest.length > 0) {
-          throw new HandlerError({
-            code: HUB_ERROR_CODES.invalidPayload,
-            message: 'A last-resort upload must carry exactly one key package',
-          })
+          throw new InvalidPayloadError('A last-resort upload must carry exactly one key package')
         }
         lastResortPackage = only
       }
       if (lastResort === true && notAfter != null) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.invalidPayload,
-          message: 'A last-resort upload carries no expiry: the slot is kept fresh by rotation',
-        })
+        throw new InvalidPayloadError(
+          'A last-resort upload carries no expiry: the slot is kept fresh by rotation',
+        )
       }
       const decision = normalizeAuthorizeDecision(
         await authorize({
@@ -1194,32 +1097,24 @@ export function createPolicyHandlers(
         }),
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
-          message: decision.reason ?? 'Not authorized to upload key packages',
-        })
+        throw new AuthorizationDeniedError(
+          decision.reason ?? 'Not authorized to upload key packages',
+        )
       }
       if (!didLimiter.tryConsume(clientDID)) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.rateLimited,
-          message: 'Key package upload rate limit exceeded for DID',
-        })
+        throw new RateLimitedError('Key package upload rate limit exceeded for DID')
       }
-      try {
-        if (lastResortPackage != null) {
-          await store.storeLastResortKeyPackage({
-            ownerDID: clientDID,
-            keyPackage: lastResortPackage,
-          })
-        } else {
-          await Promise.all(
-            keyPackages.map((kp: string) =>
-              store.storeKeyPackage({ ownerDID: clientDID, keyPackage: kp, notAfter }),
-            ),
-          )
-        }
-      } catch (error) {
-        rethrowAsHandlerError(error)
+      if (lastResortPackage != null) {
+        await store.storeLastResortKeyPackage({
+          ownerDID: clientDID,
+          keyPackage: lastResortPackage,
+        })
+      } else {
+        await Promise.all(
+          keyPackages.map((kp: string) =>
+            store.storeKeyPackage({ ownerDID: clientDID, keyPackage: kp, notAfter }),
+          ),
+        )
       }
       return { stored: keyPackages.length }
     }) as RequestHandler<HubProtocol, 'hub/v1/keypackage/upload'>,
@@ -1237,43 +1132,36 @@ export function createPolicyHandlers(
         }),
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
-          message: decision.reason ?? 'Not authorized to fetch key packages',
-        })
+        throw new AuthorizationDeniedError(
+          decision.reason ?? 'Not authorized to fetch key packages',
+        )
       }
-      let targetBudgetSpent = false
-      try {
-        const requestQuota = await store.consumeQuota({
-          charges: [
-            {
-              scope: 'keypackage/request',
-              key: requesterDID,
-              amount: 1,
-              limit: fetchLimits.maxRequests,
-              windowMs: fetchLimits.windowMs,
-            },
-          ],
-        })
-        if (requestQuota.exceeded !== null) {
-          throw new KeyPackageFetchLimitError('Key package fetch rate limit exceeded')
-        }
-        const targetQuota = await store.consumeQuota({
-          charges: [
-            {
-              scope: 'keypackage/target',
-              key: targetDID,
-              amount: cappedCount,
-              limit: fetchLimits.maxPerTargetConsumed,
-              windowMs: fetchLimits.windowMs,
-            },
-          ],
-        })
-        targetBudgetSpent = targetQuota.exceeded !== null
-      } catch (error) {
-        rethrowAsHandlerError(error)
+      const requestQuota = await store.consumeQuota({
+        charges: [
+          {
+            scope: 'keypackage/request',
+            key: requesterDID,
+            amount: 1,
+            limit: fetchLimits.maxRequests,
+            windowMs: fetchLimits.windowMs,
+          },
+        ],
+      })
+      if (requestQuota.exceeded !== null) {
+        throw new KeyPackageFetchLimitError('Key package fetch rate limit exceeded')
       }
-      if (targetBudgetSpent) {
+      const targetQuota = await store.consumeQuota({
+        charges: [
+          {
+            scope: 'keypackage/target',
+            key: targetDID,
+            amount: cappedCount,
+            limit: fetchLimits.maxPerTargetConsumed,
+            windowMs: fetchLimits.windowMs,
+          },
+        ],
+      })
+      if (targetQuota.exceeded !== null) {
         let lastResort: string | null = null
         let readFailure: unknown
         try {
@@ -1282,26 +1170,20 @@ export function createPolicyHandlers(
           readFailure = error
         }
         if (lastResort == null) {
-          throw new HandlerError({
-            code: HUB_ERROR_CODES.keyPackageFetchLimit,
-            message: `Key package consumption limit exceeded for target ${targetDID}`,
-            ...(readFailure != null ? { cause: readFailure } : {}),
-          })
+          throw new KeyPackageFetchLimitError(
+            `Key package consumption limit exceeded for target ${targetDID}`,
+            readFailure != null ? { cause: readFailure } : undefined,
+          )
         }
         return { keyPackages: [lastResort] }
       }
-      let consumed: Array<string>
-      try {
-        consumed = await store.fetchKeyPackages({ ownerDID: targetDID, count: cappedCount })
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      const consumed = await store.fetchKeyPackages({ ownerDID: targetDID, count: cappedCount })
       if (consumed.length >= cappedCount) return { keyPackages: consumed }
       let lastResort: string | null = null
       try {
         lastResort = await store.fetchLastResortKeyPackage({ ownerDID: targetDID })
       } catch (error) {
-        if (consumed.length === 0) rethrowAsHandlerError(error)
+        if (consumed.length === 0) throw error
         storeErrorReporter({ method: 'fetchLastResortKeyPackage', did: targetDID, error })
       }
       return { keyPackages: lastResort == null ? consumed : [...consumed, lastResort] }
@@ -1312,37 +1194,24 @@ export function createPolicyHandlers(
         await authorize({ action: 'keypackage/status', did: clientDID }),
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
-          message: decision.reason ?? 'Not authorized to read key package status',
-        })
+        throw new AuthorizationDeniedError(
+          decision.reason ?? 'Not authorized to read key package status',
+        )
       }
       if (!didLimiter.tryConsume(clientDID)) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.rateLimited,
-          message: 'Key package status rate limit exceeded for DID',
-        })
+        throw new RateLimitedError('Key package status rate limit exceeded for DID')
       }
-      let count: number
-      let stored: string | null
-      try {
-        ;[count, stored] = await Promise.all([
-          store.countKeyPackages({ ownerDID: clientDID }),
-          store.fetchLastResortKeyPackage({ ownerDID: clientDID }),
-        ])
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      const [count, stored] = await Promise.all([
+        store.countKeyPackages({ ownerDID: clientDID }),
+        store.fetchLastResortKeyPackage({ ownerDID: clientDID }),
+      ])
       return { count, lastResort: stored == null ? null : keyPackageDigest(stored) }
     }) as RequestHandler<HubProtocol, 'hub/v1/keypackage/status'>,
     'hub/v1/wake/register': (async (ctx) => {
       const clientDID = getClientDID(ctx)
       const wake = params.wake
       if (wake == null) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.wakeNotSupported,
-          message: 'This hub does not support wake notifications',
-        })
+        throw new WakeNotSupportedError('This hub does not support wake notifications')
       }
       const decision = normalizeAuthorizeDecision(
         await authorize({
@@ -1353,72 +1222,49 @@ export function createPolicyHandlers(
         }),
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
-          message: decision.reason ?? 'Not authorized to register a wake endpoint',
-        })
+        throw new AuthorizationDeniedError(
+          decision.reason ?? 'Not authorized to register a wake endpoint',
+        )
       }
       if (!didLimiter.tryConsume(clientDID)) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.rateLimited,
-          message: 'Wake rate limit exceeded for DID',
-        })
+        throw new RateLimitedError('Wake rate limit exceeded for DID')
       }
       const keyProblem = wakeRecipientKeyProblem({
         publicKey: ctx.param.publicKey,
         authSecret: ctx.param.authSecret,
       })
       if (keyProblem != null) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.invalidPayload,
-          message: `Wake ${keyProblem}`,
-        })
+        throw new InvalidPayloadError(`Wake ${keyProblem}`)
       }
-      try {
-        await wake.registry.put({
-          did: clientDID,
-          kind: ctx.param.kind,
-          endpoint: ctx.param.endpoint,
-          publicKey: ctx.param.publicKey,
-          authSecret: ctx.param.authSecret,
-          ...(ctx.param.expiresAt != null ? { expiresAt: ctx.param.expiresAt } : {}),
-        })
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      await wake.registry.put({
+        did: clientDID,
+        kind: ctx.param.kind,
+        endpoint: ctx.param.endpoint,
+        publicKey: ctx.param.publicKey,
+        authSecret: ctx.param.authSecret,
+        ...(ctx.param.expiresAt != null ? { expiresAt: ctx.param.expiresAt } : {}),
+      })
       return { registered: true }
     }) as RequestHandler<HubProtocol, 'hub/v1/wake/register'>,
     'hub/v1/wake/unregister': (async (ctx) => {
       const clientDID = getClientDID(ctx)
       const wake = params.wake
       if (wake == null) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.wakeNotSupported,
-          message: 'This hub does not support wake notifications',
-        })
+        throw new WakeNotSupportedError('This hub does not support wake notifications')
       }
       const decision = normalizeAuthorizeDecision(
         await authorize({ action: 'wake/unregister', did: clientDID }),
       )
       if (!decision.allow) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.authorizationDenied,
-          message: decision.reason ?? 'Not authorized to unregister a wake endpoint',
-        })
+        throw new AuthorizationDeniedError(
+          decision.reason ?? 'Not authorized to unregister a wake endpoint',
+        )
       }
       if (!didLimiter.tryConsume(clientDID)) {
-        throw new HandlerError({
-          code: HUB_ERROR_CODES.rateLimited,
-          message: 'Wake rate limit exceeded for DID',
-        })
+        throw new RateLimitedError('Wake rate limit exceeded for DID')
       }
-      let existed: boolean
-      try {
-        existed = (await wake.registry.get(clientDID)) != null
-        await wake.registry.delete(clientDID)
-      } catch (error) {
-        rethrowAsHandlerError(error)
-      }
+      const existed = (await wake.registry.get(clientDID)) != null
+      await wake.registry.delete(clientDID)
       return { unregistered: existed }
     }) as RequestHandler<HubProtocol, 'hub/v1/wake/unregister'>,
   }

@@ -1,5 +1,7 @@
+import { EnkakuErrors } from '@enkaku/protocol'
 import type { UploadKeyPackagesParams } from '@kumiai/hub-client'
 import {
+  HubErrors,
   MAX_KEY_PACKAGE_LENGTH,
   MAX_KEY_PACKAGES_PER_UPLOAD,
   MAX_PAYLOAD_LENGTH,
@@ -540,7 +542,7 @@ describe('ensureStocked failure paths', () => {
       },
     })
     vi.spyOn(hub.client, 'keyPackageStatus').mockRejectedValue(
-      Object.assign(new Error('denied'), { code: 'HUB_AUTHORIZATION_DENIED' }),
+      HubErrors.create('AUTHORIZATION_DENIED', { message: 'denied' }),
     )
     const pool = createKeyPackagePool({
       now: Date.now,
@@ -567,7 +569,7 @@ describe('ensureStocked failure paths', () => {
       await pool.ensureStocked()
       expect.unreachable('expected a throw')
     } catch (error) {
-      expect((error as HubRefusedError).code).toBe('HUB_AUTHORIZATION_DENIED')
+      expect(HubErrors.is(error, 'AUTHORIZATION_DENIED')).toBe(true)
       expect((error as HubRefusedError).stage).toBe('status')
     } finally {
       await denying.dispose()
@@ -594,7 +596,7 @@ describe('ensureStocked failure paths', () => {
       expect.unreachable('expected a throw')
     } catch (error) {
       expect(error).toBeInstanceOf(HubRefusedError)
-      expect((error as HubRefusedError).code).toBe('EK08')
+      expect(EnkakuErrors.is(error, 'INVALID_MESSAGE')).toBe(true)
     }
   })
 
@@ -619,7 +621,7 @@ describe('ensureStocked failure paths', () => {
 
     expect(result.isError()).toBe(true)
     expect(result.error).toBeInstanceOf(HubRetryableError)
-    expect(result.error?.code).toBe('HUB_KEYPACKAGE_QUOTA')
+    expect(HubErrors.is(result.error, 'KEYPACKAGE_QUOTA')).toBe(true)
   })
 
   test('the next call mints against the hub count rather than re-uploading a failed batch', async () => {

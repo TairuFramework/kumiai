@@ -39,7 +39,8 @@
     "@noble/hashes": "catalog:",
     "@sozai/bytes": "catalog:",
     "@sozai/cache": "catalog:",
-    "@sozai/codec": "catalog:"
+    "@sozai/codec": "catalog:",
+    "@sozai/error": "catalog:"
   },
   "devDependencies": {
     "vitest": "catalog:"

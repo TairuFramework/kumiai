@@ -231,7 +231,7 @@ describe('offline leaf credential verification', () => {
         }),
       ).rejects.toMatchObject({
         name: 'LeafBindingError',
-        reason: 'issuer-mismatch',
+        detail: 'issuer-mismatch',
       })
     } finally {
       clock.mockRestore()
@@ -309,7 +309,7 @@ describe('offline leaf credential verification', () => {
       signaturePublicKey: f.device.writeKey.publicKey,
     }).catch((error: unknown) => error)
     expect(error).toBeInstanceOf(LeafBindingError)
-    expect(error).toMatchObject({ reason: 'controller-mismatch' })
+    expect(error).toMatchObject({ detail: 'controller-mismatch' })
     expect(
       await createDIDAuthenticationService({
         resolveControllerChain: fixtureResolveControllerChain,
@@ -353,7 +353,7 @@ describe('offline leaf credential verification', () => {
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
     ).rejects.toMatchObject({
-      reason,
+      detail: reason,
     })
     expect(
       await createDIDAuthenticationService({
@@ -379,7 +379,7 @@ describe('offline leaf credential verification', () => {
         credential: f.credential(`${token.data}.${token.signature}`, f.trusted.id),
         signaturePublicKey: f.trusted.writeKey.publicKey,
       }),
-    ).rejects.toMatchObject({ reason: 'self-issued' })
+    ).rejects.toMatchObject({ detail: 'self-issued' })
   })
 
   test('rejects a group-denied trusted issuer', async () => {
@@ -395,7 +395,7 @@ describe('offline leaf credential verification', () => {
         signaturePublicKey: f.device.writeKey.publicKey,
         deps,
       }),
-    ).rejects.toMatchObject({ reason: 'denied-issuer' })
+    ).rejects.toMatchObject({ detail: 'denied-issuer' })
     expect(
       await createDIDAuthenticationService(deps).validateCredential(
         f.credential(),
@@ -420,7 +420,7 @@ describe('offline leaf credential verification', () => {
     await expect(
       verifyLeafCredential({ credential, signaturePublicKey: f.device.writeKey.publicKey, deps }),
     ).rejects.toMatchObject({
-      reason: 'denied-id',
+      detail: 'denied-id',
     })
     expect(
       await createDIDAuthenticationService(deps).validateCredential(
@@ -554,7 +554,7 @@ describe('offline leaf credential verification', () => {
         signaturePublicKey: f.device.writeKey.publicKey,
         deps,
       }),
-    ).rejects.toMatchObject({ reason: 'lifetime-cap' })
+    ).rejects.toMatchObject({ detail: 'lifetime-cap' })
     expect(await service.validateCredential(f.credential(), f.device.writeKey.publicKey)).toBe(
       false,
     )
@@ -566,7 +566,7 @@ describe('offline leaf credential verification', () => {
         signaturePublicKey: f.device.writeKey.publicKey,
         deps,
       }),
-    ).rejects.toMatchObject({ reason: 'lifetime-cap' })
+    ).rejects.toMatchObject({ detail: 'lifetime-cap' })
   })
 })
 
@@ -583,7 +583,7 @@ test('rejects a forged signature claiming the trusted issuer', async () => {
       signaturePublicKey: f.device.writeKey.publicKey,
     }),
   ).rejects.toMatchObject({
-    reason: 'signature-invalid',
+    detail: 'signature-invalid',
   })
   expect(
     await createDIDAuthenticationService({
@@ -679,7 +679,7 @@ test('the embedded controller head cannot deny a trusted issuer on its own', asy
         deviceDenySet: () => new Set([f.trusted.id]),
       },
     }),
-  ).rejects.toMatchObject({ reason: 'denied-issuer' })
+  ).rejects.toMatchObject({ detail: 'denied-issuer' })
 })
 
 test('verifies direct and delegated grants under a rotated historical authority key', async () => {
@@ -842,7 +842,7 @@ test('direct mbr leaf capability authenticates', async () => {
 test('direct mbr leaf refused when the issuer is not an effective member', async () => {
   const f = await memberLeafFixture()
   await expect(f.verify({ ...f.judging, registry: f.removed })).rejects.toMatchObject({
-    reason: 'member-removed',
+    detail: 'member-removed',
   })
 })
 
@@ -855,7 +855,7 @@ test('mbr grant past the lease is refused', async () => {
     }),
   )
   await expect(f.verify(f.judging, capability)).rejects.toMatchObject({
-    reason: 'signature-invalid',
+    detail: 'signature-invalid',
     cause: expect.objectContaining({
       message: expect.stringContaining('expires after the issuer'),
     }),
@@ -922,13 +922,13 @@ test('admission refuses a removed member root whose own evidence still verifies'
         judging: () => ({ registry: f.removed, stage: 'full', mode: 'admit' }),
       },
     }),
-  ).rejects.toMatchObject({ reason: 'member-removed' })
+  ).rejects.toMatchObject({ detail: 'member-removed' })
 })
 
 test('admit refuses on an unavailable registry', async () => {
   const f = await memberLeafFixture()
   await expect(f.verify({ ...f.judging, registry: registrySeed() })).rejects.toMatchObject({
-    reason: 'member-unavailable',
+    detail: 'member-unavailable',
   })
 })
 
@@ -943,7 +943,7 @@ test('rejudge refuses it', async () => {
   const f = await memberLeafFixture()
   await expect(
     f.verify({ registry: registrySeed(), stage: 'full', mode: 'rejudge' }),
-  ).rejects.toMatchObject({ reason: 'member-unavailable' })
+  ).rejects.toMatchObject({ detail: 'member-unavailable' })
 })
 
 test('structural stage accepts an mbr leaf without a registry and refuses a tampered mbr signature', async () => {
@@ -964,7 +964,7 @@ test('structural stage accepts an mbr leaf without a registry and refuses a tamp
     }),
   ).resolves.toBeUndefined()
   await expect(f.verify(judging, `${f.capability}x`)).rejects.toMatchObject({
-    reason: 'signature-invalid',
+    detail: 'signature-invalid',
   })
 })
 
@@ -979,7 +979,7 @@ test('standard group refuses a member-rooted leaf and an mbr manage capability',
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
   ).rejects.toMatchObject({
-    reason: 'controller-mismatch',
+    detail: 'controller-mismatch',
   })
   const { verifyManagementCapability } = await import('../src/engine/authentication.js')
   const capability = stringifyToken(
@@ -1104,7 +1104,7 @@ test.each(['retain', 'rejudge'] as const)(
           judging: () => ({ registry: after, stage: 'full', mode }),
         },
       }),
-    ).rejects.toMatchObject({ reason: 'member-removed' })
+    ).rejects.toMatchObject({ detail: 'member-removed' })
     expect(
       await effectiveAuthorityOf({
         resolveControllerChain: fixtureResolveControllerChain,
@@ -1158,7 +1158,7 @@ test.each(['retain', 'rejudge'] as const)(
           judging: () => ({ registry: f.removed, stage: 'full', mode }),
         },
       }),
-    ).rejects.toMatchObject({ reason: 'member-removed' })
+    ).rejects.toMatchObject({ detail: 'member-removed' })
     expect(
       await effectiveAuthorityOf({
         resolveControllerChain: fixtureResolveControllerChain,
@@ -1198,7 +1198,7 @@ test('authentication refuses a saturated recorded log with a caller-provided den
       },
     }),
   ).rejects.toMatchObject({
-    reason: 'signature-invalid',
+    detail: 'signature-invalid',
     cause: { message: expect.stringContaining(EPOCH_SATURATED) },
   })
 })
@@ -1227,7 +1227,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
           judging: holder.judging,
         },
       }),
-    ).rejects.toMatchObject({ reason: 'controller-mismatch' })
+    ).rejects.toMatchObject({ detail: 'controller-mismatch' })
   },
 )
 
@@ -1236,7 +1236,7 @@ test.each(['retain', 'rejudge'] as const)(
   async (mode) => {
     const f = await memberLeafFixture()
     await expect(f.verify({ registry: f.removed, stage: 'full', mode })).rejects.toMatchObject({
-      reason: 'member-removed',
+      detail: 'member-removed',
     })
   },
 )
@@ -1295,7 +1295,7 @@ test.each(['retain', 'rejudge'] as const)(
             judging: () => ({ registry: f.removed, stage: 'full', mode }),
           },
         }),
-      ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+      ).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
       const registry = {
         ...f.removed,
         controllers: new Map([
@@ -1303,7 +1303,7 @@ test.each(['retain', 'rejudge'] as const)(
         ]),
       }
       await expect(f.verify({ registry, stage: 'full', mode })).rejects.toMatchObject({
-        reason: 'member-removed',
+        detail: 'member-removed',
       })
     }
   },
@@ -1331,7 +1331,7 @@ test.each(['retain', 'rejudge'] as const)(
       ]),
     }
     await expect(f.verify({ registry, stage: 'full', mode })).rejects.toMatchObject({
-      reason: 'holder-evidence-mismatch',
+      detail: 'holder-evidence-mismatch',
     })
   },
 )
@@ -1370,7 +1370,7 @@ test('membership leaf authenticates when the signature key equals the pin', asyn
         judging: () => f.judging,
       },
     }),
-  ).rejects.toMatchObject({ reason: 'identity-change' })
+  ).rejects.toMatchObject({ detail: 'identity-change' })
 })
 
 test.each(['admit', 'retain', 'rejudge'] as const)(
@@ -1379,7 +1379,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
     const f = await membershipFixture()
     await expect(
       f.verify({ ...f.judging, mode }, { ...f.binding, member: { add: f.other.add, g: 0 } }),
-    ).rejects.toMatchObject({ reason: 'member-removed' })
+    ).rejects.toMatchObject({ detail: 'member-removed' })
   },
 )
 
@@ -1397,7 +1397,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
           judging: () => ({ registry: f.removed, stage: 'full', mode }),
         },
       }),
-    ).rejects.toMatchObject({ reason: 'member-removed' })
+    ).rejects.toMatchObject({ detail: 'member-removed' })
   },
 )
 
@@ -1410,7 +1410,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
       { ...f.binding, member: { add: 'unknown is another DID', g: 0 } },
     )
     if (mode === 'retain') await expect(verdict).resolves.toBeUndefined()
-    else await expect(verdict).rejects.toMatchObject({ reason: 'member-unavailable' })
+    else await expect(verdict).rejects.toMatchObject({ detail: 'member-unavailable' })
   },
 )
 
@@ -1457,7 +1457,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
     ).resolves.toBeUndefined()
     await expect(
       verifyLeafCredential({ credential, signaturePublicKey: alternateKey.publicKey, deps }),
-    ).rejects.toMatchObject({ reason: 'identity-change' })
+    ).rejects.toMatchObject({ detail: 'identity-change' })
   },
 )
 
@@ -1465,7 +1465,7 @@ test('membership leaf refused for a removed incarnation', async () => {
   const f = await membershipFixture()
   for (const mode of ['admit', 'retain', 'rejudge'] as const)
     await expect(f.verify({ registry: f.removed, stage: 'full', mode })).rejects.toMatchObject({
-      reason: 'member-removed',
+      detail: 'member-removed',
     })
 })
 
@@ -1475,12 +1475,12 @@ test('membership authority follows the judging mode when unavailable', async () 
     await expect(f.verify({ registry, stage: 'full', mode: 'retain' })).resolves.toBeUndefined()
     for (const mode of ['admit', 'rejudge'] as const)
       await expect(f.verify({ registry, stage: 'full', mode })).rejects.toMatchObject({
-        reason: 'member-unavailable',
+        detail: 'member-unavailable',
       })
   }
   await expect(f.verify({ stage: 'structural', mode: 'admit' })).resolves.toBeUndefined()
   await expect(f.verify({ stage: 'full', mode: 'admit' })).rejects.toMatchObject({
-    reason: 'controller-mismatch',
+    detail: 'controller-mismatch',
   })
   for (const mode of ['retain', 'rejudge'] as const) {
     const registry = await registryForLog({
@@ -1495,7 +1495,7 @@ test('membership authority follows the judging mode when unavailable', async () 
       genFloor: 1,
     })
     await expect(f.verify({ registry, stage: 'full', mode })).rejects.toMatchObject({
-      reason: 'generation-floor',
+      detail: 'generation-floor',
     })
   }
 }, 120_000)
@@ -1511,7 +1511,7 @@ test('standard group refuses a membership binding', async () => {
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
   ).rejects.toMatchObject({
-    reason: 'controller-mismatch',
+    detail: 'controller-mismatch',
   })
 })
 
@@ -1536,7 +1536,7 @@ test.each(['retain', 'rejudge'] as const)(
           judging: () => judging,
         },
       }),
-    ).rejects.toMatchObject({ reason: 'controller-mismatch' })
+    ).rejects.toMatchObject({ detail: 'controller-mismatch' })
     await expect(
       acceptsCredential(engineContext(group).authService, {
         credential,
@@ -1567,17 +1567,17 @@ test('delegated leaf resolves distinct parent and holder grants by digest', asyn
   const held = new Map(lookup.held)
   held.delete(capabilityDigest(f.parent))
   await expect(verify({ held, carried: new Map() })).rejects.toMatchObject({
-    reason: 'capability-missing',
+    detail: 'capability-missing',
   })
   const holder = lookup.held.get(binding.holderGrantDigest)
   if (holder == null) throw new Error('Missing holder')
   await expect(
     verify({ held, carried: new Map([[capabilityDigest(f.parent), holder]]) }),
-  ).rejects.toMatchObject({ reason: 'capability-invalid' })
+  ).rejects.toMatchObject({ detail: 'capability-invalid' })
   const leaf = held.get(binding.capabilityDigest)
   if (leaf == null) throw new Error('Missing leaf')
   held.delete(binding.capabilityDigest)
   await expect(
     verify({ held, carried: new Map([[binding.capabilityDigest, `${leaf.slice(0, -1)}!`]]) }),
-  ).rejects.toMatchObject({ reason: 'capability-invalid' })
+  ).rejects.toMatchObject({ detail: 'capability-invalid' })
 })

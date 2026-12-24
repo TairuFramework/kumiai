@@ -10,6 +10,7 @@ export {
   type TunnelEnvelope,
   tunnelEnvelopeSchema,
 } from './envelope.js'
+export { TunnelErrors } from './error-registry.js'
 export {
   BackpressureError,
   DecryptError,

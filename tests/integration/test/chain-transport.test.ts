@@ -1,3 +1,4 @@
+import { RequestError } from '@enkaku/client'
 import {
   deriveBoundTopicID,
   deriveChainID,
@@ -9,12 +10,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import {
-  HeadMismatchError,
-  InvalidStatementError,
-  type StoredMessage,
-  SupersededError,
-} from '@kumiai/hub-protocol'
+import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubPublishTransition } from '@kumiai/hub-tunnel'
 import {
   commitLedgerEntries,
@@ -442,7 +438,7 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
   }
   await expect(
     fresh.adapter.subscribe({ subscriberDID: s.bob.identity.id, topicID: s.memberTopic }),
-  ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+  ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
   const received = new Map<string, StoredMessage>()
   const subscription = fresh.adapter.receive({
     subscriberDID: s.bob.identity.id,
@@ -468,7 +464,8 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
   await expect.poll(() => received.size).toBe(1)
   s.wire.advance()
   await expect(fresh.raw.proveChain({ proof: oldProof })).rejects.toMatchObject({
-    code: 'HUB_INVALID_STATEMENT',
+    code: 'KM02',
+    data: { reason: 'INVALID_STATEMENT' },
   })
   let connections = 0
   const failures: Array<unknown> = []
@@ -493,7 +490,9 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
   expect(failures).toEqual([])
   useStaleProof = true
   await fresh.disconnect()
-  await expect.poll(() => failures[0]).toMatchObject({ code: 'HUB_INVALID_STATEMENT' })
+  await expect
+    .poll(() => failures[0])
+    .toMatchObject({ code: 'KM02', data: { reason: 'INVALID_STATEMENT' } })
   expect(issued.slice(0, 3)).toEqual([NOW, NOW + 301, NOW + 301])
 })
 
@@ -584,9 +583,18 @@ for (const mismatch of ['rotation', 'sender'] as const) {
       journal: seeded.journal,
     })
     await expect
-      .poll(() => restart.errors.some((error) => error instanceof InvalidStatementError))
+      .poll(() =>
+        restart.errors.some(
+          (error) =>
+            error instanceof RequestError && HubErrors.isDirect(error, 'INVALID_STATEMENT'),
+        ),
+      )
       .toBe(true)
-    expect(restart.errors.some((error) => error instanceof InvalidStatementError)).toBe(true)
+    expect(
+      restart.errors.some(
+        (error) => error instanceof RequestError && HubErrors.isDirect(error, 'INVALID_STATEMENT'),
+      ),
+    ).toBe(true)
     expect(seeded.journal.slot()).toMatchObject({ transition })
     expect(seeded.journal.slot()?.acceptedAs).toBeUndefined()
   })
@@ -674,11 +682,19 @@ for (const parentState of ['live', 'superseded', 'dead'] as const) {
     })
     if (parentState === 'live') {
       await restart.peer.replay()
-      expect(restart.errors.some((error) => error instanceof HeadMismatchError)).toBe(true)
+      expect(
+        restart.errors.some(
+          (error) => error instanceof RequestError && HubErrors.isDirect(error, 'HEAD_MISMATCH'),
+        ),
+      ).toBe(true)
       expect(journal.slot()).toBeNull()
     } else {
       await expect
-        .poll(() => restart.errors.some((error) => error instanceof SupersededError))
+        .poll(() =>
+          restart.errors.some(
+            (error) => error instanceof RequestError && HubErrors.isDirect(error, 'SUPERSEDED'),
+          ),
+        )
         .toBe(true)
       expect(journal.slot()).toBeNull()
     }

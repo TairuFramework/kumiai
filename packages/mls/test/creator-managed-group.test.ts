@@ -78,7 +78,7 @@ const joinOptions = {
 
 const refusedByRule = {
   name: 'CommitRejectedError',
-  reason: 'policy',
+  detail: 'policy',
   cause: { message: 'the change breaks a rule of a group managed by its creator' },
 }
 
@@ -434,7 +434,7 @@ describe('what stays with the creator', () => {
     })
     await expect(world.member2.processMessage({ message })).rejects.toMatchObject({
       name: 'CommitRejectedError',
-      reason: 'invalid',
+      detail: 'invalid',
     })
     await expect(
       createInvite({
@@ -471,7 +471,7 @@ describe('what stays with the creator', () => {
         recipientDID: member.id,
         permission: 'member',
       }),
-    ).rejects.toMatchObject({ name: 'RemovedMemberError', code: 'REMOVED_MEMBER' })
+    ).rejects.toMatchObject({ name: 'RemovedMemberError', reason: 'REMOVED_MEMBER' })
     const { adding } = await packageFor(member)
     const { message } = await rawChange({ group: world.creator, proposals: [adding] })
     await expectRefused([world.manager, world.manager2, world.member2], message)
@@ -595,7 +595,7 @@ describe('what stays with the creator', () => {
     })
     await expect(
       world.member2.processMessage({ message: undemoted.message }),
-    ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'policy' })
+    ).rejects.toMatchObject({ name: 'CommitRejectedError', detail: 'policy' })
 
     const removed = await removeMember({
       group: world.creator,

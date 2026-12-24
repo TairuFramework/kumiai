@@ -470,7 +470,7 @@ test('an uncertain handle refuses every access without reading the store', async
     () => registry.readHandle({ groupID: groupID, fn: () => undefined }),
     () => registry.readControlSnapshot(groupID),
     () => registry.withReceiveHandle(groupID, async () => ({ result: undefined, accepted: 0 })),
-    () => registry.withSenderHandle(groupID, async () => undefined),
+    () => registry.encrypt({ groupID, plaintext: bytes('out') }),
     () => registry.withHandle({ groupID: groupID, fn: async () => undefined }),
     () =>
       registry.withHandleReplacing({

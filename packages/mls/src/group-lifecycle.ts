@@ -4,6 +4,7 @@ import {
   didFromInception,
   digestOf,
   type InceptionEvent,
+  isDetachedFoldReason,
   pruneLog,
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
@@ -12,7 +13,7 @@ import type { Now } from '@sozai/runtime'
 
 import { type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
-import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
+import { closureOf, foldControllerLog } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
 import {
   type ControllerHeadResolutionOptions,
@@ -851,8 +852,8 @@ export async function revokeWithProof({
         }),
       }
     } catch (error) {
-      if (error instanceof RevokeProofError) return { status: 'not-provable', reason: error.reason }
-      if (error instanceof LeafBindingError && error.reason === 'history-horizon')
+      if (error instanceof RevokeProofError) return { status: 'not-provable', reason: error.detail }
+      if (error instanceof LeafBindingError && error.detail === 'history-horizon')
         return { status: 'not-provable', reason: 'too-large' }
       throw error
     }

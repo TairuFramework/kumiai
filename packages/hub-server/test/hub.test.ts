@@ -155,11 +155,16 @@ describe('hub authentication', () => {
     ctx.hub.server.handle(transports.server)
     const anonymous = new Client<HubProtocol>({ transport: transports.client })
 
+    const event = ctx.hub.server.events.once('handlerError')
     await expect(
       anonymous.request('hub/v1/publish', {
         param: { topicID: TOPIC, payload: encodePayload('nope') },
       }),
-    ).rejects.toThrow('Message is not signed')
+    ).rejects.toMatchObject({ code: 'EK04', reason: 'ACCESS_DENIED', message: 'Access denied' })
+    expect(await event).toMatchObject({
+      category: 'auth',
+      error: { cause: { message: expect.stringContaining('Message is not signed') } },
+    })
 
     await transports.dispose()
     await ctx.dispose()
@@ -269,6 +274,7 @@ describe('hub replay protection across restarts', () => {
       typ: 'error',
       rid: 'replay-request',
       code: 'EK09',
+      data: { reason: 'REPLAY_DETECTED' },
     })
   })
 
@@ -312,6 +318,7 @@ describe('hub replay protection across restarts', () => {
       typ: 'error',
       rid: 'replay-request',
       code: 'EK09',
+      data: { reason: 'REPLAY_DETECTED' },
     })
   })
 
@@ -533,7 +540,7 @@ describe('hub pub/sub', () => {
     await ctx.dispose()
   })
 
-  test('a malformed base64 payload is refused with HUB_INVALID_PAYLOAD', async () => {
+  test('a malformed base64 payload is refused with INVALID_PAYLOAD', async () => {
     const ctx = createTestHub()
     const { client: alice } = ctx.connect()
 
@@ -541,7 +548,7 @@ describe('hub pub/sub', () => {
       alice.request('hub/v1/publish', {
         param: { topicID: TOPIC, payload: '!!!not base64!!!' },
       }),
-    ).rejects.toMatchObject({ code: 'HUB_INVALID_PAYLOAD' })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
 
     await ctx.dispose()
   })

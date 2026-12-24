@@ -223,6 +223,7 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
                 Promise.resolve().then(() => reader.unwrap({ bytes: frame })),
               ).rejects.toMatchObject({
                 name: 'FrameEpochError',
+                reason: 'FRAME_EPOCH_MISMATCH',
                 frameEpoch,
                 handleEpoch,
               })
@@ -300,22 +301,25 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
         })
       })
 
-      test.each([HUB_EPOCH_KEY_LABEL, 'kumiai/ledger-entries/v1'])(
-        'exportSecret refuses reserved label %s at any length',
-        async (label) => {
-          await withGroup({
-            size: 3,
-            id: 'hub-key-reserved',
-            run: async ({ members }) => {
-              for (const member of members) {
-                for (const length of [undefined, 16, 32, 64]) {
-                  await refuses(() => member.crypto.exportSecret({ label, length }))
-                }
+      test.each([
+        HUB_EPOCH_KEY_LABEL,
+        'kumiai/ledger-entries/v1',
+        'kumiai/tunnel/',
+        'kumiai/tunnel/v1/seal-key',
+        'kumiai/tunnel/v2/unknown',
+      ])('exportSecret refuses reserved label %s at any length', async (label) => {
+        await withGroup({
+          size: 3,
+          id: 'hub-key-reserved',
+          run: async ({ members }) => {
+            for (const member of members) {
+              for (const length of [undefined, 16, 32, 64]) {
+                await refuses(() => member.crypto.exportSecret({ label, length }))
               }
-            },
-          })
-        },
-      )
+            }
+          },
+        })
+      })
 
       test("a proof and a delegation verify under the signer's epoch key and stop verifying after a commit", async () => {
         await withGroup({
@@ -602,6 +606,7 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
               Promise.resolve().then(() => bob.crypto.unwrap({ bytes: stale })),
             ).rejects.toMatchObject({
               name: 'FrameEpochError',
+              reason: 'FRAME_EPOCH_MISMATCH',
               frameEpoch: from,
               handleEpoch: from + 1,
             })

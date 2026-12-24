@@ -8,6 +8,7 @@ import {
 import { createMutex, type Mutex, maybeYield } from '@sozai/async'
 import { LRUCache } from '@sozai/cache'
 import { toB64 } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 
 import { encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.js'
@@ -39,6 +40,7 @@ import {
 } from './engine/group-context.js'
 import { HANDLE_INTERNALS, handleInternals } from './engine/handle-internals.js'
 import { type IncomingFacts, toIncomingChange } from './engine/incoming.js'
+import { type LeafTransition, leafTransition } from './engine/leaf-changes.js'
 import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
 import {
   authenticatedCommitHeader,
@@ -97,6 +99,7 @@ import {
 import { type TreeView, treeView } from './engine/tree.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
+import { MLSErrors } from './error-registry.js'
 import {
   LeafBindingError,
   LeafLapsedError,
@@ -292,21 +295,26 @@ export type CommitRejectedErrorParams = {
   reason?: CommitRejectionReason
 }
 
-export class CommitRejectedError extends Error {
+export class CommitRejectedError extends CodedError {
   #proposals: Array<IncomingProposal>
   #senderLeafIndex?: number
-  #reason: CommitRejectionReason
+  #detail: CommitRejectionReason
 
   constructor({ proposals, senderLeafIndex, reason = 'policy' }: CommitRejectedErrorParams) {
-    super('Commit rejected by group commit policy')
+    super(
+      MLSErrors.params('COMMIT_REJECTED', {
+        message: 'Commit rejected by group commit policy',
+        data: { detail: reason },
+      }),
+    )
     this.name = 'CommitRejectedError'
-    this.#reason = reason
+    this.#detail = reason
     this.#proposals = proposals
     this.#senderLeafIndex = senderLeafIndex
   }
 
-  get reason(): CommitRejectionReason {
-    return this.#reason
+  get detail(): CommitRejectionReason {
+    return this.#detail
   }
 
   get proposals(): Array<IncomingProposal> {
@@ -509,6 +517,7 @@ export type GroupHandleParams = CryptoOptions &
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
     events?: EventEmitter<GroupHandleEvents>
     speculative?: boolean
+    lastTransition?: LeafTransition | null
   }
 
 declare const constructionBrand: unique symbol
@@ -546,6 +555,7 @@ export type GroupHandleExportSecretParams = {
 export type GroupHandleEncryptParams = {
   plaintext: Uint8Array
   aad?: Uint8Array
+  permit?: symbol
 }
 
 export type GroupHandleAdvanceSenderGenerationParams = {
@@ -595,14 +605,20 @@ export class GroupHandle {
   #hub: HubValue | null
   #removed: ReadonlySet<string>
   #admission: SendAdmission | undefined
+  #lastTransition: LeafTransition | null
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
+  #encryptionPermit?: symbol
 
   constructor(token: GroupHandleToken) {
     const params = CONSTRUCTION_PARAMS.get(token)
     if (params == null) throw new Error('Invalid group construction token')
     CONSTRUCTION_PARAMS.delete(token)
     this.#checkpoint = { state: params.state, reservation: params.reservation ?? null }
-    HANDLE_INTERNALS.set(this, { checkpoint: () => this.#checkpoint, context: () => this.#context })
+    HANDLE_INTERNALS.set(this, {
+      checkpoint: () => this.#checkpoint,
+      context: () => this.#context,
+      encryptionPermit: () => this.#encryptionPermit,
+    })
     this.#capabilityTokenHistory = params.capabilityTokenHistory ?? new Map()
     this.#capabilityTokens = params.capabilityTokens ?? new Map()
     this.#resolveCarriedTokens = params.resolveCarriedTokens
@@ -615,6 +631,7 @@ export class GroupHandle {
     this.#commitPolicy = params.commitPolicy
     this.#resolveLedgerEntries = params.resolveLedgerEntries
     this.#onLedgerEntries = params.onLedgerEntries
+    this.#lastTransition = params.lastTransition ?? null
     const source = (params as Partial<CloneGroupHandleParams>)[CLONE_SOURCE]
     if (source != null) {
       this.#capabilityTokens = new Map(source.#capabilityTokens)
@@ -712,8 +729,23 @@ export class GroupHandle {
       commitPolicy: this.#commitPolicy,
       resolveLedgerEntries: options?.resolveLedgerEntries ?? this.#resolveLedgerEntries,
       onLedgerEntries: options?.onLedgerEntries ?? this.#onLedgerEntries,
+      lastTransition: this.#lastTransition,
     }
-    return new GroupHandle(constructionToken(params))
+    const cloned = new GroupHandle(constructionToken(params))
+    inheritEncryptionPermit({ source: this, target: cloned })
+    return cloned
+  }
+
+  restrictEncryption(permit: symbol): void {
+    if (this.#encryptionPermit != null) this.#assertEncryptionPermitted(permit)
+    this.#encryptionPermit = permit
+  }
+
+  #assertEncryptionPermitted(permit: symbol | undefined): void {
+    if (this.#encryptionPermit != null && this.#encryptionPermit !== permit)
+      throw MLSErrors.create('ENCRYPTION_RESTRICTED', {
+        message: `Encryption for group ${this.groupID} is restricted to the owner of this handle`,
+      })
   }
 
   sendAdmission(): SendAdmission {
@@ -741,6 +773,10 @@ export class GroupHandle {
 
   get treeHash(): Uint8Array {
     return stateSummary(this.#checkpoint.state).treeHash
+  }
+
+  get lastTransition(): LeafTransition | null {
+    return this.#lastTransition
   }
 
   extensions(): Array<GroupExtension> {
@@ -1343,7 +1379,8 @@ export class GroupHandle {
     })
   }
 
-  async encrypt({ plaintext, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
+  async encrypt({ plaintext, permit, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
+    this.#assertEncryptionPermitted(permit)
     return mutexFor(this).run(async () => {
       const own = ownLeaf(this.#checkpoint.state)
       if (
@@ -2034,6 +2071,13 @@ export class GroupHandle {
       const previousRegistry = this.#registry
       const previousHub = this.#hub
       const previousRemoved = this.#removed
+      const previousTransition = this.#lastTransition
+      this.#lastTransition =
+        leafTransition({
+          groupID: this.groupID,
+          before: previousState,
+          after: result.newState,
+        }) ?? previousTransition
       this.#ledger = [...previousLedger]
       this.#entryBodies = new Map(previousEntryBodies)
       let notify: () => void
@@ -2058,6 +2102,7 @@ export class GroupHandle {
         this.#hub = previousHub
         this.#removed = previousRemoved
         this.#admission = previousAdmission
+        this.#lastTransition = previousTransition
         throw error
       }
       zeroAll(result.consumed)
@@ -2139,7 +2184,7 @@ export async function deriveGroup({
   options,
 }: DeriveGroupParams): Promise<GroupHandle> {
   if (stateEpoch(state) <= group.epoch) throw new Error('Derived group epoch must advance')
-  return await createGroupHandle({
+  const derived = await createGroupHandle({
     controllerHeadCache: options?.controllerHeadCache,
     state: structuredClone(state),
     capabilityTokenHistory: tokenHistoryFor({
@@ -2169,7 +2214,21 @@ export async function deriveGroup({
     onLedgerEntries: group.onLedgerEntries,
     events: emitterOf(group),
     speculative: true,
+    lastTransition: leafTransition({
+      groupID: group.groupID,
+      before: engineStateFor(group),
+      after: state,
+    }),
   })
+  inheritEncryptionPermit({ source: group, target: derived })
+  return derived
+}
+
+type InheritEncryptionPermitParams = { source: GroupHandle; target: GroupHandle }
+
+function inheritEncryptionPermit({ source, target }: InheritEncryptionPermitParams): void {
+  const permit = handleInternals(source).encryptionPermit()
+  if (permit != null) target.restrictEncryption(permit)
 }
 
 export async function createGroupHandle(params: GroupHandleParams): Promise<GroupHandle> {

@@ -10,10 +10,6 @@ Line numbers point to `186f6728`. The comments are still in place; strip them wi
 - `packages/broadcast/src/client.ts:86` — BroadcastClient silently terminates its receive loop on every read error, leaving pending requests to expire without a diagnostic. — Report unexpected read failures and settle pending work explicitly when the receive loop terminates.
 - `packages/broadcast/src/responder.ts:140` — Responder writes swallow every rejection, hiding failures beyond the expected dispose race. — Suppress only recognised teardown failures and report unexpected write failures through a caller-visible error sink.
 
-## @kumiai/hub-client
-
-- `packages/hub-client/src/hub-errors.ts:25` — Retention refusal classification is duplicated and falls back to an error name to survive duplicate bundled hub-protocol copies. — Centralise refusal classification around stable wire codes or a shared error guard and enforce package deduplication at consuming bundle boundaries.
-
 ## @kumiai/hub-server
 
 - `packages/hub-server/src/handlers.ts:69` — AuthorizeDecision accepts code and retryAfterMs that handlers silently discard. — Implement and test the refusal fields end to end or remove unsupported fields from the public contract.

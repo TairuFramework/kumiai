@@ -7,18 +7,22 @@ import { RegistryDurableOpen } from './registry-durable-open.js'
 import { RegistryLifecycle } from './registry-lifecycle.js'
 import { RegistryMutations } from './registry-mutations.js'
 import { RegistryReceive } from './registry-receive.js'
+import { type GroupReload, RegistryReload } from './registry-reload.js'
 import { RegistrySenderLease } from './registry-sender-lease.js'
 import { RegistrySnapshots } from './registry-snapshots.js'
 import {
   type ControlSnapshot,
   type DeleteHandleParams,
   DISPOSE_STATUS_TIMEOUT_MS,
+  type EncryptMessageParams,
+  type EpochChangeListener,
   type GroupHandleRegistryParams,
   type IsPersistedEpochParams,
   MissingGroupMLSStateError,
   MUTEX_ACQUIRE_TIMEOUT_MS,
   type OpenStagedFn,
   type ReadHandleParams,
+  type ReceiveFn,
   type RegistryHandleEvents,
   type ReplaceHandleParams,
   type SeedParams,
@@ -30,9 +34,12 @@ import {
   type WithHandleReplacingParams,
 } from './registry-types.js'
 
+export type { GroupReload } from './registry-reload.js'
 export {
   type ControlSnapshot,
   type DeleteHandleParams,
+  type EncryptMessageParams,
+  type EpochChangeListener,
   GroupHandleConflictError,
   GroupHandleRegistryDisposedError,
   type GroupHandleRegistryParams,
@@ -46,6 +53,9 @@ export {
   type OpenStagedFn,
   type ReadHandleParams,
   type ReceiveFlushScheduler,
+  type ReceiveFn,
+  type ReceiveHandle,
+  type ReceiveOutcome,
   type RegistryHandleEvents,
   type ReplaceHandleParams,
   type ScheduledTask,
@@ -64,6 +74,7 @@ export class GroupHandleRegistry<TScope> {
   #mutations: RegistryMutations<TScope>
   #lifecycle: RegistryLifecycle<TScope>
   #core: RegistryCore<TScope>
+  #reload: RegistryReload<TScope>
 
   constructor(params: GroupHandleRegistryParams<TScope>) {
     const hooks = params.hooks
@@ -146,6 +157,14 @@ export class GroupHandleRegistry<TScope> {
       senderLease: this.#senderLease,
       hooks,
     })
+    this.#reload = new RegistryReload({
+      facade: this,
+      core: this.#core,
+      durableOpen: this.#durableOpen,
+      mutations: this.#mutations,
+      receive: this.#receive,
+      snapshots: this.#snapshots,
+    })
   }
 
   onHandleEvent<Event extends keyof RegistryHandleEvents>(
@@ -163,10 +182,7 @@ export class GroupHandleRegistry<TScope> {
     return this.#mutations.withHandle(params)
   }
 
-  withReceiveHandle<T>(
-    groupID: string,
-    fn: (handle: GroupHandle) => Promise<{ result: T; accepted: number }>,
-  ): Promise<T> {
+  withReceiveHandle<T>(groupID: string, fn: ReceiveFn<T>): Promise<T> {
     return this.#receive.withReceiveHandle(groupID, fn)
   }
 
@@ -176,6 +192,7 @@ export class GroupHandleRegistry<TScope> {
 
   async dispose(): Promise<void> {
     this.#core.disposed = true
+    this.#reload.dispose()
     for (const entry of this.#core.entries.values()) {
       entry.receiverTimer?.cancel()
       entry.receiverTimer = null
@@ -243,8 +260,8 @@ export class GroupHandleRegistry<TScope> {
     }
   }
 
-  withSenderHandle<T>(groupID: string, fn: (handle: GroupHandle) => Promise<T>): Promise<T> {
-    return this.#senderLease.withSenderHandle(groupID, fn)
+  encrypt(params: EncryptMessageParams): Promise<Uint8Array> {
+    return this.#senderLease.encrypt(params)
   }
 
   awaitRowOwner(groupID: string): Promise<void> {
@@ -341,9 +358,7 @@ export class GroupHandleRegistry<TScope> {
     return this.#snapshots.groupAdmission(groupID)
   }
 
-  onEpochChanged(
-    listener: (groupID: string, epoch: number, members?: ReadonlySet<string>) => void,
-  ): () => void {
+  onEpochChanged(listener: EpochChangeListener): () => void {
     return this.#snapshots.onEpochChanged(listener)
   }
 
@@ -365,6 +380,10 @@ export class GroupHandleRegistry<TScope> {
 
   invalidate(groupID: string): void {
     this.#snapshots.invalidate(groupID)
+  }
+
+  reload(groupID: string): GroupReload {
+    return this.#reload.reload(groupID)
   }
 
   replaceHandle(params: ReplaceHandleParams<TScope>): Promise<boolean> {

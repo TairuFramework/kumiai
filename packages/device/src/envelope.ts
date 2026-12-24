@@ -12,6 +12,8 @@ import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 import { parse } from '@sozai/json'
 import { asType, createValidator, type Schema } from '@sozai/schema'
 
+import { DeviceErrors } from './error-registry.js'
+
 export type InviteBody = {
   groupID: string
   anchored: boolean
@@ -73,36 +75,42 @@ function pack(parts: Array<Uint8Array>, limit: number): Uint8Array {
       return [size, part]
     }),
   ])
-  if (bytes.length > limit) throw new Error('Envelope exceeds size limit')
+  if (bytes.length > limit)
+    throw DeviceErrors.create('ENVELOPE_TOO_LARGE', { message: 'Envelope exceeds size limit' })
   return bytes
 }
 
 type UnpackEnvelopeParams = { bytes: Uint8Array; count: number; limit: number }
 function unpack({ bytes, count, limit }: UnpackEnvelopeParams): Array<Uint8Array> {
-  if (bytes.length > limit || bytes[0] !== 1) throw new Error('Invalid envelope size or version')
+  if (bytes.length > limit || bytes[0] !== 1)
+    throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Invalid envelope size or version' })
   const parts: Array<Uint8Array> = []
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let offset = 1
   for (let index = 0; index < count; index++) {
-    if (offset + 4 > bytes.length) throw new Error('Truncated envelope')
+    if (offset + 4 > bytes.length)
+      throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Truncated envelope' })
     const size = view.getUint32(offset)
     offset += 4
-    if (offset + size > bytes.length) throw new Error('Truncated envelope')
+    if (offset + size > bytes.length)
+      throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Truncated envelope' })
     parts.push(bytes.slice(offset, offset + size))
     offset += size
   }
-  if (offset !== bytes.length) throw new Error('Trailing envelope bytes')
+  if (offset !== bytes.length)
+    throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Trailing envelope bytes' })
   return parts
 }
 
 export function encodeRequest(keyPackage: Uint8Array): Uint8Array {
-  if (keyPackage.length + 1 > REQUEST_LIMIT) throw new Error('Request exceeds size limit')
+  if (keyPackage.length + 1 > REQUEST_LIMIT)
+    throw DeviceErrors.create('ENVELOPE_TOO_LARGE', { message: 'Request exceeds size limit' })
   return concatBytes([new Uint8Array([1]), keyPackage])
 }
 
 export function decodeRequest(bytes: Uint8Array): KeyPackageBytes {
   if (bytes.length > REQUEST_LIMIT || bytes[0] !== 1)
-    throw new Error('Invalid request size or version')
+    throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Invalid request size or version' })
   return keyPackageBytes(bytes.slice(1))
 }
 
@@ -112,7 +120,8 @@ export function encodePendingBundle(bundle: KeyPackageBundle): Uint8Array {
 
 export function decodePendingBundle(bytes: Uint8Array): KeyPackageBundle {
   const [publicPart, privatePart, owner] = unpack({ bytes, count: 3, limit: INVITE_LIMIT })
-  if (publicPart == null || privatePart == null || owner == null) throw new Error('Invalid bundle')
+  if (publicPart == null || privatePart == null || owner == null)
+    throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Invalid bundle' })
   return {
     publicPackage: keyPackageBytes(publicPart),
     privatePackage: privateKeyPackageBytes(privatePart),
@@ -123,7 +132,8 @@ export function decodePendingBundle(bytes: Uint8Array): KeyPackageBundle {
 function parseBody(raw: Uint8Array): InviteBody {
   const value = asType(validateInviteBody, parse(toUTF(raw)))
   const appData = value.appData === undefined ? undefined : fromB64U(value.appData)
-  if (appData != null && appData.length > APP_LIMIT) throw new Error('App data exceeds size limit')
+  if (appData != null && appData.length > APP_LIMIT)
+    throw DeviceErrors.create('ENVELOPE_TOO_LARGE', { message: 'App data exceeds size limit' })
   return {
     groupID: value.groupID,
     anchored: value.anchored,
@@ -177,7 +187,8 @@ export type VerifyInviteParams = {
 }
 export async function verifyInvite(params: VerifyInviteParams): Promise<VerifiedInvite> {
   const [tokenBytes, raw] = unpack({ bytes: params.bytes, count: 2, limit: INVITE_LIMIT })
-  if (tokenBytes == null || raw == null) throw new Error('Invalid invite')
+  if (tokenBytes == null || raw == null)
+    throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Invalid invite' })
   const token = await verifyToken({
     token: toUTF(tokenBytes),
     keyPurpose: 'write',
@@ -191,7 +202,9 @@ export async function verifyInvite(params: VerifyInviteParams): Promise<Verified
     typeof payload.requestDigest !== 'string' ||
     payload.bodyDigest !== (await blake3B64U({ input: raw, crypto: params.crypto }))
   )
-    throw new Error('Invalid invite signature or recipient')
+    throw DeviceErrors.create('INVITE_INVALID', {
+      message: 'Invalid invite signature or recipient',
+    })
   const body = parseBody(raw)
   if (
     typeof payload.iss !== 'string' ||
@@ -200,6 +213,6 @@ export async function verifyInvite(params: VerifyInviteParams): Promise<Verified
     normalizeDID(body.invite.recipientDID) !== normalizeDID(params.recipient) ||
     body.invite.groupID !== body.groupID
   )
-    throw new Error('Invite identity differs')
+    throw DeviceErrors.create('INVITE_INVALID', { message: 'Invite identity differs' })
   return { body, requestDigest: payload.requestDigest }
 }

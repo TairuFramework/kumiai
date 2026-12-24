@@ -201,7 +201,8 @@ for (const controller of [false, true]) {
         })
       } else {
         await expect(chain.control({ statement: adoption })).rejects.toMatchObject({
-          code: 'HUB_INVALID_STATEMENT',
+          code: 'KM02',
+          data: { reason: 'INVALID_STATEMENT' },
         })
       }
     } finally {

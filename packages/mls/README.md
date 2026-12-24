@@ -62,6 +62,8 @@ The [lifecycle reference](../../docs/reference/mls-lifecycle.md) describes ancho
 
 Mutating returned maps, sets, proposal arrays or extension bytes does not change handle state.
 
+Use `MLSErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 `readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID` and `treeHash` bytes, plus a bigint `epoch`.
 It decodes v3 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
 
@@ -188,9 +190,45 @@ A removal by the creator writes no note and bans nobody: the creator can invite 
 
 `processWelcome` and `joinGroupExternal` throw `RemovedMemberError` when the joining device itself has a note. They also refuse a group that its creator is not in, and one that still holds a device with a note, and a ledger in which the creator gave the joining device no role. `joinGroupExternal` reads the notes from `ledgerEntries`. Without them, `bootstrapLedger` makes the same checks later, and a removed device gets a general error from the join because it has no leaf to replace. In these groups, `sealGroupInfo` puts the ledger in its reply, so a recovering member can pass it on.
 
-A `commitPolicy` can refuse more, but it cannot skip these rules. A refused commit throws `CommitRejectedError` with the reason `policy`.
+A `commitPolicy` can refuse more, but it cannot skip these rules. A refused commit throws `CommitRejectedError` with the detail `policy`.
 
 All members must run a version that knows the note. An older version ignores the setting and refuses every commit that carries a note, so update every member before creating such a group.
+
+## Tunnel keys
+
+Two members of a group can agree on keys for a private connection that only they can read, not the rest of the group.
+The functions make and read messages. They do not send them, wait for them or repeat them.
+
+- `readTunnelEpoch({ group })` reads the group's current secrets for tunnels, and gives the topic on which this member receives openings. Call `dispose()` when the epoch is no longer needed.
+- `openTunnel({ group, epoch, peerDID, protocol })` gives an opening `message`, the topic to publish it on, and the topic to wait on for the answer. `readAnswer(message)` returns `{ kind: 'accept', session }` or `{ kind: 'refuse', reason }`, and can be called again after an invalid message.
+- `readTunnelOpen({ group, epoch, message, senderDID })` runs the cheap checks of a received opening. `verify()` checks the signature and that the sender has not lapsed. After it, call either `accept()` or `refuse(reason)` once, and publish the same returned bytes again for each repeat.
+- `checkTunnelPeer({ group, peer })` tells whether the peer's leaf is still `current`, `gone` or `lapsed`.
+
+A session has one topic and one key for each direction. `seal(plaintext)` numbers each frame. `open(frame)` returns the number and the plaintext, or `null`.
+It does not check for repeated or missing numbers: the caller does.
+
+A message that fails a check throws `TunnelMessageError` with the failed check in `detail`. The detail `kem` means that the key encapsulation failed, with the reason in `cause`: either this device's crypto provider failed or the peer sent a bad key, and the two cannot be told apart safely. Do not blame the peer for it. `TunnelEpochChangedError` means that the group has moved on since `readTunnelEpoch`: read a new epoch and start again.
+`dispose()` overwrites the keys of an epoch, opening, request or session, and later calls throw `TunnelDisposedError`.
+
+`verify()`, `readAnswer()` and `checkTunnelPeer()` can also throw other errors, such as `LeafBindingError`, when they cannot decide whether the peer has lapsed. The request then stays unverified, and the peer must not be trusted.
+
+The caller must:
+
+- pass the publisher that the hub authenticated as `senderDID`, not the name in the message
+- remember `openDigest`, and answer a repeated opening with the bytes already sent
+- start the application only after frame 0 of the opener has opened: `verify()` proves who signed, not that they are there now
+- take a fresh handle from the registry after every wait, check that the epoch is still the current one before publishing, and call `checkTunnelPeer` after `readAnswer`, before use and during the session
+- end a session when its peer is in `removed`, `rejoined` or `rekeyed`, when the changes are `null`, and on `onHandleDisplaced`: a rejoin with the same key is not visible to `checkTunnelPeer`
+- never encrypt a frame twice for a repeat, limit the age of a session, and never copy or restore a session, for example from a memory snapshot
+
+The hub can see the size of an opening, which depends on the lengths of the protocol name, the DIDs and the group ID.
+
+These functions need a hub, topics, timers and limits around them. `@kumiai/device` will provide those.
+
+### Leaf changes
+
+`handle.lastTransition` describes the commit that produced the handle's state: `fromEpoch`, `toEpoch`, the tree hash it started from, and the leaf indices that were `removed`, `added`, `rejoined` or `rekeyed`.
+It is `null` after a join, an external join or a restore. A member that rejoined with its old key at its old index is visible only here, not in the tree.
 
 ## Management tier
 
@@ -270,6 +308,13 @@ MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it doe
 - Enforce access control outside MLS: block the removed device at the transport layer (e.g. hub auth).
 
 The follow-up revocation work will introduce a ledger entry that removes a DID's role from the roster, synced through the same GroupContext ledger-head extension the roster already rides. Once a revoked DID is no longer a roster member, the external-commit policy rejects its resync exactly as it rejects a stranger today.
+
+### Restricting encryption to one owner
+
+`handle.restrictEncryption(permit)` takes a symbol. From then on `handle.encrypt` needs the same symbol as `permit`, and
+rejects with the reason `ENCRYPTION_RESTRICTED` of `MLSErrors` without it. Clones and groups built from the handle by a
+commit keep the restriction. It cannot be replaced or removed. Serialized state does not contain it.
+`GroupHandleRegistry` in `@kumiai/mls-rpc` restricts every handle that it holds.
 
 ### ⚠️ Security: retain the last-resort bundle after Welcome
 

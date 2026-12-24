@@ -1,6 +1,7 @@
 import { defineGroupProtocol } from '@kumiai/rpc'
 import { asType, createValidator } from '@sozai/schema'
 
+import { DeviceErrors } from './error-registry.js'
 import type { PresenceProfile } from './records.js'
 
 export const PRESENCE_PROTOCOL = 'device/presence/v1'
@@ -39,7 +40,8 @@ const validateProfile = createValidator({
 } as const)
 
 function bounded(value: string, limit: number): string {
-  if (value.length < 1 || value.length > limit) throw new Error('Invalid presence string length')
+  if (value.length < 1 || value.length > limit)
+    throw DeviceErrors.create('PRESENCE_INVALID', { message: 'Invalid presence string length' })
   return value
 }
 

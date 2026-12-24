@@ -1,8 +1,10 @@
 import { normalizeDID } from '@kokuin/token'
 import { fetchHubInfo, type HubInfo, HubStoreChangedError } from '@kumiai/hub-client'
+import { CodedError } from '@sozai/error'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
+import { DeviceErrors } from './error-registry.js'
 import { awaitSourceWork } from './hub-source.js'
 import {
   assertHubDialAddress,
@@ -49,13 +51,17 @@ export type HubIdentityUnverifiedErrorParams = {
   answeredDID: string
 }
 
-export class HubIdentityUnverifiedError extends Error {
+export class HubIdentityUnverifiedError extends CodedError {
   #hubURL: string
   #knownDID: string
   #answeredDID: string
 
   constructor(params: HubIdentityUnverifiedErrorParams) {
-    super(`Hub identity change at ${params.hubURL} cannot be verified over HTTP`)
+    super(
+      DeviceErrors.params('HUB_IDENTITY_UNVERIFIED', {
+        message: `Hub identity change at ${params.hubURL} cannot be verified over HTTP`,
+      }),
+    )
     this.name = 'HubIdentityUnverifiedError'
     this.#hubURL = params.hubURL
     this.#knownDID = params.knownDID
@@ -178,7 +184,9 @@ export function createHubIdentityResolver(
       return knownDID
     }
     if (input.expectedDID != null && normalizeDID(info.did) !== normalizeDID(input.expectedDID))
-      throw new Error(`Hub lookup identity differs from authenticated connection: ${hubURL}`)
+      throw DeviceErrors.create('HUB_IDENTITY_MISMATCH', {
+        message: `Hub lookup identity differs from authenticated connection: ${hubURL}`,
+      })
     const check = async (serverDID: string) => {
       const observedStoreID = await params.readStoreID({
         hubURL,
@@ -202,7 +210,10 @@ export function createHubIdentityResolver(
       return info.did
     }
     const winner = await records.getServerDID(hubURL)
-    if (winner == null) throw new Error('Hub identity compare-and-set lost without a winner')
+    if (winner == null)
+      throw DeviceErrors.create('HUB_IDENTITY_MISSING', {
+        message: 'Hub identity compare-and-set lost without a winner',
+      })
     if (winner !== info.did) await check(winner)
     return winner
   }
@@ -231,7 +242,9 @@ export function createHubIdentityResolver(
     if (relay == null) return dialled
     const target = new URL(relay, dialled)
     if (target.origin !== url.origin)
-      throw new Error(`Relay origin ${target.origin} differs from hub origin ${url.origin}`)
+      throw DeviceErrors.create('HUB_RELAY_REFUSED', {
+        message: `Relay origin ${target.origin} differs from hub origin ${url.origin}`,
+      })
     return addresses.canonical(target.toString())
   }
   return {
@@ -259,7 +272,8 @@ export function createHubIdentityResolver(
       if (await records.setServerDID({ hubURL, expected: null, serverDID: info.did }))
         return info.did
       const winner = await records.getServerDID(hubURL)
-      if (winner == null) throw new Error('Missing hub identity')
+      if (winner == null)
+        throw DeviceErrors.create('HUB_IDENTITY_MISSING', { message: 'Missing hub identity' })
       return winner
     },
     dialURL,

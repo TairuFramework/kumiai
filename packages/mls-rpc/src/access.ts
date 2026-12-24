@@ -1,4 +1,8 @@
-import { assertRetainsKnownEffects, type GroupHandle } from '@kumiai/mls'
+import {
+  assertRetainsKnownEffects,
+  type GroupHandle,
+  type GroupHandleEncryptParams,
+} from '@kumiai/mls'
 import type { PendingAppFrame, SendAdmission } from '@kumiai/rpc'
 
 type PersistOpened = (stagedState: Uint8Array, record: PendingAppFrame) => Promise<void>
@@ -20,6 +24,7 @@ export type HandleAccess = {
   mutate<TValue>(
     fn: (handle: GroupHandle, persist: (handle: GroupHandle) => Promise<void>) => Promise<TValue>,
   ): Promise<TValue>
+  encrypt(params: GroupHandleEncryptParams): Promise<Uint8Array>
   replace(params: HandleAccessReplaceParams): Promise<void>
   open<TValue>(params: HandleAccessOpenParams<TValue>): Promise<TValue>
 }
@@ -81,7 +86,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): HandleAcce
     await params.persist?.(handle)
   }
 
-  return {
+  const access: HandleAccess = {
     epoch: () => publishedAdmission.epoch,
     admission: () => publishedAdmission,
     read: (fn) => serialise(async () => await fn(params.handle())),
@@ -98,6 +103,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): HandleAcce
         publishedAdmission = handle.sendAdmission()
         return result
       }),
+    encrypt: (message) => access.mutate((handle) => handle.encrypt(message)),
     replace: ({ next, guard }) =>
       serialise(async () => {
         await guard(params.handle())
@@ -114,4 +120,5 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): HandleAcce
         return result
       }),
   }
+  return access
 }

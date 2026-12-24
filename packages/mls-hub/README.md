@@ -99,16 +99,17 @@ if (result.isError()) {
 // Or, to let a failure propagate: `await pool.ensureStocked().value`
 ```
 
-A `HubRefusedError` is **thrown** rather than returned. The split is by what the caller must do: an
-unhandled throw is surfaced, which is right for something that needs credentials or configuration
-changed; an unhandled retryable failure would surface as a crash, which is wrong for something whose
-correct response is to carry on and try later. `HubRefusedError` carries `code` and `stage`, so a
-host that disagrees can catch and downgrade deliberately.
+The pool throws `HubRefusedError` when the caller must fix credentials, configuration or
+the request. Both `HubRefusedError` and `HubRetryableError` carry the call stage and the
+original error in `cause`. Their messages include the original code and reason when available,
+for example `(KM07:KEYPACKAGE_QUOTA)`. Use `HubErrors.is(error, 'KEYPACKAGE_QUOTA')` from
+`@kumiai/hub-protocol` to recognise that reason through the wrapper.
 
-Refused today: `HUB_AUTHORIZATION_DENIED`, `HUB_INVALID_PAYLOAD`, and enkaku's `EK02`, `EK06`, and
-`EK08`. `EK08` is how a package longer than the upload schema allows fails. Everything else,
-including `HUB_KEYPACKAGE_QUOTA` and every transport failure, is retryable: a cap clears as packages
-are consumed or expire.
+The pool treats hub reasons `AUTHORIZATION_DENIED`, `TOPIC_DENIED` and `INVALID_PAYLOAD`
+and Enkaku reasons `ACCESS_DENIED`, `TOKEN_EXPIRED`, `MESSAGE_TOO_LARGE` and `INVALID_MESSAGE`
+as refusals. An upload exceeding the schema limit gets `INVALID_MESSAGE`. All other failures
+are retryable, including transport failures and `KEYPACKAGE_QUOTA`. Capacity returns as
+packages expire or are consumed.
 
 **Call these on a cadence, not only at startup.** The self-healing depends on it. Nothing is written
 on a failure path that would suppress a later check, so a hub outage costs nothing as long as a

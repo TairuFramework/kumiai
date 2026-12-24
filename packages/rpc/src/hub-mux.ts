@@ -1,10 +1,5 @@
 import type { BroadcastBus } from '@kumiai/broadcast'
-import {
-  AuthorizationDeniedError,
-  RetentionExceededError,
-  type StoredMessage,
-  TopicDeniedError,
-} from '@kumiai/hub-protocol'
+import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
   HubFetchTopicResult,
@@ -143,8 +138,15 @@ type PendingAck = {
   unmatched?: StoredMessage
 }
 
+type AskingSubscription = {
+  kind: 'asking'
+  ready: Promise<void>
+  abort: AbortController
+  askAgain: boolean
+}
+
 type TopicSubscription =
-  | { kind: 'asking'; ready: Promise<void>; abort: AbortController }
+  | AskingSubscription
   | { kind: 'held' }
   | {
       kind: 'refused'
@@ -155,15 +157,7 @@ type TopicSubscription =
     }
 
 function isPermanentSubscribeFailure(error: unknown): boolean {
-  return (
-    error instanceof RetentionExceededError ||
-    error instanceof AuthorizationDeniedError ||
-    error instanceof TopicDeniedError ||
-    (error instanceof Error &&
-      (error.name === 'RetentionExceededError' ||
-        error.name === 'AuthorizationDeniedError' ||
-        error.name === 'TopicDeniedError'))
-  )
+  return HubErrors.isDirect(error, 'RETENTION_EXCEEDED', 'AUTHORIZATION_DENIED', 'TOPIC_DENIED')
 }
 
 export function createHubMux(params: HubMuxParams): HubMux {
@@ -212,7 +206,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     topicID: string
     options: HubSubscribeOptions | undefined
     attempt: number
-    signal: AbortSignal
+    asking: AskingSubscription
     rearmed: boolean
   }
 
@@ -220,9 +214,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
     topicID,
     options,
     attempt,
-    signal,
+    asking,
     rearmed,
   }: AttemptSubscribeParams): Promise<void> => {
+    const { signal } = asking.abort
+    asking.askAgain = false
     let proofFailed = false
     const proof = options?.proof
     try {
@@ -251,11 +247,20 @@ export function createHubMux(params: HubMuxParams): HubMux {
       if (rearmed && error instanceof InstalledProofUnavailableError) {
         await error.wait(signal).catch(() => {})
         if (disposed || signal.aborted) return
-        return attemptSubscribe({ topicID, options, attempt, signal, rearmed })
+        return attemptSubscribe({ topicID, options, attempt, asking, rearmed })
       }
       const permanent = proofFailed || isPermanentSubscribeFailure(error)
       const delay = retryDelaysMs[attempt]
       if (permanent || delay === undefined) {
+        if (asking.askAgain && !proofFailed) {
+          return attemptSubscribe({
+            topicID,
+            options: topicOptions.get(topicID),
+            attempt: 0,
+            asking,
+            rearmed: true,
+          })
+        }
         subscriptions.set(topicID, {
           kind: 'refused',
           error,
@@ -268,7 +273,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       }
       await sleep(delay)
       if (disposed || signal.aborted) return
-      await attemptSubscribe({ topicID, options, attempt: attempt + 1, signal, rearmed })
+      await attemptSubscribe({ topicID, options, attempt: attempt + 1, asking, rearmed })
     }
   }
 
@@ -288,10 +293,9 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const ready = new Promise<void>((resolve) => {
       settle = resolve
     })
-    subscriptions.set(topicID, { kind: 'asking', ready, abort })
-    void attemptSubscribe({ topicID, options, attempt: 0, signal: abort.signal, rearmed }).finally(
-      settle,
-    )
+    const asking: AskingSubscription = { kind: 'asking', ready, abort, askAgain: false }
+    subscriptions.set(topicID, asking)
+    void attemptSubscribe({ topicID, options, attempt: 0, asking, rearmed }).finally(settle)
   }
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
@@ -342,7 +346,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     if (disposed) return
     const refused: Array<string> = []
     for (const [topicID, state] of subscriptions) {
-      if (state.kind === 'refused' && !state.proofFailed) refused.push(topicID)
+      if (state.kind === 'asking') state.askAgain = true
+      else if (state.kind === 'refused' && !state.proofFailed) refused.push(topicID)
     }
     for (const topicID of refused) rearmTopic(topicID)
   }

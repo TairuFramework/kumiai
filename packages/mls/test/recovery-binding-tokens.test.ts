@@ -21,13 +21,13 @@ test.each(['direct', 'delegated'] as const)(
       const history = group.capabilityTokenHistory
       const params = { now: Date.now, group, identity, controller: replacement }
       await expect(assertRecoveryBinding(params)).rejects.toMatchObject({
-        reason: 'capability-missing',
+        detail: 'capability-missing',
       })
       await expect(assertRecoveryBinding({ ...params, capabilityTokens })).resolves.toBeUndefined()
       expect(group.capabilityTokens).toEqual(held)
       expect(group.capabilityTokenHistory).toEqual(history)
       await expect(assertRecoveryBinding(params)).rejects.toMatchObject({
-        reason: 'capability-missing',
+        detail: 'capability-missing',
       })
     } finally {
       vi.useRealTimers()

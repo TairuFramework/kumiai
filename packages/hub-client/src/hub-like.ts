@@ -1,4 +1,4 @@
-import { Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
+import { Client } from '@enkaku/client'
 import type { ClientTransportOf } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
@@ -23,13 +23,15 @@ import { computeBackoff } from './ack-backoff.js'
 import { AckLedger } from './ack-ledger.js'
 import { createChain } from './chain.js'
 import { HubClient } from './client.js'
+import { HubClientErrors } from './error-registry.js'
 import { HubIdentityChangedError, HubStoreChangedError } from './errors.js'
 import {
-  asHubError,
   hubAnswered,
   isAccessDenied,
+  isHTTPFailure,
   isPermanentSubscribeFailure,
-  rethrowHubError,
+  isReplyAuthenticationFailure,
+  isReplyIdentityMismatch,
 } from './hub-errors.js'
 import type {
   AuthenticatedHubParams,
@@ -257,7 +259,7 @@ class HubLikeAdapter {
       this.#chain = createChain({
         ready: () => this.#ready(),
         track: (task) => this.#track(task),
-        runOnConnection: (params) => this.#runOnConnection(params),
+        runOnConnection: (params) => this.#requestOnConnection(params),
         getConnection: () => this.#connection,
         assertCurrent: (client, connection) => {
           this.#assertCurrent(client, connection)
@@ -302,7 +304,12 @@ class HubLikeAdapter {
     const lookupController = new AbortController()
     const lookupSignal = AbortSignal.any([signal, lookupController.signal])
     const lookupTimer = setTimeout(
-      () => lookupController.abort(new Error('Hub candidate discovery timed out')),
+      () =>
+        lookupController.abort(
+          HubClientErrors.create('HUB_OPEN_TIMEOUT', {
+            message: 'Hub candidate discovery timed out',
+          }),
+        ),
       5000,
     )
     let candidates: Array<HubCandidate>
@@ -314,7 +321,7 @@ class HubLikeAdapter {
     } finally {
       clearTimeout(lookupTimer)
     }
-    let mismatch: { error: ServerAuthenticationError; address: string } | undefined
+    let mismatch: { error: unknown; address: string } | undefined
     let denial: { error: unknown; address: string } | undefined
     let storeChange: HubStoreChangedError | undefined
     let mismatches = 0
@@ -326,7 +333,9 @@ class HubLikeAdapter {
       signal.throwIfAborted()
       const controller = new AbortController()
       const candidateSignal = AbortSignal.any([signal, controller.signal])
-      const timeout = new Error('Hub candidate timed out')
+      const timeout = HubClientErrors.create('HUB_OPEN_TIMEOUT', {
+        message: 'Hub candidate timed out',
+      })
       const timer = setTimeout(() => controller.abort(timeout), this.#candidateTimeoutMs)
       let client: Client<HubProtocol> | undefined
       const opening = Promise.resolve().then(async () => {
@@ -367,14 +376,10 @@ class HubLikeAdapter {
         errors.push(error)
         if (candidateSignal.reason === timeout) timedOut = true
         if (error instanceof HubStoreChangedError) storeChange ??= error
-        else if (error instanceof ServerAuthenticationError && isAccessDenied(error)) {
+        else if (isReplyIdentityMismatch(error)) {
           mismatch ??= { error, address: candidate.address }
           mismatches++
-        } else if (
-          error instanceof RequestError &&
-          client?.verifiedServerID != null &&
-          isAccessDenied(error)
-        ) {
+        } else if (client?.verifiedServerID != null && isAccessDenied(error)) {
           denial ??= { error, address: candidate.address }
         }
         controller.abort(error)
@@ -405,7 +410,10 @@ class HubLikeAdapter {
       this.#mixedIdentityRound = mixed
       throw mismatch.error
     }
-    throw new Error('No hub candidate accepted', { cause: new AggregateError(errors) })
+    throw HubClientErrors.create('HUB_UNREACHABLE', {
+      message: 'No hub candidate accepted',
+      cause: new AggregateError(errors),
+    })
   }
 
   #closeTransport(transport: ClientTransportOf<HubProtocol>): void {
@@ -436,14 +444,16 @@ class HubLikeAdapter {
     return (...args) => this.#track(operation(...args))
   }
 
-  #assertCurrent(client: Client<HubProtocol>, connection: number): void {
+  #assertCurrent(client: Client<HubProtocol>, connection: number, sent = false): void {
     if (
       this.#disposed ||
       this.#terminalError != null ||
       this.#client !== client ||
       this.#connection !== connection
     ) {
-      throw new Error('hub-like connection replaced during request')
+      throw HubClientErrors.create(sent ? 'HUB_REQUEST_INTERRUPTED' : 'HUB_CONNECTION_REPLACED', {
+        message: 'hub-like connection replaced during request',
+      })
     }
   }
 
@@ -483,6 +493,23 @@ class HubLikeAdapter {
     return Promise.resolve(request())
   }
 
+  async #requestOnConnection<Result>(params: HubConnectionRequestParams<Result>): Promise<Result> {
+    const { client, connection, request } = params
+    let sent = false
+    try {
+      return await this.#runOnConnection({
+        client,
+        connection,
+        request: () => {
+          sent = true
+          return request()
+        },
+      })
+    } finally {
+      this.#assertCurrent(client, connection, sent)
+    }
+  }
+
   #checkStore(client: Client<HubProtocol>, connection: number): Promise<void> {
     this.#assertCurrent(client, connection)
     if (this.#connectionGate == null || this.#checkedConnection === connection)
@@ -505,7 +532,9 @@ class HubLikeAdapter {
         const { storeID } = await new HubClient({ client }).info()
         this.#assertActive()
         if (connection !== this.#connection)
-          throw new Error('hub-like connection replaced during check')
+          throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+            message: 'hub-like connection replaced during check',
+          })
         if (storeID !== gate.expectedStoreID) {
           const error = new HubStoreChangedError({
             expectedStoreID: gate.expectedStoreID,
@@ -662,7 +691,9 @@ class HubLikeAdapter {
       .then(async () => {
         this.#assertActive()
         if (connection !== this.#connection)
-          throw new Error('hub-like connection replaced during open')
+          throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+            message: 'hub-like connection replaced during open',
+          })
         if (this.#denial?.connection === connection) throw this.#denial.error
         this.#opened = true
         this.#restartOpening = false
@@ -689,7 +720,13 @@ class HubLikeAdapter {
     this.#openingController = controller
     this.#reconnectPending = false
     const timer = this.#boundNextOpening
-      ? setTimeout(() => controller.abort(new Error('Hub opening timed out')), 30000)
+      ? setTimeout(
+          () =>
+            controller.abort(
+              HubClientErrors.create('HUB_OPEN_TIMEOUT', { message: 'Hub opening timed out' }),
+            ),
+          30000,
+        )
       : undefined
     this.#boundNextOpening = false
     const signal = AbortSignal.any([this.#controller.signal, controller.signal])
@@ -763,7 +800,9 @@ class HubLikeAdapter {
     }
     if (connection !== this.#connection) {
       await client.dispose()
-      throw new Error('hub-like connection replaced during open')
+      throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+        message: 'hub-like connection replaced during open',
+      })
     }
     this.#assertActive()
     this.#client = client
@@ -785,7 +824,9 @@ class HubLikeAdapter {
         await this.#checkStore(client, connection)
       }
       if (this.#client !== client || this.#terminalError != null || this.#connection !== connection)
-        throw new Error('hub-like connection replaced during acknowledgement')
+        throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+          message: 'hub-like connection replaced during acknowledgement',
+        })
       await this.#track(channel.send({ ack: ids }))
     })
     this.#receiveTask = this.#runReceiveLoop({ client, channel, connection }).catch((error) => {
@@ -812,7 +853,9 @@ class HubLikeAdapter {
     this.#assertActive()
     if (this.#client !== client) {
       if (this.#denial?.connection === connection) throw this.#denial.error
-      throw new Error('hub-like connection replaced during open')
+      throw HubClientErrors.create('HUB_CONNECTION_REPLACED', {
+        message: 'hub-like connection replaced during open',
+      })
     }
     for (const [i, result] of results.entries()) {
       const topicID = topics[i]
@@ -863,7 +906,7 @@ class HubLikeAdapter {
       if (isSubscriptionProofFailure(result.reason)) continue
       await this.#subscriptionFailed(topicID, result.reason)
       this.#assertCurrent(client, connection)
-      const error = asHubError(result.reason)
+      const error = result.reason
       this.#logger?.warn('hub-like re-subscribe failed', {
         topicID,
         error: error ?? 'aborted (no reason)',
@@ -885,7 +928,7 @@ class HubLikeAdapter {
     void this.#emit({
       type: 'subscriptionFailed',
       topicID,
-      error: isSubscriptionProofFailure(reason) ? reason.error : asHubError(reason),
+      error: isSubscriptionProofFailure(reason) ? reason.error : reason,
     })
   }
 
@@ -927,7 +970,7 @@ class HubLikeAdapter {
         if (this.#client !== client || this.#connection !== connection || this.#disposed) return
         if (isSubscriptionProofFailure(result.reason)) continue
         if (await this.#settleDenial(result.reason, connection)) return
-        if (isPermanentSubscribeFailure(asHubError(result.reason))) {
+        if (isPermanentSubscribeFailure(result.reason)) {
           this.#topics.forget(topicID)
           this.#failedTopics.delete(topicID)
         } else if (this.#topics.has(topicID)) {
@@ -1104,12 +1147,11 @@ class HubLikeAdapter {
     const client = await this.#ready()
     const connection = this.#connection
     this.#assertCurrent(client, connection)
-    const result = await this.#runOnConnection({
+    const result = await this.#requestOnConnection({
       client,
       connection,
       request: () => new HubClient({ client }).info(),
     })
-    this.#assertCurrent(client, connection)
     return result
   }
 
@@ -1164,7 +1206,9 @@ class HubLikeAdapter {
     if (this.#reconnectGate != null) {
       if (this.#wakeReconnect == null && !this.#denial?.pending) {
         this.#restartOpening = true
-        this.#openingController?.abort(new Error('Hub connection replaced'))
+        this.#openingController?.abort(
+          HubClientErrors.create('HUB_CONNECTION_REPLACED', { message: 'Hub connection replaced' }),
+        )
       }
       const result = await this.retryNow()
       if (this.#denial?.pending) await this.#denial.task
@@ -1182,7 +1226,9 @@ class HubLikeAdapter {
     this.#recordVerifiedClient(client)
     this.#client = null
     this.#channel = null
-    this.#openingController?.abort(new Error('Hub connection replaced'))
+    this.#openingController?.abort(
+      HubClientErrors.create('HUB_CONNECTION_REPLACED', { message: 'Hub connection replaced' }),
+    )
     let connected = false
     const { signal } = this.#controller
     try {
@@ -1239,10 +1285,10 @@ class HubLikeAdapter {
             await this.#settleDenial(result.reason, connection)
             return false
           }
-          if (result.reason instanceof ServerAuthenticationError) return false
+          if (isReplyAuthenticationFailure(result.reason)) return false
           if (
             !isSubscriptionProofFailure(result.reason) &&
-            isPermanentSubscribeFailure(asHubError(result.reason))
+            isPermanentSubscribeFailure(result.reason)
           ) {
             this.#topics.forget(topicID)
             this.#failedTopics.delete(topicID)
@@ -1287,7 +1333,7 @@ class HubLikeAdapter {
         this.#assertCurrent(client, connection)
         const signedProof = await requestProof(proof)
         this.#assertCurrent(client, connection)
-        return await this.#runOnConnection({
+        return await this.#requestOnConnection({
           client,
           connection,
           request: () =>
@@ -1308,8 +1354,6 @@ class HubLikeAdapter {
               },
             }),
         })
-          .finally(() => this.#assertCurrent(client, connection))
-          .catch(rethrowHubError)
       },
     }).catch(rethrowRequestProofFailure)
     return { sequenceID: result.sequenceID }
@@ -1333,7 +1377,7 @@ class HubLikeAdapter {
         this.#assertCurrent(client, connection)
         const signedProof = await requestProof(proof)
         this.#assertCurrent(client, connection)
-        return await this.#runOnConnection({
+        return await this.#requestOnConnection({
           client,
           connection,
           request: () =>
@@ -1349,8 +1393,6 @@ class HubLikeAdapter {
               },
             }),
         })
-          .finally(() => this.#assertCurrent(client, connection))
-          .catch(rethrowHubError)
       },
       tokens: bound === true || requireBound != null ? 1 : 0,
     }).catch(rethrowRequestProofFailure)
@@ -1393,7 +1435,11 @@ class HubLikeAdapter {
       try {
         accepted = await pending
       } catch (error) {
-        if (error instanceof ServerAuthenticationError) this.#failedTopics.add(topicID)
+        if (
+          isReplyAuthenticationFailure(error) ||
+          (options.ownerSignal == null && isHTTPFailure(error) && this.#topics.has(topicID))
+        )
+          this.#failedTopics.add(topicID)
         throw error
       } finally {
         this.#pendingSubscribes.delete(settled)
@@ -1401,7 +1447,9 @@ class HubLikeAdapter {
       if (accepted) {
         this.#assertActive()
         if (connection !== this.#connection)
-          throw new Error('hub-like connection replaced during subscribe')
+          throw HubClientErrors.create('HUB_REQUEST_INTERRUPTED', {
+            message: 'hub-like connection replaced during subscribe',
+          })
         this.#failedTopics.delete(topicID)
         return
       }
@@ -1419,7 +1467,7 @@ class HubLikeAdapter {
     this.#failedTopics.delete(topicID)
     if (this.#reconnectGate != null) return
     await this.#ready()
-    await this.#topics.remove(topicID).catch(rethrowHubError)
+    await this.#topics.remove(topicID)
   }
   receive = ({
     subscriberDID: _subscriberDID,

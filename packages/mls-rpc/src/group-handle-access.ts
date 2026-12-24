@@ -1,6 +1,7 @@
 import type { GroupHandle } from '@kumiai/mls'
 
 import type { HandleAccess } from './access.js'
+import { GroupStateErrors } from './error-registry.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { GroupStatePrecondition } from './group-state-scopes.js'
 import type { LedgerEntrySlot } from './mls.js'
@@ -42,6 +43,7 @@ export function createRegistryHandleAccess<TScope>(
         scope,
         options: { entrySlot: params.entrySlot },
       }),
+    encrypt: (message) => registry.encrypt({ groupID, ...message }),
     replace: async ({ next, guard }) => {
       const precondition = params.precondition?.(next)
       if (params.adoptHandle != null)
@@ -54,7 +56,11 @@ export function createRegistryHandleAccess<TScope>(
           precondition,
           guard,
         })
-        if (precondition != null && !replaced) throw new Error('Group state precondition refused')
+        if (precondition != null && !replaced) {
+          throw GroupStateErrors.create('GROUP_STATE_PRECONDITION_REFUSED', {
+            message: 'Group state precondition refused',
+          })
+        }
       }
     },
     open: ({ fn }) => registry.openStaged(groupID, fn),

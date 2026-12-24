@@ -5,6 +5,7 @@ import type { AppliedCommit } from './classify.js'
 import { isHeadMismatch } from './commit.js'
 import type { GroupMLS } from './crypto.js'
 import { asLogPosition, type LogPosition } from './cursor.js'
+import { PeerErrors } from './error-registry.js'
 import type { HubMux } from './hub-mux.js'
 import { checkedFetchResult } from './log-delivery.js'
 import type { AnchorRotation } from './peer-anchor-rotation.js'
@@ -169,7 +170,10 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
   const finishInstalled = async (params: InstalledRecordParams): Promise<void> => {
     const { port, record } = params
     const position = positionOf(params)
-    if (position == null) throw new Error('An installed recovery requires a position')
+    if (position == null)
+      throw PeerErrors.create('RECOVERY_POSITION_MISSING', {
+        message: 'An installed recovery requires a position',
+      })
     const sourceEpoch = (await port.readCommitHeader(record.attempt.commit))?.epoch
     if (sourceEpoch != null) {
       appliedByEpoch.set(sourceEpoch, { sequenceID: position, digest: toB64U(record.identity) })

@@ -100,7 +100,7 @@ Own-agents admission requires the candidate registry to contain the joiner head.
 Pass `controllerLog` to `createInvite` to record an advancing joiner head.
 Standard groups resolve their controller-bound leaves through the host resolver.
 Pass the resolver again when restoring a handle. Clones, derived handles and recovery handles preserve it.
-When neither source holds the head, `ControllerHeadUnavailableError` reports `controller-head-unavailable`.
+When neither source holds the head, `ControllerHeadUnavailableError` has reason `CONTROLLER_HEAD_UNAVAILABLE` and message `controller-head-unavailable`.
 It remains distinct from a refusal, including management verification. An unavailable commit stays unprocessed.
 A delta carries an empty chain, a suffix after the recorded head, or a full chain for genesis or reset.
 `publishControllerLog(group, log)` publishes effect-free changes, including leases, added members and settlement.
@@ -251,14 +251,14 @@ Closing this residual requires an upstream MLS change.
 
 ## Errors
 
-`LeafBindingError.reason` includes issuer-mismatch, subject-mismatch, audience-mismatch, permission-denied, signature-invalid, confirmation-invalid, chain-depth, self-issued, child-outlives-parent, denied-issuer,
+`LeafBindingError.detail` includes issuer-mismatch, subject-mismatch, audience-mismatch, permission-denied, signature-invalid, confirmation-invalid, chain-depth, self-issued, child-outlives-parent, denied-issuer,
 lifetime-cap, generation-floor, identity-change, controller-mismatch, floating-refused, history-horizon, member-removed, member-unavailable and epoch-cap.
-`LeafLapsedError` refuses sending or opening a lapsed leaf's traffic.
-`RevokeProofError.reason` includes no-rev, wrong-controller, not-authority-signed, generation-floor, too-large,
+`LeafLapsedError.detail` is `lapsed` when sending or opening a lapsed leaf's traffic.
+`RevokeProofError.detail` includes no-rev, wrong-controller, not-authority-signed, generation-floor, too-large,
 detached, needs-reset, effects-mismatch and removes-mismatch. Helpers return these through `not-provable`.
 `no-rev` means the supplied log and retained evidence cannot prove the requested effect. Reset denials use the reset form.
 
 `@kumiai/mls-rpc` and `@kumiai/mls-hub` inherit the `@kumiai/mls` behaviour change.
 
-`CommitRejectedError` carries binding, lapse, floor, policy or invalid refusal reasons.
+`CommitRejectedError.detail` is binding, lapse, floor, policy or invalid.
 `InviteRecipientMismatchError` refuses a key package or Welcome for another recipient.

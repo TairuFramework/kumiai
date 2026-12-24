@@ -5,10 +5,12 @@ import { decodeMessage } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { defer, sleep } from '@sozai/async'
+import { hasCategory } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { HubClient } from '../src/client.js'
+import { HubClientErrors } from '../src/error-registry.js'
 import { HubStoreChangedError } from '../src/errors.js'
 import { createHubLike } from '../src/hub-like.js'
 import type { HubCandidate } from '../src/hub-like-types.js'
@@ -507,7 +509,9 @@ test('candidate discovery stops after five seconds and backs off', async () => {
     return new Promise<Array<HubCandidate>>(() => {})
   })
   const started = Date.now()
-  await expect(f.publish()).rejects.toThrow()
+  await expect(f.publish()).rejects.toSatisfy((error) =>
+    HubClientErrors.isDirect(error, 'HUB_OPEN_TIMEOUT'),
+  )
   expect(Date.now() - started).toBeLessThan(8000)
   expect(signal?.aborted).toBe(true)
   f.lookup(async () => [f.candidate(f.good.url)])
@@ -632,6 +636,53 @@ test('a generic failed round retains every error as its aggregate cause', async 
     })),
   )
   await expect(f.publish()).rejects.toMatchObject({ cause: new AggregateError(errors) })
+}, 30_000)
+
+test('a failed probe does not make an unsent publish look sent', async () => {
+  const f = await fixture()
+  f.set([
+    {
+      address: 'proxy',
+      createTransport: async () =>
+        new ClientTransport<HubProtocol>({
+          url: f.good.url,
+          fetch: async () => new Response(null, { status: 502 }),
+        }),
+    },
+  ])
+  const error: unknown = await f.publish().then(
+    () => undefined,
+    (reason) => reason,
+  )
+  expect(HubClientErrors.isDirect(error, 'HUB_UNREACHABLE')).toBe(true)
+  expect(error).toMatchObject({
+    cause: { errors: [{ data: { reason: 'HTTP_OUTCOME_UNKNOWN', status: 502 } }] },
+  })
+  expect(hasCategory(error, 'unavailable')).toBe(true)
+  expect(hasCategory(error, 'outcomeUnknown')).toBe(false)
+  expect(f.requests).toEqual([])
+}, 30_000)
+
+test('a publish waiting on a replaced opening rejects as not sent', async () => {
+  const f = await fixture()
+  const dialling = defer<void>()
+  f.set([
+    {
+      address: 'held',
+      createTransport: async () => {
+        dialling.resolve()
+        return new Promise<ClientTransportOf<HubProtocol>>(() => {})
+      },
+    },
+  ])
+  const publishing = expect(f.publish()).rejects.toSatisfy((error) =>
+    HubClientErrors.isDirect(error, 'HUB_CONNECTION_REPLACED'),
+  )
+  await dialling.promise
+  f.set([f.candidate(f.good.url)])
+  await expect(f.adapter.reconnect()).resolves.toBe(true)
+  await publishing
+  expect(f.requests).not.toContain('publish')
 }, 30_000)
 
 test('candidate timeouts grow after a timed out round and reset on reconnect', async () => {

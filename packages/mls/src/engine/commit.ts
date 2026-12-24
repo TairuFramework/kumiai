@@ -12,6 +12,7 @@ import type { GroupExtension } from '../types.js'
 import { toEngineExtensions } from './extensions.js'
 import { type IncomingFacts, incomingFacts, proposedTree } from './incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './key-package-codec.js'
+import { recordLeafChanges } from './leaf-changes.js'
 import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import type { EngineContext, EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
@@ -53,10 +54,11 @@ export type CreateEngineCommitParams = {
 export type EngineCommit = { state: EngineState; commit: Uint8Array; welcome?: Uint8Array }
 
 export async function createEngineCommit(params: CreateEngineCommitParams): Promise<EngineCommit> {
+  const extraProposals = proposalsForCommit(params.proposals, params.extensions)
   const result = await createCommit({
     state: nativeState(params.state),
     context: nativeContext(params.context),
-    extraProposals: proposalsForCommit(params.proposals, params.extensions),
+    extraProposals,
     groupInfoExtensions:
       params.groupInfoExtensions == null
         ? undefined
@@ -66,8 +68,18 @@ export async function createEngineCommit(params: CreateEngineCommitParams): Prom
     ratchetTreeExtension: params.ratchetTreeExtension,
     authenticatedData: params.authenticatedData,
   })
+  const state = result.newState as NativeState
+  recordLeafChanges({
+    before: params.state,
+    after: state,
+    proposals: [
+      ...Object.values(nativeState(params.state).unappliedProposals),
+      ...extraProposals.map((proposal) => ({ proposal, senderLeafIndex: undefined })),
+    ],
+    external: false,
+  })
   return {
-    state: result.newState as NativeState,
+    state,
     commit: encode(mlsMessageEncoder, result.commit),
     ...(result.welcome == null ? {} : { welcome: encode(mlsMessageEncoder, result.welcome) }),
   }

@@ -13,6 +13,7 @@ export {
   deriveRendezvousKeyPair,
   hubKeyPairFromSeed,
 } from './chain.js'
+export { HubChainErrors } from './error-registry.js'
 export type {
   HubStatement,
   HubStatementKind,

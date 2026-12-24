@@ -60,9 +60,8 @@ retired the "hub-tunnel re-declares the store surface" finding.
   (`as RequestHandler<...>`), suppressing type errors between protocol schema and
   implementation. Fix: type the handlers map as `ProcedureHandlers<HubProtocol>` without
   per-member casts.
-- `packages/hub-server/src/handlers.ts` — a plain `Error` for an unauthenticated message among
-  `HandlerError`s (rate limits now refuse with `HUB_RATE_LIMITED`). Fix: `HandlerError` with a
-  distinct code.
+- `packages/hub-server/src/handlers.ts` — `getClientDID` throws a plain `Error` when the message
+  lacks a verified issuer DID, so the caller receives `EK01`. Return a coded refusal instead.
 - `packages/hub-client/src/client.ts:57-65` — `receive()` returns the raw `ChannelCall`;
   correct at-least-once consumption requires hand-crafting `channel.send({ ack: [...] })`.
   Fix: expose an async-iterator wrapper with `ack(sequenceID)`.

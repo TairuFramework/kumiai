@@ -1,7 +1,9 @@
 import { normalizeDID } from '@kokuin/token'
 import { createCrashingStorage } from '@kumiai/device-testing'
+import { HubClientErrors } from '@kumiai/hub-client'
 import { HUB_ENTRY_TYPE, type HubValue, ROLE_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import { defineErrors } from '@sozai/error'
 import { expect, test, vi } from 'vitest'
 
 import type { Device, DeviceGroup, GroupMoveStep } from '../src/device-types.js'
@@ -550,7 +552,10 @@ test('commands of a closed group that is still starting are refused at once', as
     group.recover(),
   ]
   for (const result of await Promise.allSettled(calls))
-    expect(result).toMatchObject({ status: 'rejected', reason: { name: 'HubChangingError' } })
+    expect(result).toMatchObject({
+      status: 'rejected',
+      reason: { name: 'HubChangingError', reason: 'HUB_CHANGING' },
+    })
   expect(performance.now() - started).toBeLessThan(10_000)
 }, 60_000)
 
@@ -642,7 +647,12 @@ test('setHub is refused without a commit when the group cannot move', async () =
   await refused({ status: 'forgotten' }, { name: GroupForgottenError.name })
   await refused(
     { hubChange: { ...target(f), hubURL: 'https://third.example/', readOwed: false } },
-    { name: HubMovePendingError.name, hubURL: 'https://third.example/' },
+    {
+      name: HubMovePendingError.name,
+      reason: 'HUB_MOVE_ACTIVE',
+      category: 'unavailable',
+      hubURL: 'https://third.example/',
+    },
   )
   await group.setHub({ hub: hubURL })
   expect(f.other.infoCalls).toBe(0)
@@ -658,7 +668,9 @@ test('setHub is refused for a member without the admin role', async () => {
     entry: { type: ROLE_ENTRY_TYPE, groupID: group.id, subject: f.identity.id, value: 'member' },
   })
   await group.commitLedger({ tokens: [token] })
-  await expect(group.setHub({ hub: otherURL })).rejects.toThrow('Only an admin may change the hub')
+  await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
+    reason: 'HUB_CHANGE_DENIED',
+  })
   expect(f.other.infoCalls).toBe(0)
 }, 60_000)
 
@@ -728,11 +740,16 @@ test('setHub reports a hub that is lost after the commit and the group still arr
   }
   await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
     name: 'HubMovePendingError',
+    reason: 'HUB_MOVE_PENDING',
+    category: 'outcomeUnknown',
     groupID: group.id,
     hubURL: otherURL,
     cause: { name: 'HubStoreMismatchError' },
   })
-  await expect(group.setHub({ hub: otherURL })).rejects.toBeInstanceOf(HubMovePendingError)
+  await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
+    name: HubMovePendingError.name,
+    reason: 'HUB_MOVE_ACTIVE',
+  })
   f.other.storeID = storeID
   await device.networkChanged()
   await arrived(group)
@@ -752,6 +769,166 @@ test('setHub resolves when the move finishes before its commit returns', async (
   await active(group)
   await onOther(f, group)
 }, 60_000)
+
+const StorageErrors = defineErrors('ST', {
+  CONNECTION_DOWN: 'unavailable',
+  REPLY_LOST: 'outcomeUnknown',
+})
+
+test('setHub reports a pending move when the read after its commit fails', async () => {
+  const f = await setup()
+  const { device, group, changed } = await openGroup(f)
+  const checking = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  let checks = 0
+  f.other.beforeInfo = async () => {
+    if (++checks !== 2) return
+    checking.resolve()
+    await gate.promise
+  }
+  const failure = StorageErrors.create('CONNECTION_DOWN')
+  f.observed.afterCommit = async () => {
+    f.observed.afterCommit = async () => {}
+    await checking.promise
+    f.faults.records = failure
+  }
+  await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
+    reason: 'HUB_MOVE_PENDING',
+    category: 'outcomeUnknown',
+    hubURL: otherURL,
+    cause: failure,
+  })
+  f.faults.records = false
+  gate.resolve()
+  await device.networkChanged()
+  await arrived(group)
+  await active(group)
+  await onOther(f, group)
+  expect(changed).toHaveBeenCalledOnce()
+}, 60_000)
+
+test('setHub resolves for a finished move when its record can no longer be read', async () => {
+  const f = await setup()
+  const { device, group, changed, failed } = await openGroup(f)
+  device.events.on('hubChanged', () => {
+    f.faults.records = StorageErrors.create('CONNECTION_DOWN')
+  })
+  await group.setHub({ hub: otherURL })
+  await waitFor(() => expect(failed).toHaveBeenCalledOnce())
+  f.faults.records = false
+  await device.retryHubs()
+  await arrived(group)
+  await active(group)
+  expect(changed).toHaveBeenCalledOnce()
+}, 60_000)
+
+for (const cause of ['a commit', 'setHub', 'setHub on a local group'] as const) {
+  test(`hubChanged waits for the restart that works after ${cause} has moved the group`, async () => {
+    const f = await setup()
+    const { device, changed, failed } = await f.open()
+    const local = cause === 'setHub on a local group'
+    const group = await device.createGroup(local ? {} : { hub: hubURL, anchored: false })
+    await active(group)
+    const token = await f.token(group.id, 'moved')
+    const outcomes: Array<Promise<PromiseSettledResult<unknown>>> = []
+    device.events.on('hubChanged', () => {
+      outcomes.push(
+        Promise.allSettled([group.commitLedger({ tokens: [token] })]).then(([outcome]) => outcome),
+      )
+    })
+    f.faults.detach = async () => {
+      f.faults.records = true
+    }
+    if (cause === 'a commit') await commitMove({ f, group })
+    else await group.setHub({ hub: otherURL })
+    await waitFor(() => expect(failed).toHaveBeenCalledOnce())
+    expect(group.hubURL).toBe(otherURL)
+    await device.retryHubs()
+    expect(changed).not.toHaveBeenCalled()
+    f.faults.records = false
+    if (cause !== 'a commit') await device.retryHubs()
+    await waitFor(() => expect(device.failedGroups()).toEqual([]))
+    await active(group)
+    await waitFor(() => expect(outcomes).toHaveLength(1))
+    expect(await outcomes[0]).toMatchObject({ status: 'fulfilled' })
+    await device.retryHubs()
+    await onOther(f, group)
+    expect(changed.mock.calls).toEqual([
+      [{ groupID: group.id, previousURL: local ? null : hubURL, hubURL: otherURL }],
+    ])
+  }, 60_000)
+}
+
+for (const cause of ['a commit', 'setHub', 'setHub on a local group'] as const) {
+  test(`a listener may send and commit when ${cause} has moved the group`, async () => {
+    const f = await setup()
+    const { device } = await f.open()
+    const local = cause === 'setHub on a local group'
+    const group = await device.createGroup(local ? {} : { hub: hubURL, anchored: false })
+    await active(group)
+    const token = await f.token(group.id, 'moved')
+    const outcomes = Promise.withResolvers<Array<PromiseSettledResult<unknown>>>()
+    device.events.on('hubChanged', () => {
+      outcomes.resolve(
+        Promise.allSettled([
+          group.protocol('app').dispatch('note', { data: { text: 'moved' } }),
+          group.commitLedger({ tokens: [token] }),
+        ]),
+      )
+    })
+    if (cause === 'a commit') await commitMove({ f, group })
+    else await group.setHub({ hub: otherURL })
+    expect(await outcomes.promise).toEqual([
+      expect.objectContaining({ status: 'fulfilled' }),
+      expect.objectContaining({ status: 'fulfilled' }),
+    ])
+    await waitFor(() => expect(f.delivered).toContain('moved'))
+    await onOther(f, group)
+  }, 60_000)
+}
+
+test('a move to another store at the same address is reported once', async () => {
+  const f = await setup()
+  const { group, changed } = await openGroup(f)
+  f.faults.alias = true
+  f.hub.storeID = 'new'
+  const value = target(f, { hubURL, hubStoreID: 'new' })
+  await commitMove({ f, group, value })
+  await waitFor(async () => expect((await f.read(group.id)).source?.hubStoreID).toBe('new'))
+  await waitFor(() => expect(move(group)).toBeNull())
+  await active(group)
+  expect(changed.mock.calls).toEqual([[{ groupID: group.id, previousURL: hubURL, hubURL }]])
+}, 60_000)
+
+for (const from of ['the local log', 'another hub'] as const) {
+  test(`a switch from ${from} that is confirmed later is reported once`, async () => {
+    const f = await setup()
+    const { device, changed, failed } = await f.open()
+    const local = from === 'the local log'
+    const group = await device.createGroup(local ? {} : { hub: hubURL, anchored: false })
+    await active(group)
+    f.faults.switchReply = StorageErrors.create('REPLY_LOST')
+    const changing = group.setHub({ hub: otherURL }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    await waitFor(() => expect(failed).toHaveBeenCalledOnce())
+    expect((await f.read(group.id)).designatedHubURL).toBe(otherURL)
+    expect(changed).not.toHaveBeenCalled()
+    f.faults.records = false
+    await device.networkChanged()
+    await device.retryHubs()
+    await arrived(group)
+    await active(group)
+    const outcome = await changing
+    if (outcome !== undefined) expect(outcome).toMatchObject({ category: 'outcomeUnknown' })
+    await device.retryHubs()
+    await onOther(f, group)
+    expect(changed.mock.calls).toEqual([
+      [{ groupID: group.id, previousURL: local ? null : hubURL, hubURL: otherURL }],
+    ])
+  }, 60_000)
+}
 
 test('a move replaced while the group stops is not written over the newer one', async () => {
   const f = await setup()
@@ -825,7 +1002,10 @@ test('setHub ends when another move replaces its own', async () => {
   f.hub.beforeInfo = async () => {
     if (++checks > 1) await gate.promise
   }
-  const refused = expect(group.setHub({ hub: otherURL })).rejects.toBeInstanceOf(HubChangingError)
+  const refused = expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
+    name: HubChangingError.name,
+    reason: 'HUB_CHANGE_INTERRUPTED',
+  })
   await waitFor(() => expect(checks).toBe(2))
   const hubStoreID = f.hub.storeID
   await commitMove({ f, group, value: target(f, { hubURL: 'https://third.example/', hubStoreID }) })
@@ -847,18 +1027,31 @@ test('two setHub calls at once run one after the other', async () => {
   await onOther(f, group)
 }, 60_000)
 
-test('setHub rejects with the error of a commit whose result is unknown and the group moves', async () => {
-  const f = await setup()
-  const { device, group } = await openGroup(f)
-  f.hub.repliesLost = true
-  const changing = group.setHub({ hub: otherURL })
-  await expect(changing).rejects.not.toBeInstanceOf(HubChangingError)
-  f.hub.repliesLost = false
-  await device.networkChanged()
-  await arrived(group)
-  await active(group)
-  await onOther(f, group)
-}, 90_000)
+for (const lost of ['the reply of the hub', 'the acceptance in storage'] as const) {
+  test(`setHub reports an unknown result when ${lost} is lost and the group moves`, async () => {
+    const f = await setup()
+    const { device, group } = await openGroup(f)
+    const failure =
+      lost === 'the reply of the hub'
+        ? HubClientErrors.create('HUB_UNREACHABLE')
+        : StorageErrors.create('CONNECTION_DOWN')
+    if (lost === 'the reply of the hub') {
+      f.hub.repliesLost = true
+      f.hub.lostReply = () => failure
+    } else f.faults.markAccepted = failure
+    await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
+      reason: 'COMMIT_OUTCOME_UNKNOWN',
+      category: 'outcomeUnknown',
+      cause: failure,
+    })
+    f.hub.repliesLost = false
+    f.faults.markAccepted = null
+    await device.networkChanged()
+    await arrived(group)
+    await active(group)
+    await onOther(f, group)
+  }, 90_000)
+}
 
 for (const outcome of ['forgotten', 'rejoined', 'disposed'] as const) {
   test(`setHub ends when the group is ${outcome} while the move waits`, async () => {
@@ -874,17 +1067,17 @@ for (const outcome of ['forgotten', 'rejoined', 'disposed'] as const) {
       waiting.resolve()
       await gate.promise
     }
-    const [message, act] = {
-      forgotten: ['forgotten', () => group.forget()] as const,
+    const [reason, act] = {
+      forgotten: ['GROUP_FORGET_INTERRUPTED', () => group.forget()] as const,
       rejoined: [
-        'rejoining',
+        'GROUP_REJOIN_INTERRUPTED',
         async () => {
           if (invite != null) await device.join(invite)
         },
       ] as const,
-      disposed: ['disposed', () => device.dispose()] as const,
+      disposed: ['DEVICE_DISPOSED', () => device.dispose()] as const,
     }[outcome]
-    const refused = expect(group.setHub({ hub: otherURL })).rejects.toThrow(message)
+    const refused = expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({ reason })
     await waiting.promise
     await act()
     await refused
@@ -1099,7 +1292,10 @@ test('a message that is never accepted delays a move for 30 seconds', async () =
   const f = await setup()
   const { group } = await openGroup(f)
   const { gate, sending } = await blockMessage(f, group)
-  const refused = expect(sending).rejects.toMatchObject({ name: 'HubUnavailableError' })
+  const refused = expect(sending).rejects.toMatchObject({
+    name: 'HubUnavailableError',
+    reason: 'HUB_CALL_INTERRUPTED',
+  })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   await commitMove({ f, group })
   await waitFor(() => expect(f.observed.refusals).toHaveLength(1))

@@ -14,12 +14,15 @@ import type { RegistryReceive } from './registry-receive.js'
 import type { RegistrySenderLease } from './registry-sender-lease.js'
 import type { RegistrySnapshots } from './registry-snapshots.js'
 import {
-  advanceRestoredSender,
   type DurableMutationParams,
+  type Entry,
   GroupHandleConflictError,
+  GroupHandleLockedError,
   GroupStateUncertainError,
   MissingGroupMLSStateError,
+  prepareRestoredHandle,
   type RunLockedParams,
+  restrictSender,
   storedEpoch,
   type TransactionIntent,
   type WithHandleParams,
@@ -159,7 +162,7 @@ export class RegistryMutations<TScope> {
               crypto: this.#params.core.crypto,
               yield: !this.#params.core.scopes.isTransactionBound(scope),
             })
-            await advanceRestoredSender(
+            await prepareRestoredHandle(
               source,
               this.#params.senderLease.restoredSenderTarget({
                 groupID,
@@ -260,16 +263,25 @@ export class RegistryMutations<TScope> {
         continue
       }
       let checkpointWritten = false
+      const { working } = prepared
+      const before = {
+        epoch: working.epoch,
+        entries: new Set(working.ledger.map((entry) => entry.entryID)),
+      }
+      const sender = working.senderGeneration()
       try {
-        const working = prepared.working
         this.#params.durableOpen.throwIfUncertainOpen(groupID)
-        const before = {
-          epoch: working.epoch,
-          entries: new Set(working.ledger.map((entry) => entry.entryID)),
-        }
         let expected = prepared.expected
         let receiverState = prepared.receiverState
+        const assertSenderUnchanged = (): void => {
+          if (working.epoch === before.epoch && working.senderGeneration() !== sender)
+            throw new Error(
+              `A handle callback moved the sender generation of group ${groupID}; use encrypt() to send`,
+            )
+        }
         const persistCheckpoint = async (handle: GroupHandle): Promise<void> => {
+          assertSenderUnchanged()
+          restrictSender(handle)
           if (receiverState != null) {
             const version = await this.#params.lifecycle.persist({
               scope,
@@ -309,8 +321,10 @@ export class RegistryMutations<TScope> {
           expected: { ...expected },
           persist: persistCheckpoint,
         })
+        assertSenderUnchanged()
         this.#params.durableOpen.throwIfUncertainOpen(groupID)
         if (!persist) return result
+        restrictSender(updated)
         if (receiverState != null) {
           const version = await this.#params.lifecycle.persist({
             scope,
@@ -447,7 +461,9 @@ export class RegistryMutations<TScope> {
       }
       if ('retry' in outcome) {
         if (this.#params.core.runtime.monotonicNow() >= deadline) {
-          throw new Error(`Group ${groupID} handle could not be held after repeated invalidation`)
+          throw new GroupHandleLockedError(
+            `Group ${groupID} handle could not be held after repeated invalidation`,
+          )
         }
         continue
       }
@@ -540,7 +556,7 @@ export class RegistryMutations<TScope> {
                   yield: !this.#params.core.scopes.isTransactionBound(scope),
                   crypto: this.#params.core.crypto,
                 })
-                await advanceRestoredSender(
+                await prepareRestoredHandle(
                   handle,
                   this.#params.senderLease.restoredSenderTarget({
                     groupID,
@@ -551,8 +567,11 @@ export class RegistryMutations<TScope> {
                 const baseResolver = this.#params.core.resolverFor(this.#params.core.scopes.base)
                 if (baseResolver != null) handle.setControllerChainResolver(baseResolver)
                 entry.handle = handle
-                entry.senderLease = senderHWM == null ? null : { epoch: live.epoch, hwm: senderHWM }
-                this.#params.snapshots.publishCommitted(groupID, { handle, version: written })
+                this.#params.snapshots.publishCommitted(groupID, {
+                  handle,
+                  version: written,
+                  senderHWM,
+                })
               },
             })
           }
@@ -566,6 +585,15 @@ export class RegistryMutations<TScope> {
     }
   }
 
+  async #occupy<T>(entry: Entry<TScope>, fn: () => Promise<T>): Promise<T> {
+    entry.active = true
+    try {
+      return await fn()
+    } finally {
+      entry.active = false
+    }
+  }
+
   runLocked<T>({ groupID, entry, fn }: RunLockedParams<T, TScope>): Promise<T> {
     const controller = new AbortController()
     let lockError: Error | undefined
@@ -574,14 +602,14 @@ export class RegistryMutations<TScope> {
       () => {
         timer?.cancel()
         timer = undefined
-        return fn()
+        return this.#occupy(entry, fn)
       },
       { signal: controller.signal },
     )
     timer = this.#params.core.scheduleMutexTimeout.call(
       this.#params.facade,
       () => {
-        lockError = new Error(
+        lockError = new GroupHandleLockedError(
           `Group ${groupID} handle is locked: no operation released it within ${this.#params.core.mutexTimeoutMs}ms`,
         )
         controller.abort(lockError)
