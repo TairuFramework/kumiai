@@ -38,6 +38,8 @@
   "dependencies": {
     "@enkaku/client": "catalog:",
     "@enkaku/http-fetch": "catalog:",
+    "@enkaku/protocol": "catalog:",
+    "@enkaku/transport": "catalog:",
     "@kokuin/crypto": "catalog:",
     "@kokuin/token": "catalog:",
     "@kumiai/hub-client": "workspace:^",
@@ -59,6 +61,7 @@
     "@sozai/schema": "catalog:"
   },
   "devDependencies": {
+    "@enkaku/server": "catalog:",
     "@kumiai/device-conformance": "workspace:^",
     "@kumiai/device-testing": "workspace:^",
     "@kumiai/hub-conformance": "workspace:^",

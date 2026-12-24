@@ -3,6 +3,7 @@ import type { MultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { HubClientErrors, type HubLikeEvent, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import type {
+  HubBaseSubscribeParams,
   HubConnectionGate,
   HubPublishParams,
   HubReceiveSubscription,
@@ -34,6 +35,7 @@ import * as runtimeModule from '../../src/group-runtime.js'
 import * as localLogModule from '../../src/local-log-hub.js'
 import type { GroupRecord } from '../../src/records.js'
 import type { DeviceStorage } from '../../src/storage.js'
+import type { TunnelDefinitions } from '../../src/tunnel-types.js'
 
 export const protocols = {
   app: {
@@ -116,7 +118,8 @@ async function createHub(serverDID: string) {
     infoCalls: 0,
     asked: asked.promise,
     beforeInfo: async () => {},
-    beforeLive: async () => {},
+    beforeLive: async (_params: HubPublishParams): Promise<void> => {},
+    beforeSubscribe: async (_params: HubBaseSubscribeParams): Promise<void> => {},
     onOpen: () => {},
     refuse: (error: Error) => status.fire('status', { type: 'disconnected', error }),
     lose: () => {
@@ -185,7 +188,7 @@ async function createHub(serverDID: string) {
       },
       publish: (params) =>
         online(async () => {
-          if (!('retain' in params) || params.retain !== 'log') await hub.beforeLive()
+          if (!('retain' in params) || params.retain !== 'log') await hub.beforeLive(params)
           const result = await log.publish(params)
           replyLost = isCommit(params) && hub.repliesLost
           if (replyLost) throw hub.lostReply()
@@ -201,6 +204,7 @@ async function createHub(serverDID: string) {
       subscribe: (params) =>
         online(async () => {
           hub.onOpen()
+          await hub.beforeSubscribe(params)
           await log.subscribe(params)
         }),
       receive: (params) => {
@@ -317,12 +321,13 @@ function observe() {
   return observed
 }
 
-type SetupParams = {
+export type SetupParams = {
   storage?: Storage
   handlers?: DeviceHandlers<Protocols>
   hooks?: DeviceHooks<MemoryScope>
   logger?: Logger
   controllerSigner?: ControllerSigner
+  tunnels?: TunnelDefinitions<Protocols>
 }
 export async function setup(params: SetupParams = {}) {
   const base = params.storage ?? (await createMemoryDeviceWorld().open())
@@ -458,6 +463,7 @@ export async function setup(params: SetupParams = {}) {
         params.handlers ??
         (() => ({ app: { ping: async () => {}, live: async () => {}, note: async () => {} } })),
       hooks: params.hooks,
+      tunnels: params.tunnels,
       logger: params.logger,
       controllerSigner: params.controllerSigner,
       hubs: {

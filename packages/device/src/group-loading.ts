@@ -35,6 +35,8 @@ import { createDeviceRecovery, type RecoveryReason } from './recovery.js'
 import { asRefusal } from './refusal.js'
 import { isRetryableSettlementError } from './settlement-retry.js'
 import type { TaskScope } from './tasks.js'
+import type { DeviceTunnelSlots } from './tunnel-limits.js'
+import { createGroupTunnels } from './tunnels.js'
 
 export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   presenceRecords: PresenceRecords
@@ -53,6 +55,7 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   failures: Map<string, unknown>
   commits: Map<string, DeviceGroupCommits>
   mover: HubMover
+  tunnelSlots: DeviceTunnelSlots
   forget?(groupID: string): Promise<void>
   setHub?(groupID: string, hub: string): Promise<void>
 }
@@ -73,6 +76,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   registry,
   hubs,
   mover,
+  tunnelSlots,
   work,
   emit,
   start,
@@ -172,7 +176,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         isLogClosed,
         onChange: () => {
           if (created.status().stopped) lifetime.abort()
-          if (created.status().settled) created.presence?.settled()
+          if (created.status().settled) {
+            created.presence?.settled()
+            created.tunnels?.settled()
+          }
           notify()
         },
         source: async (signal) => {
@@ -410,6 +417,20 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         now: () => params.runtime.monotonicNow(),
         logger: params.logger,
       })
+      created.tunnels = createGroupTunnels<Protocols>({
+        groupID: record.groupID,
+        localDID: params.identity.id,
+        hasHub: record.designatedHubURL != null,
+        definitions: params.tunnels ?? {},
+        slots: tunnelSlots,
+        runtime: params.runtime,
+        logger: params.logger,
+        group: () => view,
+        groupEpoch: () => registry.registry.groupEpoch(record.groupID),
+        readHandle: (fn) => registry.registry.readHandle({ groupID: record.groupID, fn }),
+        isMoving: isLogClosed,
+        refusal: () => created.refusal(),
+      })
       created.recovery = createDeviceRecovery({
         groupID: record.groupID,
         runtime: params.runtime,
@@ -581,7 +602,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     const record = records.get(groupID)
     if (record == null) return
     change(record, { hubChange, revision })
-    runtimes.get(groupID)?.status()
+    const runtime = runtimes.get(groupID)
+    if (runtime?.status().closed) runtime.tunnels?.moving()
     notifications.get(groupID)?.()
     mover.changed(groupID, hubChange)
   }

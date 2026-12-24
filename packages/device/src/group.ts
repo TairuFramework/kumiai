@@ -105,6 +105,13 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     commit: (input) => command((peer) => commits.commit(peer, input)),
     commitLedger: (input) => command((peer) => commits.commitLedger(peer, input)),
     remove: (memberDID, input) => command((peer) => commits.remove(peer, memberDID, input)),
+    tunnel: async (request) => {
+      check()
+      const { tunnels } = runtime()
+      if (tunnels == null)
+        throw DeviceErrors.create('GROUP_PEER_MISSING', { message: 'Group has no active peer' })
+      return tunnels.open(request)
+    },
     stalledFrames: () => {
       check()
       return structuredClone([...stalled.values()])

@@ -28,6 +28,7 @@ import { createPresenceRecords } from '../src/presence-records.js'
 import { createDeviceRecovery } from '../src/recovery.js'
 import { isRetryableSettlementError } from '../src/settlement-retry.js'
 import { createTaskScope } from '../src/tasks.js'
+import { createDeviceTunnelSlots } from '../src/tunnel-limits.js'
 
 const releaseReenact = async () => {}
 
@@ -1319,6 +1320,7 @@ async function loadGroup() {
   const runtimes = new Map<string, GroupRuntime<DeviceProtocols>>()
   const load = createDeviceGroupLoader({
     params: device,
+    tunnelSlots: createDeviceTunnelSlots({ now: () => performance.now() }),
     registry: f.registry,
     work,
     hubs,

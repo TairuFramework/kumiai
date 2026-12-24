@@ -10,6 +10,7 @@ import { createGroupRuntime } from '../src/group-runtime.js'
 import { groupHealth } from '../src/health.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 import { isRetryableSettlementError } from '../src/settlement-retry.js'
+import type { GroupTunnels } from '../src/tunnels.js'
 
 for (const stage of ['source', 'build'] as const) {
   test(`shutdown during ${stage} drains a late peer even if disposal fails`, async () => {
@@ -410,6 +411,112 @@ for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
     }
   }, 30_000)
 }
+
+async function runtimeWithTunnels() {
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'tunnels')).localLog })
+  const order: Array<string> = []
+  const closed = Promise.withResolvers<void>()
+  const drained = Promise.withResolvers<void>()
+  const warn = vi.fn()
+  const logger = getLogger(['runtime-tunnels'])
+  vi.spyOn(logger, 'warn').mockImplementation(warn)
+  const runtime = createGroupRuntime<Record<string, never>>({
+    logger,
+    source: async () => ({ hub, logSource: 'loopback:tunnels' }),
+    build: async () => {
+      order.push('build')
+      return {
+        protocol: () => {
+          throw new Error('No protocols')
+        },
+        dropAppFrame: async () => {},
+        retryAppDelivery: async () => {},
+        commit: async () => ({}),
+        replay: async () => ({}),
+        releaseReenact: async () => {},
+        recover: async () => ({ advanced: false, reenact: [] }),
+        leaveLog: async () => {
+          throw new Error('The log is open')
+        },
+        resync: async () => {},
+        anchorEpoch: () => 0,
+        reauthorize: () => {},
+        dispose: async () => {
+          order.push('peer')
+        },
+        drained: async () => {},
+        isActivated: () => true,
+        reconcileAdoptions: async () => ({ state: 'ready' as const, pending: 0 }),
+      }
+    },
+    stopped: async () => {
+      order.push('stopped')
+    },
+  })
+  const unused = () => {
+    throw new Error('Unexpected call')
+  }
+  const tunnels: GroupTunnels = {
+    attach: (attached) => {
+      expect(attached).toBe(hub)
+      order.push('attach')
+    },
+    settled: unused,
+    moving: unused,
+    epochChanged: unused,
+    displaced: unused,
+    refresh: unused,
+    open: unused,
+    close: vi.fn(async () => {
+      order.push('close')
+      await closed.promise
+    }),
+    drained: async () => {
+      await closed.promise
+      order.push('drained')
+      await drained.promise
+    },
+  }
+  runtime.tunnels = tunnels
+  return { runtime, tunnels, order, closed, drained, warn }
+}
+
+test('tunnels close first and the hub is kept until they are drained', async () => {
+  const f = await runtimeWithTunnels()
+  await f.runtime.start()
+  expect(f.order).toEqual(['build', 'attach'])
+  const error = new Error('stopped')
+  const stopping = f.runtime.stop(error)
+  expect(f.tunnels.close).toHaveBeenCalledExactlyOnceWith(error)
+  await vi.waitFor(() => expect(f.order).toEqual(['build', 'attach', 'close', 'peer']))
+  f.closed.resolve()
+  await vi.waitFor(() => expect(f.order.at(-1)).toBe('drained'))
+  f.drained.resolve()
+  await stopping
+  expect(f.order).toEqual(['build', 'attach', 'close', 'peer', 'drained', 'stopped'])
+})
+
+test('a stop that waits for tunnels says so after 5 s', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await runtimeWithTunnels()
+    await f.runtime.start()
+    const stopping = f.runtime.stop()
+    await vi.advanceTimersByTimeAsync(4999)
+    const waits = () =>
+      f.warn.mock.calls.filter(([message]) => message === 'Group shutdown waits for tunnels')
+    expect(waits()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(waits()).toHaveLength(1)
+    f.closed.resolve()
+    f.drained.resolve()
+    await stopping
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 test('a call still waiting for the peer is refused, and only a started call is interrupted', async () => {
   const storage = await createMemoryDeviceWorld().open()

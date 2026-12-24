@@ -1,3 +1,4 @@
+import type { TunnelRefusalReason } from '@kumiai/mls'
 import { PeerErrors } from '@kumiai/rpc'
 import { CodedError } from '@sozai/error'
 
@@ -219,8 +220,8 @@ export class CommitLostError extends CodedError {
 
 export class NoHubError extends CodedError {
   override name = 'NoHubError'
-  constructor() {
-    super(DeviceErrors.params('HUB_REQUIRED', { message: 'Inviting requires a hub' }))
+  constructor(message = 'Inviting requires a hub') {
+    super(DeviceErrors.params('HUB_REQUIRED', { message }))
   }
 }
 export class UnknownJoinError extends CodedError {
@@ -248,5 +249,97 @@ export class HubAddressMissingError extends CodedError {
   constructor(hubURL: string) {
     super(DeviceErrors.params('HUB_ADDRESS_MISSING', { message: `No address for hub ${hubURL}` }))
     this.name = 'HubAddressMissingError'
+  }
+}
+
+const CLOSE_REASONS = {
+  ended: 'TUNNEL_ENDED',
+  idle: 'TUNNEL_IDLE',
+  expired: 'TUNNEL_EXPIRED',
+  removed: 'TUNNEL_PEER_REMOVED',
+  lapsed: 'TUNNEL_PEER_LAPSED',
+  refused: 'TUNNEL_ACCESS_REVOKED',
+  missing: 'TUNNEL_FRAME_MISSING',
+  overflow: 'TUNNEL_OVERFLOW',
+  invalid: 'TUNNEL_FRAME_INVALID',
+  peer: 'TUNNEL_PEER_FAILED',
+  hub: 'TUNNEL_HUB_LOST',
+  stopped: 'TUNNEL_STOPPED',
+} as const
+const REFUSAL_REASONS = {
+  refused: 'TUNNEL_REFUSED',
+  busy: 'TUNNEL_BUSY',
+  unsupported: 'TUNNEL_UNSUPPORTED',
+} as const satisfies Record<TunnelRefusalReason, string>
+
+export type TunnelCloseReason = keyof typeof CLOSE_REASONS
+
+export class TunnelClosedError extends CodedError {
+  #detail: TunnelCloseReason
+
+  constructor(detail: TunnelCloseReason, options?: ErrorOptions) {
+    super(
+      DeviceErrors.params(CLOSE_REASONS[detail], {
+        ...options,
+        message: `Tunnel closed: ${detail}`,
+        data: { detail },
+      }),
+    )
+    this.name = 'TunnelClosedError'
+    this.#detail = detail
+  }
+
+  get detail(): TunnelCloseReason {
+    return this.#detail
+  }
+}
+
+export class TunnelRefusedError extends CodedError {
+  #detail: TunnelRefusalReason
+
+  constructor(detail: TunnelRefusalReason) {
+    super(
+      DeviceErrors.params(REFUSAL_REASONS[detail], {
+        message: `Tunnel refused: ${detail}`,
+        data: { detail },
+      }),
+    )
+    this.name = 'TunnelRefusedError'
+    this.#detail = detail
+  }
+
+  get detail(): TunnelRefusalReason {
+    return this.#detail
+  }
+}
+
+export class TunnelTimeoutError extends CodedError {
+  constructor(memberDID: string, options?: ErrorOptions) {
+    super(
+      DeviceErrors.params('TUNNEL_TIMEOUT', {
+        ...options,
+        message: `No tunnel to ${memberDID} in time`,
+      }),
+    )
+    this.name = 'TunnelTimeoutError'
+  }
+}
+
+export class TunnelMemberError extends CodedError {
+  #memberDID: string
+
+  constructor(memberDID: string, options?: ErrorOptions) {
+    super(
+      DeviceErrors.params('MEMBER_UNKNOWN', {
+        ...options,
+        message: `Not another member of the group: ${memberDID}`,
+      }),
+    )
+    this.name = 'TunnelMemberError'
+    this.#memberDID = memberDID
+  }
+
+  get memberDID(): string {
+    return this.#memberDID
   }
 }

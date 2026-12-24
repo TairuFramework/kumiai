@@ -12,6 +12,8 @@ import type { DeviceRecovery } from './recovery.js'
 import { asRefusal } from './refusal.js'
 import { createTaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
+import { SHUTDOWN_WARNING_MS } from './tunnel-limits.js'
+import type { GroupTunnels } from './tunnels.js'
 
 const STALLED_AFTER_DEADLINES = 3
 
@@ -20,6 +22,7 @@ export type StopRuntimeOptions = { refusal?: unknown }
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
   presence?: DevicePresence
   recovery?: DeviceRecovery
+  tunnels?: GroupTunnels
   status(): {
     running: boolean
     settled: boolean
@@ -72,6 +75,17 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let failure: unknown
   let refusal: unknown
   let settlementError: unknown
+  const drainTunnels = async () => {
+    const timer = setTimeout(
+      () => params.logger?.warn('Group shutdown waits for tunnels', { groupID: params.groupID }),
+      SHUTDOWN_WARNING_MS,
+    )
+    try {
+      await runtime.tunnels?.drained()
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const settlementFailed = (error: unknown): unknown => {
     deadlines = PeerErrors.is(error, 'COMMIT_DEADLINE') ? deadlines + 1 : 0
     if (deadlines < STALLED_AFTER_DEADLINES) return error
@@ -132,6 +146,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         hubView = createGroupHub(source.hub)
         peer = await params.build({ ...source, hub: hubView.hub }, work.signal)
         work.signal.throwIfAborted()
+        runtime.tunnels?.attach(source.hub)
         ready.resolve()
         params.onChange?.()
       })
@@ -222,6 +237,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
         failure = error ?? new DeviceDisposedError()
         refusal = options?.refusal ?? asRefusal(failure)
       }
+      void runtime.tunnels?.close(failure)
       runtime.recovery?.dispose()
       work.close(failure)
       stopping ??= Promise.resolve().then(async () => {
@@ -251,6 +267,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           }
           hubView?.close(failure)
           await work.settled()
+          await drainTunnels()
           try {
             await params.stopped?.()
           } catch (error) {

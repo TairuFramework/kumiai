@@ -112,7 +112,6 @@ Existing group and protocol surfaces use the new runtime.
 If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
-Tunnels are not implemented yet.
 The underlying peer's automatic recovery remains active.
 
 ## Errors
@@ -206,7 +205,7 @@ Run `@kumiai/device-conformance` against every implementation.
 A hub must provide authenticated `hub/info`, a stable store ID, signed replies, topic logs and mailbox delivery.
 Configure reply signing with `signReply: isVerifiableHubProcedure` (or sign every reply).
 Anchored groups additionally require chain registration, binding, proofs, queries and controller operations.
-They work with the hub's default bound-topic policy and need no `authorize` hook.
+They work with the hub's default bound-topic policy and need no `authorize` hook, except for tunnels.
 
 Unanchored groups use unbound topics. Their hub's `authorize` hook must allow `publish`, `subscribe`, `unsubscribe`,
 `topic/fetch`, `receive` and `receive/deliver` for the relevant identity and topics.
@@ -415,6 +414,140 @@ Recovery and strand notices identify RPC commit topics. The device associates th
 Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch. `recover()` on a stopped group rejects and keeps the refusal.
 A current commit cursor without a strand clears stranded health after reconciliation, unless a device report still waits for recovery. Refusal and renewal holds take precedence.
 An unconfirmed anchored recovery publication can remain journalled after reopening while group state and application effects remain atomic.
+
+## Tunnels
+
+A tunnel is a direct encrypted session between two members of a group. It carries any `@enkaku` protocol, with requests, streams and channels.
+Only the two devices can read it, not the hub and not the other members. Tunnels need a group with a hub.
+
+Both sides name the protocol in `tunnels`. The side that answers adds `serve`:
+
+```ts
+import { serve } from '@enkaku/server'
+import { createDevice, type TunnelDefinition } from '@kumiai/device'
+
+const files: TunnelDefinition<typeof protocols, FilesProtocol> = {
+  accept: async ({ group, memberDID, protocol, signal }) => isAllowed(memberDID),
+  serve: ({ group, memberDID, transport }) =>
+    serve<FilesProtocol>({
+      transport,
+      protocol: filesProtocol,
+      requireAuth: false,
+      handlers: { 'files/size': ({ param }) => sizeOf(param.name) },
+    }),
+}
+const device = await createDevice({ ...params, protocols, tunnels: { files } })
+```
+
+`requireAuth: false` is right here, because the tunnel has already proved which member is on the other side: use `memberDID`.
+The other side opens the tunnel and closes it when it is done:
+
+```ts
+import { Client } from '@enkaku/client'
+
+const device = await createDevice({ ...params, protocols, tunnels: { files: {} } })
+const transport = await group.tunnel<FilesProtocol>({ protocol: 'files', memberDID, signal })
+const client = new Client<FilesProtocol>({ transport })
+const size = await client.request('files/size', { param: { name: 'notes' } })
+await client.dispose()
+```
+
+Opening a tunnel takes about eight hub requests, five of them by the side that opens it, and one round trip. Keep a session open and use it again, and close it when it is no longer needed.
+Names must not start with `device/` or `kumiai/`, and have 1 to 256 bytes.
+
+**`accept`** decides who may connect. Without it, every member may. It has 5 seconds and must return `true`: anything else, an error or a timeout refuses the tunnel.
+The device can call it again for the same tunnel, so it must have no lasting effects. A refusal is kept for 30 seconds.
+A call does not prove that the member is asking now: after a restart, the hub can deliver an old opening of the same epoch again. So do not notify a user from `accept`. `serve` runs only when the other device is there.
+Call `await device.refreshTunnels()` when the rules change. It forgets kept refusals, asks `accept` once for each member and protocol with incoming sessions, and ends the sessions that are refused.
+These calls do not count towards the limits below. A newer refresh aborts the `signal` of an earlier call that is still running and waits until it settles. If it has not settled 5 seconds after it started, that counts as refused.
+
+**`serve`** returns an object with `dispose()`, such as an `@enkaku` server. The device calls `dispose()` once when the session ends.
+After a clean end from the other side it first gives the server up to 5 seconds to read the remaining messages.
+
+`group.tunnel()` resolves when the other device accepted. That does not prove that its server runs: if `serve` fails, the transport reports an error. It rejects with:
+
+| Error | Reason | Category | Meaning |
+| --- | --- | --- | --- |
+| `TunnelRefusedError` | `TUNNEL_REFUSED` | `KM04` | `accept` of the other device refused |
+| `TunnelRefusedError` | `TUNNEL_BUSY` | `KM07` | The sessions or `accept` calls of the other device are at a limit. Try again later |
+| `TunnelRefusedError` | `TUNNEL_UNSUPPORTED` | `KM11` | The other device does not serve this protocol |
+| `TunnelTimeoutError` | `TUNNEL_TIMEOUT` | `KM08` | No answer within 10 seconds, or no session within 30 seconds. `cause` has the last error of the hub |
+| `TunnelMemberError` | `MEMBER_UNKNOWN` | `KM05` | `memberDID` is not another current member |
+| `TunnelClosedError` | `TUNNEL_PEER_REMOVED` | `KM06` | The other device was removed or replaced while the tunnel opened |
+| Hub refusal | `TOPIC_DENIED`, `AUTHORIZATION_DENIED` (`HubErrors`) | `KM04` | The hub does not allow this device to use the topic |
+| Hub refusal | `RETENTION_EXCEEDED` (`HubErrors`) | `KM02` | The hub does not keep messages as long as asked |
+| `NoHubError` | `HUB_REQUIRED` | `KM11` | The group has no hub |
+| Unknown name | `TUNNEL_PROTOCOL_UNKNOWN` | `KM02` | `tunnels` does not name the protocol |
+| The reason of `signal` | | | The call was aborted. An abort after the call resolved ends the session |
+
+Match a hub refusal by its reason with `HubErrors` from `@kumiai/hub-protocol`: an error that the hub sent is a `RequestError`, not one of the hub error classes.
+When the group moves, rejoins, stops or is forgotten, a call that is still opening rejects like a new call, for example with `HUB_CHANGING` or `GROUP_REJOINING`. No session was open, so it is safe to call again.
+
+A session ends cleanly when either side disposes of its transport. Messages sent before are still delivered, and the readable side of the other device ends after them.
+A resolved write means that the hub took the message, and a resolved `dispose()` that this side is done. Neither proves that the other side read the messages: let it answer when you need to know.
+If the hub does not take the end within 5 seconds, `dispose()` still resolves, and the other side reports an error later.
+
+Every other end is reported to reads and writes. They reject with the original error when the hub refused a topic or a message, when your `signal` was aborted, or when `serve` failed on this side.
+A message that is not a JSON value ends the session with `TUNNEL_VALUE_INVALID` (`KM02`).
+Otherwise they reject with a `TunnelClosedError`. `detail` is a short name of its reason:
+
+| Reason | `detail` | Category | Meaning |
+| --- | --- | --- | --- |
+| `TUNNEL_ENDED` | `ended` | `KM10` | The session is over, and this message was not sent |
+| `TUNNEL_IDLE` | `idle` | `KM09` | No message for `idleTimeoutMs`, or no sign of life from the other side while this one was sending |
+| `TUNNEL_EXPIRED` | `expired` | `KM09` | The session is 24 hours old |
+| `TUNNEL_PEER_REMOVED` | `removed` | `KM06` | The other device left the group, was replaced or changed its keys |
+| `TUNNEL_PEER_LAPSED` | `lapsed` | `KM04` | The credentials of the other device are no longer valid, or could not be checked. `cause` has the error of a failed check |
+| `TUNNEL_ACCESS_REVOKED` | `refused` | `KM04` | `refreshTunnels()` ended it |
+| `TUNNEL_FRAME_MISSING` | `missing` | `KM09` | Messages were lost |
+| `TUNNEL_FRAME_INVALID` | `invalid` | `KM09` | A message cannot be read |
+| `TUNNEL_OVERFLOW` | `overflow` | `KM09` | The app did not read the messages fast enough |
+| `TUNNEL_PEER_FAILED` | `peer` | `KM09` | The other side ended with an error, or did not get ready |
+| `TUNNEL_HUB_LOST` | `hub` | `KM09` | The group moved to another hub, or the hub did not take the last messages in time |
+| `TUNNEL_STOPPED` | `stopped` | `KM10` | The group stopped. `cause` has its error |
+
+An `@enkaku` client wraps this error in its own, so look at `cause`. A request can have run on the other side although its session ended with an error.
+A commit that keeps both devices does not disturb a session.
+One case differs: when the reply of the hub or of the storage to a commit was lost, the device finishes that commit later and cannot tell which members it changed.
+It then ends its sessions with `TUNNEL_PEER_REMOVED`, and you can open new tunnels.
+A removed device loses its sessions when this device applies the commit. A hub that holds the commit back can delay that, so a session can go on for up to 24 hours, and the removed device can open new ones until then.
+Credentials that lapse without a commit are noticed within about a minute.
+
+`idleTimeoutMs` is 30,000 by default and can be from 1,000 to 86,400,000. Set the same value on both sides, longer than the slowest answer: a request that takes longer ends its session.
+
+| Limit | Value |
+| --- | --- |
+| Outgoing tunnels of a device that are being opened | 8, more wait |
+| Incoming sessions for each member and protocol | 4 |
+| Running `accept` calls | 4 for each member and protocol, 8 for each member, 64 for the device |
+| New openings from one member | 5 at once, then 1 each second |
+| New openings of a device | 32 at once, then 3 each second |
+| Answers that a device repeats | 2 at once, then 2 each second |
+| Unread messages of a session | 1,024 and 4 MiB |
+
+One message has to fit into one hub message. The device does not split it.
+The limits for members and devices cover all groups of the device together. An opening above a rate is dropped without an answer. The other device sends it again every 2 seconds, so many openings at once take longer.
+A place for an incoming session is free again when `dispose()` of its server has settled. When the places are full, a new opening takes the place of an older one from before the last commit that never got ready.
+
+Shutting down, forgetting, rejoining, moving and restarting a group end its tunnels and then wait for running `accept` and `dispose()` calls without a limit.
+Therefore a callback of a tunnel must not wait for `setHub`, `forget` or `dispose` of its own group, or for `retryHubs()`. Stop on `signal` in `accept`.
+
+**The hub** sees who talks to whom, when and how much, but not the protocol or the content. The epoch number of the group is readable in each opening and answer, and new topics appear right after a commit, so the hub can usually tell which group a tunnel belongs to. It can also tell openings, acceptances and refusals apart by their size.
+Tunnels use unbound mailbox topics, also in anchored groups, so the hub needs an `authorize` hook that allows them:
+
+```ts
+createHub({
+  ...params,
+  authorize: (request) => {
+    if (request.action === 'publish') return request.retain === 'mailbox'
+    return request.action !== 'topic/fetch'
+  },
+})
+```
+
+This lets every authenticated identity use mailbox topics, within the hub's rate limits. The members decide who may open a tunnel, not the hub.
+Unanchored groups also need `topic/fetch` and `publish` with `log`, as described under "Hubs".
+Topics that could not be released within 2 seconds at a shutdown, or before a crash, stay subscribed on the hub until it removes them.
 
 ## Presence
 

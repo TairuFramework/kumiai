@@ -1,3 +1,4 @@
+import type { ClientTransportOf, ProtocolDefinition } from '@enkaku/protocol'
 import type { CryptoProvider } from '@kokuin/crypto'
 import type { MultiKeyIdentity } from '@kokuin/token'
 import type { AuthenticatedHubParams, HubLikeEvent } from '@kumiai/hub-client'
@@ -25,6 +26,7 @@ import type { HubAddresses } from './hub-url.js'
 import type { PresenceProfile } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 import type { DeviceStorage } from './storage.js'
+import type { OpenTunnelRequest, TunnelDefinitions } from './tunnel-types.js'
 
 export type DeviceProtocols = Record<string, GroupProtocolDefinition>
 export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
@@ -52,6 +54,7 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   crypto?: CryptoProvider
   protocols: Protocols
   handlers: DeviceHandlers<Protocols>
+  tunnels?: TunnelDefinitions<Protocols>
   hooks?: DeviceHooks<TScope>
   logger?: Logger
 }
@@ -134,6 +137,9 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   remove(memberDID: string, params?: RemoveParams): Promise<void>
   commitLedger(params: DeviceLedgerCommitParams): Promise<void>
   commit(params: DeviceCommitParams): Promise<void>
+  tunnel<Tunnel extends ProtocolDefinition>(
+    params: OpenTunnelRequest,
+  ): Promise<ClientTransportOf<Tunnel>>
   stalledFrames(): Array<AppDeliveryStalled>
   retryDelivery(topicID?: string): Promise<void>
   dropFrame(frame: DeviceFrameRef): Promise<void>
@@ -185,6 +191,7 @@ export type Device<Protocols extends DeviceProtocols> = {
   join(invite: Uint8Array): Promise<DeviceGroup<Protocols>>
   forget(groupID: string): Promise<void>
   setPresence(profile: PresenceProfile | null): Promise<void>
+  refreshTunnels(): Promise<void>
   networkChanged(): Promise<void>
   retryHubs(): Promise<void>
   dispose(): Promise<void>
