@@ -32,6 +32,7 @@ export type LedgerBootstrapParams = {
   isLogClosed: () => boolean
   assertLive: () => void
   requestAppPull: () => void
+  passFailed: (error: unknown) => void
 }
 
 export type LedgerBootstrap = {
@@ -64,6 +65,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
     isLogClosed,
     assertLive,
     requestAppPull,
+    passFailed,
   } = params
   const { mls } = params.host
   const inFlightBootstraps = new Set<Promise<void>>()
@@ -91,7 +93,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
             if (!state.disposed && (replayed || pulled)) await rebuildEpoch()
           })
         })
-        .catch((error: unknown) => state.lifecycle?.reportFailure(error))
+        .catch(passFailed)
         .then(() => (ledgerReady ? healIfRequested() : undefined))
     }, state.ledgerRetryBackoff)
     state.ledgerRetryBackoff = Math.min(state.ledgerRetryBackoff * 2, 60_000)

@@ -116,9 +116,9 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     state.anchorPending = undefined
     state.sealError = undefined
     finishSealBarrier()
+    appLane.reset()
     const captured = state.anchor
     await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured }) })
-    appLane.reset()
   }
 
   const keepAnchor = async (): Promise<void> => {

@@ -38,7 +38,7 @@ export function createAnchorSlotQueue({ store }: { store: AnchorStore }): Anchor
       parked = undefined
       return latest
     } catch (cause) {
-      parked = { cause }
+      if (retained != null) parked = { cause }
       throw cause
     }
   }

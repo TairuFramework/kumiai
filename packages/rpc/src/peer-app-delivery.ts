@@ -1,5 +1,6 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { defer } from '@sozai/async'
+import { getReporter } from '@sozai/log'
 
 import { RollbackSuspectedError } from './adoption-errors.js'
 import {
@@ -20,6 +21,8 @@ import type { PeerLane } from './peer-lane.js'
 import type { PeerState } from './peer-state.js'
 import type { GroupPeerMLSParams, GroupPeerParams } from './peer-types.js'
 import { protocolTopic } from './topic.js'
+
+const report = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
 
 export type AppDeliveryHost = Pick<
   GroupPeerParams<Record<string, ProtocolDefinition>>,
@@ -78,6 +81,7 @@ export type AppDelivery = {
   awaitAppPull: () => Promise<void>
   isAppPullActive: () => boolean
   setWalkRetry: (wanted: boolean) => void
+  passFailed: (error: unknown) => void
   holdWalkRetry: (held: boolean) => void
   initAppDelivery: () => void
   restorePending: () => Promise<void>
@@ -215,6 +219,18 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     walkRetryWanted = wanted
     armWalkRetry()
   }
+  const reportPassFailure = (error: unknown): void => {
+    if (state.disposed || state.lifecycle?.reportFailure(error) === true) return
+    report(
+      'A pass over the commit log failed. The group stays as it is until a retry works.',
+      error,
+    )
+  }
+  const passFailed = (error: unknown): void => {
+    if (state.disposed) return
+    reportPassFailure(error)
+    setWalkRetry(true)
+  }
   const holdWalkRetry = (held: boolean): void => {
     walkRetryHeld = held
     if (held) cancelWalkRetry()
@@ -250,7 +266,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             resolve()
           }
         } catch (error) {
-          state.lifecycle?.reportFailure(error)
+          reportPassFailure(error)
           if (walkRetry && appPullWaiters.size === 0 && (walkRetryWanted || crypto.pending == null))
             return
           state.appPullNeeded = true
@@ -467,6 +483,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     awaitAppPull,
     isAppPullActive: () => appPullActive,
     setWalkRetry,
+    passFailed,
     holdWalkRetry,
     initAppDelivery,
     restorePending,
