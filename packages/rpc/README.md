@@ -11,6 +11,8 @@ the collected replies. `onReply` runs once per accepted reply as it arrives, wit
 `senderDID` and the same object stored in the result array. Treat that object as read-only. A
 throwing callback is ignored. Aborting `signal` resolves with replies collected so far. A signal
 already aborted resolves `[]` without sending, including while the peer waits for initial readiness.
+`timeoutMs` on `gather` and `request` counts from the call, so it also covers that wait. Without it, the
+wait for readiness has no limit, and the 5 s default starts afterwards.
 
 ## The two consumer ports
 
