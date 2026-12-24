@@ -16,6 +16,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
+type Outcome = 'reported as lost' | 'committed'
 type Release = 'works' | 'fails once' | 'fails until the restart'
 
 function failReleases(storage: DeviceStorage<MemoryScope>) {
@@ -43,15 +44,36 @@ function failReleases(storage: DeviceStorage<MemoryScope>) {
   return { failing, faults }
 }
 
-test.each<{ change: string; promote: boolean; release: Release }>([
-  { change: 'nothing changed', promote: false, release: 'works' },
-  { change: 'the member became an admin', promote: true, release: 'works' },
-  { change: 'nothing changed', promote: false, release: 'fails once' },
-  { change: 'the member became an admin', promote: true, release: 'fails once' },
-  { change: 'nothing changed', promote: false, release: 'fails until the restart' },
+test.each<{ change: string; promote: boolean; release: Release; outcome: Outcome }>([
+  { change: 'nothing changed', promote: false, release: 'works', outcome: 'reported as lost' },
+  {
+    change: 'the member became an admin',
+    promote: true,
+    release: 'works',
+    outcome: 'reported as lost',
+  },
+  { change: 'nothing changed', promote: false, release: 'fails once', outcome: 'reported as lost' },
+  {
+    change: 'the member became an admin',
+    promote: true,
+    release: 'fails once',
+    outcome: 'reported as lost',
+  },
+  {
+    change: 'nothing changed',
+    promote: false,
+    release: 'fails until the restart',
+    outcome: 'reported as lost',
+  },
+  {
+    change: 'the member became an admin',
+    promote: true,
+    release: 'fails until the restart',
+    outcome: 'committed',
+  },
 ])(
-  'an owed entry is reported as lost once when its release $release and $change before a restart',
-  async ({ promote, release }) => {
+  'an owed entry is $outcome once when its release $release and $change before a restart',
+  async ({ outcome, promote, release }) => {
     const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
     const identities = { alice: await deviceIdentity(), bob: await deviceIdentity() }
     const storage = await createMemoryDeviceWorld().open()
@@ -133,10 +155,22 @@ test.each<{ change: string; promote: boolean; release: Release }>([
           }),
         ],
       })
-    const restarted = await settle(storage)
-    expect((await restarted.b.snapshot()).ledger.map((entry) => entry.token)).not.toContain(owed)
-    expect(commitLost).toHaveBeenCalledTimes(1)
-    expect(await ports.recoveryJournal.getIntent()).toBeNull()
+    const { epoch } = await a.snapshot()
+    const committed = outcome === 'committed' ? 1 : 0
+    for (let restart = 0; restart < 2; restart++) {
+      const { bob, b } = await settle(storage)
+      await vi.waitFor(
+        async () => {
+          const { ledger } = await b.snapshot()
+          expect(ledger.filter((entry) => entry.token === owed)).toHaveLength(committed)
+          expect(await ports.recoveryJournal.getIntent()).toBeNull()
+          expect(commitLost).toHaveBeenCalledTimes(1 - committed)
+        },
+        { timeout: 20_000 },
+      )
+      expect((await b.snapshot()).epoch).toBe(epoch + committed)
+      await bob.dispose()
+    }
   },
   60_000,
 )

@@ -94,7 +94,7 @@ The device then settles it in the background with backoff. The app learns the ou
 Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
 `group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
 `device.forget(groupID)` also works for groups listed in `failedGroups()`.
-A failed hook rolls back deletion and restarts the previous membership. Calling `forget` again retries deletion.
+A failed hook rolls back deletion and restarts the previous membership. If that restart fails, the group is listed in `failedGroups()` and `retryHubs()` starts it. Calling `forget` again retries deletion.
 Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
 A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
 The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.

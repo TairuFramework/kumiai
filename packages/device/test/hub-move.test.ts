@@ -1153,6 +1153,33 @@ for (const installs of [true, false]) {
   }, 60_000)
 }
 
+test('a restart that fails after a rolled-back forget lists the group until retryHubs starts it', async () => {
+  const refused = new Error('forgotten refused')
+  let refuses = true
+  const f: Setup = await setup({
+    hooks: {
+      forgotten: async () => {
+        if (!refuses) return
+        refuses = false
+        f.faults.records = true
+        throw refused
+      },
+    },
+  })
+  const { device, group, changed, failed } = await openGroup(f)
+  await expect(device.forget(group.id)).rejects.toBe(refused)
+  expect(failed).toHaveBeenCalledOnce()
+  expect(device.failedGroups()).toEqual([{ groupID: group.id, error: expect.any(Error) }])
+  f.faults.records = false
+  await device.retryHubs()
+  await active(group)
+  await onHub(f, group)
+  expect(device.failedGroups()).toEqual([])
+  expect(changed).not.toHaveBeenCalled()
+  await device.forget(group.id)
+  expect(device.group(group.id)).toBeUndefined()
+}, 60_000)
+
 test('the connection to the old hub closes when its last group has moved', async () => {
   const f = await setup()
   const { device, group } = await openGroup(f)

@@ -259,11 +259,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         try {
           await erase
         } catch (error) {
-          try {
-            if (!work.signal.aborted) await restarts.get(groupID)?.()
-          } catch (restartError) {
-            params.logger?.warn('Group restart failed', { groupID, error: restartError })
-          }
+          await hubSwitch.restart(groupID)
           throw error
         }
       }),
