@@ -8,10 +8,12 @@ import { encodeAppAAD } from '../src/app-aad.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
+import { createAnchoredApplyFixture } from './fixtures/anchored-apply.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
+import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import {
   buildLedgerCommit,
@@ -238,9 +240,60 @@ describe('storage reads that fail', () => {
     expect(String(vi.mocked(console.error).mock.calls.at(-1)?.[0])).toContain('start')
     const last = faults.failures()
     await bob.peer.dispose()
+    expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(300_000)
     expect(faults.failures()).toBe(last)
-    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('a start whose anchor read fails once works on the next attempt', async () => {
+    const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
+    const mls = createMemoryGroupMLS({
+      epoch: 1,
+      localDID: 'bob',
+      recoverySecret,
+      members,
+      onAdvance: (epoch) => crypto.setEpoch(epoch),
+    })
+    vi.spyOn(mls, 'hubAnchor').mockRejectedValueOnce(StorageErrors.create('CONNECTION_DOWN'))
+    const bob = makeMLSPeer({
+      hub: new DurableFakeHub(),
+      localDID: 'bob',
+      recoverySecret,
+      options: { crypto, mls },
+    })
+    onTestFinished(() => bob.peer.dispose())
+    await expect(bob.peer.replay()).rejects.toMatchObject({ category: 'unavailable' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await bob.peer.replay()
+  })
+
+  test('a start that fails with a plain error is not tried again', async () => {
+    const journal = createMemoryRecoveryJournal()
+    const read = vi.spyOn(journal, 'getIntent').mockRejectedValue(new Error('broken adapter'))
+    const bob = makeMLSPeer({
+      hub: new DurableFakeHub(),
+      localDID: 'bob',
+      recoverySecret,
+      options: { members, recoveryJournal: journal },
+    })
+    onTestFinished(() => bob.peer.dispose())
+    await expect(bob.peer.replay()).rejects.toThrow('broken adapter')
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  test('the start of an anchored peer is not tried again', async () => {
+    vi.useRealTimers()
+    const f = await createAnchoredApplyFixture()
+    await f.member.peer.dispose()
+    const read = vi
+      .spyOn(f.member.recoveryJournal, 'getIntent')
+      .mockRejectedValueOnce(StorageErrors.create('CONNECTION_DOWN'))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const restarted = f.restart()
+    await expect(restarted.peer.replay()).rejects.toMatchObject({ category: 'unavailable' })
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(read).toHaveBeenCalledTimes(1)
   })
 
   test('an own commit found by a later pass moves the live lane when any one read of that pass fails', async () => {
