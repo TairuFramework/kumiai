@@ -68,6 +68,7 @@ export const DeviceErrors = defineErrors('KM', {
   COMMIT_JOURNAL_MISMATCH: 'invalid',
   COMMIT_RECORD_UNREADABLE: 'internal',
   MEMBER_UNKNOWN: 'notFound',
+  REMOVAL_PERMANENT: 'invalid',
   SETTLEMENT_PENDING: 'outcomeUnknown',
   SETTLEMENT_STALLED: 'unavailable',
   SETTLEMENT_HOOK_FAILED: 'internal',

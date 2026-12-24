@@ -7,16 +7,13 @@ import {
   createControllerHeadCache,
   createInvite,
   encodeGroupAnchor,
+  isGroupCreator,
   ledgerEntryDigest,
   parseMLSCredentialIdentity,
-  ROLE_ENTRY_TYPE,
   readKeyPackageInfo,
-  removeMember,
   resolveControllerHead,
   restoreGroupState,
   serializeGroupState,
-  signLedgerEntry,
-  verifyLedgerEntry,
 } from '@kumiai/mls'
 import { withRotationSigner } from '@kumiai/mls-rpc'
 import type {
@@ -56,6 +53,7 @@ import {
 } from './errors.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import { settlementHook } from './hook-errors.js'
+import { buildMemberRemoval } from './member-removal.js'
 import type { CommitReceipt } from './records.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
@@ -660,6 +658,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         appData: input.appData,
         controllerChains: input.controllerChains,
         build: async ({ group: handle }) => {
+          if (
+            handle.anchor.creatorManaged === true &&
+            !isGroupCreator(handle.anchor, device.identity.id)
+          )
+            throw DeviceErrors.create('COMMIT_DENIED', { message: 'Only the creator may invite' })
           const { invite } = await createInvite({
             group: handle,
             identity: device.identity,
@@ -718,41 +721,16 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       commit(peer, {
         appData: input.appData,
         controllerChains: input.controllerChains,
-        build: async ({ group }: { group: GroupHandle }) => {
-          const leafIndex = group.findMemberLeafIndex(memberDID)
-          if (leafIndex == null)
-            throw DeviceErrors.create('MEMBER_UNKNOWN', { message: 'Member not found' })
-          const ledgerEntries = [...(input.ledgerEntries ?? [])]
-          const subject = normalizeDID(memberDID)
-          if (group.roster.roles.get(subject) === 'admin') {
-            const supplied = await Promise.all(
-              ledgerEntries.map((token) => verifyLedgerEntry({ token, crypto: device.crypto })),
-            )
-            const role = supplied.findLast(
-              (verified) =>
-                verified?.entry.type === ROLE_ENTRY_TYPE &&
-                verified.entry.groupID === groupID &&
-                normalizeDID(verified.entry.subject) === subject,
-            )
-            if (role?.entry.value !== 'member')
-              ledgerEntries.push(
-                await signLedgerEntry({
-                  identity: device.identity,
-                  entry: { type: ROLE_ENTRY_TYPE, groupID, subject, value: 'member' },
-                }),
-              )
-          }
-          return {
-            kind: 'remove',
-            result: await removeMember({
-              group,
-              identity: device.identity,
-              leafIndex,
-              ledgerEntries,
-              hubHandover: input.hubHandover,
-            }),
-          }
-        },
+        build: async ({ group }) => ({
+          kind: 'remove',
+          result: await buildMemberRemoval({
+            group,
+            identity: device.identity,
+            memberDID,
+            input,
+            crypto: device.crypto,
+          }),
+        }),
       }),
   }
 }

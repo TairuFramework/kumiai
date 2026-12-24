@@ -82,6 +82,7 @@ export type InviteDetails = {
   appData?: Uint8Array
 }
 export type RemoveParams = {
+  permanent?: true
   controllerChains?: DeviceControllerChains
   ledgerEntries?: Array<string>
   appData?: Uint8Array
