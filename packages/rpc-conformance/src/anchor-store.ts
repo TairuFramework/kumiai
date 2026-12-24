@@ -10,6 +10,7 @@ export type ConformanceAnchorSlot = {
     rosterBefore: Array<string>
     forced: boolean
     advance: string
+    cursor?: { from: string | null; to: string }
   }
 }
 
@@ -36,6 +37,7 @@ export function testAnchorStoreConformance(params: AnchorStoreConformanceParams)
         admissionsBefore: ['grant'],
         forced: true,
         advance: 'digest',
+        cursor: { from: null, to: '000000000041' },
       }
       const expected = structuredClone({ anchor, proved, pending })
       await store.save({ anchor, proved, pending })
