@@ -93,6 +93,54 @@ test('reads every page of a long log before it reports current', async () => {
   expect(result).toBe('current')
 })
 
+test('is not current below a head that an earlier page named, until a later read agrees', async () => {
+  const hub = new FakeHub()
+  const alice = member({ hub })
+  await alice.peer.resync()
+  const positions: Array<string> = []
+  for (let epoch = 1; epoch <= 100; epoch++) positions.push(await publishUnseen({ hub, epoch }))
+  const removal = await publishUnseen({ hub, epoch: 101, removes: ['bob'] })
+  for (const position of positions) hub.revealTo('alice', position)
+  const fetchTopic = hub.fetchTopic.bind(hub)
+  const heads: Array<string | null> = []
+  const reads = vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
+    const page = await fetchTopic(params)
+    if (params.topicID !== commits) return page
+    const answer = heads.length === 0 ? { ...page, head: removal } : page
+    heads.push(answer.head)
+    return answer
+  })
+
+  expect(await alice.peer.catchUpCommits()).toBe('stranded')
+  expect(heads).toEqual([removal, positions.at(-1)])
+  expect(alice.mls.epoch()).toBe(101)
+  reads.mockRestore()
+
+  hub.revealTo('alice', removal)
+  expect(await alice.peer.catchUpCommits()).toBe('current')
+  expect(alice.mls.leaves()).toEqual(['alice', 'carol'])
+})
+
+test('is current at a lower head that the next call finds alone', async () => {
+  const hub = new FakeHub()
+  const alice = member({ hub })
+  await alice.peer.resync()
+  const position = await publishUnseen({ hub, epoch: 1 })
+  hub.revealTo('alice', position)
+  const fetchTopic = hub.fetchTopic.bind(hub)
+  let read = false
+  const reads = vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
+    const page = await fetchTopic(params)
+    if (params.topicID !== commits || read) return page
+    read = true
+    return { ...page, head: '000000000900' }
+  })
+  expect(await alice.peer.catchUpCommits()).toBe('stranded')
+  reads.mockRestore()
+  expect((await alice.appOutbox.getCommitCursor())?.position).toBe(position)
+  expect(await alice.peer.catchUpCommits()).toBe('current')
+})
+
 test('is current for an empty log and for a log it has already applied', async () => {
   const hub = new FakeHub()
   const alice = member({ hub })

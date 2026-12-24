@@ -15,7 +15,7 @@ import {
   isUnsupportedCommitFrameVersion,
 } from './commit-frame.js'
 import { type GroupMLS, isMissingLedgerEntries, type ProcessCommitResult } from './crypto.js'
-import { asLogPosition, assertForwardPage } from './cursor.js'
+import { asLogPosition, assertForwardPage, type LogPosition } from './cursor.js'
 import {
   type DecodedHandshakeFrame,
   decodeHandshakeFrame,
@@ -98,13 +98,19 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     let advancedEpoch = false
     const started = state.logDelivery?.beginWalk() ?? 0
     let covered = true
+    let highestHead: LogPosition | null = null
     const takeHead = (head: string | null): CommitWalkResult => {
       state.commitLogHead = head == null ? null : asLogPosition(head)
-      if (covered && !state.stranded && state.floor.covered) {
+      const reached =
+        highestHead == null || (state.reconciledHead != null && highestHead <= state.reconciledHead)
+      if (reached && covered && !state.stranded && state.floor.covered) {
         if (!advancedEpoch) state.floor = { ...state.floor, position: state.reconciledHead }
         state.logDelivery?.certify(state.floor.epoch, started)
       }
-      return { advanced: advancedEpoch, atHead: state.commitLogHead === state.reconciledHead }
+      return {
+        advanced: advancedEpoch,
+        atHead: reached && state.commitLogHead === state.reconciledHead,
+      }
     }
     while (true) {
       if (state.disposed) return STOPPED
@@ -118,6 +124,10 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
         }),
       )
       if (state.disposed) return STOPPED
+      if (result.head != null) {
+        const head = asLogPosition(result.head)
+        if (highestHead == null || head > highestHead) highestHead = head
+      }
       const gap =
         result.gap ||
         (result.messages.length === 0 &&

@@ -1,9 +1,11 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { getReporter } from '@sozai/log'
 
 import type { AppliedCommit } from './classify.js'
 import type { GroupMLS, RecoveryVerdict } from './crypto.js'
+import { FrameTooLargeError } from './frame-size.js'
 import {
   type DecodedHandshakeFrame,
   decodeHandshakeFrame,
@@ -37,6 +39,13 @@ import {
 } from './recovery-confirmation.js'
 
 const ANSWERED_REQUESTS_MAX = 1024
+
+const report = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
+
+function reportOversizedReply(reply: 'recovery' | 'ledger', error: unknown): void {
+  if (!(error instanceof FrameTooLargeError)) return
+  report(`A ${reply} reply was not sent: the group ledger no longer fits in one hub message`, error)
+}
 
 export type RendezvousOutcome =
   | { kind: 'reply'; sealed: Uint8Array }
@@ -323,7 +332,9 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
               payload: encodeRecoveryReply({ requestID, groupInfo }),
             }),
           })
-        } catch {}
+        } catch (error) {
+          reportOversizedReply('recovery', error)
+        }
       })()
     }, getReplyDelayMs())
     pendingReplies.set(requestID, timer)
@@ -365,7 +376,9 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
               payload: encodeLedgerReply({ requestID: request.requestID, sealed }),
             }),
           })
-        } catch {}
+        } catch (error) {
+          reportOversizedReply('ledger', error)
+        }
       })()
     }, getReplyDelayMs())
     pendingLedgerReplies.add(timer)
