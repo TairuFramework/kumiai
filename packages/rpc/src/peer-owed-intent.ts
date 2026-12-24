@@ -68,6 +68,15 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
     state.inFlightEntries = intent?.inFlight ?? state.awaitingBootstrap?.entries ?? null
   }
 
+  const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = intentChain.then(operation)
+    intentChain = result.then(
+      () => {},
+      () => {},
+    )
+    return result
+  }
+
   const readIntent = async (recoveryJournal: RecoveryJournal): Promise<void> => {
     const bytes = await recoveryJournal.getIntent()
     const intent = bytes == null ? null : decodeOwedIntent(bytes)
@@ -77,7 +86,7 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
     reportedBlocks.delete('intent')
   }
 
-  const loadIntent = async (): Promise<void> => {
+  const reloadIntent = async (): Promise<void> => {
     if (mls == null) return
     try {
       await readIntent(recoveryJournal)
@@ -87,12 +96,12 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
     }
   }
 
-  const updateIntent = (
+  const writeIntent = async (
     recoveryJournal: RecoveryJournal,
     next: (current: OwedEntriesIntent | null) => OwedEntriesIntent | null,
   ): Promise<void> => {
-    const update = intentChain.then(async () => {
-      if (intentUncertain) await loadIntent()
+    try {
+      if (intentUncertain) await reloadIntent()
       if (state.intentBlock != null) throw state.intentBlock
       const intent = next(owedIntent)
       if (intent === owedIntent) return
@@ -104,12 +113,14 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
         await recoveryJournal.putIntent(content)
       }
       mirrorIntent(intent)
-    })
-    intentChain = update.catch(() => {
+    } catch (error) {
       intentUncertain = true
-    })
-    return update
+      throw error
+    }
   }
+
+  const updateIntent: OwedIntent['updateIntent'] = (recoveryJournal, next) =>
+    enqueue(() => writeIntent(recoveryJournal, next))
 
   const settleHeldEntries = async ({
     port,
@@ -139,33 +150,34 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
     keepBootstrap,
   }: SettleClosedIntentParams): Promise<void> => {
     if (recoveryJournal == null) return
-    const inFlight = state.inFlightEntries ?? []
-    await intentChain
-    await readIntent(recoveryJournal)
-    state.inFlightEntries = inFlight
-    const held = new Set(await port.getLedger())
-    assertLive()
-    await updateIntent(recoveryJournal, (current) => {
-      const awaiting = current?.awaitingBootstrap ?? null
-      const kept = keepBootstrap && awaiting?.publishID !== unadopted ? awaiting : null
-      const entries = new Set([
-        ...(current?.owed ?? []),
-        ...(awaiting?.entries ?? []),
-        ...(current?.inFlight ?? []),
-        ...inFlight,
-      ])
-      const owed = [...entries].filter((token) => !held.has(token))
-      return owed.length === 0 && kept == null ? null : { owed, awaitingBootstrap: kept }
+    await enqueue(async () => {
+      const inFlight = state.inFlightEntries ?? []
+      await readIntent(recoveryJournal)
+      state.inFlightEntries = inFlight
+      const held = new Set(await port.getLedger())
+      assertLive()
+      await writeIntent(recoveryJournal, (current) => {
+        const awaiting = current?.awaitingBootstrap ?? null
+        const kept = keepBootstrap && awaiting?.publishID !== unadopted ? awaiting : null
+        const entries = new Set([
+          ...(current?.owed ?? []),
+          ...(awaiting?.entries ?? []),
+          ...(current?.inFlight ?? []),
+          ...inFlight,
+        ])
+        const owed = [...entries].filter((token) => !held.has(token))
+        return owed.length === 0 && kept == null ? null : { owed, awaitingBootstrap: kept }
+      })
+      state.inFlightEntries = state.awaitingBootstrap?.entries ?? null
     })
-    state.inFlightEntries = state.awaitingBootstrap?.entries ?? null
     assertLive()
   }
 
   const drainOwed = async (): Promise<Array<string>> => {
     if (mls == null || state.intentBlock != null) return []
     try {
-      return await intentChain.then(async () => {
-        if (intentUncertain) await loadIntent()
+      return await enqueue(async () => {
+        if (intentUncertain) await reloadIntent()
         if (state.intentBlock != null) return []
         const reenact = [...new Set(owedIntent?.owed ?? [])].filter(
           (token) => !handedOwed.has(token),
@@ -212,17 +224,18 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
 
   return {
     isUncertain: () => intentUncertain,
-    loadIntent,
+    loadIntent: () => enqueue(reloadIntent),
     updateIntent,
     settleHeldEntries,
     settleClosed,
     drainOwed,
     release,
     retainUnadoptedIntent,
-    readIntentBytes: async () => {
-      if (intentUncertain) await loadIntent()
-      if (state.intentBlock != null) throw state.intentBlock
-      return owedIntent == null ? null : encodeOwedIntent(owedIntent)
-    },
+    readIntentBytes: () =>
+      enqueue(async () => {
+        if (intentUncertain) await reloadIntent()
+        if (state.intentBlock != null) throw state.intentBlock
+        return owedIntent == null ? null : encodeOwedIntent(owedIntent)
+      }),
   }
 }

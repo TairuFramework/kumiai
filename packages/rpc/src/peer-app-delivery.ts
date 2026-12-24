@@ -10,7 +10,7 @@ import {
   createAppLane,
 } from './app-lane.js'
 import { createAppOutboxAcceptance } from './app-outbox.js'
-import type { PendingAppFrame } from './crypto.js'
+import type { GroupMLS, PendingAppFrame } from './crypto.js'
 import { asLogPosition } from './cursor.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import { notifyHost } from './host-notice.js'
@@ -61,6 +61,7 @@ export type AppDeliveryParams = {
   rebuildEpoch: () => Promise<void>
   sealForSegment: EpochRuntime['sealForSegment']
   ensureLedger: (deadline: number) => Promise<boolean>
+  finalizeBootstrap: (port: GroupMLS) => Promise<void>
   reconcileCommits: () => Promise<void>
   healIfRequested: () => Promise<void>
   heldJournalID: () => string | undefined
@@ -107,6 +108,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     rebuildEpoch,
     sealForSegment,
     ensureLedger,
+    finalizeBootstrap,
     reconcileCommits,
     healIfRequested,
     heldJournalID,
@@ -257,6 +259,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             if (!(await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
               throw new Error('app pull is waiting for the ledger')
             }
+            if (mls != null) await finalizeBootstrap(mls)
             await reconcileCommits()
           })
           await healIfRequested()
@@ -267,8 +270,14 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
           }
         } catch (error) {
           reportPassFailure(error)
-          if (walkRetry && appPullWaiters.size === 0 && (walkRetryWanted || crypto.pending == null))
+          if (
+            walkRetry &&
+            appPullWaiters.size === 0 &&
+            (walkRetryWanted || crypto.pending == null)
+          ) {
+            walkRetryWanted = true
             return
+          }
           state.appPullNeeded = true
           retryDelay = state.appPullBackoff
           state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)

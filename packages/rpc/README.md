@@ -215,7 +215,8 @@ Welcome goes out again - at-least-once, by design. Replay skips `adoptJournalled
 epoch is past the journal's framing epoch (unanchored) or the installed child matches (anchored).
 
 A pass over the commit log that fails, for example because a journal read fails, is tried again after
-a wait that doubles up to one minute, until it works or the peer is disposed. If an unanchored peer
+a wait that doubles up to one minute, until it works or the peer is disposed. This includes reads of the
+app cursor store. If an unanchored peer
 fails to start with an `unavailable` or `outcomeUnknown` error before it opens its commit log, the start
 is tried again in the same way, and calls made in between reject with the error of the last start.
 A failed start of an anchored peer is not tried again once its anchor has been read.

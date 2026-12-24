@@ -1,10 +1,11 @@
-import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
+import { createMemoryRecoveryJournal, type MemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { defineErrors } from '@sozai/error'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { decodeOwedIntent, encodeOwedIntent } from '../src/recovery-record.js'
+import { createAnchoredApplyFixture, disposeAnchoredApply } from './fixtures/anchored-apply.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
-import { makeMLSPeer } from './fixtures/peer.js'
+import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
 const StorageErrors = defineErrors('ST', { CONNECTION_DOWN: 'unavailable' })
 const recoverySecret = new Uint8Array(32).fill(0x5e)
@@ -66,6 +67,61 @@ test.each(['before', 'after'] as const)(
     })
     await f.bob.peer.releaseReenact(['first'])
     expect((await f.stored())?.owed).toEqual(['second'])
+  },
+)
+
+type OpenPeer = (recoveryJournal: MemoryRecoveryJournal) => Promise<TestPeer>
+const openers: Record<string, OpenPeer> = {
+  unanchored: async (recoveryJournal) => {
+    const bob = makeMLSPeer({
+      hub: new DurableFakeHub(),
+      localDID: 'bob',
+      recoverySecret,
+      options: { members, recoveryJournal },
+    })
+    onTestFinished(() => bob.peer.dispose())
+    return bob
+  },
+  anchored: async (recoveryJournal) => {
+    onTestFinished(disposeAnchoredApply)
+    const f = await createAnchoredApplyFixture()
+    await f.member.peer.dispose()
+    Object.assign(f.member, { recoveryJournal })
+    return f.restart()
+  },
+}
+
+test.each(Object.keys(openers))(
+  'a slow read of the intent does not undo a release, %s',
+  async (kind) => {
+    const recoveryJournal = createMemoryRecoveryJournal()
+    await recoveryJournal.putIntent(
+      encodeOwedIntent({ owed: ['first', 'second'], awaitingBootstrap: null }),
+    )
+    const { peer } = (await openers[kind]?.(recoveryJournal)) ?? {}
+    if (peer == null) throw new Error('Missing peer')
+    await peer.replay()
+    vi.spyOn(recoveryJournal, 'putIntent').mockRejectedValueOnce(
+      StorageErrors.create('CONNECTION_DOWN'),
+    )
+    await expect(peer.releaseReenact(['first'])).rejects.toMatchObject({ category: 'unavailable' })
+    const read = recoveryJournal.getIntent.bind(recoveryJournal)
+    const entered = Promise.withResolvers<void>()
+    const delivered = Promise.withResolvers<void>()
+    vi.spyOn(recoveryJournal, 'getIntent').mockImplementationOnce(async () => {
+      const bytes = await read()
+      entered.resolve()
+      await delivered.promise
+      return bytes
+    })
+    const replay = peer.replay()
+    await entered.promise
+    const release = peer.releaseReenact(['first'])
+    await new Promise((resolve) => setImmediate(resolve))
+    delivered.resolve()
+    await Promise.all([replay, release])
+    await peer.releaseReenact(['second'])
+    expect(await recoveryJournal.getIntent()).toBeNull()
   },
 )
 

@@ -232,6 +232,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     rebuildEpoch: () => rebuildEpoch(),
     sealForSegment: (segment) => sealForSegment(segment),
     ensureLedger: (deadline) => ledgerBootstrap.ensureLedger(deadline),
+    finalizeBootstrap: (port) => ledgerBootstrap.finalizeBootstrap(port),
     reconcileCommits: () => commitWalk.reconcileCommits(),
     healIfRequested: () => recovery.healIfRequested(),
     heldJournalID: () => commitLane.heldJournalID(),
