@@ -417,7 +417,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   let retryingAgain: Promise<void> | undefined
   const retry = (): Promise<void> => {
     work.signal.throwIfAborted()
-    const run = raceSignal(
+    retrying = raceSignal(
       (async () => {
         const restart = prepareRestarts()
         const retried = hubs.retry()
@@ -427,10 +427,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       })(),
       work.signal,
     ).finally(() => {
-      if (retrying === run) retrying = undefined
+      retrying = undefined
     })
-    retrying = run
-    return run
+    return retrying
   }
   const joinQueue = createMutex()
   const device: Device<Protocols> = {
