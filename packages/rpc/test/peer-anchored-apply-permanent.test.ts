@@ -1,9 +1,15 @@
+import { defineErrors } from '@sozai/error'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { COMMIT_FRAME_VERSION, encodeCommitFrame } from '../src/commit-frame.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND, HANDSHAKE_VERSION } from '../src/handshake.js'
 import { createAnchoredApplyFixture, disposeAnchoredApply } from './fixtures/anchored-apply.js'
 import { MissingLedgerEntriesError } from './fixtures/memory-group-mls.js'
+
+const StorageErrors = defineErrors('ST', {
+  CONNECTION_DOWN: 'unavailable',
+  WRITE_UNSURE: 'outcomeUnknown',
+})
 
 afterEach(async () => {
   vi.useRealTimers()
@@ -186,11 +192,12 @@ const failedDelivery = async () => {
   return { ...f, commit, failure, idle }
 }
 
-test('a walk that succeeds elsewhere stops the retry', async () => {
+test('a walk that succeeds elsewhere leaves one last pass', async () => {
   const f = await failedDelivery()
   f.commit.heal()
   await f.member.peer.resync()
   expect(f.mls.epoch()).toBe(2)
+  await vi.advanceTimersByTimeAsync(10_000)
   const fetches = vi.spyOn(f.hub, 'fetchTopic')
   await vi.advanceTimersByTimeAsync(300_000)
   expect(f.attempts).toHaveLength(2)
@@ -260,3 +267,73 @@ test('repeated failures keep one timer', async () => {
   expect(f.attempts).toHaveLength(3)
   expect(vi.getTimerCount()).toBe(f.idle + 1)
 })
+
+test.each([1, 2, 3, 4].flatMap((position) => [1, 2].map((count) => ({ position, count }))))(
+  'an anchored peer receives on its new topics after failed reads (first $position, count $count)',
+  async ({ position, count }) => {
+    const changes: Array<unknown> = []
+    const f = await createAnchoredApplyFixture({
+      handlers: { 'chat/changed': ({ data }: { data: unknown }) => void changes.push(data) },
+    })
+    await f.seal()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const readEpoch = f.mls.readEpoch.bind(f.mls)
+    let reads = 0
+    let failures = 0
+    const last = position + count - 1
+    vi.spyOn(f.mls, 'readEpoch').mockImplementation(async () => {
+      if (f.mls.epoch() === 2 && ++reads >= position && reads <= last) {
+        failures++
+        throw new Error('store unavailable')
+      }
+      return await readEpoch()
+    })
+    const commit = await f.build({ nonce: 'applied', removes: ['alice'] })
+    await commit.send()
+    await commit.adopt()
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(failures).toBe(count)
+    const responder = await commit.respond()
+    await responder.peer.protocol('chat').dispatch('chat/changed', { data: { label: 'after' } })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(changes).toEqual([{ label: 'after' }])
+  },
+)
+
+test.each(['CONNECTION_DOWN', 'WRITE_UNSURE'] as const)(
+  'a restarted anchored peer sends and delivers nothing until it can read its epoch (%s)',
+  async (reason) => {
+    const changes: Array<unknown> = []
+    const f = await createAnchoredApplyFixture({
+      handlers: { 'chat/changed': ({ data }: { data: unknown }) => void changes.push(data) },
+    })
+    const carol = await f.openMember({ localDID: 'carol' })
+    await f.member.peer.dispose()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const restarted = f.restart()
+    const readEpoch = vi
+      .spyOn(restarted.mls, 'readEpoch')
+      .mockImplementation(async () => await Promise.reject(StorageErrors.create(reason)))
+    const publish = vi.spyOn(f.hub, 'publish')
+    await carol.peer.protocol('chat').dispatch('chat/changed', { data: { label: 'waiting' } })
+    const sent = restarted.peer
+      .protocol('chat')
+      .dispatch('chat/changed', { data: { label: 'own' } })
+      .then(
+        () => 'sent',
+        () => 'rejected',
+      )
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(readEpoch.mock.calls.length).toBeGreaterThan(1)
+    expect(restarted.peer.isActivated()).toBe(false)
+    expect(changes).toEqual([])
+    expect(publish.mock.calls.filter(([{ senderDID }]) => senderDID === 'bob')).toEqual([])
+    readEpoch.mockRestore()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(restarted.peer.isActivated()).toBe(true)
+    expect(changes).toEqual([{ label: 'waiting' }])
+    expect(await sent).toBe('rejected')
+    await restarted.peer.protocol('chat').dispatch('chat/changed', { data: { label: 'after' } })
+    expect(publish.mock.calls.filter(([{ senderDID }]) => senderDID === 'bob')).not.toEqual([])
+  },
+)

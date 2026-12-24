@@ -82,6 +82,7 @@ export type RecoveryParams = {
   ready: () => Promise<void>
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
+  owePass: () => void
   requestAppPull: () => void
   assertLive: () => void
   isStranded: () => boolean
@@ -129,6 +130,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     ready,
     replayJournal,
     rebuildEpoch,
+    owePass,
     requestAppPull,
     assertLive,
     isStranded,
@@ -288,6 +290,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
       return failed('log-closed')
     }
     let refusals = 0
+    let hasOnlyBootstrapLeft = false
     try {
       const anchored = (await port.hubAnchor()) != null
       state.recoveryResumed = false
@@ -795,7 +798,6 @@ export function createRecovery(params: RecoveryParams): Recovery {
                     }
                     state.stranded = false
                     state.commitsUnproven = false
-                    state.rejoinRuntimeNeedsBuild = true
                   }
                 }
               },
@@ -819,7 +821,6 @@ export function createRecovery(params: RecoveryParams): Recovery {
               })
             state.healRequested = false
             await rebuildEpoch()
-            state.rejoinRuntimeNeedsBuild = false
             assertLive()
             state.pendingRecoveryClear = record.publishID
             try {
@@ -833,6 +834,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             adoptions++
           }
           await state.retryRecoveryAdoption()
+          hasOnlyBootstrapLeft = true
 
           if (!(await ledgerBootstrap.ensureLedger(deadline))) {
             assertLive()
@@ -843,10 +845,13 @@ export function createRecovery(params: RecoveryParams): Recovery {
           }
           assertLive()
 
-          await owed.settleHeldEntries({
+          await ledgerBootstrap.settleBootstrap({
             port,
-            bootstrapEntries: state.awaitingBootstrap?.entries ?? inFlight,
+            attemptID,
+            trigger,
+            entries: state.awaitingBootstrap?.entries ?? inFlight,
           })
+          ledgerBootstrap.bootstrapReported()
           state.bootstrapHealRequested = false
           state.recoveryGeneration += 1
           clearRecoveryRetry()
@@ -869,7 +874,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
         lane.emitRecovery({ ...base, phase: 'failed', reason: 'disposed' })
         throw error instanceof PeerDisposedError ? error : new PeerDisposedError('Peer is disposed')
       }
-      retryRecovery()
+      if (!hasOnlyBootstrapLeft || recoveryBlock() != null) retryRecovery()
       if (error instanceof RecoveryConsistencyError || error instanceof RecoveryRecordError)
         reportBlock(
           error,
@@ -913,6 +918,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
         })
       } finally {
         if (state.activeRecovery === attempt) state.activeRecovery = null
+        if (state.awaitingBootstrap != null) owePass()
         lane.flush()
       }
     })()

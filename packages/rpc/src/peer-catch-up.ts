@@ -24,6 +24,8 @@ export type CatchUpParams = {
   ready: () => Promise<void>
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
+  isEpochOutdated: () => boolean
+  owePass: () => void
   recoveryBlock: () => PeerState['recordBlock'] | PeerState['consistencyBlock']
   healIfRequested: () => Promise<void>
   isLogClosed: () => boolean
@@ -49,6 +51,8 @@ export function createCatchUp(params: CatchUpParams): CatchUp {
     ready,
     replayJournal,
     rebuildEpoch,
+    isEpochOutdated,
+    owePass,
     recoveryBlock,
     healIfRequested,
     isLogClosed,
@@ -84,6 +88,8 @@ export function createCatchUp(params: CatchUpParams): CatchUp {
     await ledgerBootstrap.finalizeBootstrap(port)
     const reachedHead = await commitWalk.reconcileToHead()
     assertLive()
+    if (isEpochOutdated()) await rebuildEpoch()
+    assertLive()
     const member = await isMember(port)
     assertLive()
     if (isLogClosed()) return 'closed'
@@ -92,8 +98,19 @@ export function createCatchUp(params: CatchUpParams): CatchUp {
   }
 
   const runInLane = <TValue>(operation: () => Promise<TValue>): Promise<TValue> => {
-    const op = lane.runSerial(operation)
-    void op.catch(() => {}).then(() => healIfRequested())
+    const op = lane.runSerial(async () => {
+      try {
+        return await operation()
+      } catch (error) {
+        if (!state.disposed && !isLogClosed()) owePass()
+        throw error
+      }
+    })
+    void op
+      .catch(() => {})
+      .then(() => {
+        if (!state.bootstrapHealRequested) return healIfRequested()
+      })
     return op
   }
 

@@ -19,14 +19,17 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-test.each<StorageFault>([
-  'not sent',
-  'not applied',
-  'applied',
-  'applied without a commit callback',
+type FaultCase = { operation: 'read' | 'write'; fault: StorageFault }
+
+test.each<FaultCase>([
+  { operation: 'read', fault: 'not sent' },
+  { operation: 'write', fault: 'not sent' },
+  { operation: 'write', fault: 'not applied' },
+  { operation: 'write', fault: 'applied' },
+  { operation: 'write', fault: 'applied without a commit callback' },
 ])(
-  'a commit settles once when one of its storage writes is %s',
-  async (fault) => {
+  'a commit settles once when one storage $operation of it is $fault',
+  async ({ operation, fault }) => {
     const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
     const common = {
       runtime: createRuntime({
@@ -37,9 +40,11 @@ test.each<StorageFault>([
       createHubTransport: () => wire.openTransport(),
     }
     const identity = await deviceIdentity()
-    const { storage, failWrite, failed } = createFaultyStorage(
-      await createMemoryDeviceWorld().open(),
-    )
+    const base = await createMemoryDeviceWorld().open()
+    const faulty = createFaultyStorage(base)
+    const { storage, failed } = faulty
+    const failAt = (position: number) =>
+      operation === 'read' ? faulty.failRead(position) : faulty.failWrite(position, fault)
     const lost = vi.fn(async () => {})
     const alice = await createDevice({
       ...common,
@@ -71,14 +76,14 @@ test.each<StorageFault>([
     do {
       position++
       const { epoch } = await a.snapshot()
-      failWrite(position, fault)
+      failAt(position)
       const outcome = await commit(position).then(
         () => 'installed',
         () => 'rejected',
       )
       await vi.waitFor(
         async () => {
-          const ports = await storage.group(storage.base, a.id)
+          const ports = await base.group(base.base, a.id)
           expect(await ports.commitJournal.get(), `journal at ${position}`).toBeNull()
           expect(a.health(), `health at ${position}`).toMatchObject({
             blocked: null,
@@ -88,11 +93,11 @@ test.each<StorageFault>([
         { timeout: 10_000 },
       )
       const reached = failed()
-      failWrite(0, fault)
+      failAt(0)
       const after = (await a.snapshot()).epoch
       expect([epoch, epoch + 1], `epoch at ${position}`).toContain(after)
       if (outcome === 'installed') expect(after).toBe(epoch + 1)
-      const row = await (await storage.store(storage.base)).get(a.id)
+      const row = await (await base.store(base.base)).get(a.id)
       expect(row?.deleted === false && row.serialized.epoch, `durable at ${position}`).toBe(after)
       await commit(-position)
       expect((await a.snapshot()).epoch, `next epoch at ${position}`).toBe(after + 1)
@@ -102,9 +107,9 @@ test.each<StorageFault>([
       )
       expect(alice.failedGroups()).toEqual([])
       if (!reached) break
-    } while (position < 60)
+    } while (position < 300)
     expect(position).toBeGreaterThan(5)
-    expect(position).toBeLessThan(60)
+    expect(position).toBeLessThan(300)
     expect(lost).not.toHaveBeenCalled()
   },
   120_000,
@@ -113,9 +118,13 @@ test.each<StorageFault>([
 const WRITES_OF_THE_REJECTED_COMMAND = 1
 
 for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
-  test.each<StorageFault>(['not sent', 'applied without a commit callback'])(
-    `a commit that is ${outcome} settles once when a settlement write is %s`,
-    async (fault) => {
+  test.each<FaultCase>([
+    { operation: 'read', fault: 'not sent' },
+    { operation: 'write', fault: 'not sent' },
+    { operation: 'write', fault: 'applied without a commit callback' },
+  ])(
+    `a commit that is ${outcome} settles once when a settlement $operation is $fault`,
+    async ({ operation, fault }) => {
       let reached = true
       for (let position = 1; reached; position++) {
         const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
@@ -130,7 +139,10 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
           createHubTransport: () => wire.openTransport(),
         }
         const base = await createMemoryDeviceWorld().open()
-        const { storage, failWrite, failed } = createFaultyStorage(base)
+        const faulty = createFaultyStorage(base)
+        const { storage, failed } = faulty
+        const failAt = (position: number) =>
+          operation === 'read' ? faulty.failRead(position) : faulty.failWrite(position, fault)
         const count = async (tx: MemoryScope) => {
           const { hubs } = await base.device(tx)
           const prior = await hubs.getServerDID('effect')
@@ -185,7 +197,7 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
               tokens: [await signLedgerEntry({ identity: bobIdentity, entry })],
             })
           }
-          failWrite(WRITES_OF_THE_REJECTED_COMMAND + position, fault)
+          failAt(operation === 'read' ? position : WRITES_OF_THE_REJECTED_COMMAND + position)
           throw new RequestError(EnkakuErrors.params('HANDLER_FAILED'))
         })
         counting = true
@@ -205,7 +217,7 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
         }
         await vi.waitFor(settled, { timeout: 20_000 })
         reached = failed()
-        failWrite(0, fault)
+        failAt(0)
         expect(alice.failedGroups()).toEqual([])
         const row = await (await base.store(base.base)).get(a.id)
         expect(row?.deleted === false && row.serialized.epoch, `epoch at ${position}`).toBe(
@@ -225,22 +237,14 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
 const HUB_URLS = ['https://hub.example/', 'https://next.example/'] as const
 
 for (const role of ['admin', 'member'] as const) {
-  test.each<{ operation: 'read' | 'write'; ending: string; fault: StorageFault }>([
-    {
-      operation: 'read',
-      ending: 'after a restart when a storage read',
-      fault: 'not sent',
-    },
-    { operation: 'write', ending: 'when a storage write', fault: 'not sent' },
-    { operation: 'write', ending: 'when a storage write', fault: 'not applied' },
-    { operation: 'write', ending: 'when a storage write', fault: 'applied' },
-    {
-      operation: 'write',
-      ending: 'when a storage write',
-      fault: 'applied without a commit callback',
-    },
+  test.each<FaultCase>([
+    { operation: 'read', fault: 'not sent' },
+    { operation: 'write', fault: 'not sent' },
+    { operation: 'write', fault: 'not applied' },
+    { operation: 'write', fault: 'applied' },
+    { operation: 'write', fault: 'applied without a commit callback' },
   ])(
-    `a hub move ends once on every device $ending of the ${role} is $fault`,
+    `a hub move ends once on every device when a storage $operation of the ${role} is $fault`,
     async ({ operation, fault }) => {
       const wires = HUB_URLS.map((url) => ({
         url,
@@ -281,24 +285,11 @@ for (const role of ['admin', 'member'] as const) {
         return device
       }
       const identities = { alice: await deviceIdentity(), bob: await deviceIdentity() }
-      let alice = await openDevice('alice', identities.alice)
-      let bob = await openDevice('bob', identities.bob)
-      let a = await alice.createGroup({ hub: HUB_URLS[0], anchored: false })
-      let b = await bob.join(await a.invite((await bob.prepareJoin()).request))
-      const reopen = async (groupID: string) => {
-        const name = role === 'admin' ? 'alice' : 'bob'
-        await (role === 'admin' ? alice : bob).dispose().catch(() => {})
-        const device = await openDevice(name, identities[name])
-        const group = device.group(groupID)
-        if (group == null) throw new Error('Missing group')
-        if (role === 'admin') {
-          alice = device
-          a = group
-        } else {
-          bob = device
-          b = group
-        }
-      }
+      const alice = await openDevice('alice', identities.alice)
+      const bob = await openDevice('bob', identities.bob)
+      const a = await alice.createGroup({ hub: HUB_URLS[0], anchored: false })
+      const b = await bob.join(await a.invite((await bob.prepareJoin()).request))
+      const faultyDevice = role === 'admin' ? alice : bob
       const failedOrMoved = (target: string) =>
         vi.waitFor(
           async () => {
@@ -316,13 +307,15 @@ for (const role of ['admin', 'member'] as const) {
       const settled = (position: number) =>
         vi.waitFor(
           async () => {
+            if (operation === 'read' && faultyDevice.failedGroups().length > 0)
+              await faultyDevice.retryHubs()
             const epochs = await Promise.all(
               [a, b].map(async (group) => (await group.snapshot()).epoch),
             )
             expect(epochs[0], `epochs at ${position}`).toBe(epochs[1])
-            for (const { base, group } of [storage, healthy])
+            for (const { base: scope, group } of [base, healthy])
               expect(
-                await (await group(base, a.id)).commitJournal.get(),
+                await (await group(scope, a.id)).commitJournal.get(),
                 `journal at ${position}`,
               ).toBeNull()
             expect(a.hubURL, `hubs at ${position}`).toBe(b.hubURL)
@@ -354,11 +347,7 @@ for (const role of ['admin', 'member'] as const) {
         else await settled(position)
         reached = failed()
         failAt(0)
-        if (operation === 'read' && reached) {
-          await (role === 'admin' ? alice : bob).retryHubs()
-          await reopen(a.id)
-          await settled(position)
-        }
+        if (operation === 'read' && reached) await settled(position)
         if (outcome === 'moved') expect(a.hubURL).toBe(target)
         if (hasCategory(outcome, 'unavailable'))
           expect(a.hubURL, `refused at ${position}`).toBe(from)

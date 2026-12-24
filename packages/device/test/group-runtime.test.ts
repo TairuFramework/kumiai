@@ -32,6 +32,7 @@ for (const stage of ['source', 'build'] as const) {
       commit: async () => ({}),
       catchUpCommits: async () => 'current',
       replay: async () => ({}),
+      releaseReenact: async () => {},
       recover: async () => ({ advanced: false, reenact: [] }),
       leaveLog: async () => {
         throw new Error('The log is open')
@@ -99,6 +100,7 @@ test('messages use a built peer while replay is blocked and commits await settle
       await release.promise
       return {}
     },
+    releaseReenact: async () => {},
     recover: async () => ({ advanced: false, reenact: [] }),
     leaveLog: async () => {
       throw new Error('The log is open')
@@ -150,6 +152,7 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
       if (attempts === 3) throw new Error('another network error')
       return {}
     },
+    releaseReenact: async () => {},
     recover: async () => ({ advanced: false, reenact: [] }),
     leaveLog: async () => {
       throw new Error('The log is open')
@@ -202,6 +205,7 @@ test('commit settlement has a deadline without cancelling replay', async () => {
         await release.promise
         return {}
       },
+      releaseReenact: async () => {},
       recover: async () => ({ advanced: false, reenact: [] }),
       leaveLog: async () => {
         throw new Error('The log is open')
@@ -261,6 +265,7 @@ test('settlement that keeps reaching the commit deadline is reported until it su
       retryAppDelivery: async () => {},
       commit: async () => ({}),
       replay: async () => ({}),
+      releaseReenact: async () => {},
       recover: async () => ({ advanced: false, reenact: [] }),
       catchUpCommits: async () => 'current',
       leaveLog: async () => {
@@ -365,6 +370,7 @@ for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
           }
           return {}
         },
+        releaseReenact: async () => {},
         recover: async () => ({ advanced: false, reenact: [] }),
         leaveLog: async () => {
           throw new Error('The log is open')

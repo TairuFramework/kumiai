@@ -50,6 +50,8 @@ export type MemberLaneContext = {
   waitForPublishing?(): Promise<void> | undefined
 }
 
+export type InstalledEpoch = { anchor: Anchor; epoch: number; generation: object }
+
 export type EpochRuntimeParams<Protocols extends Record<string, ProtocolDefinition>> = {
   member?: MemberLaneContext
   boundary: HostBoundary
@@ -61,7 +63,7 @@ export type EpochRuntimeParams<Protocols extends Record<string, ProtocolDefiniti
   suppress: SuppressConfig | undefined
   runtime: Runtime | undefined
   appLogRetentionSeconds: number
-  anchor: () => Anchor
+  installed: () => InstalledEpoch
   sealBarrier: () => Promise<void> | undefined
   sealError: () => Error | undefined
   isDisposed: () => boolean
@@ -79,6 +81,7 @@ export type EpochRuntime = {
   buildEpoch: () => Promise<void>
   teardownEpoch: () => Promise<void>
   rebuildEpoch: () => Promise<void>
+  isOutdated: () => boolean
   epochSettled: () => Promise<void>
   surfaceFor: (name: string) => InternalSurface
   sealForSegment: (params: SealForSegmentParams) => Promise<SegmentFrame>
@@ -111,12 +114,15 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     handlers,
     suppress,
     appLogRetentionSeconds,
-    anchor,
+    installed,
     sealBarrier,
     sealError,
     isDisposed,
   } = params
 
+  const anchor = () => installed().anchor
+  let isStarted = false
+  let built: InstalledEpoch | undefined
   let runtimes = new Map<string, ProtocolRuntime>()
   let ingressTail: Promise<void> = Promise.resolve()
   const ingress = (task: () => Promise<void>): Promise<void> => {
@@ -205,10 +211,12 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     const nextAppPaths = new Map<string, AppInboundPath>()
     const constructed: Array<{ dispose: () => Promise<void> }> = []
     let nextUnrouted: { dispose: () => void } | undefined
+    const target = installed()
+    isStarted = true
     try {
       const selfTag = inboxTopic({
-        secret: anchor().secret,
-        epoch: anchor().epoch,
+        secret: target.anchor.secret,
+        epoch: target.anchor.epoch,
         memberDID: normalizeDID(localDID),
       })
       await params.member?.prepare(selfTag)
@@ -240,8 +248,8 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       })
       for (const [name, protocol] of Object.entries(protocols)) {
         const tag = protocolTopic({
-          secret: anchor().secret,
-          epoch: anchor().epoch,
+          secret: target.anchor.secret,
+          epoch: target.anchor.epoch,
           protocol: name,
         })
         await params.member?.prepare(tag)
@@ -294,9 +302,17 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     runtimes = next
     inboxPaths = nextInboxPaths
     appPaths = nextAppPaths
+    built = target
+  }
+
+  const isOutdated = (): boolean => {
+    if (!isStarted || isDisposed()) return false
+    const { anchor, epoch, generation } = installed()
+    return built?.anchor !== anchor || built.epoch !== epoch || built.generation !== generation
   }
 
   const teardownEpoch = async (): Promise<void> => {
+    built = undefined
     const disposals: Array<Promise<unknown>> = []
     unroutedTagResponder?.dispose()
     unroutedTagResponder = undefined
@@ -520,6 +536,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     buildEpoch,
     teardownEpoch,
     rebuildEpoch,
+    isOutdated,
     epochSettled,
     surfaceFor,
     sealForSegment,

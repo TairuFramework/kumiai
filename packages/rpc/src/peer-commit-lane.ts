@@ -60,6 +60,7 @@ export type CommitLaneParams = {
   anchorRotation: AnchorRotation
   commitWalk: CommitWalk
   ledgerBootstrap: LedgerBootstrap
+  owePass: () => void
   appliedByEpoch: Map<number, AppliedCommit & { confirmationEpoch?: number }>
   newPublishID: () => string
   monotonicNow: () => number
@@ -118,6 +119,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     anchorRotation,
     commitWalk,
     ledgerBootstrap,
+    owePass,
     appliedByEpoch,
     newPublishID,
     monotonicNow,
@@ -601,11 +603,16 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
       try {
         return await commitInLane(current)
       } catch (error) {
+        if (current.accepted) owePass()
         if (!hasCategory(error, 'unavailable') || !(await mayRun(current))) throw error
         throw asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN')
       }
     })
-    void op.catch(() => {}).then(() => healIfRequested())
+    void op
+      .catch(() => {})
+      .then(() => {
+        if (!state.bootstrapHealRequested) return healIfRequested()
+      })
     return op
   }
 

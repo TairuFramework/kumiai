@@ -55,10 +55,7 @@ export type CommitWalkParams = {
   localDID: string
   isLogClosed: () => boolean
   rebuildEpoch: () => Promise<void>
-  armLedgerRetry: () => void
-  armAppPull: (delay: number) => void
-  isAppPullActive: () => boolean
-  setWalkRetry: (wanted: boolean) => void
+  owePass: () => void
 }
 
 export type CommitWalkResult = { advanced: boolean; atHead: boolean }
@@ -86,10 +83,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     localDID,
     isLogClosed,
     rebuildEpoch,
-    armLedgerRetry,
-    armAppPull,
-    isAppPullActive,
-    setWalkRetry,
+    owePass,
   } = params
   const { crypto, mls } = params.host
 
@@ -415,7 +409,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     }
   }
 
-  const pull = async (): Promise<CommitWalkResult> => {
+  const walkAndDeliver = async (): Promise<CommitWalkResult> => {
     if (state.disposed || isLogClosed()) return STOPPED
     if (!state.journalReplayed) {
       throw new Error(
@@ -424,21 +418,17 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     }
     if (mls == null || state.commitTopicID == null) return STOPPED
     if (!(await mls.isLedgerComplete())) {
-      armLedgerRetry()
+      owePass()
       return STOPPED
     }
-    state.ledgerRetryBackoff = 1000
     const epochBefore = await mls.readEpoch()
     if (state.disposed) return STOPPED
     const anchorBefore = state.anchor
-    let walking = true
     try {
       const { advanced, atHead } =
         state.walker == null
           ? await walkCommits(mls, state.commitTopicID)
           : { advanced: await state.walker.walk(), atHead: false }
-      walking = false
-      if (state.walker == null) setWalkRetry(false)
       if (advanced || state.walker?.isStranded())
         await state.lifecycle?.checkInLane({ trigger: 'adoptedRotation' })
       if (state.disposed) return STOPPED
@@ -458,23 +448,27 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
         }
       }
       if (state.disposed) return STOPPED
-      if (crypto.pending != null && !isAppPullActive()) {
-        state.appPullNeeded = true
-        armAppPull(state.appPullBackoff)
-        state.appPullBackoff = Math.min(state.appPullBackoff * 2, 60_000)
-      }
-      if (walking && crypto.pending == null) setWalkRetry(true)
       throw error
     }
   }
 
-  const pullCommits = async (): Promise<boolean> => (await pull()).advanced
-
-  const reconcileToHead = async (): Promise<boolean> => {
-    const { advanced, atHead } = await pull()
-    if (!state.disposed && advanced) await rebuildEpoch()
-    return atHead
+  const orOwePass = async <T>(work: () => Promise<T>): Promise<T> => {
+    try {
+      return await work()
+    } catch (error) {
+      owePass()
+      throw error
+    }
   }
+
+  const pullCommits = () => orOwePass(async () => (await walkAndDeliver()).advanced)
+
+  const reconcileToHead = () =>
+    orOwePass(async () => {
+      const { advanced, atHead } = await walkAndDeliver()
+      if (!state.disposed && advanced) await rebuildEpoch()
+      return atHead
+    })
 
   const reconcileCommits = async (): Promise<void> => {
     await reconcileToHead()

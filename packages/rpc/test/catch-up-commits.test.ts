@@ -182,6 +182,21 @@ test('finishes its own journalled commit before it reports current', async () =>
   expect(result).toBe('current')
 })
 
+test('tries again by itself after its own journalled commit could not be finished', async () => {
+  const hub = new FakeHub()
+  const alice = member({ hub })
+  await alice.peer.resync()
+  const publication = vi.spyOn(hub, 'publish').mockRejectedValue(new Error('hub is down'))
+  await expect(
+    alice.peer.commit({ build: buildRemoveCommit({ member: alice, victimDID: 'bob' }) }),
+  ).rejects.toThrow('hub is down')
+  await expect(alice.peer.catchUpCommits()).rejects.toThrow('hub is down')
+  publication.mockRestore()
+
+  await vi.waitFor(() => expect(alice.journal.slot()).toBeNull(), { timeout: 4000 })
+  expect(alice.mls.leaves()).toEqual(['alice', 'carol'])
+})
+
 test('reports stranded for a hub that names a head it does not serve', async () => {
   const hub = new FakeHub()
   const alice = member({ hub })

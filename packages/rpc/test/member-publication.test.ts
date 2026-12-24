@@ -17,6 +17,8 @@ import { inboxTopic } from '../src/topic.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 
+const installedGeneration = {}
+
 const room = defineGroupProtocol({
   posted: { type: 'event', retain: 'log', data: { type: 'object' } },
   typing: { type: 'event', data: { type: 'object' } },
@@ -72,7 +74,7 @@ function fixture(
     suppress: undefined,
     runtime: undefined,
     appLogRetentionSeconds: 60,
-    anchor: () => anchor,
+    installed: () => ({ anchor: anchor, epoch: 0, generation: installedGeneration }),
     sealBarrier: () => undefined,
     sealError: () => undefined,
     isDisposed: options.disposed ?? (() => false),
@@ -533,7 +535,7 @@ test('outbox uses real member sealing after node replacement with an unchanged a
     floor: () => floor,
     held: () => false,
     probe: async () => ({ head: null, oldest: null, messages: [], gap: false }),
-    pull: async () => {},
+    pull: async () => true,
     heal: async () => {},
     seal: async () => ({
       ...(await f.runtime.sealForSegment({

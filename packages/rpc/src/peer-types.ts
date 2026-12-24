@@ -239,6 +239,7 @@ export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>>
     catchUpCommits: () => Promise<CommitCatchUp>
     leaveLog: (params: GroupPeerLeaveLogParams) => Promise<LaneResult>
     recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
+    releaseReenact: (tokens: Array<string>) => Promise<void>
     resync: () => Promise<void>
     anchorEpoch: () => number
     reauthorize: () => void
