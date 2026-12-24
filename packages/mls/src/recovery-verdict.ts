@@ -23,7 +23,12 @@ import { treeView } from './engine/tree.js'
 import type { GroupHandle } from './group-handle.js'
 import { engineStateFor } from './group-handle.js'
 import { authorityIdentity } from './identity.js'
-import { attestedTreeTime, leafExpiry } from './lifecycle.js'
+import {
+  attestedTreeTime,
+  type CommitRejectionReason,
+  isCommitRejectionReason,
+  leafExpiry,
+} from './lifecycle.js'
 import { effectiveAuthorityOf, memberRootStatus } from './member-root.js'
 import {
   type OpenSealedGroupInfoParams,
@@ -34,8 +39,7 @@ import {
 } from './recovery.js'
 import type { DeviceRegistry } from './registry.js'
 
-export type RecoveryRefusalReason =
-  'binding' | 'lapse' | 'floor' | 'policy' | 'invalid' | 'transition'
+export type RecoveryRefusalReason = CommitRejectionReason | 'transition'
 export type RecoveryVerdict = {
   groupID: string
   requestID: string
@@ -110,8 +114,7 @@ function isRecoveryVerdict(value: unknown): value is RecoveryVerdict {
       Number.isSafeInteger(v.epoch) &&
       (v.epoch as number) >= 0 &&
       typeof v.tag === 'string') ||
-    (v.verdict === 'refused' &&
-      ['binding', 'lapse', 'floor', 'policy', 'invalid', 'transition'].includes(v.reason as string))
+    (v.verdict === 'refused' && (v.reason === 'transition' || isCommitRejectionReason(v.reason)))
   )
 }
 

@@ -98,8 +98,8 @@ async function expectRejected({ pending, reason, cause }: ExpectRejectedParams):
     (thrown: unknown) => thrown,
   )
   expect(error).toBeInstanceOf(CommitRejectedError)
-  expect((error as CommitRejectedError).reason).toBe(reason)
-  expect((error as Error).cause).toMatchObject({ reason: cause })
+  expect((error as CommitRejectedError).detail).toBe(reason)
+  expect((error as Error).cause).toMatchObject({ detail: cause })
 }
 
 type SetupOptions = {
@@ -235,7 +235,7 @@ describe('revocation cascade', () => {
           },
         } as VerifiedLedgerEntry<DeviceValue>,
       }),
-    ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
   })
 
   test('evidencedChildSurvivesProofAndWelcome', async () => {
@@ -270,7 +270,7 @@ describe('revocation cascade', () => {
           },
         } as VerifiedLedgerEntry<DeviceValue>,
       }),
-    ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 
     await publishLedger(setup.tokens, built.result.newGroup)
     const child = setup.childHandle
@@ -348,7 +348,7 @@ describe('revocation cascade', () => {
       (thrown: unknown) => thrown,
     )
     expect(error).toBeInstanceOf(LeafBindingError)
-    expect((error as LeafBindingError).reason).toBe('missing-holder-evidence')
+    expect((error as LeafBindingError).detail).toBe('missing-holder-evidence')
   })
 
   test('repeatProofForSubjectWithExemptChildrenNotEffectsMismatch', async () => {
@@ -489,7 +489,7 @@ describe('commit authentication of evidenced children', () => {
         }),
       ),
     ).rejects.toMatchObject({
-      reason: 'denied-issuer',
+      detail: 'denied-issuer',
     })
     await expectRejected({
       pending: publisher.processMessage({
@@ -667,7 +667,7 @@ describe('groups whose anchor names no controller', () => {
       (thrown: unknown) => thrown,
     )
     expect(error).toBeInstanceOf(LeafBindingError)
-    expect((error as LeafBindingError).reason).toBe('denied-issuer')
+    expect((error as LeafBindingError).detail).toBe('denied-issuer')
   })
 })
 
@@ -718,7 +718,7 @@ describe('renewal order', () => {
         }),
       ),
     ).rejects.toMatchObject({
-      reason: 'renewal-order',
+      detail: 'renewal-order',
     })
     await expectRejected({
       pending: setup.publisher.processMessage({
@@ -753,7 +753,7 @@ describe('renewal order', () => {
         }),
       ),
     ).rejects.toMatchObject({
-      reason: 'renewal-order',
+      detail: 'renewal-order',
     })
     await expectRejected({
       pending: setup.publisher.processMessage({
@@ -813,7 +813,7 @@ describe('renewal order', () => {
         }),
       ),
     ).rejects.toMatchObject({
-      reason: 'confirmation-invalid',
+      detail: 'confirmation-invalid',
     })
 
     const otherSeed = new Uint8Array(32).fill(32)
@@ -853,7 +853,7 @@ describe('renewal order', () => {
         }),
       ),
     ).rejects.toMatchObject({
-      reason: 'controller-mismatch',
+      detail: 'controller-mismatch',
     })
 
     const overlong = await timedBinding({ identity: child, iat: 105, exp: 105 + 86_401 })
@@ -867,7 +867,7 @@ describe('renewal order', () => {
         }),
       ),
     ).rejects.toMatchObject({
-      reason: 'lifetime-cap',
+      detail: 'lifetime-cap',
     })
 
     const late = await afterIssuerProof({ parentIat: 108 })
@@ -884,8 +884,8 @@ describe('renewal order', () => {
         (thrown: unknown) => thrown,
       )
     expect(error).toBeInstanceOf(CommitRejectedError)
-    expect((error as CommitRejectedError).reason).toBe('floor')
+    expect((error as CommitRejectedError).detail).toBe('floor')
     expect((error as Error).cause).toBeInstanceOf(RevokeProofError)
-    expect((error as Error).cause).toMatchObject({ reason: 'time-regression' })
+    expect((error as Error).cause).toMatchObject({ detail: 'time-regression' })
   })
 })

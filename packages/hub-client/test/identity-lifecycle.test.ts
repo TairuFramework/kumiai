@@ -66,7 +66,13 @@ function fixture() {
             const binding = { rid: message.payload.rid, req: message.payload.jti }
             const payload =
               denySubscribe && message.payload.prc === 'hub/v1/subscribe'
-                ? { ...binding, typ: 'error' as const, code: 'EK02', msg: 'Denied', data: {} }
+                ? {
+                    ...binding,
+                    typ: 'error' as const,
+                    code: 'EK04',
+                    msg: 'Denied',
+                    data: { reason: 'ACCESS_DENIED' },
+                  }
                 : {
                     ...binding,
                     typ: 'result' as const,
@@ -119,9 +125,9 @@ function fixture() {
           payload: {
             typ: 'error',
             rid: channelID,
-            code: 'EK02',
+            code: 'EK04',
             msg: 'Denied',
-            data: {},
+            data: { reason: 'ACCESS_DENIED' },
           },
         }),
       )

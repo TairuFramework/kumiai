@@ -1,6 +1,7 @@
 import {
   audienceConfirmation,
   CAPABILITY_DIGEST_PATTERN,
+  CapabilityErrors,
   capabilityDigest,
 } from '@kokuin/capability'
 import {
@@ -28,6 +29,7 @@ import {
   stringifyToken,
 } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 import { defaultProposalTypes, type LeafIndex } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -365,7 +367,7 @@ test('a settle that drops the tombstone needs the epoch proof', async () => {
   await expect(
     api.publishControllerLog({ identity: identityForGroup(f.group), group: f.group, log }),
   ).rejects.toMatchObject({
-    reason: 'effects-mismatch',
+    detail: 'effects-mismatch',
   })
   const evidence = await api.removalEvidence({
     controller: f.did,
@@ -462,11 +464,11 @@ test('a tombstone proof is checked against the tombstoned DID and the generation
   await expect(
     async () =>
       await effectOf({ controller: f.did, log, claim: claim(f.b.identity.id), genFloor: 0 }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'effects-mismatch' }))
   await expect(
     async () =>
       await effectOf({ controller: f.did, log, claim: claim(f.a.identity.id), genFloor: 1 }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'generation-floor' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'generation-floor' }))
 })
 
 test.each([
@@ -509,7 +511,7 @@ test.each([
           log: f.log,
         }),
       }),
-  ).rejects.toThrow(expect.objectContaining({ constructor: RevokeProofError, reason }))
+  ).rejects.toThrow(expect.objectContaining({ constructor: RevokeProofError, detail: reason }))
 })
 
 test('revokeWithProof with retained removal evidence lands after a tombstone-dropping settle, and Welcome and restore agree', async () => {
@@ -638,7 +640,7 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
           judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
         },
       }),
-    ).rejects.toMatchObject({ reason: 'member-removed' })
+    ).rejects.toMatchObject({ detail: 'member-removed' })
   }
 })
 
@@ -662,7 +664,7 @@ test("removed member's concurrent log entry is refused", async () => {
         events: [...f.removedLog.events, concurrent],
       },
     }),
-  ).rejects.toMatchObject({ reason: 'not-endorsed' })
+  ).rejects.toMatchObject({ detail: 'not-endorsed' })
 })
 
 test.each([
@@ -731,7 +733,7 @@ test('survivor grant keeps a direct mbr leaf; one from the removed member is ref
   )
   expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
   await expect(f.build([await f.grant({ pin: f.a, audience: f.device })])).rejects.toMatchObject({
-    reason: 'member-removed',
+    detail: 'member-removed',
   })
 })
 
@@ -749,7 +751,7 @@ test('survivor grant minted by a member removed in the same window is refused', 
       ...f.removedLog,
       events: [...f.removedLog.events, second],
     }),
-  ).rejects.toMatchObject({ reason: 'member-removed' })
+  ).rejects.toMatchObject({ detail: 'member-removed' })
 })
 
 test.each([
@@ -760,10 +762,17 @@ test.each([
     },
     error: new LeafBindingError('confirmation-invalid'),
   },
-  { extra: { act: 'manage' }, error: new Error('Invalid capability: permission not granted') },
+  {
+    extra: { act: 'manage' },
+    error: CapabilityErrors.create('INVALID_CAPABILITY', {
+      message: 'Invalid capability: permission not granted',
+    }),
+  },
   {
     extra: { res: 'kumiai/devices' },
-    error: new Error('Invalid capability: permission not granted'),
+    error: CapabilityErrors.create('INVALID_CAPABILITY', {
+      message: 'Invalid capability: permission not granted',
+    }),
   },
   { extra: { exp: 100 + 2_592_001 }, error: new LeafBindingError('lifetime-cap') },
   { extra: { mbr: undefined }, error: new LeafBindingError('issuer-mismatch') },
@@ -773,7 +782,9 @@ test.each([
   },
   {
     extra: { exp: 2001 },
-    error: new Error("Invalid capability: member grant expires after the issuer's lease: 2000"),
+    error: CapabilityErrors.create('INVALID_CAPABILITY', {
+      message: "Invalid capability: member grant expires after the issuer's lease: 2000",
+    }),
   },
 ])('survivor grant refuses invalid claims $extra', async ({ extra, error }) => {
   const f = await fixture()
@@ -783,7 +794,8 @@ test.each([
   expect(Object.getPrototypeOf(rejection)).toBe(Object.getPrototypeOf(error))
   expect(rejection).toMatchObject({
     message: error.message,
-    ...(error instanceof LeafBindingError ? { reason: error.reason } : {}),
+    reason: error.reason,
+    ...(error instanceof LeafBindingError ? { detail: error.detail } : {}),
   })
 })
 
@@ -804,8 +816,8 @@ test('survivor grant signature is authenticated', async () => {
   })
   expect(readCapability(invalid).payload).toEqual(payload)
   const rejection = await f.build([invalid]).catch((cause: unknown) => cause)
-  expect(Object.getPrototypeOf(rejection)).toBe(Error.prototype)
-  expect(rejection).toMatchObject({ message: 'Invalid signature' })
+  expect(Object.getPrototypeOf(rejection)).toBe(CodedError.prototype)
+  expect(rejection).toMatchObject({ message: 'Invalid signature', reason: 'INVALID_SIGNATURE' })
 })
 
 test('removed membership with a registered survivor refuses admission but keeps retention and rejudging', async () => {
@@ -832,7 +844,7 @@ test('removed membership with a registered survivor refuses admission but keeps 
     })
     if (mode === 'admit') {
       await expect(result).rejects.toBeInstanceOf(LeafBindingError)
-      await expect(result).rejects.toMatchObject({ reason: 'member-removed' })
+      await expect(result).rejects.toMatchObject({ detail: 'member-removed' })
     } else await expect(result).resolves.toBeUndefined()
   }
 })
@@ -872,7 +884,7 @@ test.each(['direct', 'membership'] as const)(
         }),
       )
     await expect(check()).rejects.toThrow(LeafBindingError)
-    await expect(check()).rejects.toThrow(expect.objectContaining({ reason: 'member-removed' }))
+    await expect(check()).rejects.toThrow(expect.objectContaining({ detail: 'member-removed' }))
   },
 )
 
@@ -1049,7 +1061,7 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
       resolveCarriedTokens: async () => fixtureCarriedTokens(late),
       message: late,
     }),
-  ).rejects.toMatchObject({ reason: 'lapsed' })
+  ).rejects.toMatchObject({ detail: 'lapsed' })
   const welcome = await welcomeBoundary({
     group,
     identity: await agent(85),
@@ -1125,7 +1137,7 @@ test('Welcome joiner refuses a leaf the ledger removed', async () => {
       welcome: welcomeBytes(result.welcome.welcome),
       keyPackageBundle: bundleBytes({ ...bundle, ownerDID: joiner.id }),
     }),
-  ).rejects.toMatchObject({ reason: 'member-removed' })
+  ).rejects.toMatchObject({ detail: 'member-removed' })
   expect(observed).toEqual([true])
 })
 
@@ -1183,7 +1195,7 @@ test('a partial current-epoch removal closure is refused with effects-mismatch',
         }),
       }),
   ).rejects.toThrow(
-    expect.objectContaining({ constructor: RevokeProofError, reason: 'effects-mismatch' }),
+    expect.objectContaining({ constructor: RevokeProofError, detail: 'effects-mismatch' }),
   )
 })
 
@@ -1356,7 +1368,7 @@ test.each(['tombstoned', 're-added'] as const)(
         group,
         log: { ...settled, events: [renewal] },
       }),
-    ).rejects.toMatchObject({ reason: 'not-endorsed' })
+    ).rejects.toMatchObject({ detail: 'not-endorsed' })
   },
 )
 
@@ -1486,7 +1498,7 @@ test('Welcome retains ledger-cited survivor tokens after their leaves leave', as
       welcome: encode(mlsMessageEncoder, incomplete.welcome),
       keyPackageBundle: bundle,
     }),
-  ).rejects.toMatchObject({ reason: 'capability-missing' })
+  ).rejects.toMatchObject({ detail: 'capability-missing' })
   const added = await commitInvite({
     identity: identityForGroup(group),
     now: Date.now,

@@ -1,7 +1,7 @@
-import { Client } from '@enkaku/client'
+import { Client, ConnectionError } from '@enkaku/client'
 import {
   type ClientTransportOf,
-  ErrorCodes,
+  EnkakuErrors,
   type ProtocolDefinition,
   type ServerTransportOf,
 } from '@enkaku/protocol'
@@ -204,7 +204,12 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   const read = transport.read.bind(transport)
   transport.read = async () => {
     const next = await read()
-    if (next.done) client.abort('TransportDisposed')
+    if (next.done)
+      client.abort(
+        new ConnectionError(
+          EnkakuErrors.params('CONNECTION_LOST', { message: 'Transport disposed' }),
+        ),
+      )
     return next
   }
   const client = new Client<Protocol>({ transport, serverID: memberDID, requestTimeoutMs })
@@ -415,10 +420,11 @@ export function createUnroutedTagResponder(params: UnroutedTagResponderParams): 
     const payload = frame.body.payload
     const rid = payload.rid
     if (typeof rid !== 'string' || !REQUEST_LIKE.has(payload.typ)) return
-    const errorPayload = new HandlerError({
-      code: ErrorCodes.INVALID_MESSAGE,
-      message: `No handler registered for protocol "${message.protocol}"`,
-    }).toPayload(rid)
+    const errorPayload = new HandlerError(
+      EnkakuErrors.params('INVALID_MESSAGE', {
+        message: `No handler registered for protocol "${message.protocol}"`,
+      }),
+    ).toPayload(rid)
     const protocol = message.protocol
     const senderDID = message.senderDID
     tail = tail

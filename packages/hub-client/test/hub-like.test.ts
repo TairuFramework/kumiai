@@ -1,17 +1,16 @@
 import { createHash } from 'node:crypto'
 import { Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
-import { ErrorCodes } from '@enkaku/protocol'
-import { decodeMessage } from '@enkaku/transport'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
+import { EnkakuErrors } from '@enkaku/protocol'
+import { DirectTransports, decodeMessage, encodeMessage } from '@enkaku/transport'
+import { createUnsignedToken, type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   AuthorizationDeniedError,
-  HUB_ERROR_CODES,
+  HubErrors,
   type HubProtocol,
   RateLimitedError,
-  RetentionExceededError,
   type StoredMessage,
-  TopicDeniedError,
 } from '@kumiai/hub-protocol'
 import { DEFAULT_RATE_LIMITS } from '@kumiai/hub-server'
 import {
@@ -22,6 +21,7 @@ import {
 import { defer, sleep } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64 } from '@sozai/codec'
+import { getErrorDetails } from '@sozai/error'
 import { getLogger, reset, setup } from '@sozai/log'
 import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -888,7 +888,7 @@ describe('createHubLike — topic refcount', () => {
     const fake = createFakeClient({
       subscribeError: () =>
         refuse
-          ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'hub is busy' })
+          ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'hub is busy' }))
           : undefined,
     })
     const adapter = createHubLike({
@@ -1016,10 +1016,11 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       const fake = createFakeClient({
         subscribeError: (topicID) => {
           if (topicID === 'topic-refused') {
-            return new RequestError({
-              code: HUB_ERROR_CODES.retentionExceeded,
-              message: 'retention 999999 exceeds the maximum 3600',
-            })
+            return new RequestError(
+              HubErrors.params('RETENTION_EXCEEDED', {
+                message: 'retention 999999 exceeds the maximum 3600',
+              }),
+            )
           }
           if (topicID === 'topic-dropped' && fakes.length === 1) {
             return new Error('socket closed')
@@ -1044,7 +1045,11 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-ok' })
     await expect(
       adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-refused' }),
-    ).rejects.toThrow(RetentionExceededError)
+    ).rejects.toMatchObject({
+      name: 'RequestError',
+      code: 'KM02',
+      data: { reason: 'RETENTION_EXCEEDED' },
+    })
     const subscribing = adapter.subscribe({
       subscriberDID: 'did:test:device',
       topicID: 'topic-dropped',
@@ -1310,16 +1315,15 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
   }, 10000)
 
   test.each([
-    'FORBIDDEN',
-    ErrorCodes.ACCESS_DENIED,
-    'UNAUTHORIZED',
-    HUB_ERROR_CODES.authorizationDenied,
-  ])('%s closes the adapter and surfaces the denial without redialling', async (code) => {
+    EnkakuErrors.params('ACCESS_DENIED'),
+    EnkakuErrors.params('TOKEN_EXPIRED'),
+    HubErrors.params('AUTHORIZATION_DENIED'),
+  ])('%s closes the adapter and surfaces the denial without redialling', async (params) => {
     vi.useFakeTimers()
     const fake = createFakeClient()
     const createClient = vi.fn(() => fake.client)
     const onAccessDenied = vi.fn(async () => {
-      if (code === 'UNAUTHORIZED') throw new Error('Access-denied handler failed')
+      if (params.data.reason === 'TOKEN_EXPIRED') throw new Error('Access-denied handler failed')
       return false
     })
     const adapter = createHubLike({
@@ -1341,7 +1345,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       const subscription = adapter.receive({ subscriberDID: 'did:test:device' })
       await vi.advanceTimersByTimeAsync(0)
       expect(events).toContainEqual({ type: 'connected' })
-      const denial = new RequestError({ code, message: 'Hub access denied' })
+      const denial = new RequestError({ ...params, message: 'Hub access denied' })
       fake.refuseChannel(denial)
       await vi.advanceTimersByTimeAsync(2000)
       expect.soft(createClient).toHaveBeenCalledTimes(1)
@@ -1373,10 +1377,9 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     'a denial while opening is terminal (reconnecting: %s)',
     async (reconnecting) => {
       vi.useFakeTimers()
-      const denial = new RequestError({
-        code: ErrorCodes.ACCESS_DENIED,
-        message: 'Invalid audience',
-      })
+      const denial = new RequestError(
+        EnkakuErrors.params('ACCESS_DENIED', { message: 'Invalid audience' }),
+      )
       const createClient = vi.fn(() => {
         throw denial
       })
@@ -1414,13 +1417,15 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     'denied topic recovery closes the connection (after transient refusal: %s)',
     async (transient) => {
       vi.useFakeTimers()
-      const denial = new RequestError({ code: 'FORBIDDEN', message: 'Device revoked' })
+      const denial = new RequestError(
+        EnkakuErrors.params('ACCESS_DENIED', { message: 'Device revoked' }),
+      )
       let subscribes = 0
       const first = createFakeClient()
       const second = createFakeClient({
         subscribeError: () =>
           transient && subscribes++ === 0
-            ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Hub busy' })
+            ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Hub busy' }))
             : denial,
       })
       const createClient = vi.fn(() => second.client).mockImplementationOnce(() => first.client)
@@ -1455,14 +1460,13 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
   )
 
   test('the exported denial predicate distinguishes terminal codes from transient failures', () => {
-    for (const code of [
-      'FORBIDDEN',
-      'UNAUTHORIZED',
-      ErrorCodes.ACCESS_DENIED,
-      HUB_ERROR_CODES.authorizationDenied,
+    for (const params of [
+      EnkakuErrors.params('ACCESS_DENIED'),
+      EnkakuErrors.params('TOKEN_EXPIRED'),
+      HubErrors.params('AUTHORIZATION_DENIED'),
     ]) {
-      expect(isAccessDenied(new RequestError({ code, message: 'Denied' }))).toBe(true)
-      expect(isAccessDenied({ code, message: 'Denied' })).toBe(true)
+      expect(isAccessDenied(new RequestError({ ...params, message: 'Denied' }))).toBe(true)
+      expect(isAccessDenied({ ...params, message: 'Denied' })).toBe(true)
     }
     expect(isAccessDenied(new AuthorizationDeniedError('Device revoked'))).toBe(true)
     for (const error of [
@@ -1470,9 +1474,18 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       undefined,
       'FORBIDDEN',
       new Error('FORBIDDEN'),
-      { code: ErrorCodes.TIMEOUT },
-      { code: ErrorCodes.HANDLER_LIMIT },
-      { code: ErrorCodes.HANDLER_ERROR },
+      {
+        code: 'EK09',
+        data: { reason: 'HANDLER_TIMEOUT' },
+      },
+      {
+        code: 'EK07',
+        data: { reason: 'HANDLER_LIMIT' },
+      },
+      {
+        code: 'EK01',
+        data: { reason: 'HANDLER_FAILED' },
+      },
     ]) {
       expect(isAccessDenied(error)).toBe(false)
     }
@@ -1498,7 +1511,9 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     try {
       adapter.receive({ subscriberDID: 'did:test:device' })
       await vi.advanceTimersByTimeAsync(0)
-      first.refuseChannel(new RequestError({ code: ErrorCodes.TIMEOUT, message: 'Timed out' }))
+      first.refuseChannel(
+        new RequestError(EnkakuErrors.params('HANDLER_TIMEOUT', { message: 'Timed out' })),
+      )
       await vi.advanceTimersByTimeAsync(19)
       expect(createClient).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(1)
@@ -2090,7 +2105,9 @@ describe('createHubLike — request pacing', () => {
   test('a rate-limited request is sent again, a generic refusal is not', async () => {
     const limited = createFakeClient({
       publishError: (n) =>
-        n === 0 ? new RequestError({ code: 'HUB_RATE_LIMITED', message: 'slow down' }) : undefined,
+        n === 0
+          ? new RequestError(HubErrors.params('RATE_LIMITED', { message: 'slow down' }))
+          : undefined,
     })
     const adapter = createHubLike({
       runtime: createClockRuntime(),
@@ -2108,7 +2125,10 @@ describe('createHubLike — request pacing', () => {
     await adapter.dispose()
 
     const refusing = createFakeClient({
-      publishError: () => new RequestError({ code: 'EK01', message: 'Handler execution failed' }),
+      publishError: () =>
+        new RequestError(
+          EnkakuErrors.params('HANDLER_FAILED', { message: 'Handler execution failed' }),
+        ),
     })
     const other = createHubLike({
       runtime: createClockRuntime(),
@@ -2116,14 +2136,18 @@ describe('createHubLike — request pacing', () => {
       localDID: 'did:test:device',
     })
     collectMessages(other.receive({ subscriberDID: 'did:test:device' }))
-    await expect(other.publish(params)).rejects.toMatchObject({ code: 'EK01' })
+    await expect(other.publish(params)).rejects.toMatchObject({
+      code: 'EK01',
+      data: { reason: 'HANDLER_FAILED' },
+    })
     expect(refusing.requests.filter((r) => r.procedure === 'hub/v1/publish')).toHaveLength(1)
     await other.dispose()
   }, 10000)
 
   test('a request still rate-limited after three retries fails with the refusal', async () => {
     const fake = createFakeClient({
-      publishError: () => new RequestError({ code: 'HUB_RATE_LIMITED', message: 'slow down' }),
+      publishError: () =>
+        new RequestError(HubErrors.params('RATE_LIMITED', { message: 'slow down' })),
     })
     const adapter = createHubLike({
       runtime: createClockRuntime(),
@@ -2137,7 +2161,11 @@ describe('createHubLike — request pacing', () => {
         topicID: 'topic-limited',
         payload: new Uint8Array([1]),
       }),
-    ).rejects.toBeInstanceOf(RateLimitedError)
+    ).rejects.toMatchObject({
+      name: 'RequestError',
+      code: 'KM07',
+      data: { reason: 'RATE_LIMITED' },
+    })
     expect(fake.requests.filter((r) => r.procedure === 'hub/v1/publish')).toHaveLength(4)
     await adapter.dispose()
   }, 10000)
@@ -2257,8 +2285,8 @@ describe('createHubLike — reconnect backoff', () => {
 describe('subscription proof factories', () => {
   test.each([
     new Error('signing failed'),
-    new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'local signing denied' }),
-    new RequestError({ code: 'HUB_RATE_LIMITED', message: 'local signing busy' }),
+    new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'local signing denied' })),
+    new RequestError(HubErrors.params('RATE_LIMITED', { message: 'local signing busy' })),
   ])(
     'subscribe rejects with the factory error while the connection stays healthy (%s)',
     async (error) => {
@@ -2370,10 +2398,9 @@ describe('subscription proof factories', () => {
     async (recovery) => {
       const fakes: Array<FakeClient> = []
       const events: Array<HubLikeEvent> = []
-      const error = new RequestError({
-        code: ErrorCodes.ACCESS_DENIED,
-        message: 'local signer unavailable',
-      })
+      const error = new RequestError(
+        EnkakuErrors.params('ACCESS_DENIED', { message: 'local signer unavailable' }),
+      )
       let fail = false
       let denied = 0
       let calls = 0
@@ -2562,7 +2589,7 @@ describe('request proof factory failures', () => {
   describe.each(['publish', 'fetch'] as const)('%s', (operation) => {
     test.each([
       new RateLimitedError('local signer busy'),
-      new RequestError({ code: 'HUB_RATE_LIMITED', message: 'local signer busy' }),
+      new RequestError(HubErrors.params('RATE_LIMITED', { message: 'local signer busy' })),
     ])('preserves local rate-limit failure %s', async (error) => {
       const fake = createFakeClient()
       let calls = 0
@@ -2746,17 +2773,16 @@ describe('host recovery after access denial', () => {
     'a repaired audience recovers after denial at %s',
     async (source) => {
       vi.useFakeTimers()
-      const denial = new RequestError({
-        code: ErrorCodes.ACCESS_DENIED,
-        message: 'Invalid audience',
-      })
+      const denial = new RequestError(
+        EnkakuErrors.params('ACCESS_DENIED', { message: 'Invalid audience' }),
+      )
       const first = createFakeClient()
       let subscriptions = 0
       const refused = createFakeClient({
         subscribeError: () => {
           if (source === 'topic retry' || source === 'retryNow') {
             if (subscriptions++ === 0)
-              return new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+              return new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
           }
           return denial
         },
@@ -2851,7 +2877,9 @@ describe('host recovery after access denial', () => {
       await adapter.subscribe({ subscriberDID: 'device', topicID: 'removed' })
       const stream = adapter.receive({ subscriberDID: 'device' })
       stream.ack?.('before-denial')
-      first.refuseChannel(new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }))
+      first.refuseChannel(
+        new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
+      )
       await vi.advanceTimersByTimeAsync(0)
       const requests = first.requests.length
       let published = false
@@ -2911,7 +2939,9 @@ describe('host recovery after access denial', () => {
     try {
       const stream = adapter.receive({ subscriberDID: 'device' })
       await vi.advanceTimersByTimeAsync(0)
-      first.refuseChannel(new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }))
+      first.refuseChannel(
+        new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
+      )
       await vi.advanceTimersByTimeAsync(0)
       const retries: Array<boolean> = []
       void req(adapter.retryNow)().then((value) => {
@@ -2938,7 +2968,7 @@ describe('host recovery after access denial', () => {
   test('repeated repairs retain growing reconnect backoff', async () => {
     vi.useFakeTimers()
     const createClient = vi.fn(() => {
-      throw new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+      throw new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
     })
     const adapter = createHubLike({
       runtime: createClockRuntime(),
@@ -2955,7 +2985,10 @@ describe('host recovery after access denial', () => {
         topicID: 't',
         payload: new Uint8Array([1]),
       })
-      await expect(opening).rejects.toMatchObject({ code: ErrorCodes.ACCESS_DENIED })
+      await expect(opening).rejects.toMatchObject({
+        code: 'EK04',
+        data: { reason: 'ACCESS_DENIED' },
+      })
       expect(createClient).toHaveBeenCalledTimes(1)
       for (const [delay, count] of [
         [20, 2],
@@ -2980,7 +3013,7 @@ describe('denial connection identity', () => {
     'a late topic retry denial shares the live decision or leaves its replacement healthy (%s)',
     async (replace) => {
       vi.useFakeTimers()
-      const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+      const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
       const response = defer<unknown>()
       const decision = defer<boolean>()
       const first = createFakeClient()
@@ -2989,7 +3022,7 @@ describe('denial connection identity', () => {
         subscribeError: (topicID) => {
           if (topicID === 'answered') return
           if (requests++ === 0)
-            return new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+            return new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
           return response.promise
         },
       })
@@ -3047,7 +3080,7 @@ describe('denial connection identity', () => {
     async (outcome) => {
       vi.useFakeTimers()
       const first = createFakeClient()
-      const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+      const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
       const createClient = vi.fn(() => first.client)
       const params: CreateHubLikeParams = {
         runtime: createClockRuntime(),
@@ -3083,7 +3116,7 @@ describe('denial connection identity', () => {
 
 test('a receive refusal during first open preserves the denial for its caller', async () => {
   vi.useFakeTimers()
-  const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+  const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
   const first = createFakeClient()
   const second = createFakeClient()
   first.refuseChannel(denial)
@@ -3121,7 +3154,7 @@ test('a pending denial pauses an already scheduled reconnect', async () => {
   const second = createFakeClient({
     subscribeError: () => {
       if (requests++ === 0)
-        return new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+        return new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
       return response.promise
     },
   })
@@ -3148,7 +3181,7 @@ test('a pending denial pauses an already scheduled reconnect', async () => {
     await vi.advanceTimersByTimeAsync(0)
     second.endChannel()
     await vi.advanceTimersByTimeAsync(0)
-    response.resolve(new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }))
+    response.resolve(new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })))
     await vi.advanceTimersByTimeAsync(200)
     expect(createClient).toHaveBeenCalledTimes(2)
     decision.resolve(true)
@@ -3199,7 +3232,7 @@ describe('denial and reconnect scheduling', () => {
       setTimeout(
         () =>
           refused.refuseChannel(
-            new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }),
+            new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
           ),
         endAt,
       )
@@ -3234,7 +3267,7 @@ describe('denial and reconnect scheduling', () => {
       const first = createFakeClient()
       const refused = createFakeClient({
         subscribeError: () =>
-          new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }),
+          new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
       })
       const healthy = createFakeClient()
       const createClient = vi
@@ -3294,7 +3327,7 @@ describe('denial and reconnect scheduling', () => {
           void (async () => {
             for (let i = 0; i < ticks; i++) await Promise.resolve()
             second.refuseChannel(
-              new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }),
+              new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
             )
           })()
         },
@@ -3410,20 +3443,20 @@ describe('denial quiesces asynchronous work', () => {
             outcomes.push('success')
           },
           (error: unknown) => {
-            outcomes.push(String(error))
+            outcomes.push(getErrorDetails(error)?.reason ?? String(error))
           },
         )
         await vi.advanceTimersByTimeAsync(0)
         expect(proof).toHaveBeenCalledTimes(1)
         const requests = first.requests.length
-        first.refuseChannel(new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }))
+        first.refuseChannel(
+          new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
+        )
         await vi.advanceTimersByTimeAsync(0)
         signed.resolve('signed')
         await vi.advanceTimersByTimeAsync(0)
         expect(first.requests).toHaveLength(requests)
-        expect(outcomes).toEqual(
-          operation === 'subscribe' ? [] : ['Error: hub-like connection replaced during request'],
-        )
+        expect(outcomes).toEqual(operation === 'subscribe' ? [] : ['HUB_CONNECTION_REPLACED'])
         decision.resolve(true)
         await vi.advanceTimersByTimeAsync(200)
         await pending
@@ -3446,7 +3479,7 @@ describe('denial quiesces asynchronous work', () => {
       subscribeError: async (topicID) => {
         await subscriptions.promise
         return topicID === 'busy'
-          ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+          ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
           : undefined
       },
     })
@@ -3473,7 +3506,9 @@ describe('denial quiesces asynchronous work', () => {
       await adapter.subscribe({ subscriberDID: 'device', topicID: 'busy' })
       first.endChannel()
       await vi.advanceTimersByTimeAsync(20)
-      second.refuseChannel(new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }))
+      second.refuseChannel(
+        new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
+      )
       await vi.advanceTimersByTimeAsync(0)
       subscriptions.resolve()
       await vi.advanceTimersByTimeAsync(0)
@@ -3514,7 +3549,9 @@ test('retryNow preserves the remaining backoff during a sleeping attempt denial'
     await adapter.subscribe({ subscriberDID: 'device', topicID: 'kept' })
     first.endChannel()
     await vi.advanceTimersByTimeAsync(20)
-    second.refuseChannel(new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }))
+    second.refuseChannel(
+      new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
+    )
     await vi.advanceTimersByTimeAsync(0)
     const retry = req(adapter.retryNow)()
     await vi.advanceTimersByTimeAsync(10)
@@ -3536,7 +3573,7 @@ test.each([0, 1])(
   async (ticks) => {
     vi.useFakeTimers()
     const decision = defer<boolean>()
-    const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+    const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
     const first = createFakeClient({
       onCreateChannel: () => {
         void (async () => {
@@ -3595,14 +3632,14 @@ test.each([0, 1])(
 test('a pending topic denial discards frames from the refused client', async () => {
   vi.useFakeTimers()
   const decision = defer<boolean>()
-  const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+  const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
   const first = createFakeClient()
   let attempts = 0
   const second = createFakeClient({
     subscribeError: (topicID) => {
       if (topicID === 'answered') return
       return attempts++ === 0
-        ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+        ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
         : denial
     },
   })
@@ -3661,7 +3698,7 @@ test('a pending topic denial discards frames from the refused client', async () 
 
 test('late channel rejection cannot contaminate a replacement channel', async () => {
   vi.useFakeTimers()
-  const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+  const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
   const first = createFakeClient()
   let attempts = 0
   const second = createFakeClient({
@@ -3669,7 +3706,7 @@ test('late channel rejection cannot contaminate a replacement channel', async ()
     subscribeError: (topicID) => {
       if (topicID === 'answered') return
       return attempts++ === 0
-        ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+        ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
         : denial
     },
   })
@@ -3776,7 +3813,9 @@ test.each([false, true])(
       const stream = adapter.receive({ subscriberDID: 'device' })
       await vi.advanceTimersByTimeAsync(0)
       if (insideHandler)
-        first.refuseChannel(new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' }))
+        first.refuseChannel(
+          new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' })),
+        )
       else await adapter.dispose()
       await vi.advanceTimersByTimeAsync(10000)
       expect(events).toEqual([{ type: 'connected' }])
@@ -3798,7 +3837,7 @@ test('retryNow reports false when its topic request finishes after replacement',
     subscribeError: (topicID) => {
       if (topicID === 'answered') return
       return attempts++ === 0
-        ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+        ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
         : response.promise
     },
   })
@@ -3852,8 +3891,8 @@ test('a denial late in a topic retry batch cannot terminate its replacement', as
       const count = (counts.get(topicID) ?? 0) + 1
       counts.set(topicID, count)
       return count > 1 && topicID === 'denied'
-        ? new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Stale denial' })
-        : new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Busy' })
+        ? new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Stale denial' }))
+        : new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'Busy' }))
     },
   })
   const healthy = createFakeClient()
@@ -3908,7 +3947,7 @@ describe('first-open recovery gate', () => {
     async (when) => {
       vi.useFakeTimers()
       const decision = defer<boolean>()
-      const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+      const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
       const failure = when === 'ordinary backoff' ? new Error('Offline') : denial
       const healthy = createFakeClient()
       const createClient = vi
@@ -3992,7 +4031,7 @@ describe('first-open recovery gate', () => {
       const createClient = vi
         .fn(() => healthy.client)
         .mockImplementationOnce(() => {
-          throw new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+          throw new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
         })
       const adapter = createHubLike({
         runtime: createClockRuntime(),
@@ -4033,7 +4072,7 @@ test('retryNow waiters settle with one denied attempt across repeated repairs', 
   const firstDecision = defer<boolean>()
   const secondDecision = defer<boolean>()
   const initial = createFakeClient()
-  const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+  const denial = new RequestError(EnkakuErrors.params('ACCESS_DENIED', { message: 'Denied' }))
   const createClient = vi
     .fn((): Client<HubProtocol> => {
       throw denial
@@ -4211,9 +4250,9 @@ test.each(['transient', 'authentication'])(
       subscribeError: () =>
         refuse
           ? kind === 'transient'
-            ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'busy' })
+            ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'busy' }))
             : new ServerAuthenticationError({
-                code: ErrorCodes.REPLY_INVALID_SIGNATURE,
+                reason: 'REPLY_INVALID_SIGNATURE',
                 expected: 'server',
               })
           : undefined,
@@ -4347,7 +4386,9 @@ test.each(['reject', 'abort', 'release'] as const)(
     let refuse = true
     const fake = createFakeClient({
       subscribeError: () =>
-        refuse ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'busy' }) : undefined,
+        refuse
+          ? new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'busy' }))
+          : undefined,
     })
     const topics = new TopicSubscriptions({
       pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
@@ -4409,10 +4450,10 @@ test.each([true, false])('subscription accounting matrix with signalled=%s', asy
       isDisposed: () => false,
     })
     if (action === 'transient')
-      failure = new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'busy' })
+      failure = new RequestError(EnkakuErrors.params('HANDLER_LIMIT', { message: 'busy' }))
     if (action === 'transport') failure = new Error('socket closed')
     if (action === 'permanent')
-      failure = new RequestError({ code: HUB_ERROR_CODES.retentionExceeded, message: 'too long' })
+      failure = new RequestError(HubErrors.params('RETENTION_EXCEEDED', { message: 'too long' }))
     const subscribing = topics.subscribe('matrix', {
       ownerSignal: signalled ? owner.signal : undefined,
       requireBound: 'chain',
@@ -4621,7 +4662,11 @@ test.each(['first', 'reconnect', 'automatic retry', 'retryNow'] as const)(
     try {
       await adapter.subscribe({ subscriberDID: identity.id, topicID: healthy })
       if (path === 'first') {
-        await expect(subscribe()).rejects.toBeInstanceOf(TopicDeniedError)
+        await expect(subscribe()).rejects.toMatchObject({
+          name: 'RequestError',
+          code: 'KM04',
+          data: { reason: 'TOPIC_DENIED' },
+        })
         expect(failed()).toHaveLength(0)
       } else {
         await subscribe()
@@ -4636,7 +4681,14 @@ test.each(['first', 'reconnect', 'automatic retry', 'retryNow'] as const)(
         if (path === 'retryNow') await adapter.retryNow()
         await vi.waitFor(() => {
           expect(failed()).toHaveLength(path === 'reconnect' ? 1 : 2)
-          expect(failed().at(-1)).toMatchObject({ topicID, error: expect.any(TopicDeniedError) })
+          expect(failed().at(-1)).toMatchObject({
+            topicID,
+            error: expect.objectContaining({
+              name: 'RequestError',
+              code: 'KM04',
+              data: { reason: 'TOPIC_DENIED' },
+            }),
+          })
         })
       }
       expect(adapter.connected).toBe(true)
@@ -4670,7 +4722,11 @@ test.each(['first', 'reconnect', 'automatic retry', 'retryNow'] as const)(
       failFetch = true
       await expect(
         adapter.fetchTopic({ subscriberDID: identity.id, topicID }),
-      ).rejects.toBeInstanceOf(TopicDeniedError)
+      ).rejects.toMatchObject({
+        name: 'RequestError',
+        code: 'KM04',
+        data: { reason: 'TOPIC_DENIED' },
+      })
       await publishingAdapter.publish({
         senderDID: publisher.id,
         topicID,
@@ -4720,12 +4776,16 @@ test('a refused receive connection still ends the adapter', async () => {
     await vi.waitFor(() => {
       expect(events).toContainEqual({
         type: 'disconnected',
-        error: expect.objectContaining({ code: HUB_ERROR_CODES.authorizationDenied }),
+        error: expect.objectContaining({
+          code: 'KM04',
+          data: { reason: 'AUTHORIZATION_DENIED' },
+        }),
       })
     })
     expect(adapter.connected).toBe(false)
     await expect(adapter.retryNow()).rejects.toMatchObject({
-      code: HUB_ERROR_CODES.authorizationDenied,
+      code: 'KM04',
+      data: { reason: 'AUTHORIZATION_DENIED' },
     })
   } finally {
     await adapter.dispose()
@@ -4735,10 +4795,9 @@ test('a refused receive connection still ends the adapter', async () => {
 
 describe('unsubscribing after a topic refusal', () => {
   const topicDenied = (): RequestError =>
-    new RequestError({
-      code: HUB_ERROR_CODES.topicDenied,
-      message: 'Not authorized to subscribe to topic',
-    })
+    new RequestError(
+      HubErrors.params('TOPIC_DENIED', { message: 'Not authorized to subscribe to topic' }),
+    )
   const createTopics = (fake: FakeClient): TopicSubscriptions => {
     return new TopicSubscriptions({
       pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
@@ -4752,7 +4811,11 @@ describe('unsubscribing after a topic refusal', () => {
   test('a topic refused on first subscribe is released without a hub request', async () => {
     const fake = createFakeClient({ subscribeError: () => topicDenied() })
     const topics = createTopics(fake)
-    await expect(topics.subscribe('refused')).rejects.toBeInstanceOf(TopicDeniedError)
+    await expect(topics.subscribe('refused')).rejects.toMatchObject({
+      name: 'RequestError',
+      code: 'KM04',
+      data: { reason: 'TOPIC_DENIED' },
+    })
     const sent = fake.requests.length
     expect(topics.release('refused')).toBe(false)
     await topics.remove('refused')
@@ -4776,4 +4839,245 @@ describe('unsubscribing after a topic refusal', () => {
       fake.requests.slice(generation).filter((r) => r.procedure === 'hub/v1/subscribe'),
     ).toHaveLength(1)
   })
+})
+
+test('closing a pending subscribe defers the retained topic until the next connection', async () => {
+  const first = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  const second = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  let connections = 0
+  const subscriberDID = 'did:test:device'
+  const adapter = createHubLike({
+    runtime: createClockRuntime(),
+    localDID: subscriberDID,
+    createClient: () =>
+      new Client<HubProtocol>({ transport: ++connections === 1 ? first.client : second.client }),
+    backoffBaseMs: 1,
+    backoffMaxMs: 1,
+    backoffJitter: 0,
+  })
+  const topicID = wireTopic('defer')
+  const requests: Array<unknown> = []
+  const serving = (async () => {
+    for await (const { payload } of second.server) {
+      if (payload.typ !== 'request') continue
+      requests.push(payload)
+      await second.server.write(
+        createUnsignedToken({
+          payload: { typ: 'result', rid: payload.rid, val: { subscribed: true, generation: '1' } },
+        }),
+      )
+    }
+  })()
+  try {
+    const pending = adapter.subscribe({ subscriberDID, topicID })
+    expect((await first.server.read()).value?.payload.typ).toBe('channel')
+    expect((await first.server.read()).value?.payload).toMatchObject({
+      prc: 'hub/v1/subscribe',
+      prm: { topicID },
+    })
+    await first.dispose()
+    await expect(pending).resolves.toBeUndefined()
+    expect(connections).toBe(2)
+    expect(requests[0]).toMatchObject({ prc: 'hub/v1/subscribe', prm: { topicID } })
+  } finally {
+    await adapter.dispose()
+    await Promise.all([first.dispose(), second.dispose()])
+    await serving
+  }
+})
+
+test.each([
+  [403, 'HTTP_DENIED'],
+  [503, 'HTTP_OUTCOME_UNKNOWN'],
+  [429, 'HTTP_LIMITED'],
+] as const)(
+  'direct subscribe rejects HTTP %i with %s while receive stays open',
+  async (status, reason) => {
+    const subscriberDID = 'did:test:device'
+    const attempts: Array<string> = []
+    const fetch: Fetch = async (_, init) => {
+      if (typeof init?.body === 'string') {
+        const { payload } = decodeMessage<AnyClientMessageOf<HubProtocol>>(JSON.parse(init.body))
+        if (payload.typ === 'channel')
+          return new Response(new ReadableStream(), {
+            headers: { 'enkaku-session-id': 'test', 'content-type': 'text/event-stream' },
+          })
+        if (payload.typ === 'request' && payload.prc === 'hub/v1/subscribe') {
+          const { topicID } = payload.prm
+          const retry = attempts.includes(topicID)
+          attempts.push(topicID)
+          if (!retry) return new Response(null, { status })
+          return Response.json(
+            encodeMessage(
+              createUnsignedToken({
+                payload: {
+                  typ: 'result',
+                  rid: payload.rid,
+                  val: { subscribed: true, generation: '1' },
+                },
+              }),
+            ),
+          )
+        }
+      }
+      return new Response(null, { status: 204 })
+    }
+    const connect = () =>
+      new Client<HubProtocol>({
+        transport: new ClientTransport<HubProtocol>({ url: 'https://example.test', fetch }),
+      })
+    const client = connect()
+    let connections = 0
+    const request = vi.spyOn(client, 'request')
+    const adapter = createHubLike({
+      runtime: createClockRuntime(),
+      localDID: subscriberDID,
+      createClient: () => (++connections === 1 ? client : connect()),
+      backoffBaseMs: 1,
+      backoffMaxMs: 1,
+    })
+    const owned = wireTopic('owned')
+    const unowned = wireTopic('unowned')
+    try {
+      for (const topicID of [owned, unowned]) {
+        const ownerSignal = topicID === owned ? new AbortController().signal : undefined
+        const pending = adapter.subscribe({ subscriberDID, topicID, ownerSignal })
+        const result = await Promise.race([
+          Promise.resolve(pending).catch((error: unknown) => error),
+          delay(1000),
+        ])
+        expect(result).toBeInstanceOf(RequestError)
+        expect(result).toMatchObject({ data: { reason, status } })
+        await expect(request.mock.results.at(-1)?.value).rejects.toBe(result)
+        expect(adapter.connected).toBe(true)
+      }
+      await expect(adapter.retryNow()).resolves.toBe(true)
+      expect(attempts).toEqual([owned, unowned, unowned])
+      await adapter.retryNow()
+      expect(attempts).toHaveLength(3)
+      await client.dispose()
+      await pollUntil({ predicate: () => connections === 2 && adapter.connected, timeoutMs: 1000 })
+      expect(attempts).toEqual([owned, unowned, unowned, unowned])
+    } finally {
+      await adapter.dispose()
+    }
+  },
+)
+
+test('remote TOPIC_NOT_BOUND rejects and keeps an unowned topic armed', async () => {
+  const transports = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  const client = new Client<HubProtocol>({ transport: transports.client })
+  const topics = new TopicSubscriptions({
+    getClient: () => client,
+    getConnection: () => 0,
+    isDisposed: () => false,
+    signal: new AbortController().signal,
+    pacer: { acquire: async () => {} },
+  })
+  const topicID = wireTopic('remote-conflict')
+  try {
+    const pending = topics.subscribe(topicID)
+    const request = (await transports.server.read()).value?.payload
+    if (request?.typ !== 'request') throw new Error('Expected request')
+    const { code, data } = HubErrors.params('TOPIC_NOT_BOUND')
+    await transports.server.write(
+      createUnsignedToken({
+        payload: { typ: 'error', rid: request.rid, code, data, msg: 'not bound' },
+      }),
+    )
+    await expect(pending).rejects.toBeInstanceOf(RequestError)
+    await expect(pending).rejects.toMatchObject({ code, data })
+    expect(topics.topics()).toEqual([topicID])
+  } finally {
+    await client.dispose()
+    await transports.dispose()
+  }
+})
+
+test('HTTP 403 on every retained subscribe schedules another reconnect without terminal denial', async () => {
+  const first = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  const onAccessDenied = vi.fn(async () => false)
+  let connections = 0
+  let refused = 0
+  const fetch: Fetch = async (_, init) => {
+    if (typeof init?.body === 'string') {
+      const { payload } = decodeMessage<{ payload: { typ: string; prc?: string } }>(
+        JSON.parse(init.body),
+      )
+      if (payload.typ === 'channel')
+        return new Response(new ReadableStream(), {
+          headers: { 'enkaku-session-id': 'test', 'content-type': 'text/event-stream' },
+        })
+      if (payload.prc === 'hub/v1/subscribe') {
+        refused++
+        return new Response(null, { status: 403 })
+      }
+    }
+    return new Response(null, { status: 204 })
+  }
+  const adapter = createHubLike({
+    runtime: createClockRuntime(),
+    localDID: 'did:test:device',
+    onAccessDenied,
+    createClient: () =>
+      new Client<HubProtocol>({
+        transport:
+          ++connections === 1
+            ? first.client
+            : new ClientTransport<HubProtocol>({ url: 'https://example.test', fetch }),
+      }),
+    backoffBaseMs: 40,
+    backoffMaxMs: 40,
+    backoffJitter: 0,
+  })
+  const queued = Promise.withResolvers<void>()
+  const events: Array<HubLikeEvent> = []
+  adapter.events?.on('status', (event) => {
+    events.push(event)
+    if (event.type === 'disconnected' && connections === 1) {
+      queued.resolve(
+        Promise.resolve(
+          adapter.subscribe({ subscriberDID: 'did:test:device', topicID: wireTopic('proxy') }),
+        ),
+      )
+    }
+  })
+  try {
+    adapter.receive({ subscriberDID: 'did:test:device' })
+    const channel = (await first.server.read()).value?.payload
+    if (channel?.typ !== 'channel') throw new Error('Expected receive channel')
+    await pollUntil({ predicate: () => adapter.connected, timeoutMs: 1000 })
+    await first.server.write(
+      createUnsignedToken({
+        payload: {
+          typ: 'error',
+          rid: channel.rid,
+          code: 'EK07',
+          data: { reason: 'HANDLER_LIMIT' },
+          msg: 'busy',
+        },
+      }),
+    )
+    await queued.promise
+    await pollUntil({ predicate: () => refused >= 2, timeoutMs: 2000 })
+    expect(connections).toBeGreaterThanOrEqual(3)
+    expect(events.filter((e) => e.type === 'reconnecting').length).toBeGreaterThanOrEqual(2)
+    await expect(adapter.retryNow()).resolves.toBe(false)
+    expect(onAccessDenied).not.toHaveBeenCalled()
+  } finally {
+    await adapter.dispose()
+    await first.dispose()
+  }
 })

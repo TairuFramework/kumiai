@@ -97,7 +97,7 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
           invite,
         }).then(() => undefined),
       ).rejects.toMatchObject({
-        reason: 'missing-holder-evidence',
+        detail: 'missing-holder-evidence',
       })
     } else if (path === 'receipt') {
       const forged = await rawAdd({ group: f.group, identity: f.device, binding: f.binding })
@@ -107,8 +107,8 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
           message: forged.message,
         }),
       ).rejects.toMatchObject({
-        reason: 'binding',
-        cause: { reason: 'missing-holder-evidence' },
+        detail: 'binding',
+        cause: { detail: 'missing-holder-evidence' },
       })
       expect(f.group.listMembers()).toHaveLength(1)
     } else {
@@ -117,7 +117,7 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
         identity: f.device,
         binding: f.binding,
       })
-      await expect(boundary.process()).rejects.toMatchObject({ reason: 'missing-holder-evidence' })
+      await expect(boundary.process()).rejects.toMatchObject({ detail: 'missing-holder-evidence' })
     }
   },
 )
@@ -223,7 +223,7 @@ test.each(['aud', 'cnf'] as const)('holderGrantMustNameLeafKey: %s', async (clai
       }),
       signaturePublicKey: f.device.writeKey.publicKey,
     }),
-  ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+  ).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
 })
 
 test('deniedHolderGrantRefused', async () => {
@@ -256,7 +256,7 @@ test('deniedHolderGrantRefused', async () => {
       invite,
     }),
   ).rejects.toMatchObject({
-    reason: 'denied-id',
+    detail: 'denied-id',
   })
 })
 
@@ -308,7 +308,7 @@ test.each(['signature', 'issuer', 'subject', 'chain', 'permission', 'lifetime'] 
         }),
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
-    ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+    ).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
   },
 )
 
@@ -331,8 +331,8 @@ test('missing evidence refused on a forged update', async () => {
     message: encode(mlsMessageEncoder, forged.commit),
   })
   await expect(processing).rejects.toMatchObject({
-    reason: 'binding',
-    cause: { reason: 'missing-holder-evidence' },
+    detail: 'binding',
+    cause: { detail: 'missing-holder-evidence' },
   })
   await expect(processing).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
   expect(f.group.listMembers()).toHaveLength(1)
@@ -345,7 +345,7 @@ test('public key package builder refuses missing evidence', async () => {
       fixtureOptions({ now: Date.now, identity: f.device, controller: f.binding }),
     ).then(() => undefined),
   ).rejects.toMatchObject({
-    reason: 'missing-holder-evidence',
+    detail: 'missing-holder-evidence',
   })
 })
 
@@ -381,8 +381,8 @@ test('external replacement refuses missing evidence', async () => {
   })
   const processing = author.processMessage({ message })
   await expect(processing).rejects.toMatchObject({
-    reason: 'binding',
-    cause: { reason: 'missing-holder-evidence' },
+    detail: 'binding',
+    cause: { detail: 'missing-holder-evidence' },
   })
   await expect(processing).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
 })
@@ -404,7 +404,7 @@ test.each(
       createKeyPackageBundle(
         fixtureOptions({ now: Date.now, identity: f.device, controller: binding }),
       ).then(() => undefined),
-    ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+    ).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
   } else if (path === 'Add build') {
     const bundle = await rawBundle({ group: f.group, identity: f.device, binding })
     const { invite } = await createInvite({
@@ -420,7 +420,7 @@ test.each(
         keyPackage: publicPackageBytes(bundle.publicPackage),
         invite,
       }).then(() => undefined),
-    ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+    ).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
   } else if (path === 'Add receipt') {
     const forged = await rawAdd({ group: f.group, identity: f.device, binding })
     const processing = f.group.processMessage({
@@ -428,14 +428,14 @@ test.each(
       message: forged.message,
     })
     await expect(processing).rejects.toMatchObject({
-      reason: 'binding',
-      cause: { reason: 'holder-evidence-mismatch' },
+      detail: 'binding',
+      cause: { detail: 'holder-evidence-mismatch' },
     })
     await expect(processing).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
     expect(f.group.listMembers()).toHaveLength(1)
   } else {
     const boundary = await welcomeBoundary({ group: f.group, identity: f.device, binding })
-    await expect(boundary.process()).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+    await expect(boundary.process()).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
   }
 })
 
@@ -489,10 +489,10 @@ test.each(['key-package build', 'Add receipt'] as const)(
         }),
       )
       await expect(building).rejects.toBeInstanceOf(LeafBindingError)
-      await expect(building).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+      await expect(building).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
       await expect(building).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
       await expect(building).rejects.toMatchObject({
-        cause: { reason: 'holder-evidence-mismatch' },
+        cause: { detail: 'holder-evidence-mismatch' },
       })
     } else {
       const forged = await rawAdd({ group: f.group, identity: f.device, binding })
@@ -502,13 +502,13 @@ test.each(['key-package build', 'Add receipt'] as const)(
       })
       await expect(processing).rejects.toBeInstanceOf(CommitRejectedError)
       await expect(processing).rejects.toMatchObject({
-        reason: 'binding',
-        cause: { reason: 'holder-evidence-mismatch' },
+        detail: 'binding',
+        cause: { detail: 'holder-evidence-mismatch' },
       })
       await expect(processing).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
       await expect(processing).rejects.toHaveProperty('cause.cause', expect.any(LeafBindingError))
       await expect(processing).rejects.toMatchObject({
-        cause: { cause: { reason: 'holder-evidence-mismatch' } },
+        cause: { cause: { detail: 'holder-evidence-mismatch' } },
       })
       expect(f.group.listMembers()).toHaveLength(1)
     }
@@ -537,7 +537,7 @@ test('expired holder grant refused on renewal', async () => {
     fixtureOptions({ identity: identityForGroup(f.group), now: Date.now, group: f.group, binding }),
   )
   await expect(renewing).rejects.toBeInstanceOf(LeafBindingError)
-  await expect(renewing).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+  await expect(renewing).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
   expect(f.group.epoch).toBe(epoch)
 })
 
@@ -576,8 +576,8 @@ test('expired holder grant refused on external replacement', async () => {
   const processing = author.processMessage({ message })
   await expect(processing).rejects.toBeInstanceOf(CommitRejectedError)
   await expect(processing).rejects.toMatchObject({
-    reason: 'binding',
-    cause: { reason: 'holder-evidence-mismatch' },
+    detail: 'binding',
+    cause: { detail: 'holder-evidence-mismatch' },
   })
   await expect(processing).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
   expect(author.epoch).toBe(epoch)
@@ -692,7 +692,7 @@ test('member holder grant over the group trustedGrantLifetime is refused', async
     }),
   )
   await expect(f.verify({ holderGrantDigest: rememberToken(holderGrant) })).rejects.toMatchObject({
-    reason: 'lifetime-cap',
+    detail: 'lifetime-cap',
   })
 })
 
@@ -705,7 +705,7 @@ test('longer holder grant does not lengthen the leaf', async () => {
     }),
   )
   await expect(f.verify({ capabilityDigest: rememberToken(capability) })).rejects.toMatchObject({
-    reason: 'lifetime-cap',
+    detail: 'lifetime-cap',
   })
 })
 
@@ -765,7 +765,7 @@ test.each([
           judging: () => ({ registry: f.registry, stage, mode: 'admit' }),
         },
       ),
-    ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+    ).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
   },
 )
 
@@ -794,7 +794,7 @@ test.each(['retain', 'rejudge'] as const)(
       { ...f.deps, judging: () => judging },
     )
     if (mode === 'retain') await expect(checking).resolves.toBeUndefined()
-    else await expect(checking).rejects.toMatchObject({ reason: 'member-unavailable' })
+    else await expect(checking).rejects.toMatchObject({ detail: 'member-unavailable' })
     await expect(
       f.verify(
         {
@@ -806,6 +806,6 @@ test.each(['retain', 'rejudge'] as const)(
           judging: () => judging,
         },
       ),
-    ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
+    ).rejects.toMatchObject({ detail: 'holder-evidence-mismatch' })
   },
 )

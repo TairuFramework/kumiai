@@ -556,7 +556,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
         })
       } else {
         expect(rejection).toBeInstanceOf(RevokeProofError)
-        expect(rejection).toMatchObject({ reason })
+        expect(rejection).toMatchObject({ detail: reason })
       }
     },
   )
@@ -649,11 +649,11 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
       if (!(rejection instanceof CommitRejectedError)) throw new Error('Expected commit rejection')
       expect(isControllerLog(asControllerLog(proof))).toBe(reason !== 'malformed-device')
       if (reason === 'malformed-device') {
-        expect(rejection.reason).toBe('invalid')
+        expect(rejection.detail).toBe('invalid')
         expect(rejection.cause).toBeUndefined()
       } else {
         expect(rejection.cause).toBeInstanceOf(RevokeProofError)
-        expect(rejection.cause).toMatchObject({ reason })
+        expect(rejection.cause).toMatchObject({ detail: reason })
       }
       expect(members.joined.epoch).toBe(epoch)
     },

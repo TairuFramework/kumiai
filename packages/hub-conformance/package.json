@@ -35,7 +35,8 @@
   "dependencies": {
     "@kumiai/hub-chain": "workspace:^",
     "@kumiai/hub-protocol": "workspace:^",
-    "@sozai/codec": "catalog:"
+    "@sozai/codec": "catalog:",
+    "@sozai/error": "catalog:"
   },
   "devDependencies": {
     "vitest": "catalog:"

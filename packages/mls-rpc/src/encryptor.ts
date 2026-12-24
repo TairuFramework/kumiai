@@ -8,11 +8,14 @@ import {
   type HubFrame,
   type MailboxHub,
   RetiredFrameError,
+  TunnelErrors,
 } from '@kumiai/hub-tunnel'
-import { type GroupHandle, isGenerationExpired, readMessageEpoch } from '@kumiai/mls'
+import { isGenerationExpired, readMessageEpoch } from '@kumiai/mls'
 import { blake3 } from '@noble/hashes/blake3.js'
 import { defer } from '@sozai/async'
 import { toB64 } from '@sozai/codec'
+
+import type { ReceiveFn } from './registry-types.js'
 
 export type DecryptFailure = {
   groupID: string
@@ -21,11 +24,8 @@ export type DecryptFailure = {
 }
 
 export type MLSEncryptorRegistry = {
-  withSenderHandle<T>(groupID: string, fn: (handle: GroupHandle) => Promise<T>): Promise<T>
-  withReceiveHandle<T>(
-    groupID: string,
-    fn: (handle: GroupHandle) => Promise<{ result: T; accepted: number }>,
-  ): Promise<T>
+  encrypt(params: { groupID: string; plaintext: Uint8Array }): Promise<Uint8Array>
+  withReceiveHandle<T>(groupID: string, fn: ReceiveFn<T>): Promise<T>
   groupEpoch?(groupID: string): number | null | undefined
   onEpochChanged?(
     listener: (groupID: string, epoch: number, members?: ReadonlySet<string>) => void,
@@ -100,6 +100,19 @@ function replyID(frame: HubFrame): string | null {
     : null
 }
 
+type OpenedFrame = { payload: Uint8Array; senderDID: string | undefined; current: boolean }
+type OpenedFrameParams = OpenedFrame & { peerPresent: boolean }
+type OpenAttempt =
+  | { kind: 'duplicate' }
+  | ({ kind: 'opened'; digest: string } & OpenedFrame)
+  | { kind: 'failed'; error: unknown }
+type OpenOutcome = { ok: true; bytes: Uint8Array } | { ok: false; error: unknown }
+type SettleAttemptParams = {
+  attempt: OpenAttempt
+  ciphertext: Uint8Array
+  peerPresent: boolean
+}
+
 export class MLSEncryptor implements Encryptor {
   #registry: MLSEncryptorRegistry
   #groupID: string
@@ -125,9 +138,7 @@ export class MLSEncryptor implements Encryptor {
 
   async encrypt(plaintext: Uint8Array): Promise<Uint8Array> {
     const frame = decodeFrame(plaintext)
-    const encrypted = await this.#registry.withSenderHandle(this.#groupID, (handle) =>
-      handle.encrypt({ plaintext }),
-    )
+    const encrypted = await this.#registry.encrypt({ groupID: this.#groupID, plaintext })
     if (this.#role === 'dialer') {
       const rid = requestID(frame)
       if (rid !== null) {
@@ -267,6 +278,71 @@ export class MLSEncryptor implements Encryptor {
     return promise
   }
 
+  #settleAttempt({ attempt, ciphertext, peerPresent }: SettleAttemptParams): OpenOutcome {
+    if (attempt.kind === 'duplicate')
+      return { ok: false, error: new DuplicateFrameError('frame already opened') }
+    try {
+      if (attempt.kind === 'failed') throw attempt.error
+      const { digest, payload, senderDID, current } = attempt
+      rememberOpened(this.#memory().opened, digest)
+      this.#checkOpened({ payload, senderDID, current, peerPresent })
+      return { ok: true, bytes: payload }
+    } catch (error) {
+      if (TunnelErrors.isDirect(error, 'FRAME_RETIRED')) return { ok: false, error }
+      this.#registry.reportDecryptFailure?.({
+        groupID: this.#groupID,
+        ...epochOf(ciphertext),
+        error,
+      })
+      return {
+        ok: false,
+        error: isGenerationExpired(error)
+          ? new ExpiredFrameError('frame key is no longer retained', { cause: error })
+          : error,
+      }
+    }
+  }
+
+  #checkOpened({ payload, senderDID, current, peerPresent }: OpenedFrameParams): void {
+    if (senderDID !== undefined && normalizeDID(senderDID) !== this.#peerDID)
+      throw new Error('MLS sender does not match hub publisher')
+    if (!peerPresent) {
+      this.clear()
+      this.#closeForRemoval?.()
+      throw new Error('MLS peer is no longer a group member')
+    }
+    const frame = decodeFrame(payload)
+    const rid = replyID(frame)
+    if (senderDID === undefined || !current) {
+      if (
+        this.#role === 'dialer' &&
+        frame.kind === 'session-end' &&
+        this.#outstanding.has(frame.sessionID)
+      ) {
+        this.#retireSession(frame.sessionID)
+      }
+      if (
+        this.#role !== 'dialer' ||
+        rid === null ||
+        !this.#outstanding.get(frame.sessionID)?.has(rid)
+      ) {
+        if (senderDID !== undefined && this.#wasGivenUp(frame))
+          throw new RetiredFrameError('frame is for a request or session the dialer retired')
+        throw new Error('MLS stale or nameless frame is not an outstanding reply')
+      }
+    }
+    if (this.#role === 'dialer' && frame.kind === 'session-end')
+      this.#retireSession(frame.sessionID)
+    if (
+      this.#role === 'dialer' &&
+      rid !== null &&
+      frame.kind === 'message' &&
+      (frame.body.payload.typ === 'result' || frame.body.payload.typ === 'error')
+    ) {
+      this.#retireRequest(frame.sessionID, rid)
+    }
+  }
+
   #flush(): void {
     this.#flushScheduled = false
     const batch = this.#pending.splice(0)
@@ -274,79 +350,41 @@ export class MLSEncryptor implements Encryptor {
       for (let offset = 0; offset < batch.length; offset += 64) {
         const chunk = batch.slice(offset, offset + 64)
         const outcomes = await this.#registry.withReceiveHandle(this.#groupID, async (handle) => {
-          const results: Array<{ ok: true; bytes: Uint8Array } | { ok: false; error: unknown }> = []
           const { opened } = this.#memory()
-          for (const item of chunk) {
-            const digest = toB64(blake3(item.ciphertext))
+          const attempts: Array<OpenAttempt> = []
+          for (const { ciphertext } of chunk) {
+            const digest = toB64(blake3(ciphertext))
             if (opened.has(digest)) {
-              results.push({ ok: false, error: new DuplicateFrameError('frame already opened') })
+              attempts.push({ kind: 'duplicate' })
               continue
             }
             try {
-              const epoch = readMessageEpoch(item.ciphertext)
-              const { payload, senderDID } = await handle.decrypt({ message: item.ciphertext })
-              rememberOpened(opened, digest)
-              if (senderDID !== undefined && normalizeDID(senderDID) !== this.#peerDID)
-                throw new Error('MLS sender does not match hub publisher')
-              if (handle.findMemberLeafIndex(this.#peerDID) === undefined) {
-                this.clear()
-                this.#closeForRemoval?.()
-                throw new Error('MLS peer is no longer a group member')
-              }
-              const current = epoch !== undefined && epoch === handle.epoch
-              const frame = decodeFrame(payload)
-              if (senderDID === undefined || !current) {
-                if (
-                  this.#role === 'dialer' &&
-                  frame.kind === 'session-end' &&
-                  this.#outstanding.has(frame.sessionID)
-                ) {
-                  this.#retireSession(frame.sessionID)
-                }
-                const rid = replyID(frame)
-                if (
-                  this.#role !== 'dialer' ||
-                  rid === null ||
-                  !this.#outstanding.get(frame.sessionID)?.has(rid)
-                ) {
-                  if (senderDID !== undefined && this.#wasGivenUp(frame))
-                    throw new RetiredFrameError(
-                      'frame is for a request or session the dialer retired',
-                    )
-                  throw new Error('MLS stale or nameless frame is not an outstanding reply')
-                }
-              }
-              if (this.#role === 'dialer' && frame.kind === 'session-end')
-                this.#retireSession(frame.sessionID)
-              const rid = replyID(frame)
-              if (
-                this.#role === 'dialer' &&
-                rid !== null &&
-                frame.kind === 'message' &&
-                (frame.body.payload.typ === 'result' || frame.body.payload.typ === 'error')
-              ) {
-                this.#retireRequest(frame.sessionID, rid)
-              }
-              results.push({ ok: true, bytes: payload })
+              const epoch = readMessageEpoch(ciphertext)
+              const { payload, senderDID } = await handle.decrypt({ message: ciphertext })
+              attempts.push({
+                kind: 'opened',
+                digest,
+                payload,
+                senderDID,
+                current: epoch !== undefined && epoch === handle.epoch,
+              })
             } catch (error) {
-              if (error instanceof RetiredFrameError) {
-                results.push({ ok: false, error })
-                continue
-              }
-              results.push({
-                ok: false,
-                error: isGenerationExpired(error)
-                  ? new ExpiredFrameError('frame key is no longer retained', { cause: error })
-                  : error,
-              })
-              this.#registry.reportDecryptFailure?.({
-                groupID: this.#groupID,
-                ...epochOf(item.ciphertext),
-                error,
-              })
+              attempts.push({ kind: 'failed', error })
             }
           }
-          return { result: results, accepted: results.filter((outcome) => outcome.ok).length }
+          const peerPresent = handle.findMemberLeafIndex(this.#peerDID) !== undefined
+          return {
+            finish: () => {
+              const results = attempts.map((attempt, index) =>
+                this.#settleAttempt({
+                  attempt,
+                  ciphertext: (chunk[index] as (typeof chunk)[number]).ciphertext,
+                  peerPresent,
+                }),
+              )
+              return { result: results, accepted: results.filter((outcome) => outcome.ok).length }
+            },
+          }
         })
         outcomes.forEach((outcome, index) => {
           const item = chunk[index] as (typeof batch)[number]

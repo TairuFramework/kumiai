@@ -180,7 +180,7 @@ test('resetRemovedDeviceRefusedWithOldGenerationEvidence', async () => {
       enacted: [],
       requireAdmin: false,
     }),
-  ).rejects.toMatchObject({ reason: 'denied-id' })
+  ).rejects.toMatchObject({ detail: 'denied-id' })
   const welcome = await welcomeBoundary({ group, identity: target, binding: old })
   await expect(welcome.process()).rejects.toThrow()
 })
@@ -225,7 +225,7 @@ test('authentication validateCredential agrees with checkBinding for reset evide
           leaf: ownedLeaf(bundle.publicPackage.leafNode),
         }),
       ).rejects.toMatchObject({
-        reason: 'denied-id',
+        detail: 'denied-id',
       })
   }
 })
@@ -258,7 +258,7 @@ test('subjectRevokedDeviceStillRefused', async () => {
       group: result.result.newGroup,
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
-  ).rejects.toMatchObject({ reason: 'denied-id' })
+  ).rejects.toMatchObject({ detail: 'denied-id' })
   expect(
     await acceptsCredential(engineContext(result.result.newGroup).authService, {
       credential: bundle.publicPackage.leafNode.credential,
@@ -300,7 +300,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
   ).rejects.toMatchObject({
-    reason: 'denied-id',
+    detail: 'denied-id',
   })
   expect(
     await acceptsCredential(engineContext(group).authService, {
@@ -521,7 +521,7 @@ test('resetThenSubjectRevokedStaysTerminal', async () => {
       group: result.result.newGroup,
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
-  ).rejects.toMatchObject({ reason: 'denied-id' })
+  ).rejects.toMatchObject({ detail: 'denied-id' })
   const plain = await registryApply({
     tokens: fixtureLookup(),
     verified: {
@@ -723,7 +723,7 @@ test('ordinary Add refuses expired post-reset evidence', async () => {
       enacted: [],
       requireAdmin: false,
     }),
-  ).rejects.toMatchObject({ reason: 'lapsed' })
+  ).rejects.toMatchObject({ detail: 'lapsed' })
 })
 
 test('authentication refuses reset readmission under a different genuine controller', async () => {
@@ -773,6 +773,6 @@ test('authentication refuses reset readmission under a different genuine control
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
   ).rejects.toMatchObject({
-    reason: 'controller-mismatch',
+    detail: 'controller-mismatch',
   })
 })

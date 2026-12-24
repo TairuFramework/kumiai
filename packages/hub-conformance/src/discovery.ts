@@ -1,10 +1,6 @@
-import {
-  RetentionExceededError,
-  SubscriptionQuotaExceededError,
-  TopicDeniedError,
-} from '@kumiai/hub-protocol'
 import { expect, test } from 'vitest'
 
+import { hasHubReason } from './hub-error.js'
 import type { HubStoreConformanceParams } from './index.js'
 
 export function testHubStoreDiscoveryConformance(params: HubStoreConformanceParams): void {
@@ -21,13 +17,13 @@ export function testHubStoreDiscoveryConformance(params: HubStoreConformancePara
     for (const discovery of ['other', 'owner'] as const) {
       await expect(
         store.subscribe({ subscriberDID: 'reader', topicID: 'discovery', discovery }),
-      ).rejects.toThrow(new TopicDeniedError('Not authorized to subscribe to topic'))
+      ).rejects.toSatisfy(hasHubReason('TOPIC_DENIED', 'Not authorized to subscribe to topic'))
     }
     await store.unsubscribe(input)
     expect(await store.getDiscoveryOwner({ topicID: 'discovery' })).toBe('owner')
     await expect(
       store.subscribe({ subscriberDID: 'reader', topicID: 'discovery', discovery: 'other' }),
-    ).rejects.toThrow(TopicDeniedError)
+    ).rejects.toSatisfy(hasHubReason('TOPIC_DENIED'))
     await store.subscribe({ subscriberDID: 'reader', topicID: 'discovery' })
     await store.subscribe({ subscriberDID: 'reader', topicID: 'unowned', discovery: 'other' })
   })
@@ -93,7 +89,7 @@ export function testHubStoreDiscoveryConformance(params: HubStoreConformancePara
         discovery: 'owner',
         retention: params.maxRetention + 1,
       }),
-    ).rejects.toThrow(RetentionExceededError)
+    ).rejects.toSatisfy(hasHubReason('RETENTION_EXCEEDED'))
     expect(await store.getDiscoveryOwner({ topicID: 'discovery' })).toBe(null)
     expect(await store.getSubscribers({ topicID: 'discovery' })).toEqual(['reader'])
   })
@@ -113,7 +109,7 @@ export function testHubStoreDiscoveryConformance(params: HubStoreConformancePara
       }
       await expect(
         store.subscribe({ subscriberDID: 'owner', topicID: 'discovery', discovery: 'owner' }),
-      ).rejects.toThrow(SubscriptionQuotaExceededError)
+      ).rejects.toSatisfy(hasHubReason('SUBSCRIPTION_QUOTA'))
       expect(await store.getDiscoveryOwner({ topicID: 'discovery' })).toBe(null)
       expect(await store.getSubscribers({ topicID: 'discovery' })).toEqual(['reader'])
       expect(

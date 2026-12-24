@@ -83,6 +83,8 @@ The host owns reconnection. `dispose()` closes all lanes without unsubscribing d
 The same bound applies to unmatched frames. Past it, the lane drops the oldest local copy without acknowledging it, so a reconnect can redeliver that durable frame. The lane and its consumers stay live.
 An overflowing consumer fails with `BackpressureError`, leaving other consumers live and lost frames unacknowledged.
 
+Use `TunnelErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
+
 ## Authenticated chain adapters
 
 `LogHub.chain` is optional. `@kumiai/hub-client` exposes it when `createHubLike` receives

@@ -59,7 +59,7 @@ test('restored handle takes its own admission from the replayed ledger', async (
     const restored = await restoreFromState({ ...params, ledgerEntries })
     expect(restored.sendAdmission()).toMatchObject({ admissible: false, reason: 'lapsed' })
     await expect(restored.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
-      reason: 'lapsed',
+      detail: 'lapsed',
     })
     expect(ledgerEntries).toEqual([...joined.ledgerTokens, floor])
   } finally {

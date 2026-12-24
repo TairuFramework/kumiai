@@ -1,7 +1,10 @@
 import type { SignedEvent } from '@kokuin/controller'
 import type { SignedHubStatement } from '@kumiai/hub-chain'
+import { HubChainErrors } from '@kumiai/hub-chain'
+import { CodedError } from '@sozai/error'
 
 import type { RotationTranscript, SignedRotation } from './commit.js'
+import { PeerErrors } from './error-registry.js'
 
 export type GroupCryptoExportSecretParams = {
   label: string
@@ -73,12 +76,17 @@ export type FrameEpochErrorParams = {
   handleEpoch: number
 }
 
-export class FrameEpochError extends Error {
+export class FrameEpochError extends CodedError {
   #frameEpoch: number
   #handleEpoch: number
 
-  constructor({ frameEpoch, handleEpoch }: FrameEpochErrorParams) {
-    super(`frame epoch ${frameEpoch} differs from handle epoch ${handleEpoch}`)
+  constructor({ frameEpoch, handleEpoch }: FrameEpochErrorParams, options?: ErrorOptions) {
+    super(
+      PeerErrors.params('FRAME_EPOCH_MISMATCH', {
+        ...options,
+        message: `frame epoch ${frameEpoch} differs from handle epoch ${handleEpoch}`,
+      }),
+    )
     this.name = 'FrameEpochError'
     this.#frameEpoch = frameEpoch
     this.#handleEpoch = handleEpoch
@@ -104,15 +112,15 @@ export type PendingAppFrames = {
   complete(id: string): Promise<void>
 }
 
-export class AppFrameStorageError extends Error {
+export class AppFrameStorageError extends CodedError {
   constructor(message: string, options?: ErrorOptions) {
-    super(message, options)
+    super(PeerErrors.params('APP_FRAME_STORAGE_FAILED', { ...options, message }))
     this.name = 'AppFrameStorageError'
   }
 }
 
 export function isFrameAhead(error: unknown): error is FrameEpochError {
-  if (!(error instanceof Error) || error.name !== 'FrameEpochError') return false
+  if (!PeerErrors.isDirect(error, 'FRAME_EPOCH_MISMATCH')) return false
   const { frameEpoch, handleEpoch } = error as FrameEpochError
   return (
     typeof frameEpoch === 'number' && typeof handleEpoch === 'number' && frameEpoch > handleEpoch
@@ -120,7 +128,7 @@ export function isFrameAhead(error: unknown): error is FrameEpochError {
 }
 
 export function isAppFrameStorageError(error: unknown): error is AppFrameStorageError {
-  return error instanceof Error && error.name === 'AppFrameStorageError'
+  return PeerErrors.isDirect(error, 'APP_FRAME_STORAGE_FAILED')
 }
 
 export function sortPendingAppFrames(records: Array<PendingAppFrame>): Array<PendingAppFrame> {
@@ -286,7 +294,7 @@ export type GroupMLS = {
 }
 
 export function isMissingLedgerEntries(error: unknown): boolean {
-  return error instanceof Error && error.name === 'MissingLedgerEntriesError'
+  return HubChainErrors.isDirect(error, 'LEDGER_ENTRIES_MISSING')
 }
 
 export type HubEpochKey = { epoch: number; publicKey: Uint8Array }

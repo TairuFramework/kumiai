@@ -7,6 +7,7 @@ import {
   createRegistryHandleAccess,
   createRotationSigner,
   GroupHandleRegistry,
+  GroupStateErrors,
   simpleHandleAccess,
   withRotationSigner,
 } from '@kumiai/mls-rpc'
@@ -377,8 +378,8 @@ test('a refused replacement precondition has a generic access error', async () =
     precondition: () => async () => false,
   })
   const next = await access.read((handle) => handle.clone())
-  await expect(access.replace({ next, guard: async () => {} })).rejects.toEqual(
-    new Error('Group state precondition refused'),
+  await expect(access.replace({ next, guard: async () => {} })).rejects.toSatisfy((error) =>
+    GroupStateErrors.isDirect(error, 'GROUP_STATE_PRECONDITION_REFUSED'),
   )
 })
 

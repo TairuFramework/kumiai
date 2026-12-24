@@ -126,7 +126,7 @@ for (const authorityFirst of [false, true]) {
         })
         await expect(
           client.proveChain({ proof: toB64(encodeSignedHubStatement(alienProof.signed)) }),
-        ).rejects.toMatchObject({ code: 'HUB_INVALID_STATEMENT' })
+        ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_STATEMENT' } })
         await client.subscribe({ topicID })
         const shortClient = connect(undefined)
         await shortClient.subscribe({ topicID })

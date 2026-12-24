@@ -1,9 +1,11 @@
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { commitLedgerEntries } from '@kumiai/mls'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import { getErrorDetails } from '@sozai/error'
 import { getLogger } from '@sozai/log'
 import { expect, test, vi } from 'vitest'
 
+import type { DeviceGroup } from '../src/device-types.js'
 import {
   AnchoredHubChangeError,
   GroupForgottenError,
@@ -11,18 +13,21 @@ import {
   HubChangeUnsupportedError,
   HubChangingError,
   HubUnavailableError,
+  ShutdownError,
 } from '../src/errors.js'
 import type { GroupRecord } from '../src/records.js'
 import {
   active,
   addMember,
   addReceipt,
+  cleanup,
   commitValue,
   countOpen,
   hubURL,
   onHub,
   onLocalLog,
   otherURL,
+  type Protocols,
   rejoinInvite,
   setup,
   values,
@@ -169,7 +174,7 @@ test('a storage error in the restart is reported and retryHubs starts the group'
   })
   await group.setHub({ hub: hubURL })
   expect(changed).toHaveBeenCalledOnce()
-  expect(failed).toHaveBeenCalledOnce()
+  await waitFor(() => expect(failed).toHaveBeenCalledOnce())
   expect(device.failedGroups()).toEqual([{ groupID: group.id, error: expect.any(Error) }])
   expect(group.hubURL).toBe(hubURL)
   expect(group.health()).toMatchObject({ running: false, blocked: { reason: 'failed' } })
@@ -317,15 +322,20 @@ test('an admitted message is accepted before the group stops and is sent once', 
   f.faults.put = async () => {}
   const changing = group.setHub({ hub: hubURL })
   await waitFor(() => expect(f.observed.refusals).toHaveLength(1))
-  await expect(app.dispatch('note', { data: { text: 'refused' } })).rejects.toBeInstanceOf(
-    HubChangingError,
-  )
+  await expect(app.dispatch('note', { data: { text: 'refused' } })).rejects.toMatchObject({
+    name: HubChangingError.name,
+    reason: 'HUB_CHANGING',
+  })
   expect(f.observed.stops).toEqual([])
   expect(await f.unsent(group.id)).toEqual([])
   gate.resolve()
   await sending
   await changing
   await app.dispatch('note', { data: { text: 'after' } })
+  expect(f.observed.stops[0]).toMatchObject({
+    name: HubChangingError.name,
+    reason: 'HUB_CHANGE_INTERRUPTED',
+  })
   await waitFor(() => expect(f.delivered).toEqual(['held', 'after']))
   expect(await f.unsent(group.id)).toEqual([])
   await onHub(f, group)
@@ -338,14 +348,83 @@ test('a message during the switch is refused, leaves no entry and can be sent ag
   await active(group)
   const app = group.protocol('app')
   f.faults.detach = async () => {
-    await expect(app.dispatch('note', { data: { text: 'again' } })).rejects.toBeInstanceOf(
-      HubChangingError,
-    )
+    await expect(app.dispatch('note', { data: { text: 'again' } })).rejects.toMatchObject({
+      name: HubChangingError.name,
+      reason: 'HUB_CHANGING',
+    })
     expect(await f.unsent(group.id)).toEqual([])
   }
   await group.setHub({ hub: hubURL })
   await app.dispatch('note', { data: { text: 'again' } })
   await waitFor(() => expect(f.delivered).toEqual(['again']))
+  await onHub(f, group)
+}, 60_000)
+
+async function expectRefused(group: DeviceGroup<Protocols>, reason: string) {
+  const build = vi.fn(async () => {
+    throw new Error('The commit was built')
+  })
+  const calls = {
+    commit: group.commit({ build }),
+    recover: group.recover(),
+    retryDelivery: group.retryDelivery(),
+  }
+  for (const [name, call] of Object.entries(calls)) {
+    const error = await call.catch((error: unknown) => error)
+    expect({ name, details: getErrorDetails(error) }).toMatchObject({
+      name,
+      details: { reason, category: 'unavailable' },
+    })
+  }
+  expect(build).not.toHaveBeenCalled()
+}
+
+test('calls made while the hub switches are refused and build nothing', async () => {
+  const f = await setup()
+  const { device } = await f.open()
+  const group = await device.createGroup()
+  await active(group)
+  const detached = vi.fn(() => expectRefused(group, 'HUB_CHANGING'))
+  f.faults.detach = detached
+  await group.setHub({ hub: hubURL })
+  expect(detached).toHaveBeenCalledOnce()
+  await onHub(f, group)
+}, 60_000)
+
+test('calls made while a group rejoins are refused, and a running call reports an unknown outcome', async () => {
+  let rejoining: (() => Promise<void>) | undefined
+  const joined = vi.fn(async () => {
+    await rejoining?.()
+  })
+  const f = await setup({ hooks: { joined } })
+  const { device } = await f.open()
+  const group = await device.createGroup()
+  await active(group)
+  const invite = await rejoinInvite({ f, device, group, url: hubURL })
+  const entered = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const running = group
+    .commit({
+      build: async () => {
+        entered.resolve()
+        await released.promise
+        throw new Error('The commit was stopped')
+      },
+    })
+    .catch((error: unknown) => {
+      released.resolve()
+      return error
+    })
+  await entered.promise
+  const refused = vi.fn(() => expectRefused(group, 'GROUP_REJOINING'))
+  rejoining = refused
+  await device.join(invite)
+  expect(refused).toHaveBeenCalledOnce()
+  expect(getErrorDetails(await running)).toMatchObject({
+    reason: 'GROUP_REJOIN_INTERRUPTED',
+    category: 'outcomeUnknown',
+  })
+  await active(group)
   await onHub(f, group)
 }, 60_000)
 
@@ -363,9 +442,9 @@ test('a message that is never accepted ends the change before the group stops', 
   const sending = group.protocol('app').dispatch('note', { data: { text: 'slow' } })
   await entered.promise
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const refused = expect(group.setHub({ hub: hubURL })).rejects.toThrow(
-    'Group messages are still being sent',
-  )
+  const refused = expect(group.setHub({ hub: hubURL })).rejects.toMatchObject({
+    reason: 'GROUP_SENDS_PENDING',
+  })
   await waitFor(() => expect(f.observed.refusals).toHaveLength(1))
   await vi.advanceTimersByTimeAsync(30_000)
   await refused
@@ -408,7 +487,7 @@ test('a started commit finishes before the change and a later one is refused', a
   await waitFor(() => expect(f.observed.holds).toHaveLength(1))
   const refusal = commitValue(f, group, 'refused')
   await expect(refusal).rejects.toBeInstanceOf(HubChangingError)
-  await expect(refusal).rejects.toMatchObject({ groupID: group.id })
+  await expect(refusal).rejects.toMatchObject({ groupID: group.id, reason: 'HUB_CHANGING' })
   expect((await f.read(group.id)).designatedHubURL).toBeNull()
   gate.resolve()
   await Promise.all([started, changing])
@@ -544,7 +623,10 @@ test('an unreachable hub rejects after the limit and leaves the local log in use
   await f.hub.asked
   await vi.advanceTimersByTimeAsync(29_999)
   expect(settled).not.toHaveBeenCalled()
-  const refused = expect(changing).rejects.toBeInstanceOf(HubUnavailableError)
+  const refused = expect(changing).rejects.toMatchObject({
+    name: HubUnavailableError.name,
+    reason: 'HUB_UNAVAILABLE',
+  })
   await vi.advanceTimersByTimeAsync(1)
   await refused
   const calls = f.hub.infoCalls
@@ -656,8 +738,11 @@ for (const action of ['forget', 'dispose'] as const) {
       if (action === 'forget') {
         expect(record.status).toBe('forgotten')
         expect(device.groups()).toEqual([])
+        expect(f.observed.stops.at(-1)).toMatchObject({ reason: 'GROUP_FORGET_INTERRUPTED' })
         if (step === 'check')
-          expect(result).toMatchObject({ reason: { name: GroupForgottenError.name } })
+          expect(result).toMatchObject({
+            reason: { name: GroupForgottenError.name, reason: 'GROUP_FORGOTTEN' },
+          })
         else expect(result.status).toBe('fulfilled')
       } else if (step === 'switch') {
         expect(result.status).toBe('fulfilled')
@@ -753,3 +838,33 @@ test('a crash after any write leaves one log source and loses no message', async
   }
   expect(boundaries).toBeGreaterThan(2)
 }, 120_000)
+
+test('a failed device shutdown lists every group and hub failure in one place', async () => {
+  const f = await setup()
+  const { device } = await f.open()
+  const first = await device.createGroup()
+  const second = await device.createGroup()
+  await Promise.all([active(first), active(second)])
+  await first.setHub({ hub: hubURL })
+  await second.setHub({ hub: otherURL })
+  await Promise.all([active(first), active(second)])
+  const failures = ['hub', 'other', 'group'].map((name) => new Error(`${name} failed to close`))
+  const [hubFailure, otherFailure, groupFailure] = failures
+  f.hub.onDispose = () => {
+    throw hubFailure
+  }
+  f.other.onDispose = () => {
+    throw otherFailure
+  }
+  f.observed.beforeStopped = async () => {
+    f.observed.beforeStopped = async () => {}
+    throw groupFailure
+  }
+  cleanup.length = 0
+  const error = await device.dispose().catch((error: unknown) => error)
+  expect(error).toBeInstanceOf(ShutdownError)
+  if (!(error instanceof ShutdownError)) return
+  expect(getErrorDetails(error)).toMatchObject({ code: 'KM01', reason: 'SHUTDOWN_FAILED' })
+  expect(new Set(error.errors)).toEqual(new Set(failures))
+  expect(error.errors).toHaveLength(3)
+}, 60_000)

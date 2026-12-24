@@ -126,7 +126,7 @@ test('member authority and effect helpers are available through the package entr
         claim: { kind: 'deny', did: member.did, ref: { chainIndex: 0 } },
         genFloor: 0,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
+  ).rejects.toThrow(expect.objectContaining({ detail: 'no-rev' }))
   expect(
     await cascadeOf({
       resolveControllerChain: fixtureResolveControllerChain,

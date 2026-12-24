@@ -257,7 +257,7 @@ test('external replacement reports denied subjects as invalid and tree-time regr
       message: regression,
     }),
   ).rejects.toMatchObject({
-    reason: 'floor',
+    detail: 'floor',
   })
   const message = await lowLevelExternal({
     group: author,
@@ -287,7 +287,7 @@ test('external replacement reports denied subjects as invalid and tree-time regr
     },
   })
   await author.applyLedgerEntries([token])
-  await expect(author.processMessage({ message })).rejects.toMatchObject({ reason: 'invalid' })
+  await expect(author.processMessage({ message })).rejects.toMatchObject({ detail: 'invalid' })
 })
 
 test('opening checks signature, token kind and signed bindings even inside a valid HPKE seal', async () => {

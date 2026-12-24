@@ -35,6 +35,7 @@ export {
   type UploadLastResortKeyPackageParams,
   type WireTransition,
 } from './client.js'
+export { HubClientErrors } from './error-registry.js'
 export {
   HubIdentityChangedError,
   HubProtocolError,
@@ -47,6 +48,7 @@ export {
   type CreateHubClientOptions,
   createHTTPHubClient,
 } from './http-client.js'
+export { isHubReply, isReplyAuthenticationFailure } from './hub-errors.js'
 export { type FetchHubInfoParams, fetchHubInfo, type HubInfo } from './hub-info.js'
 export {
   type AuthenticatedHubParams,
@@ -67,9 +69,9 @@ export { createPeerScopedHubView, type PeerScopedHubViewParams } from './peer-sc
 export {
   createRequestPacer,
   HUB_REQUEST_PACE,
+  isRateLimited,
   type RequestPacer,
   type RequestPacerParams,
-  rateLimitCode,
 } from './request-pacer.js'
 export {
   createSenderScopedHubView,

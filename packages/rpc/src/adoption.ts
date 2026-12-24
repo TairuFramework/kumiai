@@ -1,6 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import { deriveChainID } from '@kumiai/hub-chain'
-import { HUB_ERROR_CODES, hubErrorCodeOf, NodeUnknownError } from '@kumiai/hub-protocol'
+import { getHubErrorReason, NodeUnknownError } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 
 import {
@@ -162,13 +162,13 @@ export function createAdoptionCoordinator(
       error instanceof AdoptionProtocolError ||
       error instanceof ControllerMismatchError ||
       error instanceof RollbackSuspectedError ||
-      hubErrorCodeOf(error) === HUB_ERROR_CODES.epochKeyMismatch
+      getHubErrorReason(error) === 'EPOCH_KEY_MISMATCH'
     if (blocking) {
       securityBlock = true
       recoveryPending = false
       state = 'blocked'
       open?.abort.abort()
-      if (candidate != null && hubErrorCodeOf(error) === HUB_ERROR_CODES.epochKeyMismatch) {
+      if (candidate != null && getHubErrorReason(error) === 'EPOCH_KEY_MISMATCH') {
         deliver([
           {
             groupID: params.groupID,

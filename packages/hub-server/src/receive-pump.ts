@@ -1,5 +1,5 @@
 import type { FetchResult, HubStore, StoredMessage, ViewExpectation } from '@kumiai/hub-protocol'
-import { NodeUnknownError, StaleViewError } from '@kumiai/hub-protocol'
+import { HubErrors, NodeUnknownError } from '@kumiai/hub-protocol'
 
 import type { ChainCache } from './chain-cache.js'
 
@@ -137,7 +137,7 @@ export class ReceivePump {
       .catch((error: unknown) => {
         if (this.#params.active()) {
           this.#params.report(error)
-          if (!(error instanceof NodeUnknownError)) this.#params.finish()
+          if (!HubErrors.isDirect(error, 'NODE_UNKNOWN')) this.#params.finish()
         }
       })
       .finally(() => {
@@ -184,7 +184,7 @@ export class ReceivePump {
             ...(from == null ? {} : { from }),
           })
         } catch (error) {
-          if (!(error instanceof StaleViewError)) throw error
+          if (!HubErrors.isDirect(error, 'STALE_VIEW')) throw error
           this.#rerun = true
           break
         }

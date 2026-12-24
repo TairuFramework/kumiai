@@ -279,7 +279,7 @@ test('DID batch authentication accepts valid credentials and exposes typed bindi
     service.validateCredentialBatch([
       [{ credential, signaturePublicKey: other.writeKey.publicKey }],
     ]),
-  ).rejects.toMatchObject({ name: 'LeafBindingError', reason: 'identity-change' })
+  ).rejects.toMatchObject({ name: 'LeafBindingError', detail: 'identity-change' })
   expect(await service.validateCredential(credential, other.writeKey.publicKey)).toBe(false)
 })
 

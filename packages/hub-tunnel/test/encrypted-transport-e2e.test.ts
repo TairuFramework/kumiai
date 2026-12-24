@@ -172,7 +172,10 @@ test('encrypted session-end rejects the pending call before its deadline and all
       if (sessionID === 'failed') {
         await offline.promise
         hub.simulateConnected()
-        await expect(pending).rejects.toBe('TransportDisposed')
+        await expect(pending).rejects.toMatchObject({
+          reason: 'CONNECTION_LOST',
+          message: 'Transport disposed',
+        })
       } else {
         await expect(pending).resolves.toEqual({ msg: 'hi' })
       }

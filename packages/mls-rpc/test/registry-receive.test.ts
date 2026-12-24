@@ -1,6 +1,7 @@
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import { createRegistryGroupCrypto, GroupHandleRegistryDisposedError } from '@kumiai/mls-rpc'
 import { APP_TOPIC_LABEL } from '@kumiai/rpc'
+import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -751,7 +752,7 @@ test('sender leases and explicit receive flush boundaries retain their persist c
     beforeBobSaves
   const beforeReserves = s.aliceMember.store.count('reserveSenderGenerations')
   const reserves = () => s.aliceMember.store.count('reserveSenderGenerations') - beforeReserves
-  const sender = vi.spyOn(aliceRegistry, 'withSenderHandle')
+  const sender = vi.spyOn(aliceRegistry, 'encrypt')
   const receive = vi.spyOn(bobRegistry, 'withReceiveHandle')
   const frames: Array<Uint8Array> = []
   for (let index = 0; index < 384; index++)
@@ -808,9 +809,10 @@ test('a receive callback that finishes after dispose is rejected and its frame s
   const groupID = g.groupID
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const frame = await sender.registry.withSenderHandle(groupID, (h) =>
-    h.encrypt({ plaintext: new TextEncoder().encode('message') }),
-  )
+  const frame = await sender.registry.encrypt({
+    groupID,
+    plaintext: new TextEncoder().encode('message'),
+  })
   const receive = receiver.registry.withReceiveHandle(groupID, async (h) => {
     entered.resolve()
     await release.promise
@@ -841,4 +843,52 @@ test('a receive callback that finishes after dispose is rejected and its frame s
     await restarted.dispose()
     for (const member of g.members) await member.registry.dispose()
   }
+})
+
+test('a reload keeps frames spent that no write has stored yet', async () => {
+  const s = await setup()
+  const { groupID, aliceRegistry, bobRegistry } = s
+  const crypto = async (registry: typeof bobRegistry) =>
+    createRegistryGroupCrypto({
+      registry,
+      groupID,
+      initialEpoch: await currentEpoch(registry, groupID),
+      runtime: createRuntime(),
+    })
+  const bobCrypto = await crypto(bobRegistry)
+  const frame = await (await crypto(aliceRegistry)).wrap({ bytes: new Uint8Array([7]) })
+  await bobCrypto.unwrap({ bytes: frame })
+  await bobRegistry.reload(groupID)
+  await expect((await crypto(bobRegistry)).unwrap({ bytes: frame })).rejects.toThrow()
+  await expect((await crypto(s.restart())).unwrap({ bytes: frame })).rejects.toThrow()
+})
+
+const StorageErrors = defineErrors('ST', { CONNECTION_DOWN: 'unavailable' })
+
+test('a reload keeps the cached state until a failed receiver write has been saved', async () => {
+  const s = await setup()
+  const { groupID, aliceRegistry, bobRegistry } = s
+  const crypto = async (registry: typeof bobRegistry) =>
+    createRegistryGroupCrypto({
+      registry,
+      groupID,
+      initialEpoch: await currentEpoch(registry, groupID),
+      runtime: createRuntime(),
+    })
+  const bobCrypto = await crypto(bobRegistry)
+  const frame = await (await crypto(aliceRegistry)).wrap({ bytes: new Uint8Array([7]) })
+  await bobCrypto.unwrap({ bytes: frame })
+  let down = true
+  s.bobMember.store.intercept('save', (save) => async (params) => {
+    if (down) throw StorageErrors.create('CONNECTION_DOWN')
+    return await save(params)
+  })
+  const { dropped } = await bobRegistry.reload(groupID)
+  await expect(bobCrypto.unwrap({ bytes: frame })).rejects.toThrow()
+  down = false
+  await s.scheduler.runNext()
+  await s.scheduler.runNext()
+  await dropped
+  await expect(bobCrypto.unwrap({ bytes: frame })).rejects.toThrow()
+  await expect((await crypto(s.restart())).unwrap({ bytes: frame })).rejects.toThrow()
 })

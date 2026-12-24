@@ -1,4 +1,4 @@
-import { Client, RequestError } from '@enkaku/client'
+import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
@@ -9,7 +9,7 @@ import {
   testAckConformance,
   testLogHubConformance,
 } from '@kumiai/hub-conformance'
-import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
+import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { createSharedHub } from '@kumiai/hub-tunnel'
@@ -103,15 +103,6 @@ function createWireLogHub(options: {
         : {}),
     }
   }
-  async function request<T>(call: PromiseLike<T>): Promise<T> {
-    try {
-      return await call
-    } catch (error) {
-      if (error instanceof RequestError)
-        throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
-      throw error
-    }
-  }
   wireDisposals.push(async () => {
     await hub.server.dispose()
     await Promise.all(transports.map((connection) => connection.dispose()))
@@ -122,37 +113,33 @@ function createWireLogHub(options: {
       subscribe: async ({ subscriberDID: did, topicID: label, ...subscription }) => {
         subscription.ownerSignal?.throwIfAborted()
         const proof = await subscription.proof?.()
-        await request(client(did).subscribe({ ...subscription, topicID: topic(label), proof }))
+        await client(did).subscribe({ ...subscription, topicID: topic(label), proof })
       },
       unsubscribe: async ({ subscriberDID: did, topicID: label }) => {
-        await request(client(did).unsubscribe({ topicID: topic(label) }))
+        await client(did).unsubscribe({ topicID: topic(label) })
       },
       publish: async (params) => {
         const proof = await params.proof?.()
-        return await request(
-          client(params.senderDID).publish({
-            ...params,
-            topicID: topic(params.topicID),
-            proof,
-            ...(params.transition != null ? { rotation: toB64(params.transition.rotation) } : {}),
-            ...(params.transition?.handover != null
-              ? { handover: toB64(params.transition.handover) }
-              : {}),
-            ...(params.transition?.delegation != null
-              ? { delegation: toB64(params.transition.delegation) }
-              : {}),
-          }),
-        )
+        return await client(params.senderDID).publish({
+          ...params,
+          topicID: topic(params.topicID),
+          proof,
+          ...(params.transition != null ? { rotation: toB64(params.transition.rotation) } : {}),
+          ...(params.transition?.handover != null
+            ? { handover: toB64(params.transition.handover) }
+            : {}),
+          ...(params.transition?.delegation != null
+            ? { delegation: toB64(params.transition.delegation) }
+            : {}),
+        })
       },
       fetchTopic: async (params) => {
         const proof = await params.proof?.()
-        const result = await request(
-          client(params.subscriberDID).fetchTopic({
-            ...params,
-            topicID: topic(params.topicID),
-            proof,
-          }),
-        )
+        const result = await client(params.subscriberDID).fetchTopic({
+          ...params,
+          topicID: topic(params.topicID),
+          proof,
+        })
         return { ...result, messages: result.messages.map(message) }
       },
       receive: ({ subscriberDID: did }) => {

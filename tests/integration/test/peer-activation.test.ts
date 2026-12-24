@@ -10,7 +10,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { HUB_ERROR_CODES, hubErrorFromCode } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import type { HubPublishTransition } from '@kumiai/hub-tunnel'
 import type { GroupHandle, SerializedGroupState } from '@kumiai/mls'
 import {
@@ -1280,7 +1280,7 @@ test.each(['ordinary', 'registry'] as const)(
         bound: true,
         proof,
       }),
-    ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'PROOF_REQUIRED' } })
     expect(removedMemberAcceptedSends).toBe(0)
   },
 )
@@ -1428,7 +1428,10 @@ test.each(['ordinary', 'registry'] as const)(
             ledgerEntries: [token],
             carriedTokens: offline.carriedTokens,
           })
-          await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_NODE_UNKNOWN' })
+          await expect(bob.peer.resync()).rejects.toMatchObject({
+            code: 'KM05',
+            data: { reason: 'NODE_UNKNOWN' },
+          })
         }
       }
       const parent = (await bob.stores.stores.anchorStore.load())?.proved
@@ -1637,8 +1640,7 @@ test.each(['ordinary', 'registry'] as const)(
               subscribe: async (request) => {
                 if (request.topicID === commitID && request.retention != null) {
                   if (!measuring)
-                    throw hubErrorFromCode({
-                      code: HUB_ERROR_CODES.authorizationDenied,
+                    throw HubErrors.create('AUTHORIZATION_DENIED', {
                       message: 'Explicitly refused retained commit subscription',
                     })
                   order.push('rearm')
@@ -1723,7 +1725,10 @@ test.each(['ordinary', 'registry'] as const)(
         },
       })
       await refused.promise
-      await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+      await expect(bob.peer.resync()).rejects.toMatchObject({
+        code: 'KM04',
+        data: { reason: 'AUTHORIZATION_DENIED' },
+      })
       const savedParent = (await bob.stores.stores.anchorStore.load())?.proved
       if (savedParent == null) throw new Error('Missing authenticated parent coverage')
       await bob.outbox.putCommitCursor({
@@ -1760,7 +1765,10 @@ test.each(['ordinary', 'registry'] as const)(
           ledgerEntries: [token],
           carriedTokens: offline.carriedTokens,
         })
-        await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_NODE_UNKNOWN' })
+        await expect(bob.peer.resync()).rejects.toMatchObject({
+          code: 'KM05',
+          data: { reason: 'NODE_UNKNOWN' },
+        })
       }
       const parent = (await bob.stores.stores.anchorStore.load())?.proved
       if (parent == null) throw new Error('Missing installed recovery parent')
@@ -1774,7 +1782,10 @@ test.each(['ordinary', 'registry'] as const)(
       if (head == null) throw new Error('Missing retained parent commit')
       await f.wire.store.trim({ topicID: commitID, before: `${head}~` })
       if (!rendezvousOnly)
-        await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+        await expect(bob.peer.resync()).rejects.toMatchObject({
+          code: 'KM04',
+          data: { reason: 'AUTHORIZATION_DENIED' },
+        })
       measuring = true
       try {
         expect(await bob.peer.recover()).toMatchObject({ advanced: true })
@@ -2480,8 +2491,7 @@ test.each(['ordinary', 'registry'] as const)(
               ...chain,
               prove: async (request) => {
                 if (!propagated)
-                  throw hubErrorFromCode({
-                    code: HUB_ERROR_CODES.nodeUnknown,
+                  throw HubErrors.create('NODE_UNKNOWN', {
                     message: 'Child not propagated',
                   })
                 return chain.prove(request)
@@ -2491,7 +2501,10 @@ test.each(['ordinary', 'registry'] as const)(
         },
       },
     })
-    await expect(joined.peer.resync()).rejects.toMatchObject({ code: 'HUB_NODE_UNKNOWN' })
+    await expect(joined.peer.resync()).rejects.toMatchObject({
+      code: 'KM05',
+      data: { reason: 'NODE_UNKNOWN' },
+    })
     expect((await joined.stores.stores.anchorStore.load())?.proved).toBeNull()
     expect(
       joined.notices.filter(

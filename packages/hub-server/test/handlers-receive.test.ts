@@ -7,7 +7,6 @@ import type {
   HubStore,
   StoredMessage,
 } from '@kumiai/hub-protocol'
-import { HUB_ERROR_CODES } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
@@ -72,7 +71,7 @@ describe('hub/v1/receive connect gate', () => {
       handlers['hub/v1/receive'](
         receiveCtx({ acks: ackStream([]), writable: collectingWritable(written) }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
 
     expect(registry.isWriterBound(DID)).toBe(false)
     expect(registry.getClient(DID)).toBeUndefined()

@@ -1,13 +1,19 @@
 import { type StoredMessage, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 import { createKeyedQueue } from '@sozai/async'
+import { CodedError } from '@sozai/error'
 import type { Logger } from '@sozai/log'
 
+import { DeviceErrors } from './error-registry.js'
 import type { LocalLogStore } from './storage.js'
 
-export class LocalLogChainUnsupportedError extends Error {
+export class LocalLogChainUnsupportedError extends CodedError {
   constructor() {
-    super('The local log hub does not support topic chains')
+    super(
+      DeviceErrors.params('LOCAL_LOG_CHAIN_UNSUPPORTED', {
+        message: 'The local log hub does not support topic chains',
+      }),
+    )
     this.name = 'LocalLogChainUnsupportedError'
   }
 }

@@ -1,6 +1,6 @@
 import { deriveChainID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
-import { HUB_ERROR_CODES, hubErrorFromCode, TopicNotBoundError } from '@kumiai/hub-protocol'
+import { HubErrors, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores, FakeHub } from '@kumiai/rpc-testing'
 import { defer } from '@sozai/async'
@@ -537,11 +537,10 @@ test('mismatched bind replies cannot establish binding evidence', async () => {
   expect(f.notice).not.toHaveBeenCalled()
 })
 
-test.each([HUB_ERROR_CODES.staleEpoch, HUB_ERROR_CODES.superseded])(
+test.each(['STALE_EPOCH', 'SUPERSEDED'] as const)(
   'a refused binding triggers installed status without replacing the original error (%s)',
-  async (code) => {
-    const error = hubErrorFromCode({ code, message: 'Authenticated bind refusal' })
-    if (error == null) throw new Error('Missing refusal error')
+  async (reason) => {
+    const error = HubErrors.create(reason, { message: 'Authenticated bind refusal' })
     let triggered = 0
     const f = fixture({
       bindError: error,
@@ -559,8 +558,7 @@ test.each([HUB_ERROR_CODES.staleEpoch, HUB_ERROR_CODES.superseded])(
 test('an aborted binding ignores a late authenticated refusal', async () => {
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const error = hubErrorFromCode({ code: HUB_ERROR_CODES.superseded, message: 'Late bind refusal' })
-  if (error == null) throw new Error('Missing refusal error')
+  const error = HubErrors.create('SUPERSEDED', { message: 'Late bind refusal' })
   let triggered = 0
   const f = fixture({
     bindError: error,

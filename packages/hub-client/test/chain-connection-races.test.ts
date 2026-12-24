@@ -70,7 +70,10 @@ for (const disposed of [false, true]) {
     try {
       const request = adapter.chain?.info({ chainID: 'A'.repeat(43) })
       if (request == null) throw new Error('Missing chain')
-      const rejected = expect(request).rejects.toThrow('connection replaced during request')
+      const rejected = expect(request).rejects.toMatchObject({
+        reason: 'HUB_CONNECTION_REPLACED',
+        message: 'hub-like connection replaced during request',
+      })
       await waiting.promise
       if (disposed) await adapter.dispose()
       else {
@@ -127,9 +130,9 @@ for (const refusal of [false, true]) {
           ? {
               ...binding,
               typ: 'error' as const,
-              code: 'HUB_NODE_UNKNOWN',
+              code: 'KM05',
               msg: 'missing',
-              data: {},
+              data: { reason: 'NODE_UNKNOWN' },
             }
           : { ...binding, typ: 'result' as const, val: { chainID: 'A'.repeat(43) } }
         await wire.server.write(await identity.signToken({ payload }))
@@ -142,7 +145,10 @@ for (const refusal of [false, true]) {
         genesis: new Uint8Array([1]),
       })
       if (request == null) throw new Error('Missing chain')
-      await expect(request).rejects.toThrow('connection replaced during request')
+      await expect(request).rejects.toMatchObject({
+        reason: 'HUB_REQUEST_INTERRUPTED',
+        message: 'hub-like connection replaced during request',
+      })
     } finally {
       await adapter.dispose()
       await wire.dispose()
@@ -212,13 +218,22 @@ test('a request invalidated during host repair never reaches the still-live old 
       genesis: new Uint8Array([1]),
     })
     if (request == null) throw new Error('Missing chain')
-    const rejected = expect(request).rejects.toThrow('connection replaced during request')
+    const rejected = expect(request).rejects.toMatchObject({
+      reason: 'HUB_CONNECTION_REPLACED',
+      message: 'hub-like connection replaced during request',
+    })
     await waiting.promise
     await expect.poll(() => channelID).toBeDefined()
     if (channelID == null) throw new Error('Missing channel')
     await wire.server.write(
       await identity.signToken({
-        payload: { typ: 'error', rid: channelID, code: 'EK02', msg: 'repair required', data: {} },
+        payload: {
+          typ: 'error',
+          rid: channelID,
+          code: 'EK04',
+          msg: 'repair required',
+          data: { reason: 'ACCESS_DENIED' },
+        },
       }),
     )
     await repairing.promise

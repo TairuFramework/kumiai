@@ -144,7 +144,7 @@ test.each(['author', 'receiver'] as const)(
             fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
           message: encode(mlsMessageEncoder, result.commit),
         }),
-      ).rejects.toMatchObject({ reason: 'invalid', cause: { reason: 'identity-change' } })
+      ).rejects.toMatchObject({ detail: 'invalid', cause: { detail: 'identity-change' } })
       expect(engineState(joined)).toBe(previous)
       expect(joined.ledgerTokens).not.toContain(token)
     } else {
@@ -191,7 +191,7 @@ test.each(['author', 'receiver'] as const)(
         }),
       )
       await expect(gate.postApply(result.newState as EngineState)).rejects.toMatchObject({
-        reason: 'identity-change',
+        detail: 'identity-change',
       })
       expect(engineState(author)).toBe(previous)
       expect(author.ledgerTokens).not.toContain(token)
@@ -241,7 +241,7 @@ test.each([99, 100])('processWelcome refuses an admitted leaf expiring at %s', a
     identity: bob,
     binding: await timedBinding({ identity: bob, iat: 90, exp }),
   })
-  await expect(fixture.process()).rejects.toMatchObject({ reason: 'lapsed' })
+  await expect(fixture.process()).rejects.toMatchObject({ detail: 'lapsed' })
 })
 
 describe('mandatory entry gates', () => {
@@ -322,7 +322,7 @@ describe('mandatory entry gates', () => {
       })
       const result = validateWelcomeTree(joined)
       if (lifetime === 86400) await expect(result).resolves.toBeUndefined()
-      else await expect(result).rejects.toMatchObject({ reason: 'lifetime-cap' })
+      else await expect(result).rejects.toMatchObject({ detail: 'lifetime-cap' })
     },
   )
 
@@ -405,7 +405,7 @@ describe('mandatory entry gates', () => {
         previous: ownedLeaf(previous.leaf),
       }),
     ).rejects.toMatchObject({
-      reason: 'identity-change',
+      detail: 'identity-change',
     })
   })
 
@@ -463,16 +463,16 @@ describe('path, clock and lapse gates', () => {
     const message = await rawApplication(setup.bob)
     const previous = engineState(setup.survivor)
     const persist = vi.fn()
-    await expect(setup.survivor.decrypt({ message })).rejects.toMatchObject({ reason: 'lapsed' })
+    await expect(setup.survivor.decrypt({ message })).rejects.toMatchObject({ detail: 'lapsed' })
     await expect(
       setup.survivor.decryptStaged({ message, opts: {}, persist }),
     ).rejects.toMatchObject({
-      reason: 'lapsed',
+      detail: 'lapsed',
     })
     expect(engineState(setup.survivor)).toBe(previous)
     expect(persist).not.toHaveBeenCalled()
     await expect(setup.bob.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
-      reason: 'lapsed',
+      detail: 'lapsed',
     })
   })
 
@@ -485,7 +485,7 @@ describe('path, clock and lapse gates', () => {
           fixtureCarriedTokens(encode(mlsMessageEncoder, stale.commit)),
         message: encode(mlsMessageEncoder, stale.commit),
       }),
-    ).rejects.toMatchObject({ reason: 'lapse' })
+    ).rejects.toMatchObject({ detail: 'lapse' })
     const renewal = await rawCommit({
       group: setup.bob,
       binding: await timedBinding({ identity: setup.bobIdentity, iat: 100, exp: 200 }),
@@ -525,7 +525,7 @@ describe('path, clock and lapse gates', () => {
         message,
         resolveCarriedTokens: async () => [...result.carriedTokens, ...bindingTokens(extra)],
       }),
-    ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'capability-invalid' } })
+    ).rejects.toMatchObject({ detail: 'binding', cause: { detail: 'capability-invalid' } })
     await setup.bob.processMessage({
       resolveCarriedTokens: async () => fixtureCarriedTokens(message),
       message,
@@ -685,7 +685,7 @@ describe('path, clock and lapse gates', () => {
         enacted: [token],
         requireAdmin: false,
       }),
-    ).rejects.toMatchObject({ reason: 'removes-mismatch' })
+    ).rejects.toMatchObject({ detail: 'removes-mismatch' })
     const result = await commitWithEntries({
       identity: identityForGroup(setup.author),
       group: setup.author,
@@ -738,7 +738,7 @@ describe('path, clock and lapse gates', () => {
         enacted: [token],
         requireAdmin: false,
       }),
-    ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
     const clocks = await Promise.all(
       [90, 95].map((time) =>
         signLedgerEntry({
@@ -760,7 +760,7 @@ describe('path, clock and lapse gates', () => {
         enacted: clocks,
         requireAdmin: false,
       }),
-    ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
   })
 })
 
@@ -810,8 +810,8 @@ describe('lifetime and admission boundaries', () => {
         else if (boundary === 'update')
           await expect(result).rejects.toMatchObject({
             name: 'CommitRejectedError',
-            reason: 'binding',
-            cause: { reason: 'lifetime-cap' },
+            detail: 'binding',
+            cause: { detail: 'lifetime-cap' },
           })
         else await expect(result).rejects.toThrow()
       }
@@ -873,8 +873,8 @@ describe('lifetime and admission boundaries', () => {
         else if (boundary === 'update')
           await expect(result).rejects.toMatchObject({
             name: 'CommitRejectedError',
-            reason: 'binding',
-            cause: { reason: 'lifetime-cap' },
+            detail: 'binding',
+            cause: { detail: 'lifetime-cap' },
           })
         else await expect(result).rejects.toThrow()
       }
@@ -891,7 +891,7 @@ describe('lifetime and admission boundaries', () => {
         message,
       }),
     ).rejects.toMatchObject({
-      reason: 'lapsed',
+      detail: 'lapsed',
     })
     expect(engineState(setup.survivor)).toBe(previous)
   })
@@ -1132,7 +1132,7 @@ describe('consensus history and composition', () => {
         resolveCarriedTokens: async () => fixtureCarriedTokens(message),
         message,
       }),
-    ).rejects.toMatchObject({ reason: 'floor' })
+    ).rejects.toMatchObject({ detail: 'floor' })
     const stale = await rawAdd({
       group: installed,
       identity: await agent(71),
@@ -1144,7 +1144,7 @@ describe('consensus history and composition', () => {
         message: stale.message,
       }),
     ).rejects.toMatchObject({
-      reason: 'floor',
+      detail: 'floor',
     })
   })
 
@@ -1166,7 +1166,7 @@ describe('consensus history and composition', () => {
         keyPackage: publicPackageBytes(bundle.bundle.publicPackage),
         capability: capability,
       }),
-    ).rejects.toMatchObject({ reason: 'controller-mismatch' })
+    ).rejects.toMatchObject({ detail: 'controller-mismatch' })
   })
 
   test('a lifecycle commit cannot change extensions under an accepting policy', async () => {
@@ -1188,7 +1188,7 @@ describe('consensus history and composition', () => {
           fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
         message: encode(mlsMessageEncoder, result.commit),
       }),
-    ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
+    ).rejects.toMatchObject({ name: 'CommitRejectedError', detail: 'invalid' })
   })
 })
 
@@ -1283,7 +1283,7 @@ test('a chained renewal that lowers tree time requires its preserving clock', as
         fixtureCarriedTokens(encode(mlsMessageEncoder, withoutClock.commit)),
       message: encode(mlsMessageEncoder, withoutClock.commit),
     }),
-  ).rejects.toMatchObject({ reason: 'floor' })
+  ).rejects.toMatchObject({ detail: 'floor' })
   expect(engineState(joined)).toBe(previous)
   const clock = await signLedgerEntry({
     identity,
@@ -1315,7 +1315,7 @@ test('a newer direct grant advances tree time and any member can remove a lapsed
   })
   expect(await treeTime({ group: fixture.author, controllerID })).toBe(201)
   await expect(fixture.author.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
-    reason: 'lapsed',
+    detail: 'lapsed',
   })
   const result = await rawCommit({
     group: fixture.joined,
@@ -1370,7 +1370,7 @@ test('a lifecycle external replacement is refused when its subject is denied', a
       resolveCarriedTokens: async () => fixtureCarriedTokens(message),
       message,
     }),
-  ).rejects.toMatchObject({ reason: 'invalid' })
+  ).rejects.toMatchObject({ detail: 'invalid' })
 })
 
 test('management capability expiry is judged against its controller tree time', async () => {
@@ -1410,7 +1410,7 @@ test('the gates decide before the caller policy', async () => {
       message: added.message,
       commitPolicy: caller,
     }),
-  ).rejects.toMatchObject({ reason: 'binding' })
+  ).rejects.toMatchObject({ detail: 'binding' })
   expect(caller).not.toHaveBeenCalled()
 })
 
@@ -1474,8 +1474,8 @@ test.each([
       else if (boundary === 'update')
         await expect(result).rejects.toMatchObject({
           name: 'CommitRejectedError',
-          reason: 'binding',
-          cause: { reason: 'lifetime-cap' },
+          detail: 'binding',
+          cause: { detail: 'lifetime-cap' },
         })
       else await expect(result).rejects.toThrow()
     }
@@ -1540,7 +1540,7 @@ test('two revoke proofs cannot share a commit', async () => {
       enacted: tokens,
       requireAdmin: false,
     }),
-  ).rejects.toMatchObject({ reason: 'effects-mismatch' })
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
 })
 
 test('delayed application frame gets the same verdict before and after a later renewal, removal and settlement', async () => {
@@ -1584,7 +1584,7 @@ test('delayed application frame gets the same verdict before and after a later r
       group: receiver,
       state: structuredClone(engineState(receiver)) as EngineState,
     })
-    await expect(copy.decrypt({ message: delayed })).rejects.toMatchObject({ reason: 'lapsed' })
+    await expect(copy.decrypt({ message: delayed })).rejects.toMatchObject({ detail: 'lapsed' })
   }
   await assertDelayed(advanced.newGroup)
   const renewal = await createRenew({

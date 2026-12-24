@@ -225,6 +225,7 @@ function recoveryPeer(params: {
   mls: GroupMLS
   onRecovery?: (event: RecoveryEvent) => void
   deadlineMs?: number
+  timeoutMs?: number
 }) {
   const { hub, identity, access, mls, onRecovery } = params
   return createGroupPeer<Protocols>({
@@ -245,7 +246,11 @@ function recoveryPeer(params: {
     },
     adoptJournalled: async () => {},
     onRecovery,
-    recovery: { timeoutMs: 100, deadlineMs: params.deadlineMs ?? 1000, getDelayMs: () => 0 },
+    recovery: {
+      timeoutMs: params.timeoutMs ?? 100,
+      deadlineMs: params.deadlineMs ?? 1000,
+      getDelayMs: () => 0,
+    },
   })
 }
 
@@ -475,6 +480,8 @@ test('an authoritative invalid refusal holds automatic recovery until explicit r
     identity: s.bob,
     access: s.access,
     mls: s.mls,
+    timeoutMs: 1000,
+    deadlineMs: 10_000,
     onRecovery: (event) => {
       events.push(event)
     },

@@ -1,4 +1,5 @@
 import type { GroupHealth } from './device-types.js'
+import { DeviceErrors } from './error-registry.js'
 import type { RecoveryState } from './recovery.js'
 
 export type GroupHealthFacts = {
@@ -22,11 +23,9 @@ export function groupHealth(facts: GroupHealthFacts): GroupHealth {
           ? { reason: 'hub' }
           : facts.settlementError != null
             ? {
-                reason:
-                  facts.settlementError instanceof Error &&
-                  facts.settlementError.name === 'SettlementHookError'
-                    ? 'hook'
-                    : 'settlement',
+                reason: DeviceErrors.isDirect(facts.settlementError, 'SETTLEMENT_HOOK_FAILED')
+                  ? 'hook'
+                  : 'settlement',
                 error: facts.settlementError,
               }
             : null

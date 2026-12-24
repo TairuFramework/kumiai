@@ -1,6 +1,7 @@
 import type { AppLane } from './app-lane.js'
 import type { LaneResult } from './commit.js'
 import type { GroupMLS } from './crypto.js'
+import { PeerErrors } from './error-registry.js'
 import { LogClosedError } from './errors.js'
 import { type CommitLane, lostCommitOf } from './peer-commit-lane.js'
 import type { PeerLane } from './peer-lane.js'
@@ -139,14 +140,19 @@ export function createClosedLog(params: ClosedLogParams): ClosedLog {
     state.consistencyBlock = null
     if (complete) await ledgerBootstrap.finishBootstrap(mls)
     if ((await commitLane.journal?.get()) != null || (await recoveryJournal.get()) != null)
-      throw new Error('The closed log still has an open journal entry')
+      throw PeerErrors.create('CLOSED_LOG_UNSETTLED', {
+        message: 'The closed log still has an open journal entry',
+      })
     assertLive()
   }
 
   const leaveLog = async ({ read }: GroupPeerLeaveLogParams): Promise<LaneResult> => {
     await ready()
     assertLive()
-    if (!isLogClosed()) throw new Error('leaveLog: the log of this peer is not closed')
+    if (!isLogClosed())
+      throw PeerErrors.create('LOG_NOT_CLOSED', {
+        message: 'leaveLog: the log of this peer is not closed',
+      })
     notice()
     return lane.runSerial(async () => {
       assertLive()

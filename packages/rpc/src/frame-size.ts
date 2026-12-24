@@ -1,11 +1,17 @@
 import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
+import { CodedError } from '@sozai/error'
 
-export class FrameTooLargeError extends Error {
+import { PeerErrors } from './error-registry.js'
+
+export class FrameTooLargeError extends CodedError {
   override name = 'FrameTooLargeError'
 
-  constructor(params: { rawBytes: number }) {
+  constructor(params: { rawBytes: number }, options?: ErrorOptions) {
     super(
-      `Frame of ${params.rawBytes} raw bytes exceeds the ${MAX_PAYLOAD_LENGTH.toLocaleString('en-GB')}-character base64 limit`,
+      PeerErrors.params('FRAME_TOO_LARGE', {
+        ...options,
+        message: `Frame of ${params.rawBytes} raw bytes exceeds the ${MAX_PAYLOAD_LENGTH.toLocaleString('en-GB')}-character base64 limit`,
+      }),
     )
   }
 }

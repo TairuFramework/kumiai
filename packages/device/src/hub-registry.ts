@@ -15,6 +15,7 @@ import type {
 import { raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
+import { DeviceErrors } from './error-registry.js'
 import { createHubAddresses, type HubAddresses } from './hub-url.js'
 
 export type HubRegistry = {
@@ -67,7 +68,8 @@ export async function checkHubConnection(
       const limit = new AbortController()
       const timer = setTimeout(() => limit.abort(), 3000)
       try {
-        if (hub.info == null) throw new Error('Hub info unavailable')
+        if (hub.info == null)
+          throw DeviceErrors.create('HUB_INFO_UNSUPPORTED', { message: 'Hub info unavailable' })
         await raceSignal(hub.info(), limit.signal)
       } catch {
         if ([...active].some((owner) => !owner.aborted)) void hub.reconnect().catch(() => {})
@@ -104,14 +106,19 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
         entry != null &&
         (entry.dialers[0]?.authenticatedHub != null) !== (params.authenticatedHub != null)
       ) {
-        throw new Error('Hub leases on one key must use the same form')
+        throw DeviceErrors.create('HUB_LEASE_MISMATCH', {
+          message: 'Hub leases on one key must use the same form',
+        })
       }
       if (entry == null) {
         const dialers: Array<Dialer> = []
         let creating: Dialer | undefined = dialer
         const current = (): Dialer => {
           const latest = dialers[dialers.length - 1] ?? creating
-          if (latest == null) throw new Error('shared hub adapter has no live lease')
+          if (latest == null)
+            throw DeviceErrors.create('HUB_LEASE_MISSING', {
+              message: 'shared hub adapter has no live lease',
+            })
           return latest
         }
         const previous = disposing.get(key)
@@ -146,18 +153,27 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                   ...adapterParams.authenticatedHub,
                   getHubDID: () => {
                     const live = (opening ?? current()).authenticatedHub
-                    if (live == null) throw new Error('Expected authenticated lease')
+                    if (live == null)
+                      throw DeviceErrors.create('HUB_LEASE_MISSING', {
+                        message: 'Expected authenticated lease',
+                      })
                     return live.getHubDID()
                   },
                   resolveHubDID: async (signal) => {
                     opening = current()
                     const live = opening.authenticatedHub
-                    if (live == null) throw new Error('Expected authenticated lease')
+                    if (live == null)
+                      throw DeviceErrors.create('HUB_LEASE_MISSING', {
+                        message: 'Expected authenticated lease',
+                      })
                     const did =
                       live.resolveHubDID == null
                         ? live.getHubDID()
                         : await live.resolveHubDID(signal)
-                    if (did == null) throw new Error('Hub DID is unavailable before connection')
+                    if (did == null)
+                      throw DeviceErrors.create('HUB_DID_UNAVAILABLE', {
+                        message: 'Hub DID is unavailable before connection',
+                      })
                     return did
                   },
                   get candidates() {
@@ -166,7 +182,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                     return async (signal: AbortSignal) => {
                       await waitForPrevious(signal)
                       const live = (opening ?? current()).authenticatedHub
-                      if (live?.candidates == null) throw new Error('Expected candidate lease')
+                      if (live?.candidates == null)
+                        throw DeviceErrors.create('HUB_LEASE_MISSING', {
+                          message: 'Expected candidate lease',
+                        })
                       return live.candidates(signal)
                     }
                   },
@@ -177,7 +196,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                   createTransport: async (signal) => {
                     await waitForPrevious(signal)
                     const live = (opening ?? current()).authenticatedHub
-                    if (live == null) throw new Error('Expected authenticated lease')
+                    if (live == null)
+                      throw DeviceErrors.create('HUB_LEASE_MISSING', {
+                        message: 'Expected authenticated lease',
+                      })
                     return live.createTransport(signal)
                   },
                 },
@@ -189,7 +211,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                   opening = current()
                   await waitForPrevious(signal)
                   const live = opening.createClient
-                  if (live == null) throw new Error('Expected client lease')
+                  if (live == null)
+                    throw DeviceErrors.create('HUB_LEASE_MISSING', {
+                      message: 'Expected client lease',
+                    })
                   return live(signal)
                 },
                 onAccessDenied,
@@ -215,7 +240,8 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
       const hub = owned.hub
 
       const assertLive = () => {
-        if (released) throw new Error('Hub lease disposed')
+        if (released)
+          throw DeviceErrors.create('HUB_LEASE_DISPOSED', { message: 'Hub lease disposed' })
       }
       const events = new EventEmitter<{ status: HubLikeEvent }>()
       const stopEvents = hub.events?.on('status', async (event) => {
@@ -299,7 +325,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
               info: async () => {
                 assertLive()
                 const info = hub.info
-                if (info == null) throw new Error('Hub info unavailable')
+                if (info == null)
+                  throw DeviceErrors.create('HUB_INFO_UNSUPPORTED', {
+                    message: 'Hub info unavailable',
+                  })
                 return info.call(hub)
               },
             }),

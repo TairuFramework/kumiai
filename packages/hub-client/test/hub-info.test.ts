@@ -81,6 +81,22 @@ describe('fetchHubInfo', () => {
   })
 })
 
+test.each(['the request', 'the response body'] as const)(
+  'reports a hub that is lost during %s as unreachable',
+  async (phase) => {
+    const failure = new TypeError('fetch failed')
+    const fetch = async (): Promise<Response> => {
+      if (phase === 'the request') throw failure
+      return new Response(new ReadableStream({ start: (controller) => controller.error(failure) }))
+    }
+    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toMatchObject({
+      reason: 'HUB_UNREACHABLE',
+      category: 'unavailable',
+      cause: failure,
+    })
+  },
+)
+
 test('rejects null protocols', async () => {
   await expect(
     fetchHubInfo({

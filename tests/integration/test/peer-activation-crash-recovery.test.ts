@@ -305,7 +305,10 @@ async function strandedRecovery(params: {
   }
   const bob = await f.invite({ member: f.creator, hooks: params.hooks })
   if (params.rendezvousOnly)
-    await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+    await expect(bob.peer.resync()).rejects.toMatchObject({
+      code: 'KM04',
+      data: { reason: 'AUTHORIZATION_DENIED' },
+    })
   else await bob.peer.resync()
   const parent = (await bob.stores.stores.anchorStore.load())?.proved
   if (parent == null) throw new Error('Missing installed parent')

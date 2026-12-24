@@ -1,10 +1,10 @@
-import { Client, RequestError } from '@enkaku/client'
+import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { randomIdentity, type SigningIdentity } from '@kokuin/token'
 import { HubClient, type ReceiveMessage } from '@kumiai/hub-client'
-import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
+import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
@@ -34,16 +34,6 @@ function decodeMessage(message: ReceiveMessage): StoredMessage {
           },
         }
       : {}),
-  }
-}
-
-async function request<T>(call: PromiseLike<T>): Promise<T> {
-  try {
-    return await call
-  } catch (error) {
-    if (error instanceof RequestError)
-      throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
-    throw error
   }
 }
 
@@ -142,15 +132,12 @@ export function createWireHub(
         ? {
             audience: hubIdentity.id,
             register: ({ genesisKey, genesis }) =>
-              request(
-                client.registerChain({ genesisKey: toB64(genesisKey), genesis: toB64(genesis) }),
-              ),
-            prove: ({ proof }) => request(client.proveChain({ proof: toB64(proof) })),
-            bind: (params) => request(client.bindChain(params)),
-            control: ({ statement }) =>
-              request(client.controlChain({ statement: toB64(statement) })),
+              client.registerChain({ genesisKey: toB64(genesisKey), genesis: toB64(genesis) }),
+            prove: ({ proof }) => client.proveChain({ proof: toB64(proof) }),
+            bind: (params) => client.bindChain(params),
+            control: ({ statement }) => client.controlChain({ statement: toB64(statement) }),
             info: async (params) => {
-              const result = await request(client.chainInfo(params))
+              const result = await client.chainInfo(params)
               return {
                 ...result,
                 genesis: fromB64(result.genesis),
@@ -162,45 +149,41 @@ export function createWireHub(
         : undefined,
       subscribe: async ({ topicID, retention, proof, requireBound }) => {
         const signedProof = await proof?.()
-        await request(client.subscribe({ topicID, retention, proof: signedProof, requireBound }))
+        await client.subscribe({ topicID, retention, proof: signedProof, requireBound })
       },
       unsubscribe: async ({ subscriberDID: _subscriberDID, topicID }) => {
         await client.unsubscribe({ topicID })
       },
       publish: async (params) => {
         const proof = await params.proof?.()
-        return await request(
-          client.publish({
-            topicID: params.topicID,
-            payload: params.payload,
-            node: params.node,
-            retain: params.retain,
-            ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
-            publishID: params.publishID,
-            proof,
-            ...(params.transition != null ? { rotation: toB64(params.transition.rotation) } : {}),
-            ...(params.transition?.handover != null
-              ? { handover: toB64(params.transition.handover) }
-              : {}),
-            ...(params.transition?.delegation != null
-              ? { delegation: toB64(params.transition.delegation) }
-              : {}),
-          }),
-        )
+        return await client.publish({
+          topicID: params.topicID,
+          payload: params.payload,
+          node: params.node,
+          retain: params.retain,
+          ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
+          publishID: params.publishID,
+          proof,
+          ...(params.transition != null ? { rotation: toB64(params.transition.rotation) } : {}),
+          ...(params.transition?.handover != null
+            ? { handover: toB64(params.transition.handover) }
+            : {}),
+          ...(params.transition?.delegation != null
+            ? { delegation: toB64(params.transition.delegation) }
+            : {}),
+        })
       },
       fetchTopic: async (params) => {
         const proof = await params.proof?.()
-        const result = await request(
-          client.fetchTopic({
-            topicID: params.topicID,
-            node: params.node,
-            after: params.after,
-            limit: params.limit,
-            liveHead: params.liveHead,
-            requireBound: params.requireBound,
-            proof,
-          }),
-        )
+        const result = await client.fetchTopic({
+          topicID: params.topicID,
+          node: params.node,
+          after: params.after,
+          limit: params.limit,
+          liveHead: params.liveHead,
+          requireBound: params.requireBound,
+          proof,
+        })
         return {
           ...result,
           messages: result.messages.map((message) =>

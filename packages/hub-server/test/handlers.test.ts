@@ -2,7 +2,6 @@
 import type { RequestHandler } from '@enkaku/server'
 import type { HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import {
-  HUB_ERROR_CODES,
   KeyPackageQuotaExceededError,
   keyPackageDigest,
   NotSubscribedError,
@@ -14,6 +13,7 @@ import type { CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
+import { publicHubError } from './public-hub-error.js'
 
 const REQUESTER = 'did:key:requester'
 const TARGET = 'did:key:target'
@@ -51,7 +51,7 @@ describe('authorize dispatch on newly-gated actions', () => {
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 2 } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'AUTHORIZATION_DENIED' }))
     expect(seen[0]).toMatchObject({ action: 'keypackage/fetch', did: REQUESTER, targetDID: TARGET })
   })
 
@@ -61,7 +61,7 @@ describe('authorize dispatch on newly-gated actions', () => {
       (handlers['hub/v1/keypackage/upload'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp'] } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'AUTHORIZATION_DENIED' }))
   })
 
   test('topic/fetch refusal throws with the topic-denied wire code', async () => {
@@ -70,16 +70,16 @@ describe('authorize dispatch on newly-gated actions', () => {
       (handlers['hub/v1/topic/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/topic/fetch', param: { topicID: 't' } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.topicDenied })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'TOPIC_DENIED' }))
   })
 
-  test('subscribe refusal now uses the topic-denied wire code (not raw EK02)', async () => {
+  test('subscribe refusal uses the topic-denied reason', async () => {
     const { handlers } = setup({ authorize: (req) => req.action !== 'subscribe' })
     await expect(
       (handlers['hub/v1/subscribe'] as any)(
         reqCtx({ prc: 'hub/v1/subscribe', param: { topicID: 't' } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.topicDenied })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM04', reason: 'TOPIC_DENIED' }))
   })
 })
 
@@ -114,7 +114,7 @@ describe('per-target-DID key-package consumption quota', () => {
           did: 'did:key:r5',
         }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
   })
 
   test('the per-target budget refills after the window', async () => {
@@ -130,7 +130,7 @@ describe('per-target-DID key-package consumption quota', () => {
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
     vi.advanceTimersByTime(1000)
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
@@ -153,7 +153,7 @@ describe('rate limits on mutating operations', () => {
       (handlers['hub/v1/keypackage/upload'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['c'] } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.rateLimited })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'RATE_LIMITED' } })
   })
 
   test('subscribe is throttled by the per-DID limiter', async () => {
@@ -168,7 +168,7 @@ describe('rate limits on mutating operations', () => {
       (handlers['hub/v1/subscribe'] as any)(
         reqCtx({ prc: 'hub/v1/subscribe', param: { topicID: 't2' } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.rateLimited })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'RATE_LIMITED' } })
   })
 })
 
@@ -196,7 +196,7 @@ describe('keypackage/fetch ordering: authorize -> per-requester -> per-target', 
           did: deniedDID,
         }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
 
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
@@ -230,7 +230,7 @@ describe('keypackage/fetch ordering: authorize -> per-requester -> per-target', 
           did: 'did:key:r1',
         }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
 
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
@@ -250,7 +250,7 @@ describe('keypackage/fetch ordering: authorize -> per-requester -> per-target', 
           did: 'did:key:r3',
         }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
   })
 })
 
@@ -319,7 +319,7 @@ describe('last-resort key package upload', () => {
           did: TARGET,
         }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    ).rejects.toMatchObject({ code: 'KM02', data: { reason: 'INVALID_PAYLOAD' } })
     expect(await store.fetchLastResortKeyPackage({ ownerDID: TARGET })).toBeNull()
     expect(await store.fetchKeyPackages({ ownerDID: TARGET, count: 2 })).toEqual([])
     expect(seen).toEqual([])
@@ -346,7 +346,7 @@ describe('last-resort key package upload', () => {
           did: TARGET,
         }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
     expect(seen[0]).toMatchObject({ action: 'keypackage/upload', lastResort: true, count: 1 })
 
     await (handlers['hub/v1/keypackage/upload'] as any)(
@@ -448,7 +448,7 @@ describe('last-resort key package fetch', () => {
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
   })
 
   test('the per-requester rate limit is not bypassed by a last-resort package', async () => {
@@ -462,7 +462,7 @@ describe('last-resort key package fetch', () => {
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+    ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
   })
 
   test('an authorize refusal is not bypassed by a last-resort package', async () => {
@@ -472,7 +472,7 @@ describe('last-resort key package fetch', () => {
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
   })
 })
 
@@ -500,7 +500,7 @@ describe('store errors on the key-package fetch path keep their wire code', () =
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageQuota })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM07', reason: 'KEYPACKAGE_QUOTA' }))
   })
 
   test('a named store error from the top-up read reaches the client coded when nothing was consumed', async () => {
@@ -513,7 +513,7 @@ describe('store errors on the key-package fetch path keep their wire code', () =
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 5 } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageQuota })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM07', reason: 'KEYPACKAGE_QUOTA' }))
   })
 
   test('a broken slot read does not discard packages the pool already gave up', async () => {
@@ -579,7 +579,7 @@ describe('store errors on the key-package fetch path keep their wire code', () =
     const refusal = await (handlers['hub/v1/keypackage/fetch'] as any)(
       reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 1 } }),
     ).catch((error: unknown) => error)
-    expect(refusal).toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+    expect(refusal).toSatisfy(publicHubError({ code: 'KM07', reason: 'KEYPACKAGE_FETCH_LIMIT' }))
     expect((refusal as { cause?: unknown }).cause).toBeInstanceOf(Error)
     expect(((refusal as { cause?: Error }).cause as Error).message).toBe('store unavailable')
   })
@@ -623,7 +623,7 @@ describe('hub/v1/keypackage/status', () => {
       (handlers['hub/v1/keypackage/status'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/status', param: {}, did: TARGET }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
+    ).rejects.toMatchObject({ code: 'KM04', data: { reason: 'AUTHORIZATION_DENIED' } })
   })
 
   test('a did in the param is ignored: the answer is always about the authenticated caller', async () => {
@@ -694,7 +694,7 @@ describe('a store failure during unsubscribe crosses the wire coded', () => {
       (handlers['hub/v1/unsubscribe'] as any)(
         reqCtx({ prc: 'hub/v1/unsubscribe', param: { topicID: 'topic-1' } }),
       ),
-    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.notSubscribed })
+    ).rejects.toSatisfy(publicHubError({ code: 'KM02', reason: 'NOT_SUBSCRIBED' }))
   })
 
   test('anything else passes through untouched', async () => {
@@ -741,7 +741,7 @@ describe('shared key package limits', () => {
             did: secondDID,
           }),
         ),
-      ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
+      ).rejects.toMatchObject({ code: 'KM07', data: { reason: 'KEYPACKAGE_FETCH_LIMIT' } })
       expect(await store.countKeyPackages({ ownerDID: TARGET })).toBe(1)
     },
   )

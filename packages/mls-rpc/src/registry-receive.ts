@@ -1,6 +1,7 @@
 import {
   type GroupHandle,
-  GroupStateMismatchError,
+  type GroupStateMismatchError,
+  MLSErrors,
   mergeReceiveState,
   type SerializedGroupState,
 } from '@kumiai/mls'
@@ -11,11 +12,13 @@ import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryMutations } from './registry-mutations.js'
 import {
   type Entry,
+  GroupHandleConflictError,
   GroupHandleRegistryDisposedError,
   type MergeReceiveStateParams,
   RECEIVE_FLUSH_FRAMES,
   RECEIVE_FLUSH_MS,
   type ReceiveFlushScheduler,
+  type ReceiveFn,
   type ScheduledTask,
 } from './registry-types.js'
 
@@ -53,10 +56,17 @@ export class RegistryReceive<TScope> {
     return this.#scheduleReceiveFlushTask
   }
 
-  withReceiveHandle<T>(
-    groupID: string,
-    fn: (handle: GroupHandle) => Promise<{ result: T; accepted: number }>,
-  ): Promise<T> {
+  async withReceiveHandle<T>(groupID: string, fn: ReceiveFn<T>): Promise<T> {
+    const { core } = this.#params
+    const deadline = core.runtime.monotonicNow() + core.mutexTimeoutMs
+    for (;;) {
+      const received = await this.#receiveOnce(groupID, fn)
+      if (received != null) return received.result
+      if (core.runtime.monotonicNow() >= deadline) throw new GroupHandleConflictError(groupID)
+    }
+  }
+
+  #receiveOnce<T>(groupID: string, fn: ReceiveFn<T>): Promise<{ result: T } | null> {
     return this.#params.mutations.withLockedHandle({
       groupID,
       fn: async (entry) => {
@@ -64,8 +74,11 @@ export class RegistryReceive<TScope> {
         const handle = entry.handle as GroupHandle
         const before = handle.receiveGenerations()
         const unusedBefore = handle.receiveUnusedGenerations()
-        const { result, accepted } = await fn(handle)
+        const outcome = await fn(handle)
         if (this.#params.core.disposed) throw new GroupHandleRegistryDisposedError()
+        if (this.#params.core.entries.get(groupID) !== entry || entry.handle !== handle)
+          return { result: null, persist: false }
+        const { result, accepted } = 'finish' in outcome ? outcome.finish() : outcome
         if (accepted > 0) {
           entry.receiverDirty += accepted
           const unusedAfter = handle.receiveUnusedGenerations()
@@ -95,7 +108,7 @@ export class RegistryReceive<TScope> {
             this.scheduleReceiveFlush(groupID, entry)
           }
         }
-        return { result, persist: false }
+        return { result: { result }, persist: false }
       },
     })
   }
@@ -201,11 +214,14 @@ export class RegistryReceive<TScope> {
     try {
       return mergeReceiveState(durable, volatile)
     } catch (error) {
-      if (error instanceof GroupStateMismatchError) {
+      if (MLSErrors.isDirect(error, 'GROUP_STATE_MISMATCH')) {
         const entry = this.#params.core.entries.get(groupID)
         if (entry != null) entry.uncertainOpen = null
         this.#params.facade.invalidate(groupID)
-        this.#params.facade.reportStateMismatch({ groupID, field: error.field })
+        this.#params.facade.reportStateMismatch({
+          groupID,
+          field: (error as GroupStateMismatchError).field,
+        })
       }
       throw error
     }

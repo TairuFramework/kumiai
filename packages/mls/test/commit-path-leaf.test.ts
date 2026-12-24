@@ -156,7 +156,7 @@ for (const direction of ['process', 'create'] as const) {
               }),
             ),
           ).rejects.toMatchObject({
-            reason: 'denied-issuer',
+            detail: 'denied-issuer',
           })
         } else {
           const commit = await rawCommit({ group: f.joined, binding })
@@ -166,7 +166,7 @@ for (const direction of ['process', 'create'] as const) {
                 fixtureCarriedTokens(encode(mlsMessageEncoder, commit.commit)),
               message: encode(mlsMessageEncoder, commit.commit),
             }),
-          ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'denied-issuer' } })
+          ).rejects.toMatchObject({ detail: 'binding', cause: { detail: 'denied-issuer' } })
         }
       },
     )
@@ -212,7 +212,7 @@ for (const direction of ['process', 'create'] as const) {
                 fixtureCarriedTokens(encode(mlsMessageEncoder, commit.commit)),
               message: encode(mlsMessageEncoder, commit.commit),
             }),
-          ).rejects.toMatchObject({ name: 'CommitRejectedError', cause: { reason: 'denied-id' } })
+          ).rejects.toMatchObject({ name: 'CommitRejectedError', cause: { detail: 'denied-id' } })
         }
       },
     )
@@ -229,7 +229,7 @@ test('external resync does not retain a credential whose issuer is denied', asyn
   })
   await expect(revoked.newGroup.processMessage({ message })).rejects.toMatchObject({
     name: 'CommitRejectedError',
-    cause: { reason: 'denied-issuer' },
+    cause: { detail: 'denied-issuer' },
   })
 })
 
@@ -258,7 +258,7 @@ test('create refuses an inline Add whose device was already denied', async () =>
       enacted: [],
       requireAdmin: false,
     }),
-  ).rejects.toMatchObject({ reason: 'denied-id' })
+  ).rejects.toMatchObject({ detail: 'denied-id' })
 })
 
 test('a credential without prior authentication evidence must pass admission', async () => {
@@ -278,7 +278,7 @@ test('a credential without prior authentication evidence must pass admission', a
         enacted: [],
         requireAdmin: false,
       }),
-    ).rejects.toMatchObject({ reason: 'denied-issuer' })
+    ).rejects.toMatchObject({ detail: 'denied-issuer' })
   } finally {
     authenticationBatch.omitOldCredential = false
   }

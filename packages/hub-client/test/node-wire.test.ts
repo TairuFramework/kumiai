@@ -77,9 +77,9 @@ test('nodes survive publication fetch receive and reconnect', async () => {
                     payload: {
                       typ: 'error',
                       rid: payload.rid,
-                      code: 'HUB_INVALID_STATEMENT',
+                      code: 'KM02',
                       msg: 'Caller node lost',
-                      data: {},
+                      data: { reason: 'INVALID_STATEMENT' },
                     },
                   }),
                 )
@@ -92,9 +92,9 @@ test('nodes survive publication fetch receive and reconnect', async () => {
                     payload: {
                       typ: 'error',
                       rid: payload.rid,
-                      code: 'HUB_RATE_LIMITED',
+                      code: 'KM07',
                       msg: 'Retry publication',
-                      data: {},
+                      data: { reason: 'RATE_LIMITED' },
                     },
                   }),
                 )

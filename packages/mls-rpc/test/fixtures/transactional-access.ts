@@ -188,6 +188,7 @@ export async function createTransactionalAccess({
         publish(working, row.revision + 1)
         return result
       }),
+    encrypt: (message) => access.mutate((handle) => handle.encrypt(message)),
     replace: ({ next, guard }) =>
       locked(async () => {
         await store.settled()

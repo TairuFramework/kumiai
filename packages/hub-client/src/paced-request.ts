@@ -1,7 +1,6 @@
-import { RateLimitedError } from '@kumiai/hub-protocol'
+import { HubErrors } from '@kumiai/hub-protocol'
 import { getBackoffDelay, type RetryBackoff, sleep } from '@sozai/async'
 
-import { asHubError } from './hub-errors.js'
 import type { RequestPacer } from './request-pacer.js'
 
 const RATE_LIMITED_RETRIES = 3
@@ -25,8 +24,7 @@ export async function pacedRequest<T>({
     try {
       return await request()
     } catch (error) {
-      if (attempt >= RATE_LIMITED_RETRIES || !(asHubError(error) instanceof RateLimitedError))
-        throw error
+      if (attempt >= RATE_LIMITED_RETRIES || !HubErrors.isDirect(error, 'RATE_LIMITED')) throw error
       const wait = getBackoffDelay(RATE_LIMITED_BACKOFF, attempt + 1)
       const waited = await sleep(wait, signal).then(
         () => true,

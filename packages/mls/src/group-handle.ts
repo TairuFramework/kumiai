@@ -8,6 +8,7 @@ import {
 import { createMutex, type Mutex, maybeYield } from '@sozai/async'
 import { LRUCache } from '@sozai/cache'
 import { toB64 } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 
 import { encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.js'
@@ -97,6 +98,7 @@ import {
 import { type TreeView, treeView } from './engine/tree.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
+import { MLSErrors } from './error-registry.js'
 import {
   LeafBindingError,
   LeafLapsedError,
@@ -288,21 +290,26 @@ export type CommitRejectedErrorParams = {
   reason?: CommitRejectionReason
 }
 
-export class CommitRejectedError extends Error {
+export class CommitRejectedError extends CodedError {
   #proposals: Array<IncomingProposal>
   #senderLeafIndex?: number
-  #reason: CommitRejectionReason
+  #detail: CommitRejectionReason
 
   constructor({ proposals, senderLeafIndex, reason = 'policy' }: CommitRejectedErrorParams) {
-    super('Commit rejected by group commit policy')
+    super(
+      MLSErrors.params('COMMIT_REJECTED', {
+        message: 'Commit rejected by group commit policy',
+        data: { detail: reason },
+      }),
+    )
     this.name = 'CommitRejectedError'
-    this.#reason = reason
+    this.#detail = reason
     this.#proposals = proposals
     this.#senderLeafIndex = senderLeafIndex
   }
 
-  get reason(): CommitRejectionReason {
-    return this.#reason
+  get detail(): CommitRejectionReason {
+    return this.#detail
   }
 
   get proposals(): Array<IncomingProposal> {

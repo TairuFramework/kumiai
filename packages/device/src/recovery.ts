@@ -6,6 +6,8 @@ import {
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
+import { DeviceErrors } from './error-registry.js'
+
 export type RecoveryReason = 'ratchetWindow' | 'stateMismatch' | 'manual'
 export type RecoveryState = {
   recovery: 'idle' | 'running' | 'stranded' | 'renewalRequired'
@@ -87,14 +89,19 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
   const start = (manual = false): Promise<{ advanced: boolean }> => {
     if (running != null) return running
     if (disposed || !params.eligible())
-      return Promise.reject(new Error('Group recovery is unavailable'))
+      return Promise.reject(
+        DeviceErrors.create('RECOVERY_UNAVAILABLE', { message: 'Group recovery is unavailable' }),
+      )
     clearTimeout(timer)
     timer = undefined
     const atStart = reports
     lastStart = params.runtime.monotonicNow()
     running = Promise.resolve()
       .then(() => {
-        if (disposed || !params.eligible()) throw new Error('Group recovery is unavailable')
+        if (disposed || !params.eligible())
+          throw DeviceErrors.create('RECOVERY_UNAVAILABLE', {
+            message: 'Group recovery is unavailable',
+          })
         return params.run()
       })
       .then((result) => {
@@ -133,7 +140,9 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
     },
     recover: () => {
       if (disposed || !params.eligible())
-        return Promise.reject(new Error('Group recovery is unavailable'))
+        return Promise.reject(
+          DeviceErrors.create('RECOVERY_UNAVAILABLE', { message: 'Group recovery is unavailable' }),
+        )
       renewalEpoch = undefined
       failures = 0
       update({ recovery: state.recovery, refused: false })

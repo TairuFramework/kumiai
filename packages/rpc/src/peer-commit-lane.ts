@@ -1,8 +1,9 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { SignedEvent } from '@kokuin/controller'
 import { decodeHubStatement, decodeSignedHubStatement, deriveNodeID } from '@kumiai/hub-chain'
-import { hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { getHubErrorReason } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
+import { hasCategory } from '@sozai/error'
 
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import {
@@ -18,7 +19,7 @@ import {
 } from './commit.js'
 import { encodeCommitFrame } from './commit-frame.js'
 import { asLogPosition } from './cursor.js'
-import { HubActivationError, PeerDisposedError } from './errors.js'
+import { asDisposed, asUnknownOutcome, HubActivationError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import { type HostBoundary, wrapCommitBuild, wrapPendingCommit } from './host-boundary.js'
@@ -75,6 +76,8 @@ export type CommitLaneParams = {
   assertLogOpen: () => void
   settleClosed: () => Promise<void>
 }
+
+type CommitAttempt = { journalled?: string; accepted: boolean }
 
 export function lostCommitOf(entry: JournalEntry): LostCommit {
   return entry.kind === 'ledger'
@@ -310,7 +313,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
         const refusal = await state.anchoredCommit?.replayRefusal({ entry, error })
         if (state.disposed) return false
         if (refusal === 'lost') return false
-        if (refusal === 'blocked' && hubErrorCodeOf(error) == null) {
+        if (refusal === 'blocked' && getHubErrorReason(error) == null) {
           const blocked = new HubActivationError({ phase: 'proof', cause: error })
           throw blocked
         }
@@ -394,7 +397,16 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     }
     const slot = journal
     const topicID = state.commitTopicID
-    const op = lane.runSerial(async () => {
+    const mayRun = async (attempt: CommitAttempt): Promise<boolean> => {
+      if (attempt.accepted) return true
+      if (attempt.journalled == null) return false
+      try {
+        return (await slot.get())?.publishID === attempt.journalled
+      } catch {
+        return true
+      }
+    }
+    const commitInLane = async (current: CommitAttempt): Promise<LaneResult> => {
       assertLive()
       if (await replayJournal()) await rebuildEpoch()
       assertLive()
@@ -496,6 +508,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           if (options?.holdLogSends === true) await settleLogSubmissions()
           assertLive()
           assertLogOpen()
+          current.journalled = publishID
           await slot.put({
             publishID,
             expectedHead,
@@ -526,13 +539,15 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
                 ...(prepared?.transition == null ? {} : { transition: prepared.transition }),
               })
             ).sequenceID
+            current.accepted = true
             assertLive()
           } catch (error) {
-            if (state.disposed) throw new PeerDisposedError('Peer is disposed', { cause: error })
+            if (state.disposed) throw asDisposed(error, 'COMMIT_OUTCOME_UNKNOWN')
             if (!isHeadMismatch(error)) {
               throw error
             }
             await slot.clear({ publishID, outcome: 'rebuilding' })
+            current.journalled = undefined
             assertLive()
             if (monotonicNow() >= deadline) {
               throw new CommitDeadlineError(
@@ -580,6 +595,15 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
       throw new CommitDeadlineError(
         `commit: gave up after ${COMMIT_ATTEMPT_CEILING} attempts inside its deadline`,
       )
+    }
+    const op = lane.runSerial(async () => {
+      const current: CommitAttempt = { accepted: false }
+      try {
+        return await commitInLane(current)
+      } catch (error) {
+        if (!hasCategory(error, 'unavailable') || !(await mayRun(current))) throw error
+        throw asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN')
+      }
     })
     void op.catch(() => {}).then(() => healIfRequested())
     return op

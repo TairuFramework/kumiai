@@ -128,7 +128,7 @@ an optional `debounceMs`. Both are host choices:
   in-memory reference implementation; a production host wants a durable one, checked against
   `testWakeRegistryConformance` from `@kumiai/hub-conformance`. Nothing unusable reaches it:
   `hub/v1/wake/register` refuses a `publicKey` that is not a 65-byte uncompressed P-256 point, or
-  an `authSecret` that is not 16 bytes, with `HUB_INVALID_PAYLOAD`. Key material the hub cannot
+  an `authSecret` that is not 16 bytes, with `KM02 INVALID_PAYLOAD`. Key material the hub cannot
   seal to would otherwise register happily and fail inside every send, forever, with the device
   believing it was reachable.
 - **`sender`** — where the sealed body actually goes. `@kumiai/hub-wake` ships a generic
