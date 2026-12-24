@@ -54,6 +54,8 @@ import { createMemoryGroupMLS, encodeMemoryCommit } from './fixtures/memory-grou
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import { chat } from './fixtures/peer.js'
 
+const installedGeneration = {}
+
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup()
@@ -2068,7 +2070,7 @@ test.each([
     suppress: undefined,
     runtime: undefined,
     appLogRetentionSeconds: 60,
-    anchor: () => anchor,
+    installed: () => ({ anchor: anchor, epoch: 0, generation: installedGeneration }),
     sealBarrier: () => undefined,
     sealError: () => undefined,
     isDisposed: () => f.abort.signal.aborted,

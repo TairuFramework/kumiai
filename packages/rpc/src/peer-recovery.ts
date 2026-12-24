@@ -82,6 +82,7 @@ export type RecoveryParams = {
   ready: () => Promise<void>
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
+  owePass: () => void
   requestAppPull: () => void
   assertLive: () => void
   isStranded: () => boolean
@@ -129,6 +130,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     ready,
     replayJournal,
     rebuildEpoch,
+    owePass,
     requestAppPull,
     assertLive,
     isStranded,
@@ -783,7 +785,6 @@ export function createRecovery(params: RecoveryParams): Recovery {
                       })
                     }
                     state.stranded = false
-                    state.rejoinRuntimeNeedsBuild = true
                   }
                 }
               },
@@ -807,7 +808,6 @@ export function createRecovery(params: RecoveryParams): Recovery {
               })
             state.healRequested = false
             await rebuildEpoch()
-            state.rejoinRuntimeNeedsBuild = false
             assertLive()
             state.pendingRecoveryClear = record.publishID
             try {
@@ -821,6 +821,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             adoptions++
           }
           await state.retryRecoveryAdoption()
+          hasOnlyBootstrapLeft = true
 
           if (!(await ledgerBootstrap.ensureLedger(deadline))) {
             assertLive()
@@ -831,7 +832,6 @@ export function createRecovery(params: RecoveryParams): Recovery {
           }
           assertLive()
 
-          hasOnlyBootstrapLeft = true
           await ledgerBootstrap.settleBootstrap({
             port,
             attemptID,
@@ -905,6 +905,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
         })
       } finally {
         if (state.activeRecovery === attempt) state.activeRecovery = null
+        if (state.awaitingBootstrap != null) owePass()
         lane.flush()
       }
     })()

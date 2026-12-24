@@ -87,7 +87,6 @@ export type PeerState = {
     trigger: RecoveryTrigger
     entries: Array<string>
   } | null
-  rejoinRuntimeNeedsBuild: boolean
   journalReplayed: boolean
 }
 
@@ -148,7 +147,6 @@ export function createPeerState(params: { epoch: number }): PeerState {
     lostCommit: undefined,
     inFlightEntries: null,
     awaitingBootstrap: null,
-    rejoinRuntimeNeedsBuild: false,
     journalReplayed: false,
   }
 }

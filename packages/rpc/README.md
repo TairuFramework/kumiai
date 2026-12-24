@@ -217,8 +217,9 @@ epoch is past the journal's framing epoch (unanchored) or the installed child ma
 A pass over the commit log that fails, for example because a journal read fails, is tried again after
 a wait that doubles up to one minute, until it works or the peer is disposed. A pass is the whole
 sequence: journal replay, ledger check, the end of a rejoin that waits for its ledger, the commit walk and
-the delivery of app messages. Only a pass that completes all of it ends the retry. There is one retry at a
-time, and it also asks again for a ledger that is incomplete. If an unanchored peer
+the delivery of app messages. It then listens on the topics of the installed epoch if it does not yet do so.
+Only a pass that completes all of it ends the retry. There is one retry at a time, and it also asks again for
+a ledger that is incomplete, also after a recovery that ended without one. If an unanchored peer
 fails to start with an `unavailable` or `outcomeUnknown` error before it opens its commit log, the start
 is tried again in the same way, and calls made in between reject with the error of the last start.
 A failed start of an anchored peer is not tried again once its anchor has been read.

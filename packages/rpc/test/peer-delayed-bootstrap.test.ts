@@ -113,6 +113,40 @@ describe('delayed ledger bootstrap', () => {
     await bob.peer.dispose()
   })
 
+  test('a recovery without a full ledger finishes later although nothing else happens', async () => {
+    const { alice, bob, events, stopLying } = await setup(0xcd)
+    expect(await alice.peer.recover()).toEqual({ advanced: false, reenact: [] })
+    expect(events.map((event) => event.phase)).toEqual(['started', 'failed'])
+    stopLying()
+    await expect
+      .poll(() => events.map((event) => event.phase), { timeout: 8000 })
+      .toEqual(['started', 'failed', 'bootstrapped'])
+    expect(new Set(events.map((event) => event.attemptID)).size).toBe(1)
+    expect((await alice.peer.replay()).reenact).toEqual([owed])
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+  }, 15_000)
+
+  test('a rejoin whose ledger check fails is completed without a second rejoin', async () => {
+    const { alice, bob, events, stopLying } = await setup(0xcf)
+    stopLying()
+    const isLedgerComplete = alice.mls.isLedgerComplete.bind(alice.mls)
+    let failed = false
+    vi.spyOn(alice.mls, 'isLedgerComplete').mockImplementation(async () => {
+      if (!failed && events.length > 0 && alice.mls.epoch() > 2) {
+        failed = true
+        throw new Error('store unavailable')
+      }
+      return await isLedgerComplete()
+    })
+    await expect(alice.peer.recover()).rejects.toThrow('store unavailable')
+    await expect
+      .poll(() => events.map((event) => event.phase), { timeout: 8000 })
+      .toEqual(['started', 'failed', 'bootstrapped'])
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    expect(events).toHaveLength(3)
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+  }, 15_000)
+
   test('a recovery whose last write loses its reply is reported as bootstrapped once', async () => {
     const state = await setup(0xcc)
     const { alice, bob, events } = state

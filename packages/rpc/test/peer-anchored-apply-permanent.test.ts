@@ -261,3 +261,35 @@ test('repeated failures keep one timer', async () => {
   expect(f.attempts).toHaveLength(3)
   expect(vi.getTimerCount()).toBe(f.idle + 1)
 })
+
+test.each([1, 2, 3, 4].flatMap((position) => [1, 2].map((count) => ({ position, count }))))(
+  'an anchored peer receives on its new topics after failed reads (first $position, count $count)',
+  async ({ position, count }) => {
+    const changes: Array<unknown> = []
+    const f = await createAnchoredApplyFixture({
+      handlers: { 'chat/changed': ({ data }: { data: unknown }) => void changes.push(data) },
+    })
+    await f.seal()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const readEpoch = f.mls.readEpoch.bind(f.mls)
+    let reads = 0
+    let failures = 0
+    const last = position + count - 1
+    vi.spyOn(f.mls, 'readEpoch').mockImplementation(async () => {
+      if (f.mls.epoch() === 2 && ++reads >= position && reads <= last) {
+        failures++
+        throw new Error('store unavailable')
+      }
+      return await readEpoch()
+    })
+    const commit = await f.build({ nonce: 'applied', removes: ['alice'] })
+    await commit.send()
+    await commit.adopt()
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(failures).toBe(count)
+    const responder = await commit.respond()
+    await responder.peer.protocol('chat').dispatch('chat/changed', { data: { label: 'after' } })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(changes).toEqual([{ label: 'after' }])
+  },
+)

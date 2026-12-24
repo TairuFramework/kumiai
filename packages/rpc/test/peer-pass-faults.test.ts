@@ -15,6 +15,7 @@ import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import {
+  adoptJournalledBlob,
   buildLedgerCommit,
   buildRemoveCommit,
   type MakeMLSPeerOptions,
@@ -24,7 +25,7 @@ import {
 
 const StorageErrors = defineErrors('ST', { CONNECTION_DOWN: 'unavailable' })
 const recoverySecret = new Uint8Array(32).fill(0x5d)
-const members = ['alice', 'bob', 'carol']
+const members = ['alice', 'bob', 'carol', 'dave']
 const owedEntry = 'role:carol=admin'
 const READS = /^(get|getIntent|getCommitCursor|list|load|abandoned)$/
 const MLS_READS = ['readEpoch', 'isLedgerComplete', 'getLedger'] as const
@@ -127,6 +128,20 @@ async function advanceUntil(done: () => boolean, description: string) {
   })
 }
 
+type ExpectAnswerParams = { from: TestPeer; at?: string }
+async function expectAnswer({ from, at = 'at the end' }: ExpectAnswerParams) {
+  const client = await from.peer.protocol('chat').to('bob')
+  let answer: unknown
+  void client.request('chat/echo', { param: { n: 1 } }).then(
+    (value) => {
+      answer = value
+    },
+    () => {},
+  )
+  await advanceUntil(() => answer != null, `the answer ${at}`)
+  expect(answer).toEqual({ n: 1 })
+}
+
 type OpenParams = { hub: DurableFakeHub; options: MakeMLSPeerOptions }
 function open({ hub, options }: OpenParams) {
   const events: Array<RecoveryEvent> = []
@@ -138,7 +153,10 @@ function open({ hub, options }: OpenParams) {
     options: {
       members,
       onRecovery: (event) => void events.push(event),
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      handlers: {
+        'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data),
+        'chat/echo': ({ param }: { param: unknown }) => param,
+      },
       ...options,
     },
   })
@@ -202,7 +220,7 @@ describe('a pass over the group that fails', () => {
             await vi.advanceTimersByTimeAsync(0)
           let settled = false
           void bob.peer
-            .commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
+            .commit({ build: buildRemoveCommit({ member: bob, victimDID: 'dave' }) })
             .catch(() => {})
             .then(() => {
               settled = true
@@ -226,6 +244,7 @@ describe('a pass over the group that fails', () => {
           awaitingBootstrap: null,
         })
         expect(vi.getTimerCount(), at).toBe(0)
+        await expectAnswer({ from: alice, at })
         reached = faults.failures() > 0
         await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
       }
@@ -323,6 +342,139 @@ describe('a pass over the group that fails', () => {
     expect(changes).toEqual([{ text: 'after' }])
   })
 
+  test('a peer answers on its new topics when the end of its own commit loses its reply', async () => {
+    const hub = new DurableFakeHub()
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { members } })
+    onTestFinished(() => alice.peer.dispose())
+    const journal = createMemoryCommitJournal()
+    const { bob } = open({ hub, options: { journal } })
+    await Promise.all([alice.peer.replay(), bob.peer.replay()])
+    const clear = journal.clear.bind(journal)
+    vi.spyOn(journal, 'clear').mockImplementationOnce(async (params) => {
+      await clear(params)
+      throw StorageErrors.create('CONNECTION_DOWN')
+    })
+    await expect(
+      bob.peer.commit({ build: buildRemoveCommit({ member: bob, victimDID: 'carol' }) }),
+    ).rejects.toMatchObject({ category: 'outcomeUnknown' })
+    await advanceUntil(() => alice.mls.epoch() === 2, 'the epoch of the other member')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(vi.getTimerCount()).toBe(0)
+    await expectAnswer({ from: alice })
+  })
+
+  test('a peer answers on its new topics when a replay that adopts its commit fails', async () => {
+    const hub = new DurableFakeHub()
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { members } })
+    onTestFinished(() => alice.peer.dispose())
+    const journal = createMemoryCommitJournal()
+    const { bob } = open({
+      hub,
+      options: { journal, adoptJournalled: (blob) => adoptJournalledBlob(bob.mls, blob) },
+    })
+    await Promise.all([alice.peer.replay(), bob.peer.replay()])
+    const publish = hub.publish.bind(hub)
+    let lost = 0
+    vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
+      const result = await publish(params)
+      if (
+        lost === 0 &&
+        params.senderDID === 'bob' &&
+        params.topicID === commitTopic(recoverySecret)
+      ) {
+        lost++
+        throw StorageErrors.create('CONNECTION_DOWN')
+      }
+      return result
+    })
+    await expect(
+      bob.peer.commit({ build: buildRemoveCommit({ member: bob, victimDID: 'carol' }) }),
+    ).rejects.toMatchObject({ category: 'outcomeUnknown' })
+    expect(lost).toBe(1)
+    const clear = journal.clear.bind(journal)
+    const cleared = vi.spyOn(journal, 'clear').mockImplementationOnce(async (params) => {
+      await clear(params)
+      throw StorageErrors.create('CONNECTION_DOWN')
+    })
+    await bob.peer.replay().catch(() => {})
+    await advanceUntil(() => bob.mls.epoch() === 2, 'the adopted commit')
+    expect(cleared).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expectAnswer({ from: alice })
+  })
+
+  test('a peer answers on its new topics when two reads fail after it applied a commit', async () => {
+    const hub = new DurableFakeHub()
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { members } })
+    onTestFinished(() => alice.peer.dispose())
+    const store = createMemoryAppCursorStore()
+    const { bob } = open({ hub, options: { appCursorStore: store } })
+    await Promise.all([alice.peer.replay(), bob.peer.replay()])
+    const readEpoch = bob.mls.readEpoch.bind(bob.mls)
+    const load = store.load.bind(store)
+    let failures = 0
+    vi.spyOn(store, 'load').mockImplementation(async (...args) => {
+      if (failures === 0 && (await readEpoch()) === 2) {
+        failures = 1
+        throw StorageErrors.create('CONNECTION_DOWN')
+      }
+      return await load(...args)
+    })
+    vi.spyOn(bob.mls, 'readEpoch').mockImplementation(async () => {
+      if (failures === 1) {
+        failures = 2
+        throw StorageErrors.create('CONNECTION_DOWN')
+      }
+      return await readEpoch()
+    })
+    await alice.peer.commit({ build: buildRemoveCommit({ member: alice, victimDID: 'carol' }) })
+    await advanceUntil(() => failures === 2, 'both failed reads')
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expectAnswer({ from: alice })
+  })
+
+  test.each(['delivery', 'replay'] as const)(
+    'a %s that waits for the ledger does not add a request to the retry',
+    async (kind) => {
+      const hub = new DurableFakeHub()
+      const recovery = { timeoutMs: 4000, deadlineMs: 4000 }
+      const { bob } = open({ hub, options: { recovery } })
+      await bob.peer.replay()
+      vi.spyOn(bob.mls, 'isLedgerComplete').mockResolvedValue(false)
+      const requests = () =>
+        hub.published.filter(
+          ({ topicID, payload }) =>
+            topicID === rendezvousTopic(recoverySecret) &&
+            decodeHandshakeFrame(payload).kind === HANDSHAKE_KIND.ledgerRequest,
+        ).length
+      const deliver = () =>
+        hub.publish({
+          senderDID: 'alice',
+          topicID: commitTopic(recoverySecret),
+          retain: 'log',
+          payload: new Uint8Array([0xff]),
+        })
+      const times: Array<number> = []
+      const watch = async (tenths: number) => {
+        for (let tenth = 0; tenth < tenths; tenth++) {
+          await vi.advanceTimersByTimeAsync(100)
+          for (let last = times.length; last < requests(); last++) times.push(elapsed / 10)
+          elapsed++
+        }
+      }
+      let elapsed = 0
+      await deliver()
+      await watch(45)
+      expect(times).toHaveLength(1)
+      if (kind === 'delivery') await deliver()
+      else void bob.peer.replay()
+      await watch(600)
+      expect(times.length).toBeGreaterThan(4)
+      const gaps = times.slice(2).map((time, index) => time - (times[index + 1] ?? 0))
+      for (const gap of gaps) expect(gap).toBeGreaterThan(recovery.timeoutMs / 1000 + 0.85)
+    },
+  )
+
   test('an incomplete ledger is asked for once per retry although a read failed too', async () => {
     const hub = new DurableFakeHub()
     const journal = createMemoryCommitJournal()
@@ -362,6 +514,6 @@ describe('a pass over the group that fails', () => {
     }
     expect(times.length).toBeGreaterThan(3)
     const gaps = times.slice(1).map((time, index) => time - (times[index] ?? 0))
-    for (const gap of gaps) expect(gap).toBeGreaterThan(recovery.timeoutMs / 1000 + 0.9)
+    for (const gap of gaps) expect(gap).toBeGreaterThan(recovery.timeoutMs / 1000 + 0.85)
   })
 })

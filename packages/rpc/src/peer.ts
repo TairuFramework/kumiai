@@ -250,7 +250,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     ready: () => ready,
     replayJournal: () => replayJournal(),
     rebuildEpoch: () => rebuildEpoch(),
-    isRebuildFailed: () => rebuildFailed,
+    resolveAnchorRotation: (params) => anchorRotation.resolveAnchorRotation(params),
+    isEpochOutdated: () => epochRuntime.isOutdated(),
     ensureLedger: (deadline) => ledgerBootstrap.ensureLedger(deadline),
     finalizeBootstrap: (port) => ledgerBootstrap.finalizeBootstrap(port),
     pullCommits: () => commitWalk.pullCommits(),
@@ -291,7 +292,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     suppress,
     runtime: platformRuntime,
     appLogRetentionSeconds,
-    anchor: () => state.anchor,
+    installed: () => ({
+      anchor: state.anchor,
+      epoch: crypto.epoch(),
+      generation: state.handleGeneration,
+    }),
     sealBarrier: () => state.sealBarrier,
     sealError: () => state.sealError,
     isDisposed: () => state.disposed,
@@ -300,15 +305,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     requestAppPull: pass.wait,
   })
   const { buildEpoch, teardownEpoch, epochSettled, surfaceFor, sealForSegment } = epochRuntime
-  let rebuildOwed = false
-  let rebuildFailed = false
   const rebuildEpoch = async (): Promise<void> => {
-    rebuildOwed = false
     try {
       await epochRuntime.rebuildEpoch()
-      rebuildFailed = false
     } catch (error) {
-      rebuildFailed = true
       pass.owe()
       throw error
     }
@@ -508,27 +508,28 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   const replayJournal = async (): Promise<boolean> => {
     if (isLogClosed()) return false
-    if (await commitLane.replayCommitJournal()) rebuildOwed = true
+    const wasOutdated = epochRuntime.isOutdated()
+    let isAdopted = await commitLane.replayCommitJournal()
+    const isAdvanced = () => (isAdopted || !wasOutdated) && epochRuntime.isOutdated()
     if (state.disposed || mls == null || state.commitTopicID == null || isLogClosed())
-      return rebuildOwed
-    const adopted = await recoveryRecord.reconcileRecoveryRecord({
+      return isAdvanced()
+    const isRecovered = await recoveryRecord.reconcileRecoveryRecord({
       port: mls,
       commits: state.commitTopicID,
       recoveryJournal,
     })
-    if (adopted) rebuildOwed = true
+    if (isRecovered) isAdopted = true
     await owed.settleHeldEntries({ port: mls })
-    return rebuildOwed
+    return isAdvanced()
   }
 
   const repairRejoin = async (): Promise<void> => {
     if (state.disposed || state.awaitingBootstrap == null) return
     if (mls != null) await anchorRotation.resolveAnchorRotation({ port: mls })
     if (state.disposed) return
-    if (state.rejoinRuntimeNeedsBuild) {
+    if (epochRuntime.isOutdated()) {
       await rebuildEpoch()
       if (state.disposed) return
-      state.rejoinRuntimeNeedsBuild = false
     }
   }
 
@@ -556,6 +557,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     recoveryDeadlineMs,
     ready: () => ready,
     replayJournal,
+    owePass: pass.owe,
     rebuildEpoch,
     requestAppPull: pass.request,
     assertLive,
@@ -679,7 +681,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (isLogClosed()) appLane.retryDelivery()
     await initControlLanes()
     if (state.disposed) return
-    rebuildOwed = false
     await buildEpoch()
     if (state.disposed) return
     if (state.anchorRecoveryPending || isLogClosed()) return

@@ -187,6 +187,7 @@ export function createLedgerBootstrap(params: LedgerBootstrapParams): LedgerBoot
         .catch(() => {})
     })
     if (bootstrapped) await owed.settleHeldEntries({ port })
+    else if (!state.disposed) owePass()
     return bootstrapped
   }
 
