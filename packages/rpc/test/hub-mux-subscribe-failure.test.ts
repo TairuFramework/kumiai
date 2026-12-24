@@ -408,6 +408,58 @@ describe('rearming a latched refusal', () => {
     await mux.dispose()
   })
 
+  test('a refusal of a request that was still open when topics were re-asked leads to one new request', async () => {
+    const hub = new FakeHub({ maxRetention: 100 })
+    const subscribe = hub.subscribe.bind(hub)
+    const answers: Array<(error?: Error) => void> = []
+    hub.subscribe = async (params) => {
+      const error = await new Promise<Error | undefined>((resolve) => answers.push(resolve))
+      if (error != null) throw error
+      await subscribe(params)
+    }
+    const failures: Array<SubscribeFailure> = []
+    const mux = createHubMux({
+      hub,
+      localDID: 'bob',
+      subscribeRetryDelaysMs: FAST_RETRIES,
+      onSubscribeFailed: (failure) => failures.push(failure),
+    })
+    mux.start()
+    mux.retainTopic('topic:accepted', { retention: 50 })
+    mux.retainTopic('topic:refused', { retention: 50 })
+    mux.rearmRefusedTopics()
+    const fetched = mux.fetchTopic({ topicID: 'topic:accepted' })
+    answers[0]?.(new TopicDeniedError('not yet a member'))
+    answers[1]?.(new TopicDeniedError('not yet a member'))
+    await flush()
+    expect(answers).toHaveLength(4)
+    expect(failures).toEqual([])
+    answers[2]?.()
+    answers[3]?.(new TopicDeniedError('not a member'))
+    await flush()
+    expect(hub.subscriberCount('topic:accepted')).toBe(1)
+    await expect(fetched).resolves.toMatchObject({ messages: [] })
+    expect(answers).toHaveLength(4)
+    expect(failures.map((failure) => failure.topicID)).toEqual(['topic:refused'])
+    await mux.dispose()
+  })
+
+  test('the new request uses a proof that was added while the refused one was open', async () => {
+    const hub = new FakeHub({ maxRetention: 100 })
+    const requests: Array<{ proof: boolean; refuse: (error: Error) => void }> = []
+    hub.subscribe = (params) =>
+      new Promise((_, reject) => requests.push({ proof: params.proof != null, refuse: reject }))
+    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
+    mux.retainTopic('topic:proof', { retention: 50 })
+    mux.retainTopic('topic:proof', { retention: 50, proof: async () => 'proof' })
+    mux.rearmRefusedTopics()
+    requests[0]?.refuse(new TopicDeniedError('not yet a member'))
+    await flush()
+    expect(requests.map((request) => request.proof)).toEqual([false, true])
+    await mux.dispose()
+  })
+
   test('rearm after dispose is a no-op', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })

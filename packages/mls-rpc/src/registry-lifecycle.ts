@@ -15,16 +15,18 @@ import type { RegistryMutations } from './registry-mutations.js'
 import type { RegistrySenderLease } from './registry-sender-lease.js'
 import type { RegistrySnapshots } from './registry-snapshots.js'
 import {
-  advanceRestoredSender,
+  createStaleStateError,
   type DeleteHandleParams,
   GroupHandleConflictError,
   type LoadRequiredParams,
   type LoadRowParams,
   MissingGroupMLSStateError,
   type PersistParams,
+  prepareRestoredHandle,
   type ReplaceHandleParams,
   type RestoredHandle,
   type RestoreSharedParams,
+  restrictSender,
   type SeedParams,
   storedEpoch,
   type TransactionIntent,
@@ -104,6 +106,7 @@ export class RegistryLifecycle<TScope> {
       scope,
       fn: async ({ handle: held, scope: tx }) => {
         await options?.guard?.(held)
+        restrictSender(handle)
         if (precondition != null && !(await precondition(tx, handle)))
           return { result: false, updated: held, persist: false }
         if (
@@ -248,6 +251,7 @@ export class RegistryLifecycle<TScope> {
   async seed(params: SeedParams<TScope>): Promise<void> {
     const { groupID, handle, scope, replace } = params
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
+    restrictSender(handle)
     const serialized = serializeGroupState(handle)
     const { row, restored } = await this.loadRow({
       scope,
@@ -356,6 +360,18 @@ export class RegistryLifecycle<TScope> {
   }: LoadRequiredParams<TScope>): Promise<RestoredHandle> {
     const { restored } = await this.loadRow({ scope, groupID, generation })
     if (restored == null) throw new MissingGroupMLSStateError(groupID)
+    const entry = this.#params.core.entries.get(groupID)
+    if (
+      scope === this.#params.core.scopes.base &&
+      this.#params.core.generation(groupID) === generation &&
+      entry?.handle == null &&
+      entry?.intent == null &&
+      this.#params.snapshots.isBehindPublished(groupID, {
+        epoch: Number(restored.handle.epoch),
+        stateVersion: restored.stateVersion,
+      })
+    )
+      throw createStaleStateError(groupID)
     return restored
   }
 
@@ -419,7 +435,7 @@ export class RegistryLifecycle<TScope> {
       hwm: senderHWM,
     })
     if (cachedHandle != null) {
-      await advanceRestoredSender(cachedHandle, senderTarget)
+      await prepareRestoredHandle(cachedHandle, senderTarget)
       return {
         row,
         restored: { handle: cachedHandle, stateVersion: row.stateVersion, senderHWM },
@@ -435,7 +451,7 @@ export class RegistryLifecycle<TScope> {
       yield: !this.#params.core.scopes.isTransactionBound(scope),
       crypto: this.#params.core.crypto,
     })
-    await advanceRestoredSender(handle, senderTarget)
+    await prepareRestoredHandle(handle, senderTarget)
     const restored = { handle, stateVersion: row.stateVersion ?? 0, senderHWM }
     const committed = scope === this.#params.core.scopes.base ? handle : handle.clone()
     await this.#params.mutations.runLocked({

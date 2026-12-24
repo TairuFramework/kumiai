@@ -361,7 +361,7 @@ test('readHandle hands out a clone without restoring', async () => {
     second.ledger.map((entry) => entry.entryID),
   )
   expect(first.epoch).toBe(second.epoch)
-  await first.encrypt({ plaintext: new Uint8Array([1, 2, 3]) })
+  await first.advanceSenderGeneration({ target: 1 })
   const next = await s.member.registry.readHandle({ groupID: s.groupID, fn: (h) => h })
   expect(next.senderGeneration()).toBe(second.senderGeneration())
   expect(first.senderGeneration()).toBe(second.senderGeneration() + 1)

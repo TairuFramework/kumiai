@@ -267,6 +267,13 @@ MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it doe
 
 The follow-up revocation work will introduce a ledger entry that removes a DID's role from the roster, synced through the same GroupContext ledger-head extension the roster already rides. Once a revoked DID is no longer a roster member, the external-commit policy rejects its resync exactly as it rejects a stranger today.
 
+### Restricting encryption to one owner
+
+`handle.restrictEncryption(permit)` takes a symbol. From then on `handle.encrypt` needs the same symbol as `permit`, and
+rejects with the reason `ENCRYPTION_RESTRICTED` of `MLSErrors` without it. Clones and groups built from the handle by a
+commit keep the restriction. It cannot be replaced or removed. Serialized state does not contain it.
+`GroupHandleRegistry` in `@kumiai/mls-rpc` restricts every handle that it holds.
+
 ### ⚠️ Security: retain the last-resort bundle after Welcome
 
 `createLastResortKeyPackageBundle` produces a `KeyPackageBundle` marked with the `last_resort` extension (draft-ietf-mls-extensions) - reusable by design, so a hub may hand the same one to every future inviter once the owner's ordinary pool is drained. `@kumiai/mls` never owns private key material: `processWelcome` takes the bundle as a caller-supplied parameter and does not persist it, so retention is entirely the host's responsibility. Delete a last-resort `privatePackage` after processing a Welcome - the way a host correctly would for an ordinary, single-use bundle - and the member is silently unaddable forever, which is the exact outage this feature exists to prevent. The host must keep the last-resort bundle's private half around, distinct from ordinary bundles, for as long as it may be reused. A `KeyPackageBundle` carries no marker of its own, so a host that persists bundles generically can recognize one with `bundle.publicPackage.extensions.some((e) => e.extensionType === LAST_RESORT_EXTENSION_TYPE)` - `LAST_RESORT_EXTENSION_TYPE` is exported for exactly this.
