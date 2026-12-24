@@ -7,11 +7,11 @@ nothing decided anything.
 
 ## Exports
 
-- `createKeyPackagePool` — `ensureStocked()`, `bundles()`, and `release(ref)`. Takes `identity`,
-  `client` (`uploadKeyPackages` and `keyPackageStatus`), `store`, and optional `target` (default 20,
-  integer `> 0`), `lowWater` (default 10, integer in `[1, target]`), and `retainAfterExpiryDays`
-  (default 7, `>= 0`). `ensureStocked()` tops the hub's reported depth back up to `target` once it
-  falls below `lowWater`, minting and storing each package before uploading, and prunes
+- `createKeyPackagePool` — `ensureStocked()`, `bundles()`, and `release(ref)`. Takes `now`,
+  `identity`, `client` (`uploadKeyPackages` and `keyPackageStatus`), `store`, and optional `target`
+  (default 20, integer `> 0`), `lowWater` (default 10, integer in `[1, target]`), and
+  `retainAfterExpiryDays` (default 7, `>= 0`). `ensureStocked()` tops the hub's reported depth back
+  up to `target` once it falls below `lowWater`, minting and storing each package before uploading, and prunes
   retained records past their lifetime plus the grace. A large top-up is sent as sequential uploads,
   each within 50 packages and the hub's payload cap. When one fails, earlier uploads stay on the hub
   and the next call counts them. A record whose upload is interrupted is
@@ -22,9 +22,9 @@ nothing decided anything.
 - `createMemoryKeyPackagePoolStore` — the strict reference implementation. In-memory; see the
   warning below.
 - `createLastResortProvisioner` — `ensureProvisioned()`, `bundles()`, and `release(ref)`. Takes
-  `identity`, `client` (`uploadLastResortKeyPackage` and `keyPackageStatus`), `store`, and optional
-  `rotateWithinDays` (default 30, must be `0 < n < 90`) and `retainAfterExpiryDays` (default 7, must
-  be `>= 0`; zero means "prune the moment the lifetime ends"). Both are validated at construction —
+  `now`, `identity`, `client` (`uploadLastResortKeyPackage` and `keyPackageStatus`), `store`, and
+  optional `rotateWithinDays` (default 30, must be `0 < n < 90`) and `retainAfterExpiryDays` (default
+  7, must be `>= 0`; zero means "prune the moment the lifetime ends"). Both are validated at construction —
   out of range they invert a guard rather than fail, so a bad value silently accumulates or destroys
   key material. Outside the rotation window, `ensureProvisioned()` reads back `keyPackageStatus()`
   and re-uploads if the hub's slot digest disagrees with the record it believes is live, rather than
@@ -49,8 +49,14 @@ import {
   processWelcomeFromSources,
 } from '@kumiai/mls-hub'
 
-const pool = createKeyPackagePool({ identity, client: hubClient, store: poolStore })
+const pool = createKeyPackagePool({
+  now: Date.now,
+  identity,
+  client: hubClient,
+  store: poolStore,
+})
 const lastResort = createLastResortProvisioner({
+  now: Date.now,
   identity,
   client: hubClient,
   store: lastResortStore,
@@ -73,7 +79,6 @@ const { group } = await processWelcomeFromSources({
   identity,
   invite,
   welcome,
-  ratchetTree,
   sources: [pool, lastResort],
 })
 ```
