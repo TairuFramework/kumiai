@@ -5,12 +5,14 @@ import {
   createDevice,
   type DeviceGroup,
   type DeviceProtocols,
+  type DeviceStorage,
   type TunnelAcceptParams,
   type TunnelDefinition,
 } from '@kumiai/device'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { AuthorizeRequest } from '@kumiai/hub-server'
+import type { MemoryScope } from '@kumiai/mls-rpc-testing'
 import { toB64 } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 import { expect, vi } from 'vitest'
@@ -69,6 +71,7 @@ export type TeamParams = {
   anchored: boolean
   count?: number
   isPaced?: boolean
+  adminStorage?: DeviceStorage<MemoryScope>
   accept?(params: TunnelAcceptParams<GroupProtocols>): boolean | Promise<boolean>
 }
 
@@ -77,6 +80,7 @@ export async function createTunnelTeam({
   anchored,
   count = 2,
   isPaced = true,
+  adminStorage,
   accept,
 }: TeamParams) {
   const policy = {
@@ -133,14 +137,13 @@ export async function createTunnelTeam({
         handlers: { 'chat/greet': ({ param }) => `${param} ${memberDID}` },
       }),
   }
-  const createMember = async () => {
+  const createMember = async (storage?: DeviceStorage<MemoryScope>) => {
     const identity = await deviceIdentity()
-    const world = createMemoryDeviceWorld()
     const received: Array<number> = []
     const connection = isPaced ? undefined : wire.connect(identity)
     const device = await createDevice({
       identity,
-      storage: await world.open(),
+      storage: storage ?? (await createMemoryDeviceWorld().open()),
       runtime: createRuntime({
         fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
       }),
@@ -162,9 +165,9 @@ export async function createTunnelTeam({
       },
     })
     cleanup.push(() => device.dispose())
-    return { device, received }
+    return { device, identity, received }
   }
-  const first = await createMember()
+  const first = await createMember(adminStorage)
   const admin = await first.device.createGroup({ hub: hubURL, anchored })
   const members = [{ ...first, group: admin }]
   const isCurrent = async () => {

@@ -1,7 +1,11 @@
 import { Client } from '@enkaku/client'
+import { normalizeDID } from '@kokuin/token'
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { signLedgerEntry } from '@kumiai/mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { type ChatProtocol, createTunnelTeam } from './fixtures/device-tunnels.js'
+import { createFaultyStorage } from './fixtures/faulty-storage.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -135,9 +139,13 @@ for (const anchored of [false, true]) {
 test('a hub that refuses mailbox topics rejects the call and leaves the group working', async () => {
   const f = await createTunnelTeam({ cleanup, anchored: true })
   f.policy.allows = (request) => request.action !== 'subscribe'
-  expect(await outcome(f.connect(0, 1))).toMatchObject({ data: { reason: 'TOPIC_DENIED' } })
+  expect(await outcome(f.connect(0, 1))).toMatchObject({
+    name: 'RequestError',
+    data: { reason: 'TOPIC_DENIED' },
+  })
   f.policy.allows = (request) => request.action !== 'publish' || request.retain === 'log'
   expect(await outcome(f.connect(0, 1))).toMatchObject({
+    name: 'RequestError',
     data: { reason: 'AUTHORIZATION_DENIED' },
   })
   await f.admin.protocol('app').dispatch('note', { data: { value: 1 } })
@@ -146,6 +154,51 @@ test('a hub that refuses mailbox topics rejects the call and leaves the group wo
   const files = await f.connect(0, 1)
   await files.dispose()
 }, 120_000)
+
+test('tunnels open in both directions after a commit whose storage reply was lost', async () => {
+  const { storage, failWrite, failed } = createFaultyStorage(await createMemoryDeviceWorld().open())
+  const f = await createTunnelTeam({
+    cleanup,
+    anchored: false,
+    isPaced: false,
+    adminStorage: storage,
+  })
+  const { identity } = f.at(0)
+  const { commitJournal } = await storage.group(storage.base, f.admin.id)
+  let position = 0
+  do {
+    position++
+    const token = await signLedgerEntry({
+      identity,
+      entry: {
+        type: 'app.value',
+        groupID: f.admin.id,
+        subject: normalizeDID(identity.id),
+        value: position,
+      },
+    })
+    failWrite(position, 'applied')
+    await outcome(f.admin.commitLedger({ tokens: [token] }))
+    await waitFor(async () => {
+      expect(await commitJournal.get()).toBeNull()
+      expect(f.admin.health()).toMatchObject({ blocked: null, running: true })
+    })
+    await f.current()
+    const reached = failed()
+    failWrite(0, 'applied')
+    for (const [from, to] of [
+      [0, 1],
+      [1, 0],
+    ] as const) {
+      const files = await f.connect(from, to)
+      expect(await files.request('files/size', { param: 'later' })).toBe(5)
+      await files.dispose()
+    }
+    if (!reached) break
+  } while (position < 60)
+  expect(position).toBeGreaterThan(5)
+  expect(position).toBeLessThan(60)
+}, 300_000)
 
 test('messages of the group still work after 2,000 frames in one session', async () => {
   const f = await createTunnelTeam({ cleanup, anchored: false, isPaced: false })
