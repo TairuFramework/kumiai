@@ -133,7 +133,7 @@ Existing error classes keep their names. Some have two reasons, because the call
 | Rejoin | `GROUP_REJOIN_INTERRUPTED` | `KM09` | A rejoin cut off a call that may have been handled |
 | Removal | `GROUP_NOT_ACTIVE` | `KM02` | The call was refused because the device is not in the group |
 | Removal | `GROUP_REMOVED` | `KM10` | The removal stopped a running call |
-| Creator-managed group | `CREATOR_MANAGED_ANCHORED` | `KM01` | A group managed by its creator cannot be anchored to its hub. `createGroup()` did nothing, or `join()` kept the request |
+| Creator-managed group | `CREATOR_MANAGED_ANCHORED` | `KM11` | A group managed by its creator cannot be anchored to its hub. `createGroup()` did nothing, or `join()` kept the request |
 | Creator-managed group | `REMOVAL_PERMANENT` | `KM02` | A removal by a manager is final and needs `permanent: true`. Nothing was sent |
 | Creator-managed group | `GROUP_STATE_UNPROVEN` | `KM08` | This device cannot prove that it applied every commit. Nothing was sent. Try again when `health().recovery` is `idle` |
 | `GroupForgottenError` | `GROUP_FORGOTTEN` | `KM05` | The group does not exist any more |
