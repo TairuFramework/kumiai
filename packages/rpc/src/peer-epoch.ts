@@ -369,12 +369,14 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     bytes: Uint8Array
     intent: 'ephemeral' | 'log'
   }): Promise<SegmentFrame> => {
+    let hasWaited = false
     while (true) {
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refused = sealError()
       if (refused != null) throw refused
-      const reconciling = params.member?.waitForReconciliation?.()
+      const reconciling = hasWaited ? undefined : params.member?.waitForReconciliation?.()
       if (reconciling != null) {
+        hasWaited = true
         await reconciling
         continue
       }

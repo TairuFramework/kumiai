@@ -116,6 +116,7 @@ export type HubMux = {
   publish: (params: MuxPublishParams) => Promise<{ sequenceID: string }>
   retainTopic: (topicID: string, options?: HubSubscribeOptions) => void
   waitForSubscription: (topicID: string) => Promise<void> | undefined
+  waitForAnswer: (topicID: string) => Promise<void> | undefined
   rearmTopic: (topicID: string) => void
   rearmRefusedTopics: () => void
   fetchTopic: (params: MuxFetchTopicParams) => Promise<HubFetchTopicResult>
@@ -378,6 +379,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const state = subscriptions.get(topicID)
     if (disposed || state?.kind !== 'asking') return
     return state.ready.then(() => waitForSubscription(topicID))
+  }
+
+  const waitForAnswer = (topicID: string): Promise<void> | undefined => {
+    const state = subscriptions.get(topicID)
+    if (disposed || state?.kind !== 'asking') return
+    return whenAsked(state).catch(() => {})
   }
 
   const assertSubscribable = (topicID: string): void => {
@@ -696,6 +703,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       retain(topicID, options)
     },
     waitForSubscription,
+    waitForAnswer,
     rearmTopic,
     rearmRefusedTopics,
     fetchTopic,

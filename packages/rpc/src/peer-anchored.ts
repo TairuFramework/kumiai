@@ -522,8 +522,8 @@ export function createAnchored(params: AnchoredParams): Anchored {
       buildRuntime: async () => {
         appPullOwed = true
         listenForControl()
-        const subscribed = mux.waitForSubscription(group.commitTopicID)
-        if (subscribed != null) await raceSignal(subscribed, abort.signal)
+        const answered = mux.waitForAnswer(group.commitTopicID)
+        if (answered != null) await raceSignal(answered, abort.signal)
         await activateRuntime()
         if (active.isPublishing()) pullOwedApp()
       },
