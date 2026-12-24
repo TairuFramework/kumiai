@@ -219,6 +219,40 @@ describe('createHubTunnelTransport teardown', () => {
     ).toHaveLength(1)
   })
 
+  test.each(['publish', 'subscribe'] as const)(
+    'an aborted signal releases a write whose %s the hub never answers',
+    async (request) => {
+      const { hub, published } = recordingHub()
+      const { promise: unanswered } = Promise.withResolvers<never>()
+      const asked = Promise.withResolvers<void>()
+      const controller = new AbortController()
+      const transport = createHubTunnelTransport<unknown, unknown>({
+        hub: {
+          ...hub,
+          [request]: () => {
+            asked.resolve()
+            return unanswered
+          },
+        },
+        sessionID: 'sess-unanswered',
+        localDID: 'did:peer:local',
+        sendTopicID: 'send',
+        receiveTopicID: 'receive',
+        signal: controller.signal,
+      })
+      const write = transport.write({ hello: true }).catch((error: unknown) => error)
+      await asked.promise
+      await flush()
+      controller.abort(new Error('stop'))
+
+      expect(await write).toBeInstanceOf(Error)
+      await transport.dispose()
+      const messages = published.filter(({ payload }) => decodeFrame(payload).kind === 'message')
+      expect(messages).toEqual([])
+    },
+    1000,
+  )
+
   test('pre-aborted signal: hub-status listener is never left registered (Slice 2, Finding A)', async () => {
     const { hub, fake, unsubscribed } = controllableHub()
     const onSpy = vi.spyOn(fake.events, 'on')
