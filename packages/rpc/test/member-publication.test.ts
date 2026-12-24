@@ -535,7 +535,7 @@ test('outbox uses real member sealing after node replacement with an unchanged a
     floor: () => floor,
     held: () => false,
     probe: async () => ({ head: null, oldest: null, messages: [], gap: false }),
-    pull: async () => {},
+    pull: async () => true,
     heal: async () => {},
     seal: async () => ({
       ...(await f.runtime.sealForSegment({

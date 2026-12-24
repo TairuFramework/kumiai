@@ -410,14 +410,14 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   const onCommitDelivery = (_message: StoredMessage, ack: () => void): void => {
     ack()
     void ready
-      .then(() => {
+      .then(async () => {
         if (state.disposed) return
-        return lane.runSerial(async () => {
-          await pass.runInLane()
-        })
+        if (await lane.runSerial(() => pass.runInLane())) await recovery.healIfRequested()
       })
-      .catch(pass.failed)
-      .then(() => recovery.healIfRequested())
+      .catch(async (error: unknown) => {
+        pass.failed(error)
+        if (!state.bootstrapHealRequested) await recovery.healIfRequested()
+      })
   }
 
   const installControlListeners = ({
@@ -837,13 +837,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     dropAppFrame: async ({ topicID, position }) => {
       await ready
       assertLive()
-      await lane.runSerial(async () => {
+      const isComplete = await lane.runSerial(async () => {
         assertLive()
         await appLane.dropFrame(topicID, position)
         assertLive()
-        await pass.runInLane()
+        return await pass.runInLane()
       })
-      await recovery.healIfRequested()
+      if (isComplete) await recovery.healIfRequested()
       assertLive()
     },
     commit: commitLane.commit,

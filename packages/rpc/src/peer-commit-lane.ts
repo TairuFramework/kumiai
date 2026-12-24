@@ -608,7 +608,11 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
         throw asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN')
       }
     })
-    void op.catch(() => {}).then(() => healIfRequested())
+    void op
+      .catch(() => {})
+      .then(() => {
+        if (!state.bootstrapHealRequested) return healIfRequested()
+      })
     return op
   }
 

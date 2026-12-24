@@ -56,7 +56,7 @@ export type AppDeliveryParams = {
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
   sealForSegment: EpochRuntime['sealForSegment']
-  runPass: () => Promise<unknown>
+  runPass: () => Promise<boolean>
   healIfRequested: () => Promise<void>
   heldJournalID: () => string | undefined
   logSendsHeld: () => boolean
@@ -231,8 +231,9 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
               return result
             },
             pull: async () => {
-              await lane.runSerial(runPass)
-              await healIfRequested()
+              const isComplete = await lane.runSerial(runPass)
+              if (isComplete) await healIfRequested()
+              return isComplete
             },
             heal: async () => {
               state.healRequested = true

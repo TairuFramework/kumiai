@@ -1461,7 +1461,7 @@ test('outbox preserves the sealed node and rechecks publication after durable pu
     floor: () => floor,
     held: () => false,
     probe: async () => ({ head: null, oldest: null, messages: [], gap: false }),
-    pull: async () => {},
+    pull: async () => true,
     heal: async () => {},
     seal: async () => frame,
     put: async () => {
@@ -1489,3 +1489,50 @@ test('outbox preserves the sealed node and rechecks publication after durable pu
     queue.close()
   }
 })
+
+test.each([
+  { isComplete: false, heals: 0 },
+  { isComplete: true, heals: 1 },
+])(
+  'an uncovered floor heals only after a complete pass (complete: $isComplete)',
+  async ({ isComplete, heals }) => {
+    const queue = createAppOutboxAcceptance({
+      outbox: createMemoryAppOutbox(),
+      limit: 10,
+      admission: () => ({ admissible: true, epoch: 1 }),
+    })
+    await queue.ready()
+    await queue.accept({ protocol: 'room', prc: 'posted', data: new Uint8Array([1]) })
+    const floor = { epoch: 1, position: null, covered: false }
+    let head: string | null = null
+    const heal = vi.fn(async () => {})
+    const pull = vi.fn(async () => isComplete)
+    const delivery = createLogDelivery({
+      queue,
+      ready: async () => {},
+      floor: () => floor,
+      held: () => heal.mock.calls.length > 0,
+      probe: async () => ({ head, oldest: head, messages: [], gap: false }),
+      pull,
+      heal,
+      seal: async () => ({ topicID: 'room', payload: new Uint8Array([2]), floor }),
+      put: async () => {},
+      publish: async () => {
+        head = '000000000001'
+      },
+      remove: async () => {},
+      clear: async () => {},
+      cleared: () => {},
+      deliveredWindowMs: 1000,
+      deliveredLimit: 10,
+    })
+    try {
+      delivery.trigger()
+      await vi.waitFor(() => expect(pull.mock.calls.length).toBeGreaterThan(1), { timeout: 5000 })
+      expect(heal).toHaveBeenCalledTimes(heals)
+    } finally {
+      delivery.close()
+      queue.close()
+    }
+  },
+)
