@@ -417,7 +417,8 @@ It needs `anchored: false`, or no hub. It does not support device registration.
 | Remove the creator | no | no | no |
 | Commit ledger entries of the app | yes | yes | no |
 
-Other calls reject with `COMMIT_DENIED`, and `setHub` with `HUB_CHANGE_DENIED`.
+An invite, a removal or a commit by a member that is not allowed rejects with `COMMIT_DENIED`, and `setHub` with `HUB_CHANGE_DENIED`.
+If a manager commits a role entry of its own, the call rejects with a plain `Error` that has no reason. A removal note without its removal rejects with `COMMIT_REJECTED`, in `MLSErrors` from `@kumiai/mls`.
 
 **A removal by a manager is final.** The manager must say so, or the call rejects with `REMOVAL_PERMANENT`:
 
@@ -436,15 +437,16 @@ If a removal is lost, `commitLost` reports it once and the device does not repea
 A device can miss the content of a commit, for example because its hub has deleted it. In these groups it then does not act on a list of members that may be wrong:
 
 - Commits, invites, removals and `setHub` reject at once with `GROUP_STATE_UNPROVEN`. The app can still send messages, but other members may be unable to read those sent before the recovery.
-- `health().recovery` is `stranded`, and the device recovers with the help of the creator or a manager that is online. It keeps trying until one answers.
+- `health().recovery` is `stranded`, and the device recovers with the help of the creator or a manager that is online. While the creator is the only admin, every member can help. The device keeps trying until one answers, so a creator cannot recover while no other member is online.
 - Lost commits are reported through `commitLost` only after that.
+- A new member needs such a recovery after joining if the hub has already deleted the commit that added it.
 
 Each command first reads the commit log to its end, so it needs a hub that answers.
 
 ## Recovery and health
 
 Recovery runs automatically when RPC detects a stranded group, or the device detects lost decrypt state or a state mismatch.
-In a group managed by its creator, it also runs when the device may have missed a commit, and only the creator and managers can help.
+In a group managed by its creator, it also runs when the device may have missed a commit. "Groups managed by their creator" says who can help.
 Device reports coalesce during recovery and its 60-second cooldown. A failed attempt is repeated after a wait that doubles up to ten minutes. Refusals hold automatic attempts. Renewal holds end when the epoch changes.
 `await group.recover()` retries immediately, clears those holds and joins an existing attempt. Local groups reject with `NoHubError`.
 Recovery preserves owed ledger entries and settles commit receipts through the usual application hooks.

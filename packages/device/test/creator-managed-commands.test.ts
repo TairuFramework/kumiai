@@ -171,8 +171,16 @@ test('entries that only the creator may write reach the app as an error', async 
   })
   const note = await noteFor(f, f.manager, f.member)
   await publishesNothing(f, async () => {
-    for (const token of [role, note]) {
-      await expect(f.manager.group.commitLedger({ tokens: [token] })).rejects.toThrow()
+    const refusals = [
+      {
+        token: role,
+        expected: { name: 'Error', message: expect.stringContaining('only the creator') },
+      },
+      { token: note, expected: { reason: 'COMMIT_REJECTED' } },
+    ]
+    for (const { token, expected } of refusals) {
+      const error = await f.manager.group.commitLedger({ tokens: [token] }).catch((error) => error)
+      expect(error).toMatchObject(expected)
       await expect(
         f.manager.group.commit({
           build: async ({ group }) => ({
