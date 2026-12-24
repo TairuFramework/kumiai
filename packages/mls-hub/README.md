@@ -58,15 +58,15 @@ const lastResort = createLastResortProvisioner({
 
 // At startup and on whatever cadence the host already has. Idempotent and cheap when nothing is due.
 const stocked = await pool.ensureStocked()
-if (stocked.isError()) {
+if (!stocked.ok) {
   // Retryable: the hub was unreachable, or answered something that clears on its own. Nothing to
   // fix here — the next call self-corrects. See *Retryable and refused* below.
 }
 const provisioned = await lastResort.ensureProvisioned()
-if (provisioned.isError()) {
+if (!provisioned.ok) {
   // Same as above.
 }
-// Terser, if the host would rather crash than carry on: `await pool.ensureStocked().value`.
+// Terser, if the host would rather crash than carry on: `await pool.ensureStocked().orThrow()`.
 
 // When a Welcome arrives, try the ordinary pool before the last-resort slot.
 const { group } = await processWelcomeFromSources({
@@ -92,11 +92,11 @@ hub never confirmed.
 
 ```ts
 const result = await pool.ensureStocked()
-if (result.isError()) {
+if (!result.ok) {
   // The hub could not be reached, or answered something that clears on its own. Nothing to fix:
   // the next call re-reads the hub and self-corrects.
 }
-// Or, to let a failure propagate: `await pool.ensureStocked().value`
+// Or, to let a failure propagate: `await pool.ensureStocked().orThrow()`
 ```
 
 The pool throws `HubRefusedError` when the caller must fix credentials, configuration or

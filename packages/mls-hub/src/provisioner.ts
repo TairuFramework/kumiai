@@ -137,7 +137,7 @@ export function createLastResortProvisioner(
         call: () => uploadToHub(candidate),
         pruneNow: () => prune(records, candidate.ref),
       })
-      if (uploaded.isError()) return Result.error(uploaded.error)
+      if (!uploaded.ok) return uploaded
       await markUploaded(candidate)
       await prune(records, candidate.ref)
       return Result.ok({ rotated: true, ref: candidate.ref })
@@ -149,7 +149,7 @@ export function createLastResortProvisioner(
         call: () => client.keyPackageStatus(),
         pruneNow: () => prune(records, candidate.ref),
       })
-      if (status.isError()) return Result.error(status.error)
+      if (!status.ok) return status
       const { lastResort } = status.value
       if (lastResort !== keyPackageDigest(candidate.keyPackage)) {
         const uploaded = await attempt({
@@ -157,7 +157,7 @@ export function createLastResortProvisioner(
           call: () => uploadToHub(candidate),
           pruneNow: () => prune(records, candidate.ref),
         })
-        if (uploaded.isError()) return Result.error(uploaded.error)
+        if (!uploaded.ok) return uploaded
         await markUploaded(candidate)
         await prune(records, candidate.ref)
         return Result.ok({ rotated: true, ref: candidate.ref })
@@ -172,7 +172,7 @@ export function createLastResortProvisioner(
       call: () => uploadToHub(minted),
       pruneNow: () => prune([...records, minted], minted.ref),
     })
-    if (uploaded.isError()) return Result.error(uploaded.error)
+    if (!uploaded.ok) return uploaded
     await markUploaded(minted)
     await prune([...records, minted], minted.ref)
     return Result.ok({ rotated: true, ref: minted.ref })
