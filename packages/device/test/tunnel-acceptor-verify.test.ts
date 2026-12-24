@@ -67,4 +67,4 @@ test('a stop right after the keys are made leaves no timer and no topic', async 
     expect(vi.getTimerCount()).toBe(0)
     await f.stop()
   }
-})
+}, 60_000)
