@@ -7,7 +7,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -35,6 +35,7 @@ for (const anchored of [false, true]) {
       const world = worlds[index]
       if (identity == null || world == null) throw new Error('Missing device')
       const device = await createDevice({
+        hubs: unpacedHubs(),
         ...common,
         identity,
         storage: await world.open(),
@@ -125,6 +126,7 @@ for (const anchored of [false, true]) {
       createHubTransport: () => wire.openTransport(),
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity,
       storage: await createMemoryDeviceWorld().open(),
@@ -133,6 +135,7 @@ for (const anchored of [false, true]) {
     const storage = await createMemoryDeviceWorld().open()
     let joined = 0
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: other,
       storage,
@@ -194,11 +197,17 @@ for (const anchored of [false, true]) {
       },
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: aliceIdentity,
       storage: await createMemoryDeviceWorld().open(),
     })
-    const bob = await createDevice({ ...common, identity: bobIdentity, storage })
+    const bob = await createDevice({
+      hubs: unpacedHubs(),
+      ...common,
+      identity: bobIdentity,
+      storage,
+    })
     cleanup.push(
       () => alice.dispose(),
       () => bob.dispose(),
@@ -251,12 +260,14 @@ for (const anchored of [false, true]) {
       },
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: aliceIdentity,
       storage: await createMemoryDeviceWorld().open(),
     })
     const storage = await createMemoryDeviceWorld().open()
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: bobIdentity,
       storage,
@@ -303,11 +314,13 @@ for (const race of ['join', 'cancel', 'expiry'] as const) {
       createHubTransport: () => wire.openTransport(),
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity,
       storage: await createMemoryDeviceWorld().open(),
     })
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: other,
       storage,

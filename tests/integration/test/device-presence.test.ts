@@ -5,7 +5,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -28,6 +28,7 @@ for (const anchored of [false, true]) {
       const world = worlds[index]
       if (identity == null || world == null) throw new Error('Missing fixture')
       const device = await createDevice({
+        hubs: unpacedHubs(),
         identity,
         storage: await world.open(),
         presence: index === 3 ? undefined : { ...profile, label: `device-${index}` },
@@ -269,6 +270,7 @@ test('a crash before the announcement to a new member is repaired after a restar
   const identity = await deviceIdentity()
   const open = async (params: Partial<Parameters<typeof createDevice>[0]> = {}) => {
     const device = await createDevice({
+      hubs: unpacedHubs(),
       identity,
       storage: await world.open(),
       presence: { label: 'alice', availability: 'mobile', capabilities: [] },
@@ -312,6 +314,7 @@ test('presence storage that fails or hangs does not stop groups or outlive the d
   const open = async () => {
     const storage = await world.open()
     const device = await createDevice({
+      hubs: unpacedHubs(),
       identity,
       storage: {
         ...storage,

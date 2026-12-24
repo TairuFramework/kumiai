@@ -12,7 +12,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -59,6 +59,7 @@ async function createMember(hubs: Hubs) {
   const hubOf = (url: string) => (url.startsWith(newURL) ? hubs[newURL] : hubs[oldURL])
   const open = async (): Promise<TestDevice> => {
     const device = await createDevice({
+      hubs: unpacedHubs(),
       identity,
       storage,
       runtime: createRuntime({

@@ -8,7 +8,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -39,8 +39,13 @@ async function setup(anchored: boolean) {
       signController: async () => null,
     },
   }
-  const alice = await createDevice({ ...common, identity, storage })
-  const bob = await createDevice({ ...common, identity: otherIdentity, storage: otherStorage })
+  const alice = await createDevice({ hubs: unpacedHubs(), ...common, identity, storage })
+  const bob = await createDevice({
+    hubs: unpacedHubs(),
+    ...common,
+    identity: otherIdentity,
+    storage: otherStorage,
+  })
   try {
     const group = await alice.createGroup({ hub: hubURL, anchored })
     const { request } = await bob.prepareJoin()
@@ -55,9 +60,15 @@ async function setup(anchored: boolean) {
 for (const anchored of [false, true]) {
   test(`two real members commit ledger entries and remove a member, anchored ${anchored}`, async () => {
     const f = await setup(anchored)
-    const alice = await createDevice({ ...f.common, identity: f.identity, storage: f.storage })
+    const alice = await createDevice({
+      hubs: unpacedHubs(),
+      ...f.common,
+      identity: f.identity,
+      storage: f.storage,
+    })
     cleanup.push(() => alice.dispose())
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...f.common,
       identity: f.otherIdentity,
       storage: f.otherStorage,
@@ -115,6 +126,7 @@ for (const anchored of [false, true]) {
           },
         }
         const alice = await createDevice({
+          hubs: unpacedHubs(),
           ...f.common,
           identity: f.identity,
           storage: crash.storage,
@@ -150,12 +162,14 @@ for (const anchored of [false, true]) {
         if (journal != null && installed) expect(journal.publishID).toBe(record.installedPublishID)
         await alice.dispose().catch(() => {})
         const restored = await createDevice({
+          hubs: unpacedHubs(),
           ...f.common,
           identity: f.identity,
           storage: reopened,
           hooks,
         })
         const bob = await createDevice({
+          hubs: unpacedHubs(),
           ...f.common,
           identity: f.otherIdentity,
           storage: f.otherStorage,
