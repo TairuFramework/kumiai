@@ -378,7 +378,7 @@ test('an old invite brings a new member to the current hub after two moves', asy
   const group = await device.join(invite)
   await onHub([a, group], newURL)
   await together([a, group])
-  expect(late.changed).toEqual([newURL, oldURL, newURL])
+  await waitFor(() => expect(late.changed).toEqual([newURL, oldURL, newURL]))
   await send(a, 'welcome')
   await waitFor(() => expect(late.received).toContain('welcome'))
 }, 120_000)

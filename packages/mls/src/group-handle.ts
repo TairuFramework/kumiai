@@ -549,6 +549,7 @@ export type GroupHandleExportSecretParams = {
 export type GroupHandleEncryptParams = {
   plaintext: Uint8Array
   aad?: Uint8Array
+  permit?: symbol
 }
 
 export type GroupHandleAdvanceSenderGenerationParams = {
@@ -599,13 +600,18 @@ export class GroupHandle {
   #admission: SendAdmission | undefined
   #lastTransition: LeafTransition | null
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
+  #encryptionPermit?: symbol
 
   constructor(token: GroupHandleToken) {
     const params = CONSTRUCTION_PARAMS.get(token)
     if (params == null) throw new Error('Invalid group construction token')
     CONSTRUCTION_PARAMS.delete(token)
     this.#checkpoint = { state: params.state, reservation: params.reservation ?? null }
-    HANDLE_INTERNALS.set(this, { checkpoint: () => this.#checkpoint, context: () => this.#context })
+    HANDLE_INTERNALS.set(this, {
+      checkpoint: () => this.#checkpoint,
+      context: () => this.#context,
+      encryptionPermit: () => this.#encryptionPermit,
+    })
     this.#capabilityTokenHistory = params.capabilityTokenHistory ?? new Map()
     this.#capabilityTokens = params.capabilityTokens ?? new Map()
     this.#resolveCarriedTokens = params.resolveCarriedTokens
@@ -715,7 +721,21 @@ export class GroupHandle {
       onLedgerEntries: options?.onLedgerEntries ?? this.#onLedgerEntries,
       lastTransition: this.#lastTransition,
     }
-    return new GroupHandle(constructionToken(params))
+    const cloned = new GroupHandle(constructionToken(params))
+    inheritEncryptionPermit({ source: this, target: cloned })
+    return cloned
+  }
+
+  restrictEncryption(permit: symbol): void {
+    if (this.#encryptionPermit != null) this.#assertEncryptionPermitted(permit)
+    this.#encryptionPermit = permit
+  }
+
+  #assertEncryptionPermitted(permit: symbol | undefined): void {
+    if (this.#encryptionPermit != null && this.#encryptionPermit !== permit)
+      throw MLSErrors.create('ENCRYPTION_RESTRICTED', {
+        message: `Encryption for group ${this.groupID} is restricted to the owner of this handle`,
+      })
   }
 
   sendAdmission(): SendAdmission {
@@ -1328,7 +1348,8 @@ export class GroupHandle {
     })
   }
 
-  async encrypt({ plaintext, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
+  async encrypt({ plaintext, permit, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
+    this.#assertEncryptionPermitted(permit)
     return mutexFor(this).run(async () => {
       const own = ownLeaf(this.#checkpoint.state)
       if (
@@ -2100,7 +2121,7 @@ export async function deriveGroup({
   options,
 }: DeriveGroupParams): Promise<GroupHandle> {
   if (stateEpoch(state) <= group.epoch) throw new Error('Derived group epoch must advance')
-  return await createGroupHandle({
+  const derived = await createGroupHandle({
     controllerHeadCache: options?.controllerHeadCache,
     state: structuredClone(state),
     capabilityTokenHistory: tokenHistoryFor({
@@ -2136,6 +2157,15 @@ export async function deriveGroup({
       after: state,
     }),
   })
+  inheritEncryptionPermit({ source: group, target: derived })
+  return derived
+}
+
+type InheritEncryptionPermitParams = { source: GroupHandle; target: GroupHandle }
+
+function inheritEncryptionPermit({ source, target }: InheritEncryptionPermitParams): void {
+  const permit = handleInternals(source).encryptionPermit()
+  if (permit != null) target.restrictEncryption(permit)
 }
 
 export async function createGroupHandle(params: GroupHandleParams): Promise<GroupHandle> {

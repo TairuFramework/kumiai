@@ -543,9 +543,7 @@ for (const exhaust of [false, true]) {
       : 'a renewal that keeps losing its compare-and-swap still sends',
     async () => {
       const s = await setup()
-      const sender = s.group.real.members[0]?.handle
-      if (sender == null) throw new Error('missing sender')
-      const inbound = await sender.encrypt({ plaintext: bytes('inbound') })
+      const inbound = await s.aliceCrypto.wrap({ bytes: bytes('inbound') })
       await s.bob.registry.withReceiveHandle(s.groupID, async (handle) => ({
         result: await handle.decrypt({ message: inbound }),
         accepted: 1,
@@ -582,7 +580,7 @@ for (const exhaust of [false, true]) {
       } else {
         const reply = await send()
         expect(conflicts).toBe(3)
-        expect(text((await sender.decrypt({ message: reply })).payload)).toBe('reply')
+        expect(text((await s.aliceCrypto.unwrap({ bytes: reply })).payload)).toBe('reply')
         stop()
       }
     },
@@ -699,17 +697,11 @@ test('concurrent wraps share one lease without restoring the handle', async () =
 test('a sender reserves 64 generations and the receiver opens the next frame', async () => {
   const s = await setup()
   const payload = bytes('after an unpublished lease')
-  const frame = await s.alice.registry.readHandle({
-    groupID: s.groupID,
-    fn: async (handle) => {
-      const copy = handle.clone()
-      for (let index = 0; index < 64; index++) await copy.encrypt({ plaintext: new Uint8Array() })
-      expect(copy.senderGeneration()).toBe(64)
-      expect(handle.senderGeneration()).toBe(0)
-      for (let index = 0; index < 64; index++) await handle.encrypt({ plaintext: new Uint8Array() })
-      return await handle.encrypt({ plaintext: payload })
-    },
-  })
+  await s.alice.registry.encrypt({ groupID: s.groupID, plaintext: new Uint8Array() })
+  expect((await s.stored()).senderGenerationHWM).toBe(64)
+  const restarted = s.restart()
+  expect(await s.read(restarted)).toBe(64)
+  const frame = await restarted.encrypt({ groupID: s.groupID, plaintext: payload })
   expect((await s.bobCrypto.unwrap({ bytes: frame })).payload).toEqual(payload)
   await s.bob.registry.flushReceives(s.groupID)
 })

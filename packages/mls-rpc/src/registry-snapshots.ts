@@ -227,22 +227,24 @@ export class RegistrySnapshots<TScope> {
     return value
   }
 
+  isBehindPublished(groupID: string, version: GroupStateVersion | null): boolean {
+    const published = this.#publishedVersions.get(groupID)
+    if (published == null) return false
+    return (
+      version == null ||
+      version.epoch < published.epoch ||
+      (version.epoch === published.epoch && version.stateVersion < published.stateVersion)
+    )
+  }
+
   publishCommitted(
     groupID: string,
     state:
       | { handle: GroupHandle; version: GroupStateVersion; senderHWM?: number }
       | { handle: null; version: GroupStateVersion | null },
   ): boolean {
-    const previous = this.#publishedVersions.get(groupID)
     const version = state.version
-    if (
-      previous != null &&
-      (version == null ||
-        version.epoch < previous.epoch ||
-        (version.epoch === previous.epoch && version.stateVersion < previous.stateVersion))
-    ) {
-      return false
-    }
+    if (this.isBehindPublished(groupID, version)) return false
     if (version != null) this.#publishedVersions.set(groupID, version)
     if (state.handle == null) {
       const entry = this.#params.core.entries.get(groupID)
@@ -448,6 +450,12 @@ export class RegistrySnapshots<TScope> {
     this.#controlSnapshots.delete(groupID)
     this.#committedAbsent.delete(groupID)
     this.#params.core.generations.set(groupID, this.#params.core.generation(groupID) + 1)
+  }
+
+  forget(groupID: string): void {
+    this.invalidate(groupID)
+    this.#publishedVersions.delete(groupID)
+    this.#params.senderLease.releaseUnused(groupID)
   }
 
   installCommittedIntent({ groupID, entry, intent }: InstallCommittedIntentParams<TScope>): void {

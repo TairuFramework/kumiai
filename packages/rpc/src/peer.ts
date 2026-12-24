@@ -747,12 +747,47 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         }
         return withEpoch(() => surfaceFor(key).dispatch(prc, config))
       },
-      request: (prc, config) => withEpoch(() => surfaceFor(key).request(prc, config)),
+      request: async (prc, config) => {
+        const timeoutMs = config?.timeoutMs
+        if (timeoutMs == null) return withEpoch(() => surfaceFor(key).request(prc, config))
+        const expiry = new AbortController()
+        const timer = setTimeout(() => {
+          expiry.abort(new Error(`Broadcast request "${prc}" timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+        try {
+          const outcome = await epochOrAbort(expiry.signal)
+          assertLive()
+          if (outcome === 'aborted') throw expiry.signal.reason
+          return await surfaceFor(key).request(prc, config, expiry.signal)
+        } finally {
+          clearTimeout(timer)
+        }
+      },
       gather: async (prc, config) => {
-        const outcome = await epochOrAbort(config?.signal)
-        assertLive()
-        if (outcome === 'aborted') return []
-        return surfaceFor(key).gather(prc, config)
+        const signal = config?.signal
+        const timeoutMs = config?.timeoutMs
+        if (timeoutMs == null) {
+          const outcome = await epochOrAbort(signal)
+          assertLive()
+          return outcome === 'aborted' ? [] : surfaceFor(key).gather(prc, config)
+        }
+        if (signal?.aborted) {
+          assertLive()
+          return []
+        }
+        const expiry = new AbortController()
+        const expire = () => expiry.abort()
+        const timer = setTimeout(expire, timeoutMs)
+        signal?.addEventListener('abort', expire, { once: true })
+        try {
+          const outcome = await epochOrAbort(expiry.signal)
+          assertLive()
+          if (outcome === 'aborted') return []
+          return await surfaceFor(key).gather(prc, config, expiry.signal)
+        } finally {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', expire)
+        }
       },
       to: (memberDID) => withEpoch(() => surfaceFor(key).to(memberDID)),
     } as ProtocolSurface<Protocols[typeof name]>

@@ -6,19 +6,21 @@ import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryMutations } from './registry-mutations.js'
 import {
   type AwaitRowOwnerParams,
+  createStaleStateError,
   type EncryptMessageParams,
   GroupHandleConflictError,
+  MissingGroupMLSStateError,
   type ObservedSenderMarkParams,
   type RenewSenderLeaseParams,
   SENDER_LEASE_RENEW_BELOW,
   SENDER_LEASE_RETRIES,
   SENDER_LEASE_SIZE,
+  SENDER_PERMIT,
   type SenderEpochParams,
   SenderLeaseRequiredError,
   SenderLeaseSupersededError,
   type SenderRecord,
   type SenderStateSnapshotParams,
-  type SkipGenerationsParams,
   storedEpoch,
   type TakeGenerationParams,
 } from './registry-types.js'
@@ -45,9 +47,8 @@ export class RegistrySenderLease<TScope> {
     record.next = Math.max(record.next, hwm)
   }
 
-  skipTo({ groupID, epoch, generation }: SkipGenerationsParams): void {
-    const record = this.#recordOf({ groupID, epoch })
-    if (record != null) record.next = Math.max(record.next, generation)
+  releaseUnused(groupID: string): void {
+    if (this.#records.get(groupID)?.limit === 0) this.#records.delete(groupID)
   }
 
   restoredSenderTarget({ groupID, epoch, hwm }: ObservedSenderMarkParams): number {
@@ -96,7 +97,7 @@ export class RegistrySenderLease<TScope> {
             await handle.advanceSenderGeneration({ target: generation })
             if (handle.senderGeneration() !== generation)
               throw new Error(`Sender generation was not prepared for group ${groupID}`)
-            const frame = await handle.encrypt(message)
+            const frame = await handle.encrypt({ ...message, permit: SENDER_PERMIT })
             if (handle.senderGeneration() !== generation + 1)
               throw new Error(`Sender generation changed during encryption for group ${groupID}`)
             return { result: frame, persist: false }
@@ -190,14 +191,28 @@ export class RegistrySenderLease<TScope> {
     })
     const store = await this.#params.core.scopes.store(this.#params.core.scopes.base)
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
-    const hwm = await store.reserveSenderGenerations({
-      groupID,
-      epoch: reservation.epoch,
-      current: reservation.current,
-      size: SENDER_LEASE_SIZE,
-      expectedHWM: reservation.expectedHWM,
-      senderState,
-    })
+    let hwm: number | null
+    try {
+      hwm = await store.reserveSenderGenerations({
+        groupID,
+        epoch: reservation.epoch,
+        current: reservation.current,
+        size: SENDER_LEASE_SIZE,
+        expectedHWM: reservation.expectedHWM,
+        senderState,
+      })
+    } catch (error) {
+      const stored = await store.get(groupID).then(
+        (row) => ({ row }),
+        () => null,
+      )
+      if (stored == null) throw error
+      const { row } = stored
+      if (row == null || row.deleted) throw new MissingGroupMLSStateError(groupID, { cause: error })
+      if (storedEpoch(row) !== reservation.epoch)
+        throw createStaleStateError(groupID, { cause: error })
+      throw error
+    }
     if (hwm != null) {
       const record = this.#recordOf({ groupID, epoch: reservation.epoch })
       if (record != null) {

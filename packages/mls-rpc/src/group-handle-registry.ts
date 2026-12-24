@@ -163,6 +163,7 @@ export class GroupHandleRegistry<TScope> {
       durableOpen: this.#durableOpen,
       mutations: this.#mutations,
       receive: this.#receive,
+      snapshots: this.#snapshots,
     })
   }
 

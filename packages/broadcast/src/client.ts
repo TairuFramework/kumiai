@@ -38,6 +38,7 @@ export type BroadcastClientDispatchParams = {
 export type BroadcastClientRequestParams = {
   prc: string
   prm?: unknown
+  signal?: AbortSignal
 } & RequestOptions
 
 export type BroadcastClientGatherParams = {
@@ -103,6 +104,8 @@ export class BroadcastClient extends Disposer {
     const rid = this.#getRandomID()
     const errorThreshold = options.errorThreshold ?? Number.POSITIVE_INFINITY
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const { signal } = options
+    signal?.throwIfAborted()
 
     return new Promise<unknown>((resolve, reject) => {
       let errorCount = 0
@@ -113,7 +116,13 @@ export class BroadcastClient extends Disposer {
       const cleanup = () => {
         clearTimeout(timer)
         this.#pending.delete(rid)
+        signal?.removeEventListener('abort', onAbort)
       }
+      const onAbort = () => {
+        cleanup()
+        reject(signal?.reason)
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
       this.#pending.set(rid, {
         collect: (reply) => {
           if (reply.err != null) {
@@ -128,7 +137,7 @@ export class BroadcastClient extends Disposer {
           resolve(reply.ok)
         },
         onDispose: () => {
-          clearTimeout(timer)
+          cleanup()
           reject(new Error('BroadcastClient disposed'))
         },
       })
