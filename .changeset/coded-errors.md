@@ -85,7 +85,9 @@ The registry now allocates one sender generation per encryption. This changes th
 
 - `GroupHandleRegistry.encrypt({ groupID, plaintext, aad })` replaces `withSenderHandle`. Call it once for each message.
 - `HandleAccess` requires `encrypt(params)`. A custom access over a registry calls `registry.encrypt`.
-- `withHandle`, `withHandleReplacing` and `withHandleReplacingInTransaction` refuse a callback that encrypts an application message, before its state is saved.
+- Handles that the registry passes to callbacks, guards, preconditions and hooks cannot encrypt. `encrypt` rejects with `ENCRYPTION_RESTRICTED` of `MLSErrors`. This includes clones, groups built from such a handle by a commit, and handles passed to `seed` or `replaceHandle`.
+- `withHandle`, `withHandleReplacing` and `withHandleReplacingInTransaction` refuse a callback that moves the sender generation, before its state is saved.
+- `GroupHandle.restrictEncryption(permit)` in `@kumiai/mls` lets the owner of a handle reserve encryption for itself. `encrypt` then needs the same `permit`.
 - `withReceiveHandle` passes a `ReceiveHandle`, which cannot encrypt or be cloned. Its callback runs again if the cached state was replaced meanwhile, and can return `{ finish }` for work that must happen once.
 - `MLSEncryptorRegistry` requires `encrypt` instead of `withSenderHandle`.
 

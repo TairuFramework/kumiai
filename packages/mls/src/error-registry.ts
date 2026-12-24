@@ -7,6 +7,7 @@ export const MLSErrors = defineErrors('KM', {
   REVOKE_PROOF_INVALID: 'invalid',
   COMMIT_REJECTED: 'invalid',
   GROUP_STATE_MISMATCH: 'invalid',
+  ENCRYPTION_RESTRICTED: 'invalid',
   STANDALONE_PROPOSAL_REFUSED: 'invalid',
   UNSUPPORTED_STATE_VERSION: 'unsupported',
   UNSUPPORTED_CREDENTIAL: 'unsupported',

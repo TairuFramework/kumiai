@@ -53,6 +53,7 @@ async function setup() {
     createRegistryGroupCrypto({ registry, groupID, initialEpoch: 2, runtime })
   return {
     groupID,
+    live: group.real.members[0]?.handle as GroupHandle,
     alice,
     bob,
     crypto,
@@ -261,19 +262,22 @@ test('a send fails without encrypting when the handle does not reach its generat
   expect(await s.generationsOf([await s.send(registry)])).toEqual([3])
 })
 
-test('a handle callback that encrypts is refused and saves nothing', async () => {
+test('a handle callback that moves the sender generation is refused and saves nothing', async () => {
   const s = await setup()
   const { registry } = s.alice
   await s.send(registry)
   const before = await s.stored()
   for (const attempt of [
     () =>
-      registry.withHandle({ groupID: s.groupID, fn: (handle) => handle.encrypt({ plaintext }) }),
+      registry.withHandle({
+        groupID: s.groupID,
+        fn: (handle) => handle.advanceSenderGeneration({ target: 5 }),
+      }),
     () =>
       registry.withHandle({
         groupID: s.groupID,
         fn: async (handle, persist) => {
-          await handle.encrypt({ plaintext })
+          await handle.advanceSenderGeneration({ target: 5 })
           await persist(handle)
         },
       }),
@@ -281,7 +285,7 @@ test('a handle callback that encrypts is refused and saves nothing', async () =>
       registry.withHandleReplacing({
         groupID: s.groupID,
         fn: async (handle) => {
-          await handle.encrypt({ plaintext })
+          await handle.advanceSenderGeneration({ target: 5 })
           return { result: undefined, updated: handle }
         },
       }),
@@ -292,13 +296,54 @@ test('a handle callback that encrypts is refused and saves nothing', async () =>
     registry.withHandle({
       groupID: s.groupID,
       fn: async (handle) => {
-        for (let index = 0; index < 5; index++) await handle.encrypt({ plaintext })
+        await handle.advanceSenderGeneration({ target: 5 })
         throw new Error('callback failed')
       },
     }),
   ).rejects.toThrow('callback failed')
   expect(await s.stored()).toEqual(before)
-  expect(await s.generationsOf([await s.send(registry)])).toEqual([6])
+  expect(await s.generationsOf([await s.send(registry)])).toEqual([1])
+})
+
+test('a late reservation reply grants only the range it reserved', async () => {
+  const s = await setup()
+  const { registry } = s.alice
+  const stored = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<void>()
+  const stop = s.alice.store.intercept('reserveSenderGenerations', (next) => async (params) => {
+    stop()
+    const mark = await next(params)
+    stored.resolve()
+    await reply.promise
+    return mark
+  })
+  const held = s.send(registry)
+  await stored.promise
+  registry.invalidate(s.groupID)
+  await registry.readHandle({ groupID: s.groupID, fn: () => {} })
+  reply.resolve()
+  const frames = [await held]
+  const second = s.restart()
+  for (let index = 0; index < 70; index++) frames.push(await s.send(registry), await s.send(second))
+  expect(new Set(await s.generationsOf(frames)).size).toBe(141)
+})
+
+test('a send rejects when its handle was advanced before the encryption', async () => {
+  const s = await setup()
+  const { registry } = s.alice
+  const { live } = s
+  const frames = [await s.send(registry)]
+  const gate = probeSends((handle) => handle === live).hold('encrypt')
+  const held = s.send(registry).then((frame) => {
+    frames.push(frame)
+  })
+  await gate.entered
+  await live.advanceSenderGeneration({ target: 5 })
+  gate.release()
+  await expect(held).rejects.toThrow()
+  registry.invalidate(s.groupID)
+  for (let index = 0; index < 8; index++) frames.push(await s.send(registry))
+  expect(new Set(await s.generationsOf(frames)).size).toBe(9)
 })
 
 type HandleAccessCryptoParams = { member: RegistryMember; registry: Registry; groupID: string }

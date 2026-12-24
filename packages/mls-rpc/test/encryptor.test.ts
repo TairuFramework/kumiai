@@ -27,7 +27,6 @@ import {
 } from './fixtures/encryptor-group.js'
 import { EncryptorTestRegistry } from './fixtures/encryptor-registry.js'
 import { FakeHub } from './fixtures/fake-hub.js'
-import { createRegistryCryptoGroup } from './fixtures/registry-world.js'
 
 const STALE = 'MLS stale or nameless frame is not an outstanding reply'
 
@@ -59,10 +58,7 @@ async function aliceDialer(groupID: string) {
 }
 
 async function rotatedDialerWithEpochEvents() {
-  const fixture = await createRegistryCryptoGroup('roster-observation')
-  const group = fixture.group.real
-  const bob = group.members[0]
-  if (bob == null) throw new Error('missing peer')
+  const { group, bob } = await encryptorGroup('roster-observation')
   const groupID = group.committer.handle.groupID
   const registry = new EncryptorTestRegistry()
   registry.track(group.committer.handle)
@@ -121,7 +117,6 @@ async function rotatedDialerWithEpochEvents() {
     const outcome = await fn(group.committer.handle)
     return ('finish' in outcome ? outcome.finish() : outcome).result
   })
-  for (const member of fixture.group.members) await member.registry.dispose()
   return {
     dialer,
     dispose,

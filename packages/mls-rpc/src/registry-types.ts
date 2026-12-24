@@ -48,7 +48,10 @@ export type WithHandleParams<T, TScope> = {
   scope?: TScope
 }
 
-export type ReceiveHandle = Omit<GroupHandle, 'encrypt' | 'advanceSenderGeneration' | 'clone'>
+export type ReceiveHandle = Omit<
+  GroupHandle,
+  'encrypt' | 'restrictEncryption' | 'advanceSenderGeneration' | 'clone'
+>
 
 export type ReceiveOutcome<T> = { result: T; accepted: number }
 
@@ -163,7 +166,6 @@ export type PublishEpochParams = {
 
 export type SenderEpochParams = { groupID: string; epoch: number }
 
-export type SkipGenerationsParams = SenderEpochParams & { generation: number }
 export type ObservedSenderMarkParams = SenderEpochParams & { hwm: number }
 
 export type TakeGenerationParams<TScope> = {
@@ -172,7 +174,7 @@ export type TakeGenerationParams<TScope> = {
   handle: GroupHandle
 }
 
-export type EncryptMessageParams = GroupHandleEncryptParams & { groupID: string }
+export type EncryptMessageParams = Omit<GroupHandleEncryptParams, 'permit'> & { groupID: string }
 
 export type RestoreSharedParams<TScope> = { scope: TScope; groupID: string; generation: number }
 
@@ -265,7 +267,14 @@ export class SenderLeaseRequiredError extends Error {
   }
 }
 
-export async function advanceRestoredSender(handle: GroupHandle, target: number): Promise<void> {
+export const SENDER_PERMIT = Symbol('GroupHandleRegistry sender')
+
+export function restrictSender(handle: GroupHandle): void {
+  handle.restrictEncryption(SENDER_PERMIT)
+}
+
+export async function prepareRestoredHandle(handle: GroupHandle, target: number): Promise<void> {
+  restrictSender(handle)
   if (!handle.canAdvanceSender) return
   try {
     await handle.advanceSenderGeneration({ target })

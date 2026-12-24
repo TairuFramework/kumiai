@@ -168,9 +168,13 @@ implementation. They cannot check durability or restored copies.
 and only from a range that this registry has reserved in the store. Call it once for each message.
 A generation is not returned when the encryption or the send fails.
 
-`withHandle`, `withHandleReplacing` and `withHandleReplacingInTransaction` callbacks must not encrypt application
-messages. A callback that moves the sender generation is refused before its state is saved.
-Do not encrypt with a handle passed by `readHandle` or with a clone of it either.
+For a group in a registry, only `registry.encrypt()` may encrypt application messages, wherever a handle came from.
+A handle that the registry passes to a callback, guard, precondition or hook cannot encrypt: its `encrypt` rejects with
+the reason `ENCRYPTION_RESTRICTED` of `MLSErrors`. The same holds for its clones and for a group built from it by a commit.
+A handle passed to `seed` or `replaceHandle` is restricted in the same way from that call on, also if the call fails.
+The registry cannot restrict other handles of the group, such as a clone made before `seed`, a handle restored from a
+stored row, or a handle behind `simpleHandleAccess` or a custom `HandleAccess`. Do not encrypt with them.
+A callback that moves the sender generation with `advanceSenderGeneration` is refused before its state is saved.
 
 `withReceiveHandle(groupID, fn)` passes a `ReceiveHandle`, which cannot encrypt or be cloned.
 `fn` runs again if the cached state was replaced while it ran, so it must have no side effects outside the handle.
@@ -265,6 +269,8 @@ A host with its own handle store implements the port instead:
   must run `guard(live)` on the live handle under the lock, abort if it throws, then store before
   publishing. A transactional host may restore a fresh handle per mutation, discard it on rollback,
   and publish on commit.
+- `encrypt(params)` must store the advanced sender state, or a reservation that covers the message, durably before it
+  returns the message. With `simpleHandleAccess`, pass `persist` for a group whose state outlives the process.
 - `epoch()` is a synchronous hint. Publish it only after the outermost successful commit, and restore
   it on rollback. No port decision reads it: every one uses an epoch read under the lock.
 - `open({ fn, persistOpened })` is the durable open. `fn` stages the open and hands its state and record
