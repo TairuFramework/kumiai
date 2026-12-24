@@ -132,7 +132,7 @@ test.each(['SUPERSEDED', 'HEAD_MISMATCH', 'INVALID_STATEMENT'] as const)(
   },
 )
 
-test('a release that is still being saved survives a stored attempt that is refused meanwhile', async () => {
+test('a release between the read and the write of a refused stored attempt stays in effect', async () => {
   const { s, stored } = await storedAttempt()
   await s.alice.peer.dispose()
   const journal = s.alice.recoveryJournal
@@ -142,24 +142,25 @@ test('a release that is still being saved survives a stored attempt that is refu
   await s.restart()
   await expect(s.alice.peer.replay()).rejects.toThrow('lookup unavailable')
   expect(journal.record()).toEqual(stored)
-  const put = journal.putIntent.bind(journal)
-  const entered = Promise.withResolvers<void>()
-  const saving = Promise.withResolvers<void>()
-  vi.spyOn(journal, 'putIntent').mockImplementationOnce(async (intent) => {
-    entered.resolve()
-    await saving.promise
-    await put(intent)
-  })
-  const release = s.alice.peer.releaseReenact(['released'])
-  await entered.promise
-  const attempts = s.published.length
   s.publications.length = 0
   s.publications.push(failure('SUPERSEDED'))
-  const replay = s.alice.peer.replay()
-  await vi.waitFor(() => expect(s.published.length).toBeGreaterThan(attempts))
-  await new Promise((resolve) => setImmediate(resolve))
-  saving.resolve()
-  await Promise.all([release, replay])
+  const getRecord = journal.get.bind(journal)
+  const getIntent = journal.getIntent.bind(journal)
+  let release: Promise<void> | undefined
+  vi.spyOn(journal, 'get')
+    .mockImplementationOnce(getRecord)
+    .mockImplementationOnce(async () => {
+      vi.spyOn(journal, 'putIntent').mockRejectedValueOnce(new Error('disk full'))
+      await expect(s.alice.peer.releaseReenact(['released'])).rejects.toThrow('disk full')
+      vi.spyOn(journal, 'getIntent').mockImplementationOnce(async () => {
+        release = s.alice.peer.releaseReenact(['released'])
+        return await getIntent()
+      })
+      return await getRecord()
+    })
+  await s.alice.peer.replay()
+  expect(release).toBeDefined()
+  await release
   expect(journal.record()).toBeNull()
   expect(decodeOwedIntent(journal.intent() ?? new Uint8Array())).toEqual({
     owed: ['kept'],
