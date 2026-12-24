@@ -321,7 +321,7 @@ function observe() {
   return observed
 }
 
-type SetupParams = {
+export type SetupParams = {
   storage?: Storage
   handlers?: DeviceHandlers<Protocols>
   hooks?: DeviceHooks<MemoryScope>

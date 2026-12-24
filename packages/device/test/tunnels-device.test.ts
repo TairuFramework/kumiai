@@ -1,4 +1,6 @@
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
+import { defineErrors } from '@sozai/error'
 import { expect, test, vi } from 'vitest'
 
 import type { Device, DeviceGroup } from '../src/device-types.js'
@@ -15,6 +17,9 @@ import {
 } from './fixtures/hub.js'
 import { outcome, startTunnelDevice, type TunnelDevice } from './fixtures/tunnel-device.js'
 import { TUNNEL_PROTOCOL } from './fixtures/tunnel-keys.js'
+import { type CommitFault, createUnconfirmedStorage } from './fixtures/unconfirmed-storage.js'
+
+const StorageErrors = defineErrors('ST', { REPLY_LOST: 'outcomeUnknown' })
 
 const actions: Record<string, (context: TunnelDevice) => Promise<unknown>> = {
   forget: ({ group }) => group.forget(),
@@ -132,6 +137,34 @@ test('a session goes on through a commit of the device', async () => {
   expect((await served[0]?.transport.read())?.value).toBe('still here')
   await other.leave()
 }, 60_000)
+
+test.each(['rolled back', 'applied', 'on the hub'] satisfies Array<CommitFault | 'on the hub'>)(
+  'a commit that is finished later ends the sessions, when its reply was lost: %s',
+  async (fault) => {
+    const { storage, failCommit } = createUnconfirmedStorage(await createMemoryDeviceWorld().open())
+    let isFailing = false
+    const stateChanged = async () => {
+      if (!isFailing || fault === 'on the hub') return
+      isFailing = false
+      failCommit(fault, StorageErrors.create('REPLY_LOST'))
+    }
+    const context = await startTunnelDevice({}, { storage, hooks: { stateChanged } })
+    const { f, device, group, served, other } = context
+    await other.open(device.did).transport
+    await waitFor(() => expect(served).toHaveLength(1))
+    const read = outcome(served[0]?.transport.read() ?? Promise.resolve())
+    const { epoch } = await group.snapshot()
+    isFailing = true
+    f.hub.repliesLost = fault === 'on the hub'
+    await outcome(commitValue(f, group, 'during the session'))
+    f.hub.repliesLost = false
+    await waitFor(async () => expect((await group.snapshot()).epoch).toBe(epoch + 1))
+    expect(await read).toMatchObject({ reason: 'TUNNEL_PEER_REMOVED' })
+    await active(group)
+    await other.leave()
+  },
+  60_000,
+)
 
 test('a group that moves refuses new tunnels and keeps the open one', async () => {
   const { f, device, group, served, other } = await startTunnelDevice()

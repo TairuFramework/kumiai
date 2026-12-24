@@ -6,7 +6,15 @@ import { createTunnelTopicOpener, type TunnelContext } from '../../src/tunnel-co
 import { createDeviceTunnelSlots } from '../../src/tunnel-limits.js'
 import { openTunnelAttempt } from '../../src/tunnel-opener.js'
 import type { TunnelDefinitions, TunnelServer } from '../../src/tunnel-types.js'
-import { active, addMember, hubURL, type Protocols, type Setup, setup } from './hub.js'
+import {
+  active,
+  addMember,
+  hubURL,
+  type Protocols,
+  type Setup,
+  type SetupParams,
+  setup,
+} from './hub.js'
 import { TUNNEL_PROTOCOL } from './tunnel-keys.js'
 import { listenForTunnels } from './tunnel-listener.js'
 
@@ -59,6 +67,7 @@ function joinTunnels(f: Setup, did: string, handle: Handle) {
 
 export async function startTunnelDevice(
   definition: Partial<TunnelDefinitions<Protocols>[string]> = {},
+  options: Pick<SetupParams, 'storage' | 'hooks'> = {},
 ) {
   const served: Array<Served> = []
   const stopping = { wait: async (): Promise<void> => {} }
@@ -69,7 +78,7 @@ export async function startTunnelDevice(
       return { dispose }
     },
   )
-  const f = await setup({ tunnels: { [TUNNEL_PROTOCOL]: { serve, ...definition } } })
+  const f = await setup({ ...options, tunnels: { [TUNNEL_PROTOCOL]: { serve, ...definition } } })
   const { device } = await f.open()
   const group = await device.createGroup({ hub: hubURL, anchored: false })
   await active(group)
