@@ -96,6 +96,13 @@ const together = (...groups: Array<Group>) =>
         running: true,
       })
   })
+const watchRecoveries = (device: TestDevice): Array<string> => {
+  const states: Array<string> = []
+  device.events.on('healthChanged', ({ health }) => {
+    if (health.recovery !== 'idle') states.push(health.recovery)
+  })
+  return states
+}
 const isRemoved = (group: Group) => waitFor(() => expect(group.status).toBe('removed'))
 
 async function createTeam() {
@@ -185,11 +192,8 @@ test('a creator that missed a removal the hub has deleted recovers before it inv
 
 test('a new member joins a log that the hub has shortened', async () => {
   const { hubs, note, creator, manager, addMember } = await createTeam()
-  const recoveries: Array<string> = []
   const early = await (await addMember()).open()
-  early.events.on('healthChanged', ({ health }) => {
-    if (health.recovery !== 'idle') recoveries.push(health.recovery)
-  })
+  const earlyRecoveries = watchRecoveries(early)
   const { request } = await early.prepareJoin()
   const invite = await creator.group.invite(request)
   await hubs[oldURL].trimBeforeLast()
@@ -197,15 +201,16 @@ test('a new member joins a log that the hub has shortened', async () => {
   await together(creator.group, manager.group, first)
   await manager.group.commitLedger({ tokens: [await note('one')] })
   await together(creator.group, manager.group, first)
-  expect(recoveries).toEqual([])
+  expect(earlyRecoveries).toEqual([])
 
   const late = await (await addMember()).open()
+  const lateRecoveries = watchRecoveries(late)
   const { request: lateRequest } = await late.prepareJoin()
   const lateInvite = await creator.group.invite(lateRequest)
   await manager.group.commitLedger({ tokens: [await note('two')] })
   await manager.group.commitLedger({ tokens: [await note('three')] })
   await hubs[oldURL].trimBeforeLast()
   const second = await late.join(lateInvite)
-  await waitFor(() => expect(second.health().recovery).not.toBe('idle'))
+  await waitFor(() => expect(lateRecoveries).not.toEqual([]))
   await together(creator.group, manager.group, first, second)
 }, 120_000)
