@@ -124,6 +124,10 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
         message: 'Only an admin may change the hub',
       })
     assertMayMove(snapshot.anchor)
+    if (snapshot.anchor?.creatorManaged === true) {
+      const refused = activeGroup(groupID).groupCommits.refusal()
+      if (refused != null) throw refused
+    }
     if (record.hubChange != null)
       throw new HubMovePendingError({ groupID, hubURL: record.hubChange.hubURL })
     if (record.designatedHubURL === hubURL) return

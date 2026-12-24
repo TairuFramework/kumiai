@@ -141,6 +141,16 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         hubServerDIDHint: body.hubServerDID,
         source: { hubURL, hubStoreID: body.hubStoreID, logSource: `hub:${body.hubStoreID}` },
       }
+      const savePosition = async (tx: TScope) => {
+        const { logPosition: position } = body
+        if (position == null || group.anchor.creatorManaged !== true) return
+        const { appOutbox } = await storage.group(tx, body.groupID)
+        await appOutbox.putCommitCursor({
+          source: hub.source.logSource,
+          position,
+          epoch: Number(group.epoch),
+        })
+      }
       const install = () =>
         registry.withTransaction(storage.base, async (tx) => {
           const { current, request: latest } = await inspect(tx)
@@ -213,6 +223,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
               cause: 'rejoin',
               appData: body.appData,
             })
+            await savePosition(tx)
             await consume()
             return (await store.groups.get(body.groupID)) ?? next
           }
@@ -237,6 +248,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
             cause: 'join',
             appData: body.appData,
           })
+          await savePosition(tx)
           await consume()
           return (await store.groups.get(body.groupID)) ?? record
         })

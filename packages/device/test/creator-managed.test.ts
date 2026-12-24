@@ -115,3 +115,16 @@ test('joining an anchored creator-managed group is refused and keeps the request
   await active(joined)
   expect(joined.creatorManaged).toBe(true)
 }, 60_000)
+
+test('a group without a hub accepts commits and moves to its first hub', async () => {
+  const f = await createTeam()
+  const local = await f.creator.device.createGroup({ creatorManaged: true })
+  const entry = (value: string) =>
+    f.creator.sign(local.id, { type: 'example', subject: local.id, value })
+  await local.commitLedger({ tokens: [await entry('local')] })
+  await local.setHub({ hub: teamURL })
+  await active(local)
+  await local.commitLedger({ tokens: [await entry('hub')] })
+  expect(local.creatorManaged).toBe(true)
+  expect((await f.creator.cursor(local.id))?.unproven).toBeUndefined()
+}, 60_000)

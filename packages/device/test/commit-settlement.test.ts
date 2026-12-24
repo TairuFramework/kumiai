@@ -31,6 +31,9 @@ import { createTaskScope } from '../src/tasks.js'
 import { createDeviceTunnelSlots } from '../src/tunnel-limits.js'
 
 const releaseReenact = async () => {}
+const catchUpCommits = async (): Promise<never> => {
+  throw new Error('Unexpected catch-up of an ordinary group')
+}
 
 async function fixture() {
   const real = await createRealGroupFactory(createLedgerEntrySlot)(1, 'settle')
@@ -120,6 +123,7 @@ test('queued settlements preserve a failed loss hook receipt and app state', asy
   await commits.journal.clear({ publishID: 'lost', outcome: 'lost' })
   const peer = {
     releaseReenact,
+    catchUpCommits,
     commit: async () => {
       throw new Error('Unexpected reissue')
     },
@@ -186,6 +190,7 @@ test('failed reissue retains the receipt and never reports a loss', async () => 
   await expect(
     commits.settle({
       releaseReenact,
+      catchUpCommits,
       commit: async () => {
         throw new Error('reissue failed')
       },
@@ -243,6 +248,7 @@ test('lost ledger tokens are reissued until held and their receipt is deleted', 
   let attempts = 0
   await commits.settle({
     releaseReenact,
+    catchUpCommits,
     commit: async ({ build }) => {
       if (++attempts === 1) return {}
       const pending = await build()
@@ -311,6 +317,7 @@ test('membership already reflected in state drops a receipt without reporting lo
   expect(
     await commits.settle({
       releaseReenact,
+      catchUpCommits,
       commit: async () => {
         throw new Error('Unexpected reissue')
       },
@@ -361,6 +368,7 @@ test('an older loss settles through its hook while the current caller succeeds',
     commits.commitLedger(
       {
         releaseReenact,
+        catchUpCommits,
         commit: async ({ build }) => {
           const pending = await build()
           await commits.journal.put({
@@ -437,6 +445,7 @@ test('lost invites never reissue their role entries', async () => {
   await commits.journal.clear({ publishID: 'invite', outcome: 'lost' })
   await commits.settle({
     releaseReenact,
+    catchUpCommits,
     commit: async () => {
       reissues++
       throw new Error('Membership bodies must not be reissued')
@@ -493,6 +502,7 @@ test('a rejected ledger build reports loss and terminates settlement', async () 
   await commits.journal.clear({ publishID: 'refused', outcome: 'recovered' })
   await commits.settle({
     releaseReenact,
+    catchUpCommits,
     commit: async ({ build }) => {
       await build()
       return {}
@@ -528,6 +538,7 @@ test('a caller deadline removes its rebuilding receipt without a second loss not
     commits.remove(
       {
         releaseReenact,
+        catchUpCommits,
         commit: async ({ build }) => {
           const pending = await build()
           await commits.journal.put({
@@ -579,6 +590,7 @@ test('replay retains and installs reenact entries that the peer has drained', as
   await commits.replay({
     replay: async () => ({ reenact: [token] }),
     releaseReenact,
+    catchUpCommits,
     commit: async ({ build }) => {
       const pending = await build()
       await commits.journal.put({
@@ -645,14 +657,15 @@ test.each(['applied', 'not applied'] as const)(
       .mockResolvedValueOnce({ reenact: ['owed'] })
       .mockResolvedValue({ reenact: [] })
     const error = await commits
-      .replay({ releaseReenact, replay, commit })
+      .replay({ releaseReenact, catchUpCommits, replay, commit })
       .catch((error: unknown) => error)
     expect(isRetryableSettlementError(error)).toBe(true)
     expect(commit).not.toHaveBeenCalled()
-    await commits.replay({ releaseReenact, replay, commit })
+    await commits.replay({ releaseReenact, catchUpCommits, replay, commit })
     expect(lost).toHaveLength(1)
     await commits.replay({
       releaseReenact,
+      catchUpCommits,
       replay: async () => ({ reenact: ['owed'] }),
       commit,
     })
@@ -698,6 +711,7 @@ test('an owed entry replayed after a restart keeps its stored loss', async () =>
     open().replay({
       replay,
       releaseReenact,
+      catchUpCommits,
       commit: async () => {
         throw offline
       },
@@ -705,10 +719,10 @@ test('an owed entry replayed after a restart keeps its stored loss', async () =>
   ).rejects.toBe(offline)
   const stored = (await receipts()).map((receipt) => receipt.publishID)
   expect(stored).toHaveLength(1)
-  await open().replay({ releaseReenact, replay, commit })
+  await open().replay({ releaseReenact, catchUpCommits, replay, commit })
   expect(lost).toEqual(stored)
   expect(await receipts()).toEqual([])
-  await open().replay({ releaseReenact, replay, commit })
+  await open().replay({ releaseReenact, catchUpCommits, replay, commit })
   expect(new Set(lost).size).toBe(2)
   expect(lost).toHaveLength(2)
   await f.registry.registry.dispose()
@@ -735,6 +749,7 @@ test('a replay stores only the entries that no stored loss holds', async () => {
       open().replay({
         replay: async () => ({ reenact }),
         releaseReenact,
+        catchUpCommits,
         commit: async () => {
           throw offline
         },
@@ -842,6 +857,7 @@ test.each(['rebuilding', 'lost'] as const)(
       admin.replay({
         replay,
         releaseReenact,
+        catchUpCommits,
         commit: async ({ build }) => {
           await rebase({ commits: admin, epoch: Number(f.group.epoch), build, outcome })
           throw deadline
@@ -854,6 +870,7 @@ test.each(['rebuilding', 'lost'] as const)(
     await open(f.member.identity).replay({
       replay,
       releaseReenact,
+      catchUpCommits,
       commit: async ({ build }) => {
         await build()
         return {}
@@ -875,6 +892,7 @@ test.each(['a failed storage read', 'a commit deadline'] as const)(
       .replay({
         replay: async () => ({ reenact: [token] }),
         releaseReenact,
+        catchUpCommits,
         commit: async ({ build }) => {
           if (cause === 'a commit deadline') {
             await rebase({ commits: f.commits, epoch: Number(f.group.epoch), build })
@@ -891,6 +909,7 @@ test.each(['a failed storage read', 'a commit deadline'] as const)(
     expect((await f.receipts()).map((receipt) => receipt.bodies)).toEqual([[token]])
     await f.commits.settle({
       releaseReenact,
+      catchUpCommits,
       commit: async ({ build }) => {
         const { commit, tokens, bodies, kind, journal, onAccepted } = await build()
         await f.commits.journal.put({
@@ -924,6 +943,7 @@ test('a command whose rebuild cannot read storage is unavailable, not lost', asy
     f.commits.commitLedger(
       {
         releaseReenact,
+        catchUpCommits,
         commit: async ({ build }) => {
           const { commit, tokens, bodies, kind, journal } = await build()
           await f.commits.journal.put({
@@ -984,10 +1004,15 @@ test('a loss is stored before settlement consumes the receipts of other commits'
     return {}
   }
   await expect(
-    commits.replay({ releaseReenact, replay: async () => ({ reenact: ['owed'] }), commit }),
+    commits.replay({
+      releaseReenact,
+      catchUpCommits,
+      replay: async () => ({ reenact: ['owed'] }),
+      commit,
+    }),
   ).rejects.toThrow()
   await commits.settle()
-  await commits.replay({ releaseReenact, replay: async () => ({}), commit })
+  await commits.replay({ releaseReenact, catchUpCommits, replay: async () => ({}), commit })
   expect(lost).toHaveLength(1)
   await f.registry.registry.dispose()
 })
@@ -1030,7 +1055,7 @@ test('a second settlement keeps its caller after the first settlement rejects', 
     }),
   })
   await commits.journal.clear({ publishID: 'queued', outcome: 'lost' })
-  const peer = { releaseReenact, commit: async () => ({}) }
+  const peer = { releaseReenact, catchUpCommits, commit: async () => ({}) }
   const first = expect(commits.settle(peer)).rejects.toThrow('first failed')
   await entered.promise
   const second = commits.settle(peer, () => true)
@@ -1120,6 +1145,7 @@ test('cleanup failure preserves the commit error and logs the cleanup error', as
     commits.commitLedger(
       {
         releaseReenact,
+        catchUpCommits,
         commit: async () => {
           throw commitError
         },
@@ -1254,6 +1280,7 @@ test('a waiting commit keeps its loss outcome while automatic and manual recover
   const peer = {
     recover: recovering,
     releaseReenact,
+    catchUpCommits,
     commit: async ({ build }: GroupPeerCommitParams) => {
       const built = await build()
       await commits.journal.put({
@@ -1433,6 +1460,7 @@ test('recovery rejects a failed owed-entry write and retains the entries before 
       .mockResolvedValueOnce({ advanced: false, reenact: [token] })
       .mockResolvedValue({ advanced: false, reenact: [] }),
     releaseReenact,
+    catchUpCommits,
     commit: vi.fn(async () => {
       throw settlementError
     }),
@@ -1474,6 +1502,7 @@ test('a storage outage after the peer recovered reports an interrupted recovery'
       return { advanced: true, reenact: [] }
     },
     releaseReenact,
+    catchUpCommits,
     commit: vi.fn(async () => ({})),
   }
   try {
@@ -1510,6 +1539,7 @@ test('a recovery whose group stops keeps the owed entries for later and writes n
       return { advanced: true, reenact: ['owed'] }
     },
     releaseReenact,
+    catchUpCommits,
     commit: vi.fn(async () => ({})),
   }
   try {
@@ -1563,6 +1593,7 @@ test('a commit held back by an unresolved earlier settlement reports that it did
   const peer = {
     recover: async () => ({ advanced: false, reenact: [token] }),
     releaseReenact,
+    catchUpCommits,
     commit: vi.fn(async () => {
       throw unknown
     }),
@@ -1608,6 +1639,7 @@ test('a published commit whose settlement cannot reach the hub reports an unknow
   let published = false
   const peer = {
     releaseReenact,
+    catchUpCommits,
     commit: async ({ build }: GroupPeerCommitParams) => {
       if (published) throw error
       published = true
@@ -1661,6 +1693,7 @@ test('a rejected commit whose cleanup fails still asks for settlement', async ()
     commits.remove(
       {
         releaseReenact,
+        catchUpCommits,
         commit: async ({ build }) => {
           await build()
           throw refused
@@ -1695,6 +1728,7 @@ test('entries that a closed log returns after the membership changed are not wri
   const result = { advanced: false, reenact: ['owed'] }
   const reads: Array<boolean> = []
   const peer = (between: () => Promise<unknown>) => ({
+    releaseReenact,
     leaveLog: async ({ read }: { read: boolean }) => {
       reads.push(read)
       await between()
@@ -1730,11 +1764,13 @@ test('entries that a closed log returned are kept when saving them fails', async
   vi.spyOn(f.storage, 'withTransaction').mockRejectedValueOnce(new Error('disk full'))
   const reenact = [['owed']]
   const leaveLog = async () => ({ advanced: false, reenact: reenact.shift() })
-  await expect(commits.leave({ peer: { leaveLog }, read: true })).rejects.toThrow('disk full')
+  await expect(commits.leave({ peer: { releaseReenact, leaveLog }, read: true })).rejects.toThrow(
+    'disk full',
+  )
   expect(await receipts()).toEqual([])
-  await commits.leave({ peer: { leaveLog }, read: true })
+  await commits.leave({ peer: { releaseReenact, leaveLog }, read: true })
   expect(await receipts()).toMatchObject([{ outcome: 'recovered', bodies: ['owed'] }])
-  await commits.leave({ peer: { leaveLog }, read: true })
+  await commits.leave({ peer: { releaseReenact, leaveLog }, read: true })
   expect(await receipts()).toHaveLength(1)
   await f.registry.registry.dispose()
 })
@@ -1825,6 +1861,7 @@ test.each(['replay', 'commit', 'recover', 'leaveLog'] as const)(
         await build()
         return {}
       },
+      catchUpCommits,
       releaseReenact: async (tokens: Array<string>) => {
         steps.push('release')
         if (failing) throw HubClientErrors.create('HUB_UNREACHABLE')

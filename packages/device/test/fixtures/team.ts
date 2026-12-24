@@ -8,13 +8,16 @@ import type {
   HubPublishParams,
   HubReceiveSubscription,
 } from '@kumiai/hub-tunnel'
-import { signLedgerEntry } from '@kumiai/mls'
+import { restoreGroupState, signLedgerEntry } from '@kumiai/mls'
+import { createGroupCrypto, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import {
   decodeCommitFrame,
   decodeHandshakeFrame,
+  decodeLedgerEntries,
   encodeCommitFrame,
   encodeHandshakeFrame,
+  encodeLedgerEntries,
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
@@ -55,20 +58,13 @@ const kindOf = (payload: Uint8Array): number | undefined => {
     return undefined
   }
 }
-const withoutEntries = (payload: Uint8Array): Uint8Array =>
-  encodeHandshakeFrame({
-    kind: HANDSHAKE_KIND.commit,
-    payload: encodeCommitFrame({
-      commit: decodeCommitFrame(decodeHandshakeFrame(payload).payload).commit,
-      sealedEntries: new Uint8Array(),
-    }),
-  })
+type StripParams = { did: string; payload: Uint8Array }
 
 async function createTeamHub(serverDID: string) {
   const store = createMemoryStore()
   const log = createLocalLogHub({ store })
   const storeID = await store.storeID()
-  const unread = new Map<string, Set<string>>()
+  const unread = new Map<string, { readers: Set<string>; payload: Uint8Array }>()
   const requests: Array<{ did: string; kind: RequestKind }> = []
   const commits: Array<{ did: string; topicID: string; sequenceID: string }> = []
   const recoveryRequests: Array<string> = []
@@ -78,10 +74,15 @@ async function createTeamHub(serverDID: string) {
     serverDID,
     blind: new Set<string>(),
     down: new Set<string>(),
+    muted: new Set<string>(),
     commits,
     recoveryRequests,
     recoveryReplies,
+    withoutEntries: async (_params: StripParams): Promise<Uint8Array> => {
+      throw new Error('Unknown committer')
+    },
     beforeCommit: async (_params: HubPublishParams): Promise<void> => {},
+    beforeReply: async (_did: string): Promise<void> => {},
     beforeFetch: async (_did: string, _topicID: string): Promise<void> => {},
     count: (did: string, kind?: RequestKind) =>
       requests.filter((request) => request.did === did && (kind ?? request.kind) === request.kind)
@@ -102,10 +103,12 @@ async function createTeamHub(serverDID: string) {
         requests.push({ did, kind })
         if (hub.down.has(did)) throw new TypeError('hub connection refused')
       }
-      const read = (message: StoredMessage): StoredMessage =>
-        unread.get(toB64U(message.payload))?.has(did) === true
-          ? { ...message, payload: withoutEntries(message.payload) }
+      const read = (message: StoredMessage): StoredMessage => {
+        const stripped = unread.get(toB64U(message.payload))
+        return stripped?.readers.has(did) === true
+          ? { ...message, payload: stripped.payload }
           : message
+      }
       const refuse = async () => {
         throw new Error('Unexpected chain call')
       }
@@ -133,10 +136,17 @@ async function createTeamHub(serverDID: string) {
           request('publish')
           const kind = kindOf(params.payload)
           if (kind === HANDSHAKE_KIND.recoveryRequest) recoveryRequests.push(did)
-          if (kind === HANDSHAKE_KIND.recoveryReply) recoveryReplies.push(did)
+          if (kind === HANDSHAKE_KIND.recoveryReply) {
+            await hub.beforeReply(did)
+            recoveryReplies.push(did)
+          }
           if (kind !== HANDSHAKE_KIND.commit) return await log.publish(params)
           await hub.beforeCommit(params)
-          unread.set(toB64U(params.payload), new Set(hub.blind))
+          if (hub.blind.size > 0)
+            unread.set(toB64U(params.payload), {
+              readers: new Set(hub.blind),
+              payload: await hub.withoutEntries({ did, payload: params.payload }),
+            })
           const { sequenceID } = await log.publish(params)
           commits.push({ did, topicID: params.topicID, sequenceID })
           return { sequenceID }
@@ -157,7 +167,9 @@ async function createTeamHub(serverDID: string) {
           return {
             return: () => subscription.return?.(),
             async *[Symbol.asyncIterator]() {
-              for await (const message of subscription) yield read(message)
+              for await (const message of subscription) {
+                if (!hub.muted.has(did)) yield read(message)
+              }
             },
           }
         },
@@ -176,6 +188,12 @@ async function createTeamHub(serverDID: string) {
   return hub
 }
 export type TeamHub = Awaited<ReturnType<typeof createTeamHub>>
+
+async function readStored(storage: MemoryStorage, groupID: string) {
+  const row = await (await storage.store(storage.base)).get(groupID)
+  if (row == null || row.deleted) throw new Error('Missing group state')
+  return row
+}
 
 export type OpenMemberParams = {
   storage?: DeviceStorage<MemoryScope>
@@ -202,6 +220,9 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
     lost,
     read,
     ports,
+    stored: (groupID: string) => readStored(base, groupID),
+    handle: async (groupID: string) =>
+      restoreGroupState({ serialized: (await readStored(base, groupID)).serialized }),
     cursor: async (groupID: string) => (await ports(groupID)).appOutbox.getCommitCursor(),
     write: async (groupID: string, changes: Partial<GroupRecord>) => {
       const { groups } = await base.device(base.base)
@@ -284,7 +305,12 @@ export async function createHubs() {
 
 export async function createTeam({ creatorManaged = true }: { creatorManaged?: boolean } = {}) {
   const { hub, next } = await createHubs()
-  const addMember = () => createTeamMember({ hub, next })
+  const members = new Map<string, TeamMember>()
+  const addMember = async () => {
+    const added = await createTeamMember({ hub, next })
+    members.set(added.did, added)
+    return added
+  }
   const creator = await addMember()
   const manager = await addMember()
   const member = await addMember()
@@ -296,6 +322,20 @@ export async function createTeam({ creatorManaged = true }: { creatorManaged?: b
     anchored: false,
     ...(creatorManaged ? { creatorManaged: true } : {}),
   })
+  hub.withoutEntries = async ({ did, payload }) => {
+    const handle = await members.get(did)?.handle(creatorGroup.id)
+    if (handle == null) throw new Error('Unknown committer')
+    const { sealEntries, openEntries } = createGroupCrypto({
+      access: simpleHandleAccess({ handle: () => handle, adopt: () => {} }),
+    })
+    const { commit, sealedEntries } = decodeCommitFrame(decodeHandshakeFrame(payload).payload)
+    const companion = decodeLedgerEntries(await openEntries(sealedEntries))
+    const { sealed } = await sealEntries(encodeLedgerEntries({ ...companion, entries: [] }))
+    return encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit, sealedEntries: sealed }),
+    })
+  }
   await active(creatorGroup)
   const managerGroup = await joinTeam({
     from: creatorGroup,

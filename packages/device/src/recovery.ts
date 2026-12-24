@@ -8,7 +8,7 @@ import type { Runtime } from '@sozai/runtime'
 
 import { DeviceErrors } from './error-registry.js'
 
-export type RecoveryReason = 'ratchetWindow' | 'stateMismatch' | 'manual'
+export type RecoveryReason = 'ratchetWindow' | 'stateMismatch' | 'unproven' | 'manual'
 export type RecoveryState = {
   recovery: 'idle' | 'running' | 'stranded' | 'renewalRequired'
   refused: boolean
@@ -28,15 +28,18 @@ export type DeviceRecoveryParams = {
   groupID: string
   runtime: Runtime
   eligible(): boolean
+  isLocal?: boolean
   epoch?(): number | null
   run(): Promise<{ advanced: boolean }>
   cooldownMs?: number
   onChange(): void
+  onAdvanced?(): void
   logger?: Logger
 }
 export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecovery {
   let disposed = false
   let pending = false
+  let unproven = false
   let reports = 0
   let reportEpoch: number | null | undefined
   let failures = 0
@@ -50,6 +53,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
     state = next
     params.onChange()
   }
+  const isWanted = () => pending || (unproven && params.isLocal !== true)
   const held = () => {
     if (renewalEpoch !== undefined && (params.epoch?.() ?? null) !== renewalEpoch) {
       renewalEpoch = undefined
@@ -65,7 +69,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
   const schedule = () => {
     clearTimeout(timer)
     timer = undefined
-    if (disposed || !pending || running != null || held()) return
+    if (disposed || !isWanted() || running != null || held()) return
     timer = setTimeout(
       () => {
         timer = undefined
@@ -106,13 +110,14 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       })
       .then((result) => {
         const unresolved =
-          !result.advanced &&
-          (state.recovery === 'stranded' || state.recovery === 'renewalRequired')
+          unproven ||
+          (!result.advanced &&
+            (state.recovery === 'stranded' || state.recovery === 'renewalRequired'))
         if (unresolved) {
           if (!manual) failures++
         } else if (result.advanced || !manual) settled(atStart)
         if (!disposed && !held() && state.recovery === 'running')
-          update({ recovery: 'idle', refused: false })
+          update({ recovery: unproven ? 'stranded' : 'idle', refused: false })
         return result
       })
       .catch((error) => {
@@ -131,8 +136,14 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
     return running
   }
   return {
-    report: () => {
+    report: (reason) => {
       if (disposed || !params.eligible()) return
+      if (reason === 'unproven') {
+        unproven = true
+        if (state.recovery === 'idle' && !held()) update({ recovery: 'stranded', refused: false })
+        schedule()
+        return
+      }
       reports++
       pending = true
       reportEpoch = params.epoch?.()
@@ -166,7 +177,11 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
         } else {
           renewalEpoch = undefined
           if (running == null) settled(-1)
-          update({ recovery: 'idle', refused: false })
+          if (!unproven) update({ recovery: 'idle', refused: false })
+          else if (running == null) {
+            update({ recovery: 'stranded', refused: false })
+            params.onAdvanced?.()
+          }
         }
       }
       schedule()
@@ -180,6 +195,10 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       if (state.recovery !== 'running' && !held()) update({ recovery: 'stranded', refused: false })
     },
     caughtUp: () => {
+      if (unproven) {
+        unproven = false
+        schedule()
+      }
       if (!disposed && !held() && state.recovery === 'stranded' && !pending)
         update({ recovery: 'idle', refused: false })
     },
@@ -191,6 +210,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
     dispose: () => {
       disposed = true
       pending = false
+      unproven = false
       clearTimeout(timer)
       timer = undefined
       state = { recovery: 'idle', refused: false }

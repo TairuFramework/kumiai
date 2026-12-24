@@ -20,6 +20,7 @@ export type InviteBody = {
   hubURL: string
   hubServerDID: string
   hubStoreID: string
+  logPosition?: string
   inviter: string
   invite: Invite
   welcome: Uint8Array
@@ -38,6 +39,7 @@ const inviteBodySchema = {
     hubURL: { type: 'string' },
     hubServerDID: { type: 'string' },
     hubStoreID: { type: 'string', minLength: 1 },
+    logPosition: { type: 'string', minLength: 1 },
     inviter: { type: 'string' },
     invite: {
       type: 'object',
@@ -140,6 +142,7 @@ function parseBody(raw: Uint8Array): InviteBody {
     hubURL: value.hubURL,
     hubServerDID: value.hubServerDID,
     hubStoreID: value.hubStoreID,
+    ...(value.logPosition === undefined ? {} : { logPosition: value.logPosition }),
     inviter: value.inviter,
     invite: {
       groupID: value.invite.groupID,

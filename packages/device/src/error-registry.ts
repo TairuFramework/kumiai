@@ -12,6 +12,7 @@ export const DeviceErrors = defineErrors('KM', {
   GROUP_REMOVED: 'cancelled',
   GROUP_REJOINING: 'unavailable',
   GROUP_REJOIN_INTERRUPTED: 'outcomeUnknown',
+  GROUP_STATE_UNPROVEN: 'unavailable',
   GROUP_PEER_MISSING: 'unavailable',
   GROUP_SENDS_PENDING: 'unavailable',
   GROUP_COMMANDS_PENDING: 'unavailable',
