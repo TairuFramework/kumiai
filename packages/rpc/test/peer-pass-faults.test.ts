@@ -116,12 +116,10 @@ function durableCrypto(wrap: <Port extends object>(port: Port) => Port = (port) 
 }
 
 async function advanceUntil(done: () => boolean, description: string) {
-  let seconds = 0
   await drainUntil({
     description,
     done: async () => {
       if (done()) return true
-      if (++seconds > 600) throw new Error(`Never reached: ${description}`)
       await vi.advanceTimersByTimeAsync(1000)
       return false
     },
@@ -131,15 +129,12 @@ async function advanceUntil(done: () => boolean, description: string) {
 type ExpectAnswerParams = { from: TestPeer; at?: string }
 async function expectAnswer({ from, at = 'at the end' }: ExpectAnswerParams) {
   const client = await from.peer.protocol('chat').to('bob')
-  let answer: unknown
-  void client.request('chat/echo', { param: { n: 1 } }).then(
-    (value) => {
-      answer = value
-    },
-    () => {},
-  )
-  await advanceUntil(() => answer != null, `the answer ${at}`)
-  expect(answer).toEqual({ n: 1 })
+  let outcome: PromiseSettledResult<unknown> | undefined
+  void Promise.allSettled([client.request('chat/echo', { param: { n: 1 } })]).then(([settled]) => {
+    outcome = settled
+  })
+  await drainUntil({ done: () => outcome != null, description: `the answer ${at}` })
+  expect(outcome).toEqual({ status: 'fulfilled', value: { n: 1 } })
 }
 
 type OpenParams = { hub: DurableFakeHub; options: MakeMLSPeerOptions }
@@ -166,7 +161,7 @@ function open({ hub, options }: OpenParams) {
 
 describe('a pass over the group that fails', () => {
   beforeEach(() => {
-    controlRecoveryClock()
+    controlRecoveryClock(-1)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     onTestFinished(() => {
       vi.restoreAllMocks()
