@@ -1118,6 +1118,41 @@ test('a rejoin takes the hub from the invite', async () => {
   await onOther(f, group)
 }, 60_000)
 
+for (const installs of [true, false]) {
+  test(`a restart that fails after a rejoin lists the group until retryHubs starts it, installed ${installs}`, async () => {
+    const refused = new Error('joined refused')
+    let rejoining = false
+    const f: Setup = await setup({
+      hooks: {
+        joined: async () => {
+          if (!rejoining) return
+          rejoining = false
+          f.faults.records = true
+          if (!installs) throw refused
+        },
+      },
+    })
+    const { device, group, changed, failed } = await openGroup(f)
+    const invite = await rejoinInvite({ f, device, group, url: otherURL })
+    rejoining = true
+    const joining = device.join(invite)
+    if (installs) expect(await joining).toBe(group)
+    else await expect(joining).rejects.toBe(refused)
+    expect(failed).toHaveBeenCalledOnce()
+    expect(device.failedGroups()).toEqual([{ groupID: group.id, error: expect.any(Error) }])
+    expect(changed).not.toHaveBeenCalled()
+    f.faults.records = false
+    await device.retryHubs()
+    await active(group)
+    expect(device.failedGroups()).toEqual([])
+    if (installs) await onOther(f, group)
+    else await onHub(f, group)
+    expect(changed.mock.calls).toEqual(
+      installs ? [[{ groupID: group.id, previousURL: hubURL, hubURL: otherURL }]] : [],
+    )
+  }, 60_000)
+}
+
 test('the connection to the old hub closes when its last group has moved', async () => {
   const f = await setup()
   const { device, group } = await openGroup(f)

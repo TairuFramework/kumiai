@@ -3,23 +3,55 @@ import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
 import { encodeOwedIntent } from '@kumiai/rpc'
+import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
 import { deviceIdentity } from './fixtures/device.js'
 
+const StorageErrors = defineErrors('ST', { CONNECTION_DOWN: 'unavailable' })
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-test.fails.each([
-  { change: 'nothing changed', promote: false },
-  { change: 'the member became an admin', promote: true },
+type Release = 'works' | 'fails once' | 'fails until the restart'
+
+function failReleases(storage: DeviceStorage<MemoryScope>) {
+  const faults = { active: 0, seen: 0 }
+  const failing: DeviceStorage<MemoryScope> = {
+    ...storage,
+    group: async (scope, groupID) => {
+      const ports = await storage.group(scope, groupID)
+      return {
+        ...ports,
+        recoveryJournal: {
+          ...ports.recoveryJournal,
+          clearIntent: async () => {
+            if (faults.active > 0) {
+              faults.active--
+              faults.seen++
+              throw StorageErrors.create('CONNECTION_DOWN')
+            }
+            await ports.recoveryJournal.clearIntent()
+          },
+        },
+      }
+    },
+  }
+  return { failing, faults }
+}
+
+test.each<{ change: string; promote: boolean; release: Release }>([
+  { change: 'nothing changed', promote: false, release: 'works' },
+  { change: 'the member became an admin', promote: true, release: 'works' },
+  { change: 'nothing changed', promote: false, release: 'fails once' },
+  { change: 'the member became an admin', promote: true, release: 'fails once' },
+  { change: 'nothing changed', promote: false, release: 'fails until the restart' },
 ])(
-  'an owed entry reported as lost stays lost after a restart when $change',
-  async ({ promote }) => {
+  'an owed entry is reported as lost once when its release $release and $change before a restart',
+  async ({ promote, release }) => {
     const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
     const identities = { alice: await deviceIdentity(), bob: await deviceIdentity() }
     const storage = await createMemoryDeviceWorld().open()
@@ -57,8 +89,8 @@ test.fails.each([
     await ports.recoveryJournal.putIntent(
       encodeOwedIntent({ owed: [owed], awaitingBootstrap: null }),
     )
-    const settle = async () => {
-      const bob = await open('bob', storage)
+    const settle = async (deviceStorage: DeviceStorage<MemoryScope>) => {
+      const bob = await open('bob', deviceStorage)
       const b = bob.group(a.id)
       if (b == null) throw new Error('Missing group')
       await vi.waitFor(
@@ -72,9 +104,20 @@ test.fails.each([
       )
       return { bob, b }
     }
-    const reported = await settle()
-    expect(commitLost).toHaveBeenCalledTimes(1)
-    await reported.bob.dispose()
+    const { failing, faults } = failReleases(storage)
+    if (release === 'fails until the restart') {
+      faults.active = Number.POSITIVE_INFINITY
+      const bob = await open('bob', failing)
+      await vi.waitFor(() => expect(faults.seen).toBeGreaterThan(1), { timeout: 20_000 })
+      expect(commitLost).not.toHaveBeenCalled()
+      await bob.dispose()
+    } else {
+      if (release === 'fails once') faults.active = 1
+      const { bob } = await settle(failing)
+      expect(faults.seen).toBe(release === 'fails once' ? 1 : 0)
+      expect(commitLost).toHaveBeenCalledTimes(1)
+      await bob.dispose()
+    }
 
     if (promote)
       await a.commitLedger({
@@ -90,9 +133,10 @@ test.fails.each([
           }),
         ],
       })
-    const restarted = await settle()
+    const restarted = await settle(storage)
     expect((await restarted.b.snapshot()).ledger.map((entry) => entry.token)).not.toContain(owed)
     expect(commitLost).toHaveBeenCalledTimes(1)
+    expect(await ports.recoveryJournal.getIntent()).toBeNull()
   },
   60_000,
 )

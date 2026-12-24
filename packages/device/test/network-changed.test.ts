@@ -258,3 +258,53 @@ test('disposal cancels a network retry when a closed hub never answers', async (
     clearTimeout(timer)
   }
 })
+
+test('retryHubs called while another retry runs restarts a group that failed in between', async () => {
+  const f = await fixture(false)
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const held = Promise.withResolvers<boolean>()
+  const retryNow = vi.fn(() => held.promise)
+  f.hub.retryNow = retryNow
+  let broken = true
+  const handlers = vi.fn(() => {
+    if (broken) throw new Error('not ready')
+    return {}
+  })
+  const device = await createDevice({ ...f.params, handlers })
+  cleanup.push(() => device.dispose())
+  const first = device.retryHubs()
+  await expect.poll(() => retryNow.mock.calls.length).toBe(1)
+  const later: Array<Promise<void>> = []
+  device.events.on('groupFailed', () => {
+    broken = false
+    later.push(device.retryHubs(), device.retryHubs())
+  })
+  await device.createGroup({ groupID: 'late' })
+  await expect.poll(() => later.length).toBe(2)
+  const attempts = handlers.mock.calls.length
+  held.resolve(true)
+  await Promise.all([first, ...later])
+  expect(device.failedGroups()).toEqual([])
+  await expect.poll(() => handlers.mock.calls.length).toBe(attempts + 1)
+  expect(retryNow).toHaveBeenCalledTimes(2)
+  expect(later).toHaveLength(2)
+})
+
+test('retryHubs ends although a listener retries a group that fails every time', async () => {
+  const f = await fixture()
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const handlers = vi.fn(() => {
+    throw new Error('permanent handler failure')
+  })
+  const device = await createDevice({ ...f.params, handlers })
+  cleanup.push(() => device.dispose())
+  await device.createGroup({ groupID: 'failed' })
+  await expect.poll(() => device.failedGroups().length).toBe(1)
+  let retries = 0
+  device.events.on('groupFailed', () => {
+    if (++retries < 50) void device.retryHubs()
+  })
+  await device.retryHubs()
+  expect(retries).toBeLessThan(50)
+  await expect.poll(() => retries).toBe(50)
+})

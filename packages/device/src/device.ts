@@ -383,7 +383,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           }
           return installed
         } finally {
-          if (!work.signal.aborted) await restarts.get(groupID)?.()
+          await hubSwitch.restart(groupID)
         }
       }),
   })
@@ -414,6 +414,24 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   let changing: Promise<void> | undefined
   let changeAgain = false
   let retrying: Promise<void> | undefined
+  let retryingAgain: Promise<void> | undefined
+  const retry = (): Promise<void> => {
+    work.signal.throwIfAborted()
+    const run = raceSignal(
+      (async () => {
+        const restart = prepareRestarts()
+        const retried = hubs.retry()
+        mover.retry()
+        await retried
+        await restart()
+      })(),
+      work.signal,
+    ).finally(() => {
+      if (retrying === run) retrying = undefined
+    })
+    retrying = run
+    return run
+  }
   const joinQueue = createMutex()
   const device: Device<Protocols> = {
     did: normalizeDID(params.identity.id),
@@ -489,19 +507,14 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
     retryHubs: () =>
       work.run(async () => {
-        retrying ??= raceSignal(
-          (async () => {
-            const restart = prepareRestarts()
-            const retried = hubs.retry()
-            mover.retry()
-            await retried
-            await restart()
-          })(),
-          work.signal,
-        ).finally(() => {
-          retrying = undefined
-        })
-        await retrying
+        if (retrying == null) return await retry()
+        retryingAgain ??= retrying
+          .catch(() => {})
+          .then(() => {
+            retryingAgain = undefined
+            return retry()
+          })
+        await retryingAgain
       }),
     dispose: () => {
       stopDecrypt()
