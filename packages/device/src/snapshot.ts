@@ -60,6 +60,7 @@ export function snapshotOf(handle: GroupHandle): GroupSnapshot {
 export type CompareSnapshotsParams = { before: GroupSnapshot; after: GroupSnapshot }
 
 export function compareSnapshots({ before, after }: CompareSnapshotsParams): SnapshotChange | null {
+  const { ownDID } = before
   const key = (member: GroupMember) => JSON.stringify([normalizeDID(member.id), member.leafIndex])
   const oldMembers = new Set(before.members.map(key))
   const newMembers = new Set(after.members.map(key))
@@ -99,12 +100,6 @@ export function compareSnapshots({ before, after }: CompareSnapshotsParams): Sna
           !oldEntries.has(entry.entryID) && !entry.verified.entry.type.startsWith('kumiai.'),
       )
       .map((entry) => entry.verified),
-    selfRemoved:
-      before.ownDID != null &&
-      before.members.some(
-        (member) =>
-          normalizeDID(member.id) === normalizeDID(before.ownDID ?? '') &&
-          !newMembers.has(key(member)),
-      ),
+    selfRemoved: ownDID != null && normalizeDID(after.ownDID ?? '') !== normalizeDID(ownDID),
   })
 }
