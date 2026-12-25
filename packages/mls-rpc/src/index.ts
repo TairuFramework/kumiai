@@ -106,6 +106,7 @@ export {
   type RecoveryPending,
 } from './mls.js'
 export type { RecoveryBinding, RecoveryBindingRequest, RecoveryBindingResult } from './recovery.js'
+export { type RecoverySnapshot, recoverySnapshotOf } from './recovery-snapshot.js'
 export * from './registry-crypto.js'
 export {
   type PublishRevokeProofParams,
