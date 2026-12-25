@@ -220,15 +220,21 @@ test('opening and closing one tunnel takes a fixed number of hub requests', asyn
   const [opener, acceptor] = [f.at(0).device.did, f.at(1).device.did]
   f.resetCounts()
   const transport = await f.admin.tunnel({ protocol: 'files', memberDID: acceptor })
-  await waitFor(() => {
-    expect(f.counts(opener)).toEqual({ subscribe: 2, unsubscribe: 1, publish: 2 })
-    expect(f.counts(acceptor)).toEqual({ subscribe: 1, unsubscribe: 0, publish: 2 })
-  })
+  await vi.waitFor(
+    () =>
+      expect({ opener: f.counts(opener), acceptor: f.counts(acceptor) }).toEqual({
+        opener: { subscribe: 2, unsubscribe: 1, publish: 2 },
+        acceptor: { subscribe: 1, unsubscribe: 0, publish: 2 },
+      }),
+    { timeout: 25_000 },
+  )
   f.resetCounts()
   await transport.dispose()
   await waitFor(() => {
-    expect(f.counts(opener)).toEqual({ subscribe: 0, unsubscribe: 1, publish: 1 })
-    expect(f.counts(acceptor)).toEqual({ subscribe: 0, unsubscribe: 1, publish: 0 })
+    expect({ opener: f.counts(opener), acceptor: f.counts(acceptor) }).toEqual({
+      opener: { subscribe: 0, unsubscribe: 1, publish: 1 },
+      acceptor: { subscribe: 0, unsubscribe: 1, publish: 0 },
+    })
   })
 }, 120_000)
 
