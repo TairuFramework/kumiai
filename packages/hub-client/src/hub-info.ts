@@ -27,6 +27,28 @@ export type FetchHubInfoParams = {
 
 const DEFAULT_INFO_TIMEOUT_MS = 5000
 
+function isTemporary(status: number): boolean {
+  return status >= 500 || status === 408 || status === 429
+}
+
+function parseHubInfo(text: string, infoURL: string): HubInfo {
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch (cause) {
+    throw HubClientErrors.create('HUB_INFO_INVALID', {
+      message: `hub /info at ${infoURL} returned invalid JSON`,
+      cause,
+    })
+  }
+  if (!isHubInfo(body)) {
+    throw HubClientErrors.create('HUB_INFO_INVALID', {
+      message: `hub /info at ${infoURL} returned an unexpected shape`,
+    })
+  }
+  return body
+}
+
 export async function fetchHubInfo(params: FetchHubInfoParams): Promise<HubInfo> {
   const infoURL = new URL('/info', params.hubURL).toString()
   const timeout = AbortSignal.timeout(params.timeoutMs ?? DEFAULT_INFO_TIMEOUT_MS)
@@ -48,14 +70,15 @@ export async function fetchHubInfo(params: FetchHubInfoParams): Promise<HubInfo>
     response.url !== '' &&
     new URL(response.url).protocol !== 'https:'
   ) {
-    throw new Error('hub /info redirected away from HTTPS')
+    throw HubClientErrors.create('HUB_INFO_INVALID', {
+      message: 'hub /info redirected away from HTTPS',
+    })
   }
   if (!response.ok) {
-    throw new Error(`hub /info at ${infoURL} responded with status ${response.status}`)
+    const reason = isTemporary(response.status) ? 'HUB_INFO_UNAVAILABLE' : 'HUB_INFO_INVALID'
+    throw HubClientErrors.create(reason, {
+      message: `hub /info at ${infoURL} responded with status ${response.status}`,
+    })
   }
-  const body: unknown = JSON.parse(await reach(() => response.text()))
-  if (!isHubInfo(body)) {
-    throw new Error(`hub /info at ${infoURL} returned an unexpected shape`)
-  }
-  return body
+  return parseHubInfo(await reach(() => response.text()), infoURL)
 }

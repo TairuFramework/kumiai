@@ -34,6 +34,8 @@ procedure is a method with named parameters instead of a `request` call and a pa
 - `fetchHubInfo`, `FetchHubInfoParams`, `HubInfo` - reads a hub's `GET /info` (`did`, `protocols`)
   against the URL's origin, with an injected `fetch`, `timeoutMs` (default 5000) and `signal`. A request
   that fails rejects with `KM08 HUB_UNREACHABLE` (`HubClientErrors`) and the original error as `cause`.
+  A server error, 408 or 429 rejects with `KM08 HUB_INFO_UNAVAILABLE`, and any other unusable answer with
+  `KM02 HUB_INFO_INVALID`.
 
 ```ts
 import { HubClient } from '@kumiai/hub-client'
