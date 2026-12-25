@@ -225,13 +225,10 @@ export function createHubTunnelTransport<R, W>(
 
   let outboundSeq = 0
   let expectedSeq = 0
-  let refusal: { error: unknown } | undefined
   const subscribed = (async () => {
     try {
       await hub.subscribe({ subscriberDID: localDID, topicID: receiveTopicID })
-    } catch (error) {
-      if (isRefusedTopic(error)) refusal = { error }
-    }
+    } catch {}
   })()
   const subscription = hub.receive({ subscriberDID: localDID, topicID: receiveTopicID })
   const iterator = subscription[Symbol.asyncIterator]()
@@ -335,9 +332,11 @@ export function createHubTunnelTransport<R, W>(
       signal.removeEventListener('abort', abortHandler)
       abortHandler = undefined
     }
-    void subscribed
-      .then(() => hub.unsubscribe?.({ subscriberDID: localDID, topicID: receiveTopicID }))
-      .catch(() => {})
+    if (!refused) {
+      void subscribed
+        .then(() => hub.unsubscribe?.({ subscriberDID: localDID, topicID: receiveTopicID }))
+        .catch(() => {})
+    }
     try {
       const closed = subscription.return != null ? subscription.return() : iterator.return?.()
       void Promise.resolve(closed).catch(() => {})
@@ -539,10 +538,6 @@ export function createHubTunnelTransport<R, W>(
   transport.events.on('disposed', () => {
     teardown()
     if (refused) sessionEndWait.abort()
-  })
-
-  void subscribed.then(() => {
-    if (refusal != null) refuse(refusal.error)
   })
 
   if (!torndown && reconnectTimeoutMs != null && hub.events != null) {

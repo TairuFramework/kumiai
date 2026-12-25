@@ -1,4 +1,5 @@
-import { RetentionExceededError, TopicDeniedError } from '@kumiai/hub-protocol'
+import { runInNewContext } from 'node:vm'
+import { TopicDeniedError } from '@kumiai/hub-protocol'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createEncryptedHubTunnelTransport } from '../src/encrypted-transport.js'
@@ -38,18 +39,6 @@ const openRemote = ({ hub, onSessionEnd }: OpenRemoteParams) =>
     onSessionEnd,
   })
 
-function refusingHub(subscribe: MailboxHub['subscribe']) {
-  const fake = new FakeHub()
-  const hub: MailboxHub = {
-    publish: (params) => fake.publish(params),
-    subscribe,
-    unsubscribe: (params) => fake.unsubscribe(params),
-    receive: (params) => fake.receive(params),
-    events: fake.events,
-  }
-  return { fake, hub }
-}
-
 function collectUnhandled(): Array<unknown> {
   const caught: Array<unknown> = []
   const listener = (reason: unknown) => {
@@ -70,44 +59,6 @@ afterEach(() => {
 })
 
 describe('a refused receive topic', () => {
-  test.each([
-    ['denied', new TopicDeniedError('denied')],
-    ['refused for its retention', new RetentionExceededError('too long')],
-  ])('fails reads when the first subscription is %s', async (_label, error) => {
-    const { fake, hub } = refusingHub(async () => {
-      throw error
-    })
-    const transport = open({ hub })
-    await expect(transport.read()).rejects.toBe(error)
-    await expect(transport.write(message('late'))).rejects.toThrow('torn down')
-    expect(fake.subscriberCount(options.localDID)).toBe(0)
-    await transport.dispose().catch(() => {})
-  })
-
-  test('fails reads when the first subscription throws', async () => {
-    const error = new TopicDeniedError('denied')
-    const { hub } = refusingHub(() => {
-      throw error
-    })
-    const transport = open({ hub, reconnectTimeoutMs: 60_000 })
-    await expect(transport.read()).rejects.toBe(error)
-    await transport.dispose().catch(() => {})
-  })
-
-  test('keeps reading when the first subscription fails for another reason', async () => {
-    const { fake, hub } = refusingHub(async () => {
-      throw new Error('hub did not answer')
-    })
-    const transport = open({ hub })
-    const remote = openRemote({ hub: fake })
-    await nextTask()
-    fake.subscribe({ subscriberDID: options.localDID, topicID: options.receiveTopicID })
-    await remote.write(message('later'))
-    expect((await transport.read()).value).toEqual(message('later'))
-    await transport.dispose()
-    await remote.dispose()
-  })
-
   test('ends the session of the other side', async () => {
     const hub = new FakeHub()
     const ended = vi.fn()
@@ -210,6 +161,10 @@ describe('a callback that fails', () => {
       },
     ],
     ['rejects', () => Promise.reject(new Error('callback failed'))],
+    [
+      'rejects with a promise of another realm',
+      () => runInNewContext("Promise.reject(new Error('callback failed'))"),
+    ],
   ] as const
 
   test.each(failures)('onEvent %s and later frames are still read', async (_label, onEvent) => {

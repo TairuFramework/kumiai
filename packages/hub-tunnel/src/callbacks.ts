@@ -18,7 +18,7 @@ export function guardCallback<TArgs extends Array<unknown>>({
   return (...args) => {
     try {
       const result: unknown = callback(...args)
-      if (result instanceof Promise) result.catch(reportFailure)
+      void Promise.resolve(result).catch(reportFailure)
     } catch (error) {
       reportFailure(error)
     }

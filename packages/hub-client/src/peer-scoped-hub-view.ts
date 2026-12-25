@@ -1,32 +1,11 @@
 import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
-import type {
-  HubReceiveSubscription,
-  MailboxHub,
-  MailboxHubEvents,
-  MailboxPublishParams,
-} from '@kumiai/hub-tunnel'
-
-import { isPermanentSubscribeFailure } from './hub-errors.js'
+import type { HubReceiveSubscription, MailboxHub, MailboxPublishParams } from '@kumiai/hub-tunnel'
 
 export type PeerScopedHubViewParams = {
   hub: MailboxHub
   peerDID: string
   hubStoreID?: string
-}
-
-const refusalsByHub = new WeakMap<MailboxHubEvents, Map<string, number>>()
-
-function watchRefusals(events: MailboxHubEvents): Map<string, number> {
-  const watched = refusalsByHub.get(events)
-  if (watched != null) return watched
-  const refusals = new Map<string, number>()
-  refusalsByHub.set(events, refusals)
-  events.on('status', (event) => {
-    if (event.type === 'subscriptionFailed' && isPermanentSubscribeFailure(event.error))
-      refusals.set(event.topicID, (refusals.get(event.topicID) ?? 0) + 1)
-  })
-  return refusals
 }
 
 export function createPeerScopedHubView({
@@ -39,8 +18,7 @@ export function createPeerScopedHubView({
   if (hubStoreID != null && hub.connectionGate?.expectedStoreID !== hubStoreID) {
     throw new Error('Hub view store expectation conflicts with the connection gate')
   }
-  const refusals = hub.events == null ? undefined : watchRefusals(hub.events)
-  const armed = new Map<string, number>()
+  const armed = new Set<string>()
   const acknowledged = new Set<string>()
   const maxAcknowledged = 4096
   const rememberAcknowledged = (sequenceID: string): void => {
@@ -61,15 +39,14 @@ export function createPeerScopedHubView({
         await hub.subscribe({ subscriberDID, topicID, ...options })
         return
       }
-      const refused = refusals?.get(topicID) ?? 0
-      if (armed.get(topicID) === refused) {
+      if (armed.has(topicID)) {
         return
       }
-      armed.set(topicID, refused)
+      armed.add(topicID)
       try {
         await hub.subscribe({ subscriberDID, topicID, ...options })
       } catch (error) {
-        if (armed.get(topicID) === refused) armed.delete(topicID)
+        armed.delete(topicID)
         throw error
       }
     },
