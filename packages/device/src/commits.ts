@@ -78,6 +78,9 @@ export type DeviceGroupCommits = {
   recover(peer: DeviceRecoveryPeer, eligible: () => boolean): Promise<{ advanced: boolean }>
   adoptJournalled(blob: Uint8Array): Promise<void>
   replay(peer: ReplayPeer): Promise<void>
+  catchUp(peer: ProvingPeer): Promise<CommitCatchUp>
+  closing(): Error | undefined
+  isDoubted(): boolean
   settle(peer?: SettlementPeer, caller?: (blob: Uint8Array) => boolean): Promise<boolean>
   commit(peer: SettlementPeer, params: DeviceCommitParams): Promise<void>
   commitLedger(peer: SettlementPeer, params: DeviceLedgerCommitParams): Promise<void>
@@ -161,11 +164,12 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
   const holds = new Set<{ error: Error }>()
-  const refusal = (): Error | undefined => {
+  const closing = (): Error | undefined => {
     for (const { error } of holds) return error
-    if (isLogClosed()) return new HubChangingError(groupID)
-    return creatorManaged && isRecovering() ? createUnprovenError() : undefined
+    return isLogClosed() ? new HubChangingError(groupID) : undefined
   }
+  const refusal = () =>
+    closing() ?? (creatorManaged && isRecovering() ? createUnprovenError() : undefined)
   let sends = createTaskScope()
   const adoptJournalled = async (blob: Uint8Array) =>
     registry.adoptJournalled({
@@ -639,7 +643,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         .then(async () => {
           await retainReenact({ peer, result: await peer.replay() })
           const state = await proven.check(peer)
-          if (state === 'stranded') return
+          if (creatorManaged && state === 'stranded') return
           await settle(peer)
           if (state === 'current') await proven.confirm()
         })
@@ -654,6 +658,9 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       }
     },
     refusal,
+    closing,
+    catchUp: proven.catchUp,
+    isDoubted: proven.isDoubted,
     leave: ({ peer, read }) => {
       const run = commands
         .catch(() => {})
@@ -717,7 +724,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           try {
             await retainReenact({ peer, result: {} })
             const state = await proven.check(peer)
-            if (state !== 'stranded') await settle(peer)
+            if (!creatorManaged || state !== 'stranded') await settle(peer)
             if (state === 'current') await proven.confirm()
           } catch (error) {
             throw asUnknownOutcome(error, 'RECOVERY_INTERRUPTED')

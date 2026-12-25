@@ -3,6 +3,7 @@ import type { DecryptFailure } from '@kumiai/mls-rpc'
 import { type AppDeliveryStalled, PeerErrors, type ProtocolSurface } from '@kumiai/rpc'
 import { raceSignal } from '@sozai/async'
 
+import { createGroupCatchUp } from './catch-up.js'
 import { decodeCommitRecord } from './commit-record.js'
 import { createDeviceGroupCommits, type DeviceGroupCommits } from './commits.js'
 import { isCreatorManaged } from './creator-managed.js'
@@ -21,6 +22,7 @@ import { buildDeviceGroupPeer } from './group-peer.js'
 import type { DeviceGroupRegistry, SavedHubChange } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
 import { equalHealth, groupHealth } from './health.js'
+import { createHostCalls } from './host-calls.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import type { HubMover } from './hub-move.js'
 import { closesLog } from './hub-move-record.js'
@@ -57,6 +59,7 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   commits: Map<string, DeviceGroupCommits>
   mover: HubMover
   tunnelSlots: DeviceTunnelSlots
+  isHookRunning?(): boolean
   forget?(groupID: string): Promise<void>
   setHub?(groupID: string, hub: string): Promise<void>
 }
@@ -88,6 +91,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   restarts,
   failures,
   commits: groupCommits,
+  isHookRunning = () => false,
   forget,
   setHub,
 }: GroupLoaderParams<TScope, Protocols>) {
@@ -320,7 +324,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             }
             await commits.replay(peer)
             signal.throwIfAborted()
-            if (creatorManaged) return notify()
+            if (creatorManaged || commits.isDoubted()) return notify()
             const ports = await storage.group(storage.base, record.groupID)
             const cursor = await ports.appOutbox.getCommitCursor()
             signal.throwIfAborted()
@@ -530,7 +534,15 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       }
     }
     notifications.set(record.groupID, notify)
+    const builders = createHostCalls()
     const view: DeviceGroup<Protocols> = createDeviceGroupView({
+      builders,
+      catchUp: createGroupCatchUp<Protocols>({
+        record: () => record,
+        runtime: () => runtime,
+        commits,
+        isBlocked: () => isHookRunning() || builders.isRunning(),
+      }),
       members: createGroupPresence({
         groupID: record.groupID,
         did: params.identity.id,

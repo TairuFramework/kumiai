@@ -470,6 +470,17 @@ Each command first reads the commit log to its end, so it needs a hub that answe
 
 Recovery runs automatically when RPC detects a stranded group, or the device detects lost decrypt state or a state mismatch.
 In a group managed by its creator, it also runs when the device may have missed a commit. "Groups managed by their creator" says who can help.
+`await group.catchUp()` reads the commit log to its end and says whether this device has the current state of the group:
+
+- `current`: the device has applied every commit that the hub held when the call was made.
+- `behind`: it has not, for example because it missed the content of a commit, or because a recovery is running. If the log cannot be followed any more, the call also starts the automatic recovery, with the usual cooldown. This applies to every group, not only to those managed by their creator.
+
+Calls that arrive while a read is running share one new read, which starts after it. Each call waits up to 30 seconds, then rejects with `HubUnavailableError`. It also rejects if the hub cannot be reached, so a hub without an answer is never reported as `current`.
+A group with a local log works the same way, but does not recover by itself.
+Anchored groups reject with `GROUP_OPERATION_UNSUPPORTED`: they follow their hub chain.
+During a move to another hub, after `dispose()` or `forget()`, and once this device is removed, the call rejects like the commit commands.
+Commit hooks and builders run while the device holds the commit log or a storage transaction, so a call that they wait for could never end. While a hook of the device or a builder of this group runs, `catchUp()` therefore rejects at once with `GROUP_COMMANDS_PENDING` for every caller. Try again after it. Protocol handlers and event listeners can wait for `catchUp()`.
+
 Device reports coalesce during recovery and its 60-second cooldown. A failed attempt is repeated after a wait that doubles up to ten minutes. Refusals hold automatic attempts. Renewal holds end when the epoch changes.
 `await group.recover()` retries immediately, clears those holds and joins an existing attempt. Local groups reject with `NoHubError`.
 Recovery preserves owed ledger entries and settles commit receipts through the usual application hooks.

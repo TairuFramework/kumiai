@@ -124,9 +124,11 @@ export type GroupHealth = {
   }
   move: null | { hubURL: string; step: GroupMoveStep; error?: unknown }
 }
+export type GroupCatchUp = 'current' | 'behind'
 export type DeviceGroup<Protocols extends DeviceProtocols> = {
   members: GroupPresence
   recover(): Promise<{ advanced: boolean }>
+  catchUp(): Promise<GroupCatchUp>
   health(): GroupHealth
   id: string
   status: 'active' | 'removed'

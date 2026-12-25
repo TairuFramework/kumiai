@@ -199,6 +199,7 @@ async function readStored(storage: MemoryStorage, groupID: string) {
 export type OpenMemberParams = {
   storage?: DeviceStorage<MemoryScope>
   hooks?: DeviceHooks<MemoryScope>
+  onNote?: () => Promise<void>
   logger?: Logger
 }
 type CreateMemberParams = { hub: TeamHub; next: TeamHub; identity?: MultiKeyIdentity }
@@ -231,7 +232,12 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
     },
     sign: (groupID: string, entry: Omit<LedgerEntry, 'groupID'>) =>
       signLedgerEntry({ identity, entry: { groupID, ...entry } }),
-    open: async ({ storage = base, hooks, logger }: OpenMemberParams = {}): Promise<TeamDevice> => {
+    open: async ({
+      storage = base,
+      hooks,
+      onNote = async () => {},
+      logger,
+    }: OpenMemberParams = {}): Promise<TeamDevice> => {
       const device = await createDevice({
         identity,
         storage,
@@ -239,7 +245,7 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
           fetch: async () => Response.json({ did: hub.serverDID, protocols: {} }),
         }),
         protocols: teamProtocols,
-        handlers: () => ({ app: { note: async () => {} } }),
+        handlers: () => ({ app: { note: onNote } }),
         hooks: {
           ...hooks,
           commitLost: async (tx, commit) => {
