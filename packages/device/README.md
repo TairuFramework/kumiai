@@ -64,7 +64,7 @@ The app must store it durably and send it only after the commit is installed.
 A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice.
 `stateChanged` with cause `ownCommit` carries the `publishID` that was installed.
 Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
-Lost ledger entries are reissued. A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
+Lost ledger entries are reissued, except role changes that a newer one replaced (see "Role changes in a lost commit"). A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
 After restart, unresolved losses run `commitLost` with receipt deletion in one transaction.
 The hook also receives custom commits whose outcome cannot be known because they have no comparable bodies, additions or removals.
 A throwing loss hook preserves its receipt and retries with backoff. An unreadable journal blocks the group and keeps the stored bytes.
@@ -114,6 +114,23 @@ If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
 The underlying peer's automatic recovery remains active.
+
+### Role changes in a lost commit
+
+The ledger applies role entries in the order they were committed. If the device resent every entry of a lost commit, an old promotion could undo a demotion that was committed in the meantime.
+So a role entry of a lost commit is not resent when the group now holds another role entry for the same member that the author had not seen, unless the lost one is newer.
+The device compares the `ord` of both entries as hybrid logical clock stamps, as `HLC.serialize` from `@sozai/hlc` writes them: first the time, then the counter, then the node ID.
+If either entry has no `ord`, or one that does not parse, or if both are equal, the entry already in the group wins.
+An app that wants the latest decision to win must therefore set `ord` on every role entry it signs.
+If the device no longer knows what the author had seen, for example after a restart during a recovery, every other role entry for that member counts as not seen.
+
+Only the replaced role entries are left out. The other entries of the same commit are still resent.
+The app always learns which entries were left out, from `droppedTokens`: the ledger entries of the commit that are not in the group.
+
+- `commitLost` runs once for the lost commit, also if only some of its entries were dropped. Entries that `droppedTokens` does not list are in the group.
+- `commitLedger` applies the same rule when another commit overtakes it. It commits the remaining entries, if there are any, then rejects with `CommitLostError`, whose `droppedTokens` lists the others. `admitCommit` receives the same list for the rebuilt commit.
+- `invite` and `remove` with a replaced role entry in `ledgerEntries` commit nothing and reject with `CommitLostError`. Role entries that the device signs itself, for example to demote a removed admin, are signed again for each attempt and are not checked.
+- A builder passed to `group.commit` receives the current group on each run and decides itself which entries still apply.
 
 ## Errors
 

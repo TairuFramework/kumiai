@@ -14,6 +14,7 @@ export type DeviceCommitNotice = {
   invite?: Uint8Array
   added: Array<string>
   removed: Array<string>
+  droppedTokens: Array<string>
 }
 export type CommitHooks<TScope> = {
   admitCommit?(tx: TScope, commit: DeviceCommitNotice): Promise<void>
@@ -69,6 +70,7 @@ export function createDeviceCommitJournal<TScope>({
           invite: record.invite,
           added: record.added,
           removed: record.removed,
+          droppedTokens: record.droppedTokens ?? [],
         })
         const records = (await storage.device(tx)).groups
         const group = await records.get(groupID)

@@ -20,6 +20,7 @@ import { settlementHook } from './hook-errors.js'
 import { type HubMoveCause, nextHubChange, sameHubChange } from './hub-move-record.js'
 import { createHubAddresses, type HubAddresses } from './hub-url.js'
 import type { GroupRecord, HubChange } from './records.js'
+import { type KnownRoles, knownRolesOf, withoutHeld } from './role-changes.js'
 import {
   compareSnapshots,
   type GroupSnapshot,
@@ -98,6 +99,7 @@ export type DeviceGroupRegistry<TScope> = {
   access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): DeviceHandleAccess
   snapshot(groupID: string): Promise<GroupSnapshot>
   retryReload(groupID: string): Promise<void>
+  rolesBeforeRecovery(groupID: string): KnownRoles
   seed(params: SeedDeviceGroupParams<TScope>): Promise<void>
   adoptOwn(params: AdoptOwnParams<TScope>): Promise<void>
   adoptJournalled(params: AdoptJournalledParams<TScope>): Promise<void>
@@ -143,6 +145,7 @@ export function createDeviceGroupRegistry<TScope>(
     complete: await handle.isLedgerComplete(),
   })
   const committed = new Map<string, CommittedState>()
+  const recoveredRoles = new Map<string, KnownRoles>()
   const versions = new Map<string, number>()
   const versionOf = (groupID: string) => versions.get(groupID) ?? 0
   const setCommitted = (groupID: string, state: CommittedState) => {
@@ -276,6 +279,17 @@ export function createDeviceGroupRegistry<TScope>(
           previous: held.complete ? before.hub : null,
           cause: source.cause,
         })
+      if (source.cause === 'recovery') {
+        const tokens = withoutHeld({
+          ledger: after.ledger,
+          tokens: before.ledger.map(({ token }) => token),
+        })
+        const known = knownRolesOf({ ledger: before.ledger, tokens })
+        storage.onCommit(tx, () => {
+          const { groupID } = handle
+          recoveredRoles.set(groupID, { ...recoveredRoles.get(groupID), ...known })
+        })
+      }
       if (delta != null) {
         const change: StateChange = {
           ...delta,
@@ -439,6 +453,7 @@ export function createDeviceGroupRegistry<TScope>(
           }),
       }
     },
+    rolesBeforeRecovery: (groupID) => recoveredRoles.get(groupID) ?? {},
     retryReload: async (groupID) => {
       if (failedReloads.has(groupID)) await reload(groupID)
     },

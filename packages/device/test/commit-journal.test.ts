@@ -105,6 +105,25 @@ test('admission refusal rolls back app writes and the journal', async () => {
   expect(await (await storage.device(storage.base)).hubs.getServerDID('effect')).toBeNull()
 })
 
+test('admission names the entries that a rebuild left out', async () => {
+  const { storage, groupID, entry } = await fixture()
+  const admitted: Array<Array<string>> = []
+  const journal = createDeviceCommitJournal({
+    storage,
+    groupID,
+    hooks: {
+      admitCommit: async (_tx, { droppedTokens }) => {
+        admitted.push(droppedTokens)
+      },
+    },
+  })
+  await journal.put(entry)
+  await journal.clear({ publishID: entry.publishID, outcome: 'rebuilding' })
+  const record = { ...decodeCommitRecord(entry.journal), droppedTokens: ['outdated'] }
+  await journal.put({ ...entry, publishID: 'rebuilt', journal: encodeCommitRecord(record) })
+  expect(admitted).toEqual([[], ['outdated']])
+})
+
 test('an unreadable journal blocks reads and clears without discarding it', async () => {
   const { storage, groupID, entry } = await fixture()
   const raw = (await storage.group(storage.base, groupID)).commitJournal
