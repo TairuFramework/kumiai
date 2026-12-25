@@ -1,5 +1,53 @@
 # @kumiai/broadcast
 
+## 0.14.0
+
+### Minor Changes
+
+- Replace bound member and commit read authority with cumulative exact-node possession. This breaking change to the 0.13.x declared-node and read contracts joins the coordinated 0.14 release: bound member publications must name the node that sealed their bytes, normal fetch supports exact-node or union reads, and fetch/receive envelopes carry stored node tags. Metadata follows the same authority, with permanent per-topic/node removal maxima and revision-checked read snapshots. Binding accepts any live proved node; ordinary publication retries recover their original receipt after node/proof checks and before liveness.
+
+  Retain unproved pending rows without automatic acknowledgement until existing deletion policy removes them. Later proof releases only surviving rows, with no hard recipient storage quota. Mailboxes keep live completion or expiry.
+
+  The hub contracts and caller-node forwarding do not activate bound peers. Peer activation still requires sealing-node capture, log-source-qualified app/commit cursors, anchored node-filtered drains and status-based sibling handling. Unbound traffic, rendezvous authority, explicit-parent rotation CAS, accepted rotation replay, witness eligibility and controller authority retain their existing rules.
+
+  Hub stores must start fresh; there is no migration or old-schema reader. Do not open existing stores with the changed schema. This intent records a minor bump for all 16 public packages without applying versions or publishing.
+
+- Adopt the published Kokuin 0.9 and compatible Enkaku and Teikyo runtime dependencies.
+
+  Keep MLS controller chains in their current generation after resets, preserving deterministic proof references and history budgets.
+  Expose currentChainSegment for hosts constructing controller bindings.
+  Canonicalise authenticated hub DIDs and signed requester and committer fields, including identities with X-Wing keys.
+
+- Adopt ts-mls 2.0.0 and move the shared package band from 0.13 to 0.14.
+
+  Persisted state uses codec v3. A v2 row is refused. Drop affected groups and recover or rejoin them.
+
+  Standalone Add and Update proposals raise `StandaloneProposalRefusedError` with code
+  `STANDALONE_PROPOSAL_REFUSED` at receipt, handle construction/restore, commit creation and commit processing.
+  `decodeClientState` returns `undefined` for pending Add/Update proposals, treating the saved row as malformed. Drop that row.
+
+  New `DecryptSenderMismatchError` reports disagreement between the authenticated sender leaf and the decrypted message sender.
+  `readCommitHeader` accepts yield options.
+
+  External recovery commits rejected by full-tree header validation now fail closed without a responder verdict, ending as `unconfirmed` rather than `refused/invalid`.
+
+  `LeafBindingError` now surfaces raw where rc.13 wrapped it in a ts-mls `ValidationError`.
+  Key package lifetime is clamped at the Unix epoch for early clocks.
+
+### Patch Changes
+
+- Require the Enkaku versions that protect running calls from duplicate request IDs.
+
+- Send a group `request` or `gather` only after the hub acknowledges the caller's own subscription, so replies are no longer dropped right after an epoch change. The wait counts towards the call's timeout, and a call that ends while waiting is never sent. `BroadcastClient` accepts an optional `waitForReplies` hook for this.
+
+- `timeoutMs` on a protocol's `gather` and `request` now counts from the call. Before, the call first waited for the peer to be ready without a limit, so it stayed pending while the hub was unreachable. A `gather` that runs out of time then resolves with `[]`, a `request` rejects with its usual timeout error. A call that ends while it still waits, for the peer or for its own subscription, is not sent. `BroadcastClient.request` accepts a `signal`. Calls without `timeoutMs` wait for readiness as before.
+
+- Update the noble packages (curves, hashes and ciphers 2.5, post-quantum 0.8) and the kokuin, sozai, enkaku and hozon packages.
+
+  Breaking for `@kumiai/hub-http`: it now requires Hono 5, declared as a `hono` peer dependency, and moves to `@sozai/http-server` 0.3 and the matching Teikyo packages.
+
+  `ts-mls` 2.0.0 declares exact peer versions of the older noble releases, so package managers can report a peer warning. To silence it with pnpm, allow the newer versions in `peerDependencyRules.allowedVersions`.
+
 ## 0.13.1
 
 ### Patch Changes
