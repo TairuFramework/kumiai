@@ -108,7 +108,7 @@ export function createKeyPackagePool(params: KeyPackagePoolParams): KeyPackagePo
       call: () => client.keyPackageStatus(),
       pruneNow: async () => prune(await listRecords(), new Set()),
     })
-    if (status.isError()) return Result.error(status.error)
+    if (!status.ok) return status
     const { count } = status.value
 
     let minted: Array<KeyPackageRecord> = []
@@ -131,7 +131,7 @@ export function createKeyPackagePool(params: KeyPackagePoolParams): KeyPackagePo
           },
           pruneNow: async () => prune(await listRecords(), keepRefs),
         })
-        if (uploaded.isError()) return Result.error(uploaded.error)
+        if (!uploaded.ok) return uploaded
       }
       minted = records
     }

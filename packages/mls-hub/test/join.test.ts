@@ -116,7 +116,7 @@ describe('processWelcomeFromSources', () => {
       target: 2,
       lowWater: 2,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     const { welcome, invite, usedRef } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
@@ -139,7 +139,7 @@ describe('processWelcomeFromSources', () => {
       client: hub.client,
       store,
     })
-    const { ref } = await provisioner.ensureProvisioned().value
+    const { ref } = await provisioner.ensureProvisioned().orThrow()
     const { welcome, invite } = await inviteFromLastResortSlot()
 
     await processWelcomeFromSources({
@@ -161,7 +161,7 @@ describe('processWelcomeFromSources', () => {
       target: 1,
       lowWater: 1,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     const { welcome, invite } = await inviteAStranger()
 
     const [sought] = welcomeKeyPackageRefs(welcome)
@@ -193,7 +193,7 @@ describe('processWelcomeFromSources', () => {
       target: 1,
       lowWater: 1,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     const { welcome, invite } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
@@ -223,7 +223,7 @@ describe('processWelcomeFromSources', () => {
       target: 1,
       lowWater: 1,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     const { welcome, invite } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
@@ -248,7 +248,7 @@ describe('processWelcomeFromSources', () => {
       target: 2,
       lowWater: 2,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     const lastResortStore = createMemoryLastResortStore()
     const provisioner = createLastResortProvisioner({
       now: Date.now,
@@ -256,7 +256,7 @@ describe('processWelcomeFromSources', () => {
       client: hub.client,
       store: lastResortStore,
     })
-    const { ref } = await provisioner.ensureProvisioned().value
+    const { ref } = await provisioner.ensureProvisioned().orThrow()
     const poolRefsBefore = (await poolStore.list(hub.identity.id)).map((entry) => entry.ref)
 
     const { welcome, invite } = await inviteFromLastResortSlot()
@@ -303,7 +303,7 @@ describe('processWelcomeFromSources', () => {
       client: hub.client,
       store: lastResortStore,
     })
-    const { ref } = await provisioner.ensureProvisioned().value
+    const { ref } = await provisioner.ensureProvisioned().orThrow()
     const { welcome, invite } = await inviteFromLastResortSlot()
 
     const result = await processWelcomeFromSources({

@@ -42,18 +42,18 @@ catalog:
   '@kokuin/crypto-napi': ^0.9.3
   '@kokuin/crypto-node': ^0.9.3
   '@kokuin/token': ^0.9.5
-  '@sozai/async': ^0.4.7
+  '@sozai/async': ^0.4.8
   '@sozai/bytes': ^0.1.0
   '@sozai/cache': ^0.1.0
   '@sozai/codec': ^0.5.1
-  '@sozai/error': ^0.1.0
-  '@sozai/event': ^0.1.7
+  '@sozai/error': ^0.1.1
+  '@sozai/event': ^0.1.8
   '@sozai/hlc': ^0.1.2
   '@sozai/http-server': ^0.3.1
   '@sozai/http-util': ^0.1.0
   '@sozai/json': ^0.4.1
   '@sozai/log': ^0.4.0
-  '@sozai/result': ^0.2.2
+  '@sozai/result': ^0.3.0
   '@sozai/runtime': ^0.1.1
   '@sozai/schema': ^0.1.9
   '@sozai/stream': ^0.2.2

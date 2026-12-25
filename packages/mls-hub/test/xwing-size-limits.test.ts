@@ -18,7 +18,7 @@ test('poolProvisionsXWingPackages', async () => {
   })
 
   try {
-    expect(await pool.ensureStocked().value).toEqual({ minted: 20, depth: 20 })
+    expect(await pool.ensureStocked().orThrow()).toEqual({ minted: 20, depth: 20 })
 
     const packages = await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 20 })
     expect(packages).toHaveLength(20)
