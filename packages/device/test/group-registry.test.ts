@@ -1028,3 +1028,168 @@ test('a send may wait for the transaction whose rejection reloads its group', as
   expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
   await registry.dispose()
 })
+
+const noGuard = async () => {}
+
+async function epochsOf(f: Awaited<ReturnType<typeof fixture>>) {
+  const { groupID } = f.group
+  const row = await (await f.storage.store(f.storage.base)).get(groupID)
+  return {
+    stored: row?.deleted === false ? row.serialized.epoch : null,
+    held: await f.device.registry.readHandle({ groupID, fn: (live) => Number(live.epoch) }),
+    snapshot: (await f.device.snapshot(groupID)).epoch,
+  }
+}
+
+const sameEpochs = (epoch: number) => ({ stored: epoch, held: epoch, snapshot: epoch })
+
+test('a precondition runs in the installing transaction, for its handle only', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const held = Number(f.group.epoch)
+  const precondition = vi.fn(async (tx: typeof f.storage.base, _next: GroupHandle) => {
+    expect(f.storage.isTransactionBound(tx)).toBe(true)
+    return false
+  })
+  access.withPrecondition(f.candidate, precondition)
+  await expect(access.replace({ next: f.candidate, guard: noGuard })).rejects.toMatchObject({
+    reason: 'GROUP_REPLACEMENT_REFUSED',
+  })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(precondition.mock.calls[0]?.[1]).toBe(f.candidate)
+  expect(await epochsOf(f)).toEqual(sameEpochs(held))
+  expect(f.effects).toEqual([])
+  await access.replace({ next: f.candidate.clone(), guard: noGuard })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await epochsOf(f)).toEqual(sameEpochs(held + 1))
+  expect(f.effects).toEqual(['recovery'])
+  await f.device.registry.dispose()
+})
+
+test("the host's own precondition and the added one must both pass", async () => {
+  const f = await fixture()
+  const calls: Array<string> = []
+  const passes = { host: false, added: true }
+  const access = f.device.access(f.group.groupID, {
+    precondition: () => async () => {
+      calls.push('host')
+      return passes.host
+    },
+  })
+  access.withPrecondition(f.candidate, async () => {
+    calls.push('added')
+    return passes.added
+  })
+  const replace = () =>
+    access.replace({
+      next: f.candidate,
+      guard: async () => {
+        calls.push('guard')
+      },
+    })
+  await expect(replace()).rejects.toThrow('refused')
+  expect(calls.splice(0)).toEqual(['guard', 'host'])
+  passes.host = true
+  passes.added = false
+  await expect(replace()).rejects.toThrow('refused')
+  expect(calls.splice(0)).toEqual(['guard', 'host', 'added'])
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.group.epoch)))
+  passes.added = true
+  await replace()
+  expect(calls).toEqual(['guard', 'host', 'added'])
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
+test('a throwing precondition changes nothing and surfaces its error', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const hubURL = 'https://precondition.example'
+  const failure = new Error('precondition failed')
+  let fail = true
+  access.withPrecondition(f.candidate, async (tx) => {
+    const { hubs } = await f.storage.device(tx)
+    await hubs.setServerDID({ hubURL, expected: null, serverDID: 'written' })
+    if (fail) throw failure
+    return true
+  })
+  const written = async () => (await f.storage.device(f.storage.base)).hubs.getServerDID(hubURL)
+  await expect(access.replace({ next: f.candidate, guard: noGuard })).rejects.toBe(failure)
+  expect(await written()).toBeNull()
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.group.epoch)))
+  expect(f.effects).toEqual([])
+  fail = false
+  await access.replace({ next: f.candidate, guard: noGuard })
+  expect(await written()).toBe('written')
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
+test('releasing an older registration keeps the newer one', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const older = vi.fn(async () => true)
+  const newer = vi.fn(async () => false)
+  const releaseOlder = access.withPrecondition(f.candidate, older)
+  const releaseNewer = access.withPrecondition(f.candidate, newer)
+  releaseOlder()
+  releaseOlder()
+  await expect(access.replace({ next: f.candidate, guard: noGuard })).rejects.toThrow('refused')
+  expect(older).not.toHaveBeenCalled()
+  expect(newer).toHaveBeenCalledTimes(1)
+  releaseNewer()
+  await access.replace({ next: f.candidate, guard: noGuard })
+  expect(newer).toHaveBeenCalledTimes(1)
+  await f.device.registry.dispose()
+})
+
+test('a release during a replacement does not stop it, and the next one runs without it', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const precondition = vi.fn(async () => false)
+  const release = access.withPrecondition(f.candidate, precondition)
+  const replacing = access.replace({
+    next: f.candidate,
+    guard: async () => {
+      entered.resolve()
+      await resume.promise
+    },
+  })
+  await entered.promise
+  release()
+  resume.resolve()
+  await expect(replacing).rejects.toThrow('refused')
+  expect(precondition).toHaveBeenCalledTimes(1)
+  await access.replace({ next: f.candidate, guard: noGuard })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
+test.each<CommitFault>(['applied', 'rolled back'])(
+  'an unknown commit outcome is readable after the rejection: %s',
+  async (fault) => {
+    const f = await fixture()
+    const access = f.device.access(f.group.groupID)
+    const failure = new Error('closed')
+    const reload = f.device.registry.reload.bind(f.device.registry)
+    let pending = 0
+    vi.spyOn(f.device.registry, 'reload').mockImplementation((groupID) => {
+      pending++
+      const dropped = new Promise((resolve) => setTimeout(resolve, 20))
+        .then(() => reload(groupID).dropped)
+        .finally(() => pending--)
+      return { dropped }
+    })
+    access.withPrecondition(f.candidate, async () => true)
+    f.failCommit(fault, failure)
+    await expect(access.replace({ next: f.candidate, guard: noGuard })).rejects.toBe(failure)
+    expect(pending).toBe(0)
+    expect(await epochsOf(f)).toEqual(
+      sameEpochs(Number(fault === 'applied' ? f.candidate.epoch : f.group.epoch)),
+    )
+    await f.device.registry.dispose()
+  },
+)

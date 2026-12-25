@@ -9,6 +9,7 @@ export {
   retainsKnownEffects,
   type SimpleHandleAccessParams,
   simpleHandleAccess,
+  type TransactionalHandleAccess,
 } from './access.js'
 export { type ApplyCommitParams, type ApplyCommitResult, applyCommit } from './apply-commit.js'
 export {

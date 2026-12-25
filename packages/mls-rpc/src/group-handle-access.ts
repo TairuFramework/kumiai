@@ -1,6 +1,6 @@
 import type { GroupHandle } from '@kumiai/mls'
 
-import type { HandleAccess } from './access.js'
+import type { TransactionalHandleAccess } from './access.js'
 import { GroupStateErrors } from './error-registry.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { GroupStatePrecondition } from './group-state-scopes.js'
@@ -21,10 +21,22 @@ export type RegistryHandleAccessParams<TScope> = {
   precondition?: (next: GroupHandle) => GroupStatePrecondition<TScope> | undefined
 }
 
+type AddedPrecondition<TScope> = { check: GroupStatePrecondition<TScope> }
+
 export function createRegistryHandleAccess<TScope>(
   params: RegistryHandleAccessParams<TScope>,
-): HandleAccess {
+): TransactionalHandleAccess<TScope> {
   const { registry, groupID, scope, initialEpoch } = params
+  const added = new WeakMap<GroupHandle, AddedPrecondition<TScope>>()
+
+  const settleStoredState = async (): Promise<void> => {
+    try {
+      await registry.reload(groupID).dropped
+    } catch {
+      registry.invalidate(groupID)
+    }
+  }
+
   return {
     epoch: () => registry.groupEpoch(groupID) ?? initialEpoch,
     admission: () => registry.groupAdmission(groupID),
@@ -44,24 +56,46 @@ export function createRegistryHandleAccess<TScope>(
         options: { entrySlot: params.entrySlot },
       }),
     encrypt: (message) => registry.encrypt({ groupID, ...message }),
-    replace: async ({ next, guard }) => {
-      const precondition = params.precondition?.(next)
-      if (params.adoptHandle != null)
-        await params.adoptHandle({ handle: next, guard, precondition })
-      else {
-        const replaced = await registry.replaceHandle({
-          groupID,
-          handle: next,
-          scope,
-          precondition,
-          guard,
-        })
-        if (precondition != null && !replaced) {
-          throw GroupStateErrors.create('GROUP_STATE_PRECONDITION_REFUSED', {
-            message: 'Group state precondition refused',
-          })
-        }
+    withPrecondition: (next, check) => {
+      const registration = { check }
+      added.set(next, registration)
+      return () => {
+        if (added.get(next) === registration) added.delete(next)
       }
+    },
+    replace: async ({ next, guard }) => {
+      const registration = added.get(next)
+      const own = params.precondition?.(next)
+      let passed = false
+      const precondition: GroupStatePrecondition<TScope> | undefined =
+        registration == null
+          ? own
+          : async (tx, handle) => {
+              if (own != null && !(await own(tx, handle))) return false
+              if (!(await registration.check(tx, handle))) return false
+              passed = tx !== scope
+              return true
+            }
+      let replaced = true
+      try {
+        if (params.adoptHandle != null)
+          await params.adoptHandle({ handle: next, guard, precondition })
+        else
+          replaced = await registry.replaceHandle({
+            groupID,
+            handle: next,
+            scope,
+            precondition,
+            guard,
+          })
+      } catch (error) {
+        if (passed) await settleStoredState()
+        throw error
+      }
+      if (precondition != null && !replaced)
+        throw GroupStateErrors.create('GROUP_STATE_PRECONDITION_REFUSED', {
+          message: 'Group state precondition refused',
+        })
     },
     open: ({ fn }) => registry.openStaged(groupID, fn),
   }
