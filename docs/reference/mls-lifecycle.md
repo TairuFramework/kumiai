@@ -197,14 +197,21 @@ Large consumer ledgers can therefore block invites, Welcomes and GroupInfo repli
 
 `prepareRecovery()` returns `ready` or `renewal-required` before requesting GroupInfo.
 The cached binding must pass wall-clock expiry, known tree time, generation floor, identity and horizon checks.
-`recoveryBinding({ groupID, controllerID, current, recorded })` supplies a fresh binding at most once per attempt, or returns `null`.
+`recoveryBinding({ groupID, controllerID, current, recorded })` supplies a fresh binding at most once per attempt, or returns `null`. The request can come while preparing or while a reply is applied.
 It must return promptly without waiting for user interaction.
 `current` is the leaf binding in the own group. `recorded` holds the head and generation of the controller log recorded by the group that asks: the own group while preparing, the recovered group while applying a reply. Its `head` is `null` without a recorded log that folds.
 
-A fresh binding is checked against both groups. The recovered group judges it in full.
-The own group judges it in full too, with one exception: a membership that its recorded log does not name yet is left to the recovered group. This applies only while that log contains the binding's chain prefix and has the same generation.
-A binding whose membership the recovered group does not know, or has removed, ends as `renewal-required`.
-When a membership was left to the recovered group, the tree time of that group with the new leaf must not be behind the tree time of the own group. Otherwise the reply is refused and another responder can still answer.
+While preparing, the own group judges a fresh binding in full, with one exception: a membership that its recorded log does not name yet is left to the recovered group. This applies only while that log contains the binding's chain prefix and has the same generation.
+While a reply is applied, the recovered group judges the binding in full. It must already hold the revocations and removals that the own group knows. The own group then only checks that the binding keeps the identity and the controller, that it is not older than the own leaf, and that it does not rest on an issuer or a controller key that the own group denies. An older binding may still replace one from a revoked issuer.
+
+A reply is refused, and another one can still be accepted, in two cases:
+
+- The recovered group does not know the membership of the fresh binding yet, by the same rule as above. The binding is kept for the next reply.
+- The tree time of the recovered group with the new leaf is behind the tree time of the own group.
+
+Every other refusal of a fresh binding ends as `renewal-required`, for example when the recovered group has removed the member.
+A member that was removed after the own state is still accepted as long as the responder does not know the removal either.
+
 `applyRecovery` returns `PendingRecovery | { renewalRequired: true } | null`.
 Lifecycle GroupInfo replies include a ledger covered by the attestation digest and checked against the authenticated head.
 A handle with an incomplete ledger processes no commits. It re-requests the ledger at every lane operation and on its own 1 to 60 second backoff.

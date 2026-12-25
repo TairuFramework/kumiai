@@ -298,9 +298,19 @@ A host with its own handle store implements the port instead:
 - `withPrecondition(next, precondition)` is optional. The access from `createRegistryHandleAccess` has it.
   - It adds a precondition for the replacement by exactly this handle object. Registering again for the same handle
     replaces the earlier one. The returned function removes only its own registration.
-  - `replace` takes the registration when it starts. A later release does not stop that replacement.
+  - A registration belongs to the access object that took it. Another access object for the same group does not see it.
+    It stays for later calls of `replace` until it is released.
+  - `replace` takes the registration when it starts. A later release does not stop that replacement. After a release
+    before `replace`, the replacement runs without this check.
   - The precondition runs in the installing transaction, after the guard and the host's own `precondition`, and all must
     pass. It receives the transaction scope and the handle. If it throws, nothing changes and `replace` rejects with that error.
+  - If a precondition returns `false`, nothing changes and its own writes are rolled back. `replace` rejects with
+    `GROUP_STATE_PRECONDITION_REFUSED`. The access of `@kumiai/device` rejects with `GROUP_REPLACEMENT_REFUSED`.
+  - With a precondition, a handle whose epoch is behind the held one rejects with `GROUP_HANDLE_BEHIND` before any
+    precondition runs. The access of `@kumiai/device` runs them, rolls back
+    and rejects with `GROUP_REPLACEMENT_REFUSED`.
+  - If the scope of the access is already a transaction, these errors reach its owner. Writes of the precondition stay
+    unless the owner rolls back.
   - If `replace` rejects after the added precondition passed, the registry access first waits for
     `registry.reload(groupID).dropped`, so the next read reports what storage holds. It does not wait when its own scope is
     already a transaction: there the owner of the transaction reloads after it ends.
@@ -308,7 +318,7 @@ A host with its own handle store implements the port instead:
 ## Renewing a binding for recovery
 
 `recoveryBinding(request)` returns a fresh `{ binding, capabilityTokens }`, or `null`. It is asked at most once per
-`prepareRecovery`. The request has these fields:
+`prepareRecovery`, either there or later in `applyRecovery`. The request has these fields:
 
 | Field | Value |
 |---|---|
@@ -317,7 +327,8 @@ A host with its own handle store implements the port instead:
 | `recorded` | `{ head, generation }` of the controller log that the asking group has recorded; `head` is `null` without a usable log |
 
 The asking group is the own group in `prepareRecovery` and the recovered group in `applyRecovery`.
-The binding must fit both groups. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
+The recovered group judges the binding in full. If it does not know the granting member yet, that reply is refused and
+the binding is kept for the next reply. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
 
 ## Durable logged app delivery
 

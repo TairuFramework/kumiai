@@ -3,6 +3,8 @@
 "@kumiai/mls-rpc": minor
 ---
 
-Recovery accepts a renewed binding from a controller member that joined after the device's own state. A renewed binding is now checked against the own group and the recovered group, and a reply behind the own tree time is refused when the own group does not know the member yet.
+Recovery accepts a renewed binding from a controller member that joined after the device's own state. The recovered group judges a renewed binding in full, so the binding may also name a newer controller head or rest on a renewed lease. The own group checks that it follows the own leaf and does not rest on an issuer or key it denies.
+
+A reply is refused without ending the attempt when the recovered group does not know the granting member yet, or when its tree time is behind the own one. The binding is kept for the next reply.
 
 The `recoveryBinding` request has a new field `recorded` with the controller head and generation of the group that asks. `@kumiai/mls` exports `recordedController` and `RecordedController` to read them from a group.
