@@ -110,7 +110,7 @@ test.each([true, false])(
   60_000,
 )
 
-test('a call made during a read covers the commits that the read may have missed', async () => {
+test('calls made while commits arrive end with all of them applied', async () => {
   const f = await createTeam({ creatorManaged: false })
   f.hub.muted.add(f.creator.did)
   const topicID = f.hub.commits[0]?.topicID

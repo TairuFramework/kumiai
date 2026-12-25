@@ -678,9 +678,10 @@ test.each(['before', 'after'] as const)(
       await commits.journal.clear({ publishID: 'resent', outcome: 'installed' })
       return {}
     })
+    const release = vi.fn(releaseReenact)
     await commits.replay({
       replay: async () => ({ reenact: [removed] }),
-      releaseReenact,
+      releaseReenact: release,
       catchUpCommits,
       commit,
     })
@@ -688,6 +689,7 @@ test.each(['before', 'after'] as const)(
     expect(roster.roles.get(f.member.identity.id)).toBe(order === 'before' ? 'member' : 'admin')
     expect(commit).toHaveBeenCalledTimes(order === 'before' ? 1 : 0)
     expect(dropped).toEqual(order === 'before' ? [] : [[removed]])
+    expect(release).toHaveBeenCalledWith([removed])
     await f.registry.registry.dispose()
   },
 )
