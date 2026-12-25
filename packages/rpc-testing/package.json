@@ -14,7 +14,7 @@
     "build:js": "del 'lib/**/*.js' && swc src -d ./lib --config-file ../../node_modules/@kigu/dev/swc.json --strip-leading-paths",
     "build:types": "del 'lib/**/*.d.ts' 'lib/**/*.d.ts.map' && tsc --emitDeclarationOnly --skipLibCheck",
     "test": "pnpm run test:types",
-    "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
+    "test:types": "kigu-types --noEmit --skipLibCheck -p tsconfig.test.json"
   },
   "dependencies": {
     "@kumiai/hub-protocol": "workspace:^",
