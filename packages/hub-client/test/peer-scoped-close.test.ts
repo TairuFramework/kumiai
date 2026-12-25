@@ -12,23 +12,30 @@ const hubWith = (receive: MailboxHub['receive']): MailboxHub => ({
   receive,
 })
 
-test('closes the inner subscription once', async () => {
+test.each([
+  { closer: 'iterator', iteratorCloses: true },
+  { closer: 'iterator', iteratorCloses: false },
+  { closer: 'subscription', iteratorCloses: true },
+])('closes the inner receiver once: $closer, $iteratorCloses', async (c) => {
   const subscriptionReturn = vi.fn()
   const iteratorReturn = vi.fn(async () => ({ done: true as const, value: undefined }))
   const hub = hubWith(
     (): HubReceiveSubscription => ({
       [Symbol.asyncIterator]: () => ({
         next: () => new Promise(() => {}),
-        return: iteratorReturn,
+        ...(c.iteratorCloses ? { return: iteratorReturn } : {}),
       }),
       return: subscriptionReturn,
     }),
   )
   const received = createPeerScopedHubView({ hub, peerDID }).receive({ subscriberDID: peerDID })
-  await received[Symbol.asyncIterator]().return?.()
+  const iterator = received[Symbol.asyncIterator]()
+  if (c.closer === 'iterator') await iterator.return?.()
   received.return?.()
-  expect(subscriptionReturn).toHaveBeenCalledOnce()
-  expect(iteratorReturn).not.toHaveBeenCalled()
+  await iterator.return?.()
+  const byIterator = c.closer === 'iterator' && c.iteratorCloses
+  expect(iteratorReturn).toHaveBeenCalledTimes(byIterator ? 1 : 0)
+  expect(subscriptionReturn).toHaveBeenCalledTimes(byIterator ? 0 : 1)
 })
 
 test.each(['iterator', 'subscription'] as const)(

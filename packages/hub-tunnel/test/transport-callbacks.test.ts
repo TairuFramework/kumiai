@@ -1,5 +1,4 @@
 import { runInNewContext } from 'node:vm'
-import { TopicDeniedError } from '@kumiai/hub-protocol'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createEncryptedHubTunnelTransport } from '../src/encrypted-transport.js'
@@ -27,16 +26,15 @@ type OpenParams = Partial<HubTunnelTransportParams> & { hub: MailboxHub }
 
 const open = (params: OpenParams) => createHubTunnelTransport<Msg, Msg>({ ...options, ...params })
 
-type OpenRemoteParams = { hub: FakeHub; onSessionEnd?: () => void }
+type OpenRemoteParams = { hub: FakeHub }
 
-const openRemote = ({ hub, onSessionEnd }: OpenRemoteParams) =>
+const openRemote = ({ hub }: OpenRemoteParams) =>
   createHubTunnelTransport<Msg, Msg>({
     hub,
     sessionID: options.sessionID,
     localDID: 'did:peer:remote',
     sendTopicID: options.receiveTopicID,
     receiveTopicID: options.sendTopicID,
-    onSessionEnd,
   })
 
 function collectUnhandled(): Array<unknown> {
@@ -54,66 +52,13 @@ const nextTask = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
-  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
-describe('a refused receive topic', () => {
-  test('ends the session of the other side', async () => {
-    const hub = new FakeHub()
-    const ended = vi.fn()
-    const transport = open({ hub, reconnectTimeoutMs: 60_000 })
-    const remote = openRemote({ hub, onSessionEnd: ended })
-    const error = new TopicDeniedError('denied')
-    const reading = transport.read()
-    hub.simulateSubscriptionFailed({ topicID: options.receiveTopicID, error })
-    await expect(reading).rejects.toBe(error)
-    expect((await remote.read()).done).toBe(true)
-    expect(ended).toHaveBeenCalledOnce()
-    await transport.dispose().catch(() => {})
-    await remote.dispose()
-  })
-
-  test('disposal ends the wait for another session-end attempt', async () => {
-    vi.useFakeTimers()
-    const hub = new FakeHub()
-    const publish = vi.spyOn(hub, 'publish').mockRejectedValue(new Error('offline'))
-    const transport = open({ hub, reconnectTimeoutMs: 60_000 })
-    const error = new TopicDeniedError('denied')
-    const reading = transport.read()
-    hub.simulateSubscriptionFailed({ topicID: options.receiveTopicID, error })
-    await expect(reading).rejects.toBe(error)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(hub.events.listenerCount('status')).toBe(1)
-
-    await transport.dispose().catch(() => {})
-    await vi.advanceTimersByTimeAsync(0)
-    expect(hub.events.listenerCount('status')).toBe(0)
-    expect(vi.getTimerCount()).toBe(0)
-    hub.simulateConnected()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(publish).toHaveBeenCalledOnce()
-  })
-
-  test('a session-end attempt after the refusal can still use the next connection', async () => {
-    const hub = new FakeHub()
-    const publish = vi.spyOn(hub, 'publish').mockRejectedValueOnce(new Error('offline'))
-    const transport = open({ hub, reconnectTimeoutMs: 60_000 })
-    const remote = openRemote({ hub })
-    const error = new TopicDeniedError('denied')
-    const reading = transport.read()
-    hub.simulateSubscriptionFailed({ topicID: options.receiveTopicID, error })
-    hub.simulateConnected()
-    await expect(reading).rejects.toBe(error)
-    expect((await remote.read()).done).toBe(true)
-    expect(publish).toHaveBeenCalledTimes(2)
-    await transport.dispose().catch(() => {})
-    await remote.dispose()
-  })
-})
-
 describe('receiver clean-up', () => {
-  function countingHub() {
+  type CountingHubParams = { iteratorCloses: boolean }
+
+  function countingHub({ iteratorCloses }: CountingHubParams) {
     const fake = new FakeHub()
     const subscriptionReturn = vi.fn()
     const iteratorReturn = vi.fn(async () => ({ done: true as const, value: undefined }))
@@ -123,7 +68,10 @@ describe('receiver clean-up', () => {
       receive: (params): HubReceiveSubscription => {
         const iterator = fake.receive(params)[Symbol.asyncIterator]()
         return {
-          [Symbol.asyncIterator]: () => ({ next: () => iterator.next(), return: iteratorReturn }),
+          [Symbol.asyncIterator]: () => ({
+            next: () => iterator.next(),
+            ...(iteratorCloses ? { return: iteratorReturn } : {}),
+          }),
           return: subscriptionReturn,
         }
       },
@@ -131,25 +79,27 @@ describe('receiver clean-up', () => {
     return { hub, subscriptionReturn, iteratorReturn }
   }
 
-  test.each(['plain', 'encrypted'] as const)(
-    'a %s tunnel closes the subscription once',
-    async (kind) => {
-      const { hub, subscriptionReturn, iteratorReturn } = countingHub()
-      const transport =
-        kind === 'plain'
-          ? open({ hub })
-          : createEncryptedHubTunnelTransport<Msg, Msg>({
-              ...options,
-              hub,
-              groupID: 'group',
-              encryptor: new FakeEncryptor({ key: new Uint8Array([1]) }),
-            })
-      await transport.dispose()
-      await nextTask()
-      expect(subscriptionReturn).toHaveBeenCalledOnce()
-      expect(iteratorReturn).not.toHaveBeenCalled()
-    },
-  )
+  test.each([
+    { kind: 'plain', iteratorCloses: true },
+    { kind: 'plain', iteratorCloses: false },
+    { kind: 'encrypted', iteratorCloses: true },
+    { kind: 'encrypted', iteratorCloses: false },
+  ])('a $kind tunnel closes its receiver once (iterator return: $iteratorCloses)', async (c) => {
+    const { hub, subscriptionReturn, iteratorReturn } = countingHub(c)
+    const transport =
+      c.kind === 'plain'
+        ? open({ hub })
+        : createEncryptedHubTunnelTransport<Msg, Msg>({
+            ...options,
+            hub,
+            groupID: 'group',
+            encryptor: new FakeEncryptor({ key: new Uint8Array([1]) }),
+          })
+    await transport.dispose()
+    await nextTask()
+    expect(iteratorReturn).toHaveBeenCalledTimes(c.iteratorCloses ? 1 : 0)
+    expect(subscriptionReturn).toHaveBeenCalledTimes(c.iteratorCloses ? 0 : 1)
+  })
 })
 
 describe('a callback that fails', () => {

@@ -1,10 +1,5 @@
 import { Transport, type TransportType } from '@enkaku/transport'
-import {
-  type ChainNodeStatus,
-  HubErrors,
-  type HubProtocol,
-  type StoredMessage,
-} from '@kumiai/hub-protocol'
+import type { ChainNodeStatus, HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import { AbortInterruption, raceSignal, TimeoutInterruption } from '@sozai/async'
 import type { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
@@ -198,10 +193,6 @@ export type HubTunnelTransportParams = {
 
 const DEFAULT_INBOX_CAPACITY = 1024
 
-function isRefusedTopic(error: unknown): boolean {
-  return HubErrors.isDirect(error, 'TOPIC_DENIED', 'RETENTION_EXCEEDED')
-}
-
 export function createHubTunnelTransport<R, W>(
   params: HubTunnelTransportParams,
 ): TransportType<R, W> {
@@ -236,8 +227,6 @@ export function createHubTunnelTransport<R, W>(
   let abortHandler: (() => void) | undefined
   let torndown = false
   const lifetime = new AbortController()
-  let refused = false
-  const sessionEndWait = new AbortController()
   let readableController: ReadableStreamDefaultController<R> | undefined
   let lastActivity = monotonicNow()
   let idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -284,7 +273,6 @@ export function createHubTunnelTransport<R, W>(
     let unsubscribe: (() => void) | undefined
     const cleanup = () => {
       publishSignal?.removeEventListener('abort', expire)
-      sessionEndWait.signal.removeEventListener('abort', expire)
       clearTimeout(timer)
       const off = unsubscribe
       unsubscribe = undefined
@@ -299,7 +287,6 @@ export function createHubTunnelTransport<R, W>(
     }
     const timer = setTimeout(expire, limit)
     publishSignal?.addEventListener('abort', expire, { once: true })
-    sessionEndWait.signal.addEventListener('abort', expire, { once: true })
     try {
       unsubscribe = hub.events.on('status', (event) => {
         if (event.type === 'connected') connected.resolve(true)
@@ -332,14 +319,13 @@ export function createHubTunnelTransport<R, W>(
       signal.removeEventListener('abort', abortHandler)
       abortHandler = undefined
     }
-    if (!refused) {
-      void subscribed
-        .then(() => hub.unsubscribe?.({ subscriberDID: localDID, topicID: receiveTopicID }))
-        .catch(() => {})
-    }
+    void subscribed
+      .then(() => hub.unsubscribe?.({ subscriberDID: localDID, topicID: receiveTopicID }))
+      .catch(() => {})
     try {
-      const closed = subscription.return != null ? subscription.return() : iterator.return?.()
-      void Promise.resolve(closed).catch(() => {})
+      const rawClose: unknown =
+        iterator.return != null ? iterator.return() : subscription.return?.()
+      if (rawClose != null) void Promise.resolve(rawClose).catch(() => {})
     } catch {}
   }
 
@@ -352,12 +338,6 @@ export function createHubTunnelTransport<R, W>(
         readableController.error(error)
       } catch {}
     }
-  }
-
-  const refuse = (error: unknown): void => {
-    if (torndown) return
-    refused = true
-    teardown(error)
   }
 
   const scheduleIdleTimer = (): void => {
@@ -537,7 +517,6 @@ export function createHubTunnelTransport<R, W>(
 
   transport.events.on('disposed', () => {
     teardown()
-    if (refused) sessionEndWait.abort()
   })
 
   if (!torndown && reconnectTimeoutMs != null && hub.events != null) {
@@ -560,7 +539,6 @@ export function createHubTunnelTransport<R, W>(
           clearReconnectTimer()
           return
         case 'subscriptionFailed':
-          if (event.topicID === receiveTopicID && isRefusedTopic(event.error)) refuse(event.error)
           return
       }
     })

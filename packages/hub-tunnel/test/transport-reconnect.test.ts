@@ -1,4 +1,3 @@
-import { RetentionExceededError, TopicDeniedError } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
 import { HubReconnectingError } from '../src/errors.js'
@@ -18,6 +17,7 @@ type SendInboundFrameParams = {
   hub: FakeHub
   sessionID: string
   peerDID: string
+  localDID: string
   receiveTopicID: string
   seq: number
   msg: string
@@ -27,6 +27,7 @@ const sendInboundFrame = async ({
   hub,
   sessionID,
   peerDID,
+  localDID,
   receiveTopicID,
   seq,
   msg,
@@ -38,6 +39,7 @@ const sendInboundFrame = async ({
     seq,
     body: { header: {}, payload: { typ: 'test', msg } },
   }
+  hub.subscribe({ subscriberDID: localDID, topicID: receiveTopicID })
   await hub.publish({
     senderDID: peerDID,
     topicID: receiveTopicID,
@@ -70,6 +72,7 @@ describe('createHubTunnelTransport reconnect', () => {
         hub,
         sessionID,
         peerDID,
+        localDID,
         receiveTopicID: topicA,
         seq: 0,
         msg: 'hello',
@@ -118,6 +121,7 @@ describe('createHubTunnelTransport reconnect', () => {
         hub,
         sessionID,
         peerDID,
+        localDID,
         receiveTopicID: topicA,
         seq: 0,
         msg: 'after-reconnect',
@@ -163,6 +167,7 @@ describe('createHubTunnelTransport reconnect', () => {
         hub: fakeHub,
         sessionID,
         peerDID,
+        localDID,
         receiveTopicID: topicA,
         seq: 0,
         msg: 'still-alive',
@@ -174,74 +179,6 @@ describe('createHubTunnelTransport reconnect', () => {
         await transport.dispose()
       } catch {}
       fakeHub.disconnect(localDID)
-    }
-  })
-
-  test.each([
-    ['denies', new TopicDeniedError('topic denied')],
-    ['refuses the retention of', new RetentionExceededError('retention exceeded')],
-  ])('fails when the hub %s its receive topic after a reconnect', async (_label, error) => {
-    const hub = new FakeHub()
-    const localDID = 'did:peer:local'
-    const receiveTopicID = 'topic:a'
-    const transport = createHubTunnelTransport<Msg, Msg>({
-      hub,
-      sessionID: 's-refused',
-      localDID,
-      sendTopicID: 'topic:b',
-      receiveTopicID,
-      reconnectTimeoutMs: 60_000,
-    })
-
-    try {
-      const reading = transport.read()
-      hub.simulateReconnecting()
-      hub.simulateSubscriptionFailed({ topicID: receiveTopicID, error })
-      hub.simulateConnected()
-
-      await expect(reading).rejects.toBe(error)
-      expect(hub.subscriberCount(localDID)).toBe(0)
-    } finally {
-      await transport.dispose().catch(() => {})
-      hub.disconnect(localDID)
-    }
-  })
-
-  test.each([
-    ['another topic', 'topic:other', new TopicDeniedError('topic denied')],
-    ['a failure that the hub client retries', 'topic:a', new Error('hub did not answer')],
-  ])('keeps reading after %s', async (_label, topicID, error) => {
-    const hub = new FakeHub()
-    const sessionID = 's-kept'
-    const localDID = 'did:peer:local'
-    const receiveTopicID = 'topic:a'
-    const transport = createHubTunnelTransport<Msg, Msg>({
-      hub,
-      sessionID,
-      localDID,
-      sendTopicID: 'topic:b',
-      receiveTopicID,
-      reconnectTimeoutMs: 60_000,
-    })
-
-    try {
-      hub.simulateReconnecting()
-      hub.simulateSubscriptionFailed({ topicID, error })
-      hub.simulateConnected()
-
-      await sendInboundFrame({
-        hub,
-        sessionID,
-        peerDID: 'did:peer:remote',
-        receiveTopicID,
-        seq: 0,
-        msg: 'still-alive',
-      })
-      const result = await transport.read()
-      expect((result.value as Msg).payload.msg).toBe('still-alive')
-    } finally {
-      await transport.dispose().catch(() => {})
-      hub.disconnect(localDID)
     }
   })
 })

@@ -103,40 +103,6 @@ function wrapHub({
         }
       }
 
-      const close = (): Promise<IteratorResult<StoredMessage>> => {
-        if (closePromise != null) return closePromise
-        closing = true
-        closePromise = (async () => {
-          if (inFlightDecrypts.size > 0) {
-            let timer: ReturnType<typeof setTimeout> | undefined
-            const expiry = new Promise<'expired'>((resolve) => {
-              timer = setTimeout(() => resolve('expired'), drainTimeoutMs)
-            })
-            const outcome = await Promise.race([
-              Promise.allSettled([...inFlightDecrypts]).then(() => 'drained' as const),
-              expiry,
-            ])
-            if (timer != null) clearTimeout(timer)
-            if (outcome === 'expired') {
-              onEvent?.({ type: 'decrypt-drain-timeout', timeoutMs: drainTimeoutMs })
-            }
-          }
-          ackedOnDecrypt.clear()
-          try {
-            const closed = inner.return != null ? inner.return() : innerIterator.return?.()
-            void Promise.resolve(closed).catch(() => {})
-          } catch {}
-          return { value: undefined, done: true }
-        })()
-        const drain = closePromise.then(() => {})
-        drains.add(drain)
-        void drain.then(
-          () => drains.delete(drain),
-          () => drains.delete(drain),
-        )
-        return closePromise
-      }
-
       const iterator: AsyncIterator<StoredMessage> = {
         async next(): Promise<IteratorResult<StoredMessage>> {
           while (true) {
@@ -221,15 +187,48 @@ function wrapHub({
             return { value: decrypted, done: false }
           }
         },
-        return: close,
+        return(): Promise<IteratorResult<StoredMessage>> {
+          if (closePromise != null) return closePromise
+          closing = true
+          closePromise = (async () => {
+            if (inFlightDecrypts.size > 0) {
+              let timer: ReturnType<typeof setTimeout> | undefined
+              const expiry = new Promise<'expired'>((resolve) => {
+                timer = setTimeout(() => resolve('expired'), drainTimeoutMs)
+              })
+              const outcome = await Promise.race([
+                Promise.allSettled([...inFlightDecrypts]).then(() => 'drained' as const),
+                expiry,
+              ])
+              if (timer != null) clearTimeout(timer)
+              if (outcome === 'expired') {
+                onEvent?.({ type: 'decrypt-drain-timeout', timeoutMs: drainTimeoutMs })
+              }
+            }
+            ackedOnDecrypt.clear()
+            try {
+              const result: unknown =
+                innerIterator.return != null ? innerIterator.return() : inner.return?.()
+              if (result != null) void Promise.resolve(result).catch(() => {})
+            } catch {}
+            return { value: undefined, done: true }
+          })()
+          const drain = closePromise.then(() => {})
+          drains.add(drain)
+          void drain.then(
+            () => drains.delete(drain),
+            () => drains.delete(drain),
+          )
+          return closePromise
+        },
       }
 
       return {
         [Symbol.asyncIterator]() {
           return iterator
         },
-        return: () => {
-          void close()
+        return() {
+          inner.return?.()
         },
         ...(inner.ack != null ? { ack: ackHandled } : {}),
       }
