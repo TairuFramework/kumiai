@@ -8,6 +8,7 @@
     "build": "pnpm run build:types && pnpm run build:js",
     "build:js": "turbo run build:js",
     "build:types": "turbo run build:types",
+    "check:code": "kigu-check-code",
     "check:comments": "kigu-check-comments check",
     "check:error-codes": "kigu-check-error-codes check",
     "check:versions": "node scripts/check-versions.mjs",
@@ -20,7 +21,7 @@
     "test:types": "turbo run test:types"
   },
   "devDependencies": {
-    "@kigu/dev": "^0.4.2"
+    "@kigu/dev": "^0.4.3"
   },
   "packageManager": "pnpm@12.26.0"
 }

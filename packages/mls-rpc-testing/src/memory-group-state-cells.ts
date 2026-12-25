@@ -119,7 +119,7 @@ export function cellsStore({
           () => reject(new MemoryLockTimeoutError('Group write lock timed out')),
           Math.max(0, deadline - Date.now()),
         )
-        locked.released.then(() => {
+        void locked.released.then(() => {
           clearTimeout(timer)
           resolve()
         })

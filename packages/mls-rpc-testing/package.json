@@ -30,7 +30,7 @@
     "build:types": "del 'lib/**/*.d.ts' 'lib/**/*.d.ts.map' && tsc --emitDeclarationOnly --skipLibCheck",
     "prepublishOnly": "pnpm run build",
     "test": "pnpm run test:types",
-    "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
+    "test:types": "kigu-types --noEmit --skipLibCheck -p tsconfig.test.json"
   },
   "dependencies": {
     "@hpke/hybridkem-x-wing": "catalog:",

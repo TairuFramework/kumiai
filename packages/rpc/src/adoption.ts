@@ -96,6 +96,14 @@ export function createAdoptionCoordinator(
     if (!abort.signal.aborted) notifyHost(params.onError, { error, trigger })
   }
 
+  function enterLane<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return params.runInLane(work)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
   function deliver(notices: Array<SecurityNotice>): void {
     if (abort.signal.aborted) return
     for (const value of notices) {
@@ -236,15 +244,15 @@ export function createAdoptionCoordinator(
     } finally {
       checking = false
       if (notices.length !== 0) {
-        track(
-          params
-            .runInLane(async () => {})
+        void track(
+          enterLane(async () => {})
             .then(() => {
               for (const notice of notices) {
                 if (publishID == null || notice.kind !== 'controllerAdoptionPending')
                   pending(notice, current)
               }
-            }),
+            })
+            .catch((error: unknown) => report(error, current.trigger)),
         )
       }
       arm()
@@ -261,7 +269,7 @@ export function createAdoptionCoordinator(
       current.attempted.add(id)
       let fresh: AdoptionCandidate | undefined
       try {
-        fresh = await params.runInLane(async () => {
+        fresh = await enterLane(async () => {
           if (abort.signal.aborted || securityBlock || current !== pass) return
           const records = await params.obligations.list()
           if (
@@ -311,9 +319,8 @@ export function createAdoptionCoordinator(
     const current = pass
     if (current == null || working || abort.signal.aborted || securityBlock) return
     working = true
-    track(
-      params
-        .runInLane(async () => {})
+    void track(
+      enterLane(async () => {})
         .then(() => work())
         .catch((error: unknown) => {
           current.owed = []
@@ -325,12 +332,10 @@ export function createAdoptionCoordinator(
           working = false
           if (hostRequested && !abort.signal.aborted) {
             hostRequested = false
-            track(
-              params
-                .runInLane(() => foreground({ trigger: 'hostRequest' }))
-                .catch((error: unknown) => {
-                  report(error, 'hostRequest')
-                }),
+            void track(
+              enterLane(() => foreground({ trigger: 'hostRequest' })).catch((error: unknown) => {
+                report(error, 'hostRequest')
+              }),
             )
           } else if (pass?.owed.length) start()
         }),
@@ -348,12 +353,12 @@ export function createAdoptionCoordinator(
       if (candidate == null || !sameCandidate(candidate, open.candidate)) open.abort.abort()
       else {
         current.attempted.add(open.candidate.record.publishID)
-        track(
-          params
-            .runInLane(async () => {})
+        void track(
+          enterLane(async () => {})
             .then(() => {
               pending(pendingAdoption({ candidate, params, chainID, reason: 'deferred' }), current)
-            }),
+            })
+            .catch((error: unknown) => report(error, current.trigger)),
         )
       }
     }
@@ -375,7 +380,7 @@ export function createAdoptionCoordinator(
 
   function reconcile(request: { trigger: AdoptionTrigger }): Promise<AdoptionResult> {
     if (request.trigger === 'hostRequest' && working) hostRequested = true
-    return track(params.runInLane(() => foreground(request)))
+    return track(enterLane(() => foreground(request)))
   }
 
   return {

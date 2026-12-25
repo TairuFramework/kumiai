@@ -368,6 +368,10 @@ export function checkCreatorManagedChange({
         notedRemovals++
         break
       }
+      case 'update':
+      case 'externalInit':
+      case 'other':
+        break
     }
   }
   return notedRemovals === enactedRemovals.length ? 'accept' : 'reject'

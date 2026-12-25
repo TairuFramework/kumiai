@@ -631,7 +631,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     for (const record of records) {
       const runtime = runtimes.get(record.groupID)
       if (runtime != null && record.status === 'active' && !failures.has(record.groupID))
-        start(record.groupID, runtime)
+        void start(record.groupID, runtime)
       if (record.status === 'active' && record.hubChange != null) mover.wake(record.groupID)
     }
     return device
