@@ -19,6 +19,7 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import {
+  type ControllerHeadCache,
   type ControllerHeadResolutionOptions,
   createControllerHeadCache,
   prefixRelation,
@@ -1246,6 +1247,7 @@ export type AssertRecoveryBindingParams = YieldOptions & {
   identity: MLSIdentity
   controller: ControllerBinding
   deferMissingMember?: boolean
+  controllerHeadCache?: ControllerHeadCache
 }
 
 /** @internal */
@@ -1254,6 +1256,7 @@ export async function assertRecoveryBinding(
 ): Promise<{ deferred: boolean }> {
   const deferredMembers = params.deferMissingMember === true ? new Set<DeferredMember>() : undefined
   const { group, identity: ownIdentity, controller } = params
+  const controllerHeadCache = params.controllerHeadCache ?? createControllerHeadCache()
   const tokens: TokenLookup = {
     held: group.tokenLookup().held,
     carried: tokenSetOf(params.capabilityTokens ?? []),
@@ -1282,6 +1285,7 @@ export async function assertRecoveryBinding(
       stage: 'full',
       mode: 'admit',
       yield: params.yield,
+      controllerHeadCache,
       ...(deferredMembers == null ? {} : { deferredMembers }),
     },
   })
@@ -1296,6 +1300,7 @@ export async function assertRecoveryBinding(
       tokens,
       registry: group.registry,
       controllerID,
+      controllerHeadCache,
       resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: params.yield,

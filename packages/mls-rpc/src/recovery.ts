@@ -3,9 +3,12 @@ import {
   advanceTokenSet,
   assertRecoveryBinding,
   assertRetainsKnownEffects,
+  attestedTreeTime,
   type ControllerBinding,
+  type ControllerHeadCache,
   confirmationKey,
   confirmationTag,
+  createControllerHeadCache,
   type DeviceRegistry,
   type GroupHandle,
   isGroupCreator,
@@ -13,6 +16,9 @@ import {
   LeafBindingError,
   MLSErrors,
   parseMLSCredentialIdentity,
+  type RecordedController,
+  recordedController,
+  recordedLogOf,
   recoverySignerEligible,
   type TreeView,
   tokenSetOf,
@@ -28,6 +34,7 @@ export type RecoveryBindingRequest = {
   groupID: string
   controllerID: string
   current: ControllerBinding
+  recorded: RecordedController
 }
 
 export type RecoveryBindingResult = { binding: ControllerBinding; capabilityTokens: Array<string> }
@@ -73,12 +80,51 @@ export type CreateRecoveryBindingStateParams = {
   now: Now
 }
 
+type OfferedBinding = RecoveryBindingResult & { replacement: boolean }
+
+type AssessParams = {
+  group: GroupHandle
+  candidate: RecoveryBindingResult
+  deferMissingMember?: boolean
+  chainSource?: GroupHandle
+}
+
+type AssessInOwnGroupParams = {
+  own: GroupHandle
+  candidate: OfferedBinding
+  chainSource?: GroupHandle
+}
+
+type RequestReplacementParams = { own: GroupHandle; recorded: GroupHandle }
+
+function headCacheOf(group: GroupHandle): ControllerHeadCache {
+  const cache = createControllerHeadCache()
+  const { controller } = group.anchor
+  const recorded =
+    controller == null ? undefined : recordedLogOf({ registry: group.registry, controller })
+  if (recorded != null) cache.addChainSource(recorded.chain)
+  return cache
+}
+
+async function treeTimeOf(group: GroupHandle): Promise<number> {
+  const controllerID = group.anchor.controller
+  if (controllerID == null) return 0
+  return await attestedTreeTime({
+    tokens: group.tokenLookup(),
+    tree: group.members(),
+    registry: group.registry,
+    controllerID,
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+  })
+}
+
 export function createRecoveryBindingState({
   identity,
   host,
   now,
 }: CreateRecoveryBindingStateParams) {
-  let binding: RecoveryBindingResult | undefined
+  let binding: OfferedBinding | undefined
   let asked = false
   let prepared = false
   const unusable = new Set<string>()
@@ -108,26 +154,41 @@ export function createRecoveryBindingState({
       ),
     )
   }
-  async function usable(group: GroupHandle, candidate: RecoveryBindingResult): Promise<boolean> {
-    if (unusable.has(bindingID(candidate.binding))) return false
+  async function assess({
+    group,
+    candidate,
+    deferMissingMember,
+    chainSource,
+  }: AssessParams): Promise<'usable' | 'deferred' | 'unusable'> {
+    if (unusable.has(bindingID(candidate.binding))) return 'unusable'
     try {
       advanceTokenSet({
         held: new Map(),
         carried: tokenSetOf(candidate.capabilityTokens),
         cited: citations(candidate.binding),
       })
-      await assertRecoveryBinding({
+      const { deferred } = await assertRecoveryBinding({
         now,
         group,
         identity,
         controller: candidate.binding,
         capabilityTokens: candidate.capabilityTokens,
+        ...(deferMissingMember === true ? { deferMissingMember } : {}),
+        ...(chainSource == null ? {} : { controllerHeadCache: headCacheOf(chainSource) }),
       })
-      return true
+      return deferred ? 'deferred' : 'usable'
     } catch (error) {
       if (MLSErrors.isDirect(error, 'CONTROLLER_HEAD_UNAVAILABLE')) throw error
-      return false
+      return 'unusable'
     }
+  }
+  function assessInOwnGroup({ own, candidate, chainSource }: AssessInOwnGroupParams) {
+    return assess({
+      group: own,
+      candidate,
+      chainSource,
+      deferMissingMember: candidate.replacement,
+    })
   }
   function current(group: GroupHandle): ControllerBinding | undefined {
     const leaf = group.bindingOfDID(identity.id)
@@ -142,7 +203,7 @@ export function createRecoveryBindingState({
           ...(leaf.holderGrantDigest == null ? {} : { holderGrantDigest: leaf.holderGrantDigest }),
         }
   }
-  function held(group: GroupHandle): RecoveryBindingResult | undefined {
+  function held(group: GroupHandle): OfferedBinding | undefined {
     const binding = current(group)
     if (binding == null) return undefined
     const tokens = advanceTokenSet({
@@ -150,20 +211,26 @@ export function createRecoveryBindingState({
       carried: new Map(),
       cited: citations(binding),
     })
-    return { binding, capabilityTokens: [...tokens.values()] }
+    return { binding, capabilityTokens: [...tokens.values()], replacement: false }
   }
-  async function request(group: GroupHandle): Promise<RecoveryBindingResult | undefined> {
+  async function request({
+    own,
+    recorded,
+  }: RequestReplacementParams): Promise<OfferedBinding | undefined> {
     if (asked) return undefined
     asked = true
-    const held = current(group)
-    if (host == null || held == null || group.anchor.controller == null) return undefined
-    return (
-      (await host({
-        groupID: group.groupID,
-        controllerID: group.anchor.controller,
-        current: held,
-      })) ?? undefined
-    )
+    const held = current(own)
+    const controllerID = own.anchor.controller
+    if (host == null || held == null || controllerID == null) return undefined
+    const controller = await recordedController(recorded)
+    if (controller == null) return undefined
+    const offered = await host({
+      groupID: own.groupID,
+      controllerID,
+      current: held,
+      recorded: controller,
+    })
+    return offered == null ? undefined : { ...offered, replacement: true }
   }
   return {
     async prepare(group: GroupHandle): Promise<'ready' | 'renewal-required'> {
@@ -171,9 +238,16 @@ export function createRecoveryBindingState({
       prepared = true
       binding = held(group)
       if (group.anchor.controller == null) return 'ready'
-      if (binding != null && (await usable(group, binding))) return 'ready'
-      binding = await request(group)
-      return binding != null && (await usable(group, binding)) ? 'ready' : 'renewal-required'
+      if (
+        binding != null &&
+        (await assessInOwnGroup({ own: group, candidate: binding })) === 'usable'
+      )
+        return 'ready'
+      binding = await request({ own: group, recorded: group })
+      return binding != null &&
+        (await assessInOwnGroup({ own: group, candidate: binding })) !== 'unusable'
+        ? 'ready'
+        : 'renewal-required'
     },
     async join(group: GroupHandle, reply: RecoveryReply) {
       const trustedResponders = await readTrustedResponders(group)
@@ -184,9 +258,11 @@ export function createRecoveryBindingState({
       }
       let signerEligible = group.anchor.controller == null
       let candidateSource: GroupHandle | undefined
-      const build = (candidate?: RecoveryBindingResult) => {
+      let deferred = false
+      const build = (candidate?: OfferedBinding) => {
         const controller = candidate?.binding
         signerEligible = group.anchor.controller == null
+        deferred = false
         return joinGroupExternal({
           now,
           identity,
@@ -218,7 +294,13 @@ export function createRecoveryBindingState({
               throw new Error('Ineligible recovery attestation signer')
             signerEligible = true
             candidateSource = source
-            if (candidate == null || !(await usable(source, candidate)))
+            if (candidate == null) throw new LeafBindingError('floating-refused')
+            if (candidate.replacement) {
+              const own = await assessInOwnGroup({ own: group, candidate, chainSource: source })
+              if (own === 'unusable') throw new LeafBindingError('floating-refused')
+              deferred = own === 'deferred'
+            }
+            if ((await assess({ group: source, candidate })) !== 'usable')
               throw new LeafBindingError('floating-refused')
           },
           options: {
@@ -234,8 +316,9 @@ export function createRecoveryBindingState({
             : { ledgerEntries: reply.ledger }),
         })
       }
-      const candidate = async (binding?: RecoveryBindingResult) => {
+      const candidate = async (binding?: OfferedBinding) => {
         const result = await build(binding)
+        if (deferred && (await treeTimeOf(result.group)) < (await treeTimeOf(group))) return null
         const carried = current(result.group)
         const id = carried == null ? undefined : bindingID(carried)
         return { ...result, trustedResponders, markBindingUnusable: () => markBindingUnusable(id) }
@@ -250,8 +333,12 @@ export function createRecoveryBindingState({
           !MLSErrors.isDirect(error, 'LEAF_BINDING_INVALID', 'LEAF_LAPSED', 'REVOKE_PROOF_INVALID')
         )
           return null
-        binding = await request(group)
-        if (binding == null || candidateSource == null || !(await usable(candidateSource, binding)))
+        if (candidateSource == null) return { renewalRequired: true } as const
+        binding = await request({ own: group, recorded: candidateSource })
+        if (
+          binding == null ||
+          (await assess({ group: candidateSource, candidate: binding })) !== 'usable'
+        )
           return { renewalRequired: true } as const
         try {
           return await candidate(binding)
