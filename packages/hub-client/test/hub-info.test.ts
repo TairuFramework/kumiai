@@ -40,20 +40,43 @@ describe('fetchHubInfo', () => {
     expect(reads).toEqual(['http://h.example:4321/info'])
   })
 
-  test('rejects a non-2xx reply', async () => {
-    const { fetch } = routedFetch(() => new Response(null, { status: 503 }))
+  test.each([408, 429, 500, 503])('reports status %i as a hub to try again', async (status) => {
+    const { fetch } = routedFetch(() => new Response(null, { status }))
 
-    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toThrow(
-      'hub /info at http://h.example/info responded with status 503',
-    )
+    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toMatchObject({
+      reason: 'HUB_INFO_UNAVAILABLE',
+      category: 'unavailable',
+      message: `hub /info at http://h.example/info responded with status ${status}`,
+    })
   })
 
-  test('rejects a body without a did', async () => {
-    const { fetch } = routedFetch(() => Response.json({ protocols: {} }))
+  test.each([
+    ['a missing page', new Response(null, { status: 404 }), 'responded with status 404'],
+    ['a body without a did', Response.json({ protocols: {} }), 'returned an unexpected shape'],
+    [
+      'null protocols',
+      Response.json({ did: 'did:key:hub', protocols: null }),
+      'returned an unexpected shape',
+    ],
+    [
+      'a list of protocols',
+      Response.json({ did: 'did:key:hub', protocols: ['/relay'] }),
+      'returned an unexpected shape',
+    ],
+    [
+      'a protocol without a path',
+      Response.json({ did: 'did:key:hub', protocols: { relay: 2 } }),
+      'returned an unexpected shape',
+    ],
+    ['a page that is not JSON', new Response('<html></html>'), 'returned invalid JSON'],
+  ])('reports %s as an invalid answer', async (_label, response, message) => {
+    const { fetch } = routedFetch(() => response)
 
-    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toThrow(
-      'hub /info at http://h.example/info returned an unexpected shape',
-    )
+    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toMatchObject({
+      reason: 'HUB_INFO_INVALID',
+      category: 'invalid',
+      message: `hub /info at http://h.example/info ${message}`,
+    })
   })
 
   test("aborts on the caller's signal", async () => {
@@ -97,15 +120,6 @@ test.each(['the request', 'the response body'] as const)(
   },
 )
 
-test('rejects null protocols', async () => {
-  await expect(
-    fetchHubInfo({
-      hubURL: 'https://hub.example',
-      fetch: async () => Response.json({ did: 'did:key:hub', protocols: null }),
-    }),
-  ).rejects.toThrow('unexpected shape')
-})
-
 test.each(['http://hub.example/info', 'ftp://hub.example/info'])(
   'refuses HTTPS downgrade to %s',
   async (url) => {
@@ -113,6 +127,9 @@ test.each(['http://hub.example/info', 'ftp://hub.example/info'])(
     Object.defineProperty(response, 'url', { value: url })
     await expect(
       fetchHubInfo({ hubURL: 'https://hub.example', fetch: async () => response }),
-    ).rejects.toThrow('HTTPS')
+    ).rejects.toMatchObject({
+      reason: 'HUB_INFO_INVALID',
+      message: 'hub /info redirected away from HTTPS',
+    })
   },
 )
