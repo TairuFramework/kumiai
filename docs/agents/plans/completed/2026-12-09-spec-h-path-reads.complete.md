@@ -1,6 +1,6 @@
 # Spec H slice 2b: path-scoped reads and held frames (complete)
 
-Slice 2b of Spec H makes reads on chain-bound topics path-scoped. A member receives only frames on its proven path of the group's chain, at or above its read floor. Frames for descendants it has not yet proven are held in the store and released when it proves. The spec and the remaining slices (3 peer binding, 4 wake and discovery) are in `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md`.
+Slice 2b of Spec H makes reads on chain-bound topics path-scoped. A member receives only frames on its proven path of the group's chain, at or above its read floor. Frames for descendants it has not yet proven are held in the store and released when it proves. The spec and the remaining slices (3 peer binding, 4 wake and discovery) are in `docs/agents/plans/completed/2026-12-08-spec-h-hub-authorization.complete.md`.
 
 ## What was built
 

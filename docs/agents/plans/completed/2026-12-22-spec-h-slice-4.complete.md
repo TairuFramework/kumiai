@@ -1,6 +1,6 @@
 # Spec H slice 4: wake, discovery, default hub policy, key-package counters
 
-Slice 4 closes the last four hub access gaps left by slices 1 to 3. A device could be woken for a frame it may not read. Discovery topics had no owner rule and no quota. A topic the hub knew nothing about was open unless the host supplied a hook. Key-package limits reset on restart and were counted per process. It shipped as six PRs, #189, #190, #192, #193, #194 and #195, merged 2026-12-21 to 2026-12-22. The source design is section 6 and rulings 5 and 6 of `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md`.
+Slice 4 closes the last four hub access gaps left by slices 1 to 3. A device could be woken for a frame it may not read. Discovery topics had no owner rule and no quota. A topic the hub knew nothing about was open unless the host supplied a hook. Key-package limits reset on restart and were counted per process. It shipped as six PRs, #189, #190, #192, #193, #194 and #195, merged 2026-12-21 to 2026-12-22. The source design is section 6 and rulings 5 and 6 of `docs/agents/plans/completed/2026-12-08-spec-h-hub-authorization.complete.md`.
 
 ## What was built
 

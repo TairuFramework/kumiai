@@ -1,6 +1,6 @@
 # Spec H slice 3 PR 2: chain transport
 
-PR 2 of Spec H slice 3 carries chain data through the hub transport, so PR 5 can activate bound groups without touching hub-client, hub-protocol, hub-tunnel or the mux again. The slice 3 design, its decisions and the remaining PRs are in `docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md`.
+PR 2 of Spec H slice 3 carries chain data through the hub transport, so PR 5 can activate bound groups without touching hub-client, hub-protocol, hub-tunnel or the mux again. The slice 3 design, its decisions and the remaining PRs are in `docs/agents/plans/completed/2026-12-09-spec-h-slice-3-peer-integration.complete.md`.
 
 ## What was built
 

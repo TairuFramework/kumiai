@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/device-conformance",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Conformance test suite for the @kumiai/device storage port",
   "keywords": [
     "device",

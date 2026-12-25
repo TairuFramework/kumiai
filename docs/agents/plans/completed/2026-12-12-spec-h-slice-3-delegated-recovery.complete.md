@@ -1,6 +1,6 @@
 # Spec H slice 3 PR 4: delegated recovery
 
-PR 4 of Spec H slice 3 lets a member that lost its epoch rejoin a hub-anchored group. The hub accepts a recovery commit only with a rotation from the live parent epoch, and the rejoiner cannot derive that epoch's key. A current member therefore signs a short-lived permission for a one-use key that the rejoiner holds, and the rejoiner signs the rotation with it. The PR also makes the recovery journal durable and required for every group. The slice 3 design, its decisions and the remaining PR are in `docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md`.
+PR 4 of Spec H slice 3 lets a member that lost its epoch rejoin a hub-anchored group. The hub accepts a recovery commit only with a rotation from the live parent epoch, and the rejoiner cannot derive that epoch's key. A current member therefore signs a short-lived permission for a one-use key that the rejoiner holds, and the rejoiner signs the rotation with it. The PR also makes the recovery journal durable and required for every group. The slice 3 design, its decisions and the remaining PR are in `docs/agents/plans/completed/2026-12-09-spec-h-slice-3-peer-integration.complete.md`.
 
 ## What was built
 

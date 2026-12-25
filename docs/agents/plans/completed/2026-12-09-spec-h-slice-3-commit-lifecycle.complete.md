@@ -1,6 +1,6 @@
 # Spec H slice 3 PR 1: commit lifecycle gaps (complete)
 
-PR 1 of Spec H slice 3 closes the commit lifecycle gaps that the later peer integration PRs build on. The slice 3 design, its decisions and the remaining four PRs are in `docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md`.
+PR 1 of Spec H slice 3 closes the commit lifecycle gaps that the later peer integration PRs build on. The slice 3 design, its decisions and the remaining four PRs are in `docs/agents/plans/completed/2026-12-09-spec-h-slice-3-peer-integration.complete.md`.
 
 ## What was built
 

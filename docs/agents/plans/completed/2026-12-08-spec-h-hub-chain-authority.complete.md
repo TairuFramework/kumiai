@@ -1,6 +1,6 @@
 # Spec H slice 2a: hub chain authority (complete)
 
-Slice 2a of Spec H gives the hub durable, transactional chain authority. The hub registers chains, binds topics to them, records proofs, accepts rotations and adopts children, and enforces those rules on bound topics. Unbound topics keep the host authorise hook and their earlier behaviour. The spec and the remaining slices (2b path-scoped reads, 3 peer binding, 4 wake and discovery) are in `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md`.
+Slice 2a of Spec H gives the hub durable, transactional chain authority. The hub registers chains, binds topics to them, records proofs, accepts rotations and adopts children, and enforces those rules on bound topics. Unbound topics keep the host authorise hook and their earlier behaviour. The spec and the remaining slices (2b path-scoped reads, 3 peer binding, 4 wake and discovery) are in `docs/agents/plans/completed/2026-12-08-spec-h-hub-authorization.complete.md`.
 
 ## What was built
 

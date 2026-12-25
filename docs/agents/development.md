@@ -6,21 +6,24 @@ workflow and the `docs/agents/plans/` lifecycle.
 
 ## Repo-specific
 
-Sixteen packages sharing one version band - the same minor while pre-1.0 (`0.X`), the same major from
-1.0 (`X`). Trailing segments diverge freely, so a package taking a patch release on its own churns
+Eighteen published packages sharing one version band - the same minor while pre-1.0 (`0.X`), the same
+major from 1.0 (`X`). Trailing segments diverge freely, so a package taking a patch release on its own churns
 nobody. Raising the band is a group act: every package takes that bump, in one release.
 `pnpm run check:versions` enforces it, and runs as part of `pnpm test` and `pnpm release`.
 - **Hub chain primitives** - `hub-chain`, shared identifiers, key derivations and signed statements
 - **Core** - `mls`, `broadcast`, `rpc`
-- **Hub subsystem** - `hub-protocol`, `hub-client`, `hub-server`, `hub-tunnel`
+- **Hub subsystem** - `hub-protocol`, `hub-client`, `hub-server`, `hub-store`, `hub-http`,
+  `hub-tunnel`, `hub-wake`
+- **Device** - `device`, which runs a device's groups, hub connections, recovery and tunnels
 - **Port implementation** - `mls-rpc`, the real implementation of rpc's consumer ports over a live
   MLS handle
 - **Provisioning** - `mls-hub`, which owns when a peer's key packages are generated, uploaded,
   retained, and pruned between `mls` and a hub
 - **Test fixtures** - `mls-rpc-testing`, real MLS groups and in-memory group state stores for testing
   `mls-rpc` consumers. A development dependency only
-- **Contract suites** - `rpc-conformance`, `hub-conformance`. Both run against every implementation
-  AND every double; changing a port means running them against both sides, not just the real one.
+- **Contract suites** - `rpc-conformance`, `hub-conformance`, `device-conformance`. They run
+  against every implementation AND every double; changing a port means running them against both sides,
+  not just the real one.
 
 `pnpm test` runs type checks and unit tests for every package except `tests/integration`.
 `pnpm run test:integration` runs the integration suite. CI runs it in its own step, after the unit
