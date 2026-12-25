@@ -249,6 +249,20 @@ test('an event that ingest drops is missing in the recorded log', async () => {
   })
 })
 
+test('a missing holder member is put off behind a known primary member', async () => {
+  const { group, identity } = await setup({ kind: 'parent' })
+  const controller = {
+    ...(await replacement({ kind: 'parent', identity, member: known })),
+    holderGrantDigest: await memberGrant({ identity, member: missing, exp: 1000 }),
+  }
+  await expect(check({ group, identity, controller })).rejects.toMatchObject({
+    reason: 'LEAF_BINDING_INVALID',
+  })
+  await expect(check({ group, identity, controller, deferMissingMember: true })).resolves.toEqual({
+    deferred: true,
+  })
+})
+
 test.each(kinds)('a known membership is judged in full: %s', async (kind) => {
   const { group, identity } = await setup({ kind, iat: 0, log: epoch.log })
   const controller = await replacement({ kind, identity })
@@ -318,11 +332,29 @@ describe('every other unavailable case stays an error', () => {
       if (place === 'rejected event') {
         const add: SignedEvent<AddEvent> = { ...missing.event, sigs: [] }
         log = { ...knownLog(), events: [known.event, add] }
+      } else if (place === 'tombstone') {
+        const snapshot = snapshotOf({ state })
+        const isMissing = ({ add }: { add: string }) => add === missing.add
+        const rotation = await createRotate({
+          seed: epoch.seed,
+          profile: 0,
+          did: epoch.did,
+          prior: epoch.inception.event,
+          state,
+          snapshot: {
+            ...snapshot,
+            members: snapshot.members.filter((member) => !isMissing(member)),
+            removed: snapshot.members.filter(isMissing),
+          },
+        })
+        log = { chain: [epoch.inception, rotation], events: [] }
+        const folded = await foldControllerLog({ did: epoch.did, log })
+        if (!folded.ok) throw new Error(folded.reason)
+        expect(folded.states.some(({ members }) => members.has(missing.add))).toBe(false)
+        expect(folded.head.tombstones?.has(missing.add)).toBe(true)
       } else {
         const settled = await headOf({ chain: [epoch.inception, settle], events: [] })
         const snapshot = snapshotOf({ state: settled })
-        const member = snapshot.members.find(({ add }) => add === missing.add)
-        if (member == null) throw new Error('Missing snapshot member')
         const members = snapshot.members.filter(({ add }) => add !== missing.add)
         const next = await createRotate({
           seed: epoch.seed,
@@ -330,11 +362,7 @@ describe('every other unavailable case stays an error', () => {
           did: epoch.did,
           prior: settle.event,
           state: settled,
-          snapshot: {
-            ...snapshot,
-            members,
-            ...(place === 'tombstone' ? { removed: [member] } : {}),
-          },
+          snapshot: { ...snapshot, members },
         })
         log = { chain: [epoch.inception, settle, next], events: [] }
       }
@@ -401,12 +429,12 @@ describe('every other unavailable case stays an error', () => {
   })
 
   test.each([
-    ['capability', 'epoch-cap'],
-    ['membership', 'member-unavailable'],
-    ['holder', 'signature-invalid'],
+    ['membership', 'is not put off', 'member-unavailable'],
+    ['capability', 'fails at the cap on epoch events', 'epoch-cap'],
+    ['holder', 'fails at the signature of the capability', 'signature-invalid'],
   ] as const)(
-    'a saturated log: %s',
-    async (kind, detail) => {
+    'with a saturated log, a missing %s %s',
+    async (kind, _outcome, detail) => {
       const absent = epoch.members[2]
       if (absent == null) throw new Error('Missing member')
       const { group, identity } = await setup({

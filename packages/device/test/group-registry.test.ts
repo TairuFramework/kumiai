@@ -27,7 +27,11 @@ import { expect, test, vi } from 'vitest'
 
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { AnchorMismatchError, HubStoreMismatchError } from '../src/errors.js'
-import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
+import {
+  createDeviceGroupRegistry,
+  type DeviceGroupRegistry,
+  type StateChange,
+} from '../src/group-registry.js'
 import type { GroupRecord } from '../src/records.js'
 import type { DeviceStorage } from '../src/storage.js'
 import { type CommitFault, createUnconfirmedStorage } from './fixtures/unconfirmed-storage.js'
@@ -1031,7 +1035,13 @@ test('a send may wait for the transaction whose rejection reloads its group', as
 
 const noGuard = async () => {}
 
-async function epochsOf(f: Awaited<ReturnType<typeof fixture>>) {
+type EpochsOfParams<TScope> = {
+  group: GroupHandle
+  storage: DeviceStorage<TScope>
+  device: DeviceGroupRegistry<TScope>
+}
+
+async function epochsOf<TScope>(f: EpochsOfParams<TScope>) {
   const { groupID } = f.group
   const row = await (await f.storage.store(f.storage.base)).get(groupID)
   return {
