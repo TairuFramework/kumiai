@@ -3,6 +3,7 @@ import { Disposer } from '@sozai/async'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import { buildEventMessage } from './event-frame.js'
+import { sendWhile } from './send-condition.js'
 import type { BroadcastMessage } from './transport.js'
 
 export type RequestData = { kind: 'req'; rid: string; prm: unknown; gather?: boolean }
@@ -93,7 +94,9 @@ export class BroadcastClient extends Disposer {
       await waiting
       if (!this.#pending.has(data.rid)) return
     }
-    await this.#transport.write({ payload: { typ: 'ctrl', prc, data } })
+    await this.#transport.write(
+      sendWhile({ payload: { typ: 'ctrl', prc, data } }, () => this.#pending.has(data.rid)),
+    )
   }
 
   async dispatch({ prc, data = {} }: BroadcastClientDispatchParams): Promise<void> {

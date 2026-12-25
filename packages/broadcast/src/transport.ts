@@ -2,6 +2,7 @@ import { Transport, type TransportType } from '@enkaku/transport'
 import { fromUTF, toUTF } from '@sozai/codec'
 
 import type { BroadcastBus } from './bus.js'
+import { isStillWanted } from './send-condition.js'
 
 export const BROADCAST_VERSION = 2
 
@@ -114,7 +115,10 @@ export function createBroadcastTransport<R = BroadcastMessage, W = BroadcastMess
           `Broadcast transport only carries 'event' and 'ctrl' payloads; got '${typ ?? 'undefined'}'`,
         )
       }
-      const bytes = await wrap(encodeFrame(value as BroadcastMessage))
+      const message = value as BroadcastMessage
+      if (!isStillWanted(message)) return
+      const bytes = await wrap(encodeFrame(message))
+      if (!isStillWanted(message)) return
       await bus.publish({ topicID, payload: bytes })
     },
     close() {
