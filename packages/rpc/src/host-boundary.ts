@@ -15,7 +15,7 @@ import type { RegistrationStore } from './registration.js'
 type Callable = (...args: Array<unknown>) => unknown
 export type HostBoundary = {
   wrap<TValue extends object>(value: TValue): TValue
-  cleanup(callback: () => void): Promise<void>
+  cleanup(callback: () => void | Promise<void>): Promise<void>
   close(): void
   drained(teardown: Promise<unknown>): Promise<void>
 }

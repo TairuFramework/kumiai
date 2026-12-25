@@ -5,6 +5,7 @@ import type { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
 import type { FromSchema } from '@sozai/schema'
 
+import { guardCallback } from './callbacks.js'
 import {
   BackpressureError,
   FrameDecodeError,
@@ -205,9 +206,9 @@ export function createHubTunnelTransport<R, W>(
     signal,
     idleTimeoutMs,
     reconnectTimeoutMs,
-    onEvent,
-    onSessionEnd,
   } = params
+  const onEvent = guardCallback({ name: 'onEvent', callback: params.onEvent })
+  const onSessionEnd = guardCallback({ name: 'onSessionEnd', callback: params.onSessionEnd })
   const preAborted = signal?.aborted === true
   const inboxCapacity = params.inboxCapacity ?? DEFAULT_INBOX_CAPACITY
 
@@ -535,6 +536,8 @@ export function createHubTunnelTransport<R, W>(
           return
         case 'connected':
           clearReconnectTimer()
+          return
+        case 'subscriptionFailed':
           return
       }
     })

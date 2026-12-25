@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/rpc",
-  "version": "0.14.0",
+  "version": "0.13.4",
   "description": "High-level MLS-aware group RPC for Enkaku: bus broadcast/anycast/gather plus directed RPC over the pub/sub hub",
   "keywords": [
     "rpc",
@@ -32,7 +32,7 @@
     "build:types": "del 'lib/**/*.d.ts' 'lib/**/*.d.ts.map' && tsc --emitDeclarationOnly --skipLibCheck",
     "prepublishOnly": "pnpm run build",
     "test": "pnpm run test:types && pnpm run test:unit",
-    "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json",
+    "test:types": "kigu-types --noEmit --skipLibCheck -p tsconfig.test.json",
     "test:unit": "vitest run"
   },
   "dependencies": {

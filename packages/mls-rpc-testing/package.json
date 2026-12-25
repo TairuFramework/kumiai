@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/mls-rpc-testing",
-  "version": "0.14.0",
+  "version": "0.13.0",
   "description": "Real and in-memory MLS group fixtures for testing @kumiai/mls-rpc consumers",
   "keywords": [
     "mls",
@@ -30,7 +30,7 @@
     "build:types": "del 'lib/**/*.d.ts' 'lib/**/*.d.ts.map' && tsc --emitDeclarationOnly --skipLibCheck",
     "prepublishOnly": "pnpm run build",
     "test": "pnpm run test:types",
-    "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
+    "test:types": "kigu-types --noEmit --skipLibCheck -p tsconfig.test.json"
   },
   "dependencies": {
     "@hpke/hybridkem-x-wing": "catalog:",

@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/mls",
-  "version": "0.14.0",
+  "version": "0.13.7",
   "description": "E2EE group identity and membership for Enkaku using MLS",
   "keywords": [
     "mls",
@@ -31,7 +31,7 @@
     "build:types": "del 'lib/**/*.d.ts' 'lib/**/*.d.ts.map' && tsc --emitDeclarationOnly --skipLibCheck",
     "prepublishOnly": "pnpm run build",
     "test": "pnpm run test:types && pnpm run test:unit",
-    "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json",
+    "test:types": "kigu-types --noEmit --skipLibCheck -p tsconfig.test.json",
     "test:unit": "vitest run"
   },
   "dependencies": {

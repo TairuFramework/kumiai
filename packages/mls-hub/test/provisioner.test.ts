@@ -2,7 +2,7 @@ import type { UploadLastResortKeyPackageParams } from '@kumiai/hub-client'
 import { HubErrors } from '@kumiai/hub-protocol'
 import { LAST_RESORT_LIFETIME_DAYS, UnsupportedCiphersuiteError } from '@kumiai/mls'
 import { fromB64 } from '@sozai/codec'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { HubRefusedError, HubRetryableError } from '../src/errors.js'
 import { createLastResortProvisioner } from '../src/provisioner.js'
@@ -30,7 +30,7 @@ describe('ensureProvisioned', () => {
       store,
     })
 
-    const result = await provisioner.ensureProvisioned().value
+    const result = await provisioner.ensureProvisioned().orThrow()
 
     expect(result.rotated).toBe(true)
     expect(upload).toHaveBeenCalledTimes(1)
@@ -58,9 +58,9 @@ describe('ensureProvisioned', () => {
       store,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const upload = vi.spyOn(hub.client, 'uploadLastResortKeyPackage')
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     expect(second).toEqual({ rotated: false, ref: first.ref })
     expect(upload).not.toHaveBeenCalled()
@@ -78,8 +78,8 @@ describe('ensureProvisioned', () => {
     })
 
     const [a, b] = await Promise.all([
-      provisioner.ensureProvisioned().value,
-      provisioner.ensureProvisioned().value,
+      provisioner.ensureProvisioned().orThrow(),
+      provisioner.ensureProvisioned().orThrow(),
     ])
 
     expect(a).toEqual(b)
@@ -108,7 +108,7 @@ describe('ensureProvisioned', () => {
       store,
     })
 
-    const result = await provisioner.ensureProvisioned().value
+    const result = await provisioner.ensureProvisioned().orThrow()
 
     expect(result.rotated).toBe(true)
     expect(result.ref).not.toBe(staleRef)
@@ -130,13 +130,13 @@ describe('ensureProvisioned', () => {
       client: hub.client,
       store,
     })
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     await hub.hubStore.storeLastResortKeyPackage({
       ownerDID: hub.identity.id,
       keyPackage: 'kp-something-else',
     })
 
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     expect(second.rotated).toBe(true)
     expect(second.ref).toBe(first.ref)
@@ -161,9 +161,9 @@ describe('an interrupted provision', () => {
       .spyOn(hub.client, 'uploadLastResortKeyPackage')
       .mockRejectedValueOnce(new Error('offline'))
     const failure = await provisioner.ensureProvisioned()
-    expect(failure.isError()).toBe(true)
+    assert(!failure.ok)
     expect(failure.error).toBeInstanceOf(HubRetryableError)
-    expect(failure.error?.stage).toBe('upload')
+    expect(failure.error.stage).toBe('upload')
 
     const pending = await store.list(hub.identity.id)
     expect(pending).toHaveLength(1)
@@ -171,7 +171,7 @@ describe('an interrupted provision', () => {
     expect(await hub.hubStore.fetchLastResortKeyPackage({ ownerDID: hub.identity.id })).toBeNull()
 
     failing.mockRestore()
-    const result = await provisioner.ensureProvisioned().value
+    const result = await provisioner.ensureProvisioned().orThrow()
 
     expect(result).toEqual({ rotated: true, ref: pending[0]?.ref })
     const settled = await store.list(hub.identity.id)
@@ -191,14 +191,14 @@ describe('an interrupted provision', () => {
       store,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const record = (await store.list(hub.identity.id))[0]
     expect(record).toBeDefined()
     if (record == null) return
 
     await store.put({ ownerDID: hub.identity.id, record: { ...record, uploadedAt: null } })
 
-    const result = await provisioner.ensureProvisioned().value
+    const result = await provisioner.ensureProvisioned().orThrow()
 
     expect(result).toEqual({ rotated: true, ref: first.ref })
     expect(await store.list(hub.identity.id)).toHaveLength(1)
@@ -218,9 +218,9 @@ describe('an interrupted provision', () => {
     })
 
     const result = await provisioner.ensureProvisioned()
-    expect(result.isError()).toBe(true)
+    assert(!result.ok)
     expect(result.error).toBeInstanceOf(HubRetryableError)
-    expect(result.error?.stage).toBe('upload')
+    expect(result.error.stage).toBe('upload')
 
     expect((await store.list(hub.identity.id))[0]?.uploadedAt).toBeNull()
     expect(await hub.hubStore.fetchLastResortKeyPackage({ ownerDID: hub.identity.id })).toBeNull()
@@ -239,12 +239,14 @@ describe('an interrupted provision', () => {
     })
 
     const failure = await provisioner.ensureProvisioned()
-    expect(failure.isError()).toBe(true)
+    assert(!failure.ok)
     expect(failure.error).toBeInstanceOf(HubRetryableError)
-    expect(failure.error?.stage).toBe('upload')
+    expect(failure.error.stage).toBe('upload')
     spy.mockRestore()
 
-    await expect(provisioner.ensureProvisioned().value).resolves.toMatchObject({ rotated: true })
+    await expect(provisioner.ensureProvisioned().orThrow()).resolves.toMatchObject({
+      rotated: true,
+    })
   })
 })
 
@@ -285,7 +287,7 @@ describe('rotation and retention', () => {
       store,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const original = (await store.list(hub.identity.id))[0]
     expect(original).toBeDefined()
     if (original == null) return
@@ -295,7 +297,7 @@ describe('rotation and retention', () => {
       record: { ...original, notAfter: secondsFromNow(10) },
     })
 
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     expect(second.rotated).toBe(true)
     expect(second.ref).not.toBe(first.ref)
@@ -320,7 +322,7 @@ describe('rotation and retention', () => {
       store,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const original = (await store.list(hub.identity.id))[0]
     expect(original).toBeDefined()
     if (original == null) return
@@ -329,7 +331,7 @@ describe('rotation and retention', () => {
       record: { ...original, notAfter: secondsFromNow(29) },
     })
 
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     expect(second.rotated).toBe(true)
     expect(second.ref).not.toBe(first.ref)
@@ -344,7 +346,7 @@ describe('rotation and retention', () => {
       store,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const original = (await store.list(hub.identity.id))[0]
     expect(original).toBeDefined()
     if (original == null) return
@@ -353,7 +355,7 @@ describe('rotation and retention', () => {
       record: { ...original, notAfter: secondsFromNow(31) },
     })
 
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     expect(second).toEqual({ rotated: false, ref: first.ref })
   })
@@ -368,7 +370,7 @@ describe('rotation and retention', () => {
       rotateWithinDays: 5,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const original = (await store.list(hub.identity.id))[0]
     expect(original).toBeDefined()
     if (original == null) return
@@ -377,7 +379,10 @@ describe('rotation and retention', () => {
       record: { ...original, notAfter: secondsFromNow(10) },
     })
 
-    expect(await provisioner.ensureProvisioned().value).toEqual({ rotated: false, ref: first.ref })
+    expect(await provisioner.ensureProvisioned().orThrow()).toEqual({
+      rotated: false,
+      ref: first.ref,
+    })
   })
 
   test('a record past its lifetime plus the grace is pruned', async () => {
@@ -389,7 +394,7 @@ describe('rotation and retention', () => {
       store,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const live = (await store.list(hub.identity.id))[0]
     expect(live).toBeDefined()
     if (live == null) return
@@ -406,7 +411,7 @@ describe('rotation and retention', () => {
       },
     })
 
-    const result = await provisioner.ensureProvisioned().value
+    const result = await provisioner.ensureProvisioned().orThrow()
 
     expect(result).toEqual({ rotated: false, ref: live.ref })
     expect((await store.list(hub.identity.id)).map((r) => r.ref)).toEqual([live.ref])
@@ -421,7 +426,7 @@ describe('rotation and retention', () => {
       store,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const live = (await store.list(hub.identity.id))[0]
     expect(live).toBeDefined()
     if (live == null) return
@@ -438,7 +443,7 @@ describe('rotation and retention', () => {
       },
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
 
     expect((await store.list(hub.identity.id)).map((r) => r.ref).sort()).toEqual(
       [live.ref, 'six-day-ref'].sort(),
@@ -454,7 +459,7 @@ describe('rotation and retention', () => {
       store,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const live = (await store.list(hub.identity.id))[0]
     expect(live).toBeDefined()
     if (live == null) return
@@ -471,7 +476,7 @@ describe('rotation and retention', () => {
       },
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
 
     expect((await store.list(hub.identity.id)).map((r) => r.ref).sort()).toEqual(
       [live.ref, 'recent-ref'].sort(),
@@ -488,7 +493,7 @@ describe('rotation and retention', () => {
       retainAfterExpiryDays: 1,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const live = (await store.list(hub.identity.id))[0]
     expect(live).toBeDefined()
     if (live == null) return
@@ -504,7 +509,7 @@ describe('rotation and retention', () => {
       },
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
 
     expect((await store.list(hub.identity.id)).map((r) => r.ref)).toEqual([live.ref])
   })
@@ -518,7 +523,7 @@ describe('rotation and retention', () => {
       store,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const original = (await store.list(hub.identity.id))[0]
     expect(original).toBeDefined()
     if (original == null) return
@@ -527,7 +532,7 @@ describe('rotation and retention', () => {
       record: { ...original, notAfter: secondsFromNow(-1) },
     })
 
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     expect(second.rotated).toBe(true)
     expect(second.ref).not.toBe(first.ref)
@@ -571,7 +576,7 @@ describe('rotation and retention', () => {
         store,
       })
 
-      const result = await provisioner.ensureProvisioned().value
+      const result = await provisioner.ensureProvisioned().orThrow()
 
       expect(result).toEqual({ rotated: true, ref: pendingRef })
       expect((await store.list(hub.identity.id)).map((r) => r.ref)).toEqual([pendingRef])
@@ -594,7 +599,7 @@ describe('the options passthrough', () => {
       store: createMemoryLastResortStore(),
       options: { ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519' },
     })
-    await expect(provisioner.ensureProvisioned().value).rejects.toBeInstanceOf(
+    await expect(provisioner.ensureProvisioned().orThrow()).rejects.toBeInstanceOf(
       UnsupportedCiphersuiteError,
     )
   })
@@ -610,7 +615,7 @@ describe('the options passthrough', () => {
         store,
         options: { ciphersuiteName },
       })
-      const result = await provisioner.ensureProvisioned().value
+      const result = await provisioner.ensureProvisioned().orThrow()
       const record = (await store.list(hub.identity.id))[0]
       expect(record).toBeDefined()
       if (record == null) throw new Error('missing stored key package')
@@ -704,10 +709,13 @@ describe('option validation', () => {
       rotateWithinDays: LAST_RESORT_LIFETIME_DAYS - 1,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const upload = vi.spyOn(hub.client, 'uploadLastResortKeyPackage')
 
-    expect(await provisioner.ensureProvisioned().value).toEqual({ rotated: false, ref: first.ref })
+    expect(await provisioner.ensureProvisioned().orThrow()).toEqual({
+      rotated: false,
+      ref: first.ref,
+    })
     expect(upload).not.toHaveBeenCalled()
     expect(await store.list(hub.identity.id)).toHaveLength(1)
   })
@@ -746,7 +754,7 @@ describe('option validation', () => {
       retainAfterExpiryDays: 0,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const live = (await store.list(hub.identity.id))[0]
     expect(live).toBeDefined()
     if (live == null) return
@@ -774,7 +782,7 @@ describe('option validation', () => {
       },
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
 
     expect((await store.list(hub.identity.id)).map((r) => r.ref).sort()).toEqual(
       [live.ref, 'still-valid-ref'].sort(),
@@ -791,15 +799,15 @@ describe('ensureProvisioned failure paths', () => {
       client: hub.client,
       store,
     })
-    const { ref } = await provisioner.ensureProvisioned().value
+    const { ref } = await provisioner.ensureProvisioned().orThrow()
     vi.spyOn(hub.client, 'keyPackageStatus').mockRejectedValue(new Error('socket closed'))
     const upload = vi.spyOn(hub.client, 'uploadLastResortKeyPackage')
 
     const result = await provisioner.ensureProvisioned()
 
-    expect(result.isError()).toBe(true)
+    assert(!result.ok)
     expect(result.error).toBeInstanceOf(HubRetryableError)
-    expect(result.error?.stage).toBe('status')
+    expect(result.error.stage).toBe('status')
     expect(upload).not.toHaveBeenCalled()
     const records = await store.list(hub.identity.id)
     expect(records).toHaveLength(1)
@@ -841,9 +849,9 @@ describe('ensureProvisioned failure paths', () => {
 
     const result = await provisioner.ensureProvisioned()
 
-    expect(result.isError()).toBe(true)
+    assert(!result.ok)
     expect(result.error).toBeInstanceOf(HubRetryableError)
-    expect(result.error?.stage).toBe('status')
+    expect(result.error.stage).toBe('status')
     expect((await store.list(hub.identity.id)).map((r) => r.ref)).toEqual(['live-ref'])
   })
 
@@ -855,7 +863,7 @@ describe('ensureProvisioned failure paths', () => {
       client: hub.client,
       store,
     })
-    const { ref } = await provisioner.ensureProvisioned().value
+    const { ref } = await provisioner.ensureProvisioned().orThrow()
     await hub.hubStore.storeLastResortKeyPackage({
       ownerDID: hub.identity.id,
       keyPackage: 'something-else',
@@ -864,8 +872,8 @@ describe('ensureProvisioned failure paths', () => {
       .spyOn(hub.client, 'keyPackageStatus')
       .mockRejectedValueOnce(new Error('socket closed'))
 
-    expect((await provisioner.ensureProvisioned()).isError()).toBe(true)
-    const repaired = await provisioner.ensureProvisioned().value
+    expect((await provisioner.ensureProvisioned()).ok).toBe(false)
+    const repaired = await provisioner.ensureProvisioned().orThrow()
 
     expect(status).toHaveBeenCalledTimes(2)
     expect(repaired).toEqual({ rotated: true, ref })
@@ -883,8 +891,8 @@ describe('ensureProvisioned failure paths', () => {
 
     const result = await provisioner.ensureProvisioned()
 
-    expect(result.isError()).toBe(true)
-    expect(result.error?.stage).toBe('upload')
+    assert(!result.ok)
+    expect(result.error.stage).toBe('upload')
     const records = await store.list(hub.identity.id)
     expect(records).toHaveLength(1)
     expect(records[0]?.uploadedAt).toBeNull()
@@ -914,9 +922,9 @@ describe('ensureProvisioned failure paths', () => {
 
     const result = await provisioner.ensureProvisioned()
 
-    expect(result.isError()).toBe(true)
+    assert(!result.ok)
     expect(result.error).toBeInstanceOf(HubRetryableError)
-    expect(result.error?.stage).toBe('upload')
+    expect(result.error.stage).toBe('upload')
     const records = await store.list(hub.identity.id)
     expect(records).toHaveLength(1)
     expect(records[0]?.ref).toBe(pendingRef)
@@ -935,10 +943,10 @@ describe('ensureProvisioned failure paths', () => {
       store,
     })
 
-    expect((await provisioner.ensureProvisioned()).isError()).toBe(true)
+    expect((await provisioner.ensureProvisioned()).ok).toBe(false)
     const pending = (await store.list(hub.identity.id))[0]
 
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     expect(second).toEqual({ rotated: true, ref: pending?.ref })
     expect(upload).toHaveBeenCalledTimes(2)
@@ -1011,7 +1019,7 @@ describe('ensureProvisioned failure paths', () => {
       store,
     })
 
-    expect((await provisioner.ensureProvisioned()).isError()).toBe(true)
+    expect((await provisioner.ensureProvisioned()).ok).toBe(false)
 
     const records = await store.list(hub.identity.id)
     expect(records).toHaveLength(1)
@@ -1036,6 +1044,7 @@ describe('ensureProvisioned failure paths', () => {
     ])
 
     expect(upload).toHaveBeenCalledTimes(1)
+    assert(!first.ok && !second.ok)
     expect(first.error).toBe(second.error)
   })
 
@@ -1062,7 +1071,7 @@ describe('ensureProvisioned failure paths', () => {
 
       const result = await provisioner.ensureProvisioned()
 
-      expect(result.isError()).toBe(true)
+      expect(result.ok).toBe(false)
       const records = await store.list(hub.identity.id)
       expect(records).toHaveLength(1)
       expect(records[0]?.uploadedAt).toBeNull()
@@ -1080,6 +1089,6 @@ test('injected clock records the upload wall timestamp', async () => {
     store,
     now: () => 1_700_000_000_000,
   })
-  await provisioner.ensureProvisioned().value
+  await provisioner.ensureProvisioned().orThrow()
   expect((await store.list(hub.identity.id))[0]?.uploadedAt).toBe(1_700_000_000_000)
 })

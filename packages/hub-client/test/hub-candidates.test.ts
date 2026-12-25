@@ -18,8 +18,29 @@ import { startTestRelay } from './support/relay.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const close of cleanup.splice(0).reverse()) await close()
 })
+
+const CANDIDATE_TIMEOUT_MS = 3000
+
+function holdCandidateTimeouts() {
+  const startTimer = globalThis.setTimeout
+  const expirations: Array<() => void> = []
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
+    if (delay !== CANDIDATE_TIMEOUT_MS) return startTimer(callback, delay, ...args)
+    expirations.push(() => callback(...args))
+    return startTimer(() => {}, 0)
+  })
+  return {
+    held: () => expirations.length,
+    expireFirst: () => {
+      const expire = expirations[0]
+      if (expire == null) throw new Error('No candidate timeout started')
+      expire()
+    },
+  }
+}
 
 async function fixture() {
   const requests: Array<string> = []
@@ -109,6 +130,8 @@ async function fixture() {
 for (const failure of ['connection', 'identity', 'silence', 'store', 'late'] as const) {
   test(`candidate ${failure} falls back before pending group work`, async () => {
     const f = await fixture()
+    const timeouts = holdCandidateTimeouts()
+    const stalled = defer<void>()
     let untrustedRequests = f.wrong.requests
     const late = defer<ClientTransportOf<HubProtocol>>()
     let lateSignal: AbortSignal | undefined
@@ -122,7 +145,10 @@ for (const failure of ['connection', 'identity', 'silence', 'store', 'late'] as 
               createTransport: async (signal) => {
                 lateSignal = signal
                 if (failure === 'connection') throw new Error('offline')
-                if (failure === 'late') return late.promise
+                if (failure === 'late') {
+                  stalled.resolve()
+                  return late.promise
+                }
                 return new ClientTransport<HubProtocol>({
                   url: f.good.url,
                   fetch: async (_input, init) => {
@@ -130,6 +156,7 @@ for (const failure of ['connection', 'identity', 'silence', 'store', 'late'] as 
                       init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
                         once: true,
                       })
+                      stalled.resolve()
                     })
                   },
                 })
@@ -152,7 +179,12 @@ for (const failure of ['connection', 'identity', 'silence', 'store', 'late'] as 
     f.set([bad, f.candidate(f.good.url)])
     const subscription = f.subscribe()
     const publishing = f.publish()
+    if (failure === 'silence' || failure === 'late') {
+      await stalled.promise
+      timeouts.expireFirst()
+    }
     await Promise.all([subscription, publishing])
+    expect(timeouts.held()).toBeGreaterThan(0)
     expect(f.chosen).toEqual([f.good.url])
     expect(f.denied).not.toHaveBeenCalled()
     expect(untrustedRequests).toEqual(
@@ -172,6 +204,7 @@ for (const failure of ['connection', 'identity', 'silence', 'store', 'late'] as 
 
 test('all mismatched identities deny once with the first address', async () => {
   const f = await fixture()
+  holdCandidateTimeouts()
   f.set([f.candidate(f.wrong.url), f.candidate(`${f.wrong.url}?candidate=2`)])
   await expect(f.publish()).rejects.toBeInstanceOf(Error)
   await expect.poll(() => f.denied.mock.calls.length, { timeout: 20_000 }).toBe(1)
@@ -438,6 +471,7 @@ test('disposal interrupts replacement when a legacy transport ignores cancellati
 
 test('replacement joining an opening rejects its terminal refusal', async () => {
   const f = await fixture()
+  holdCandidateTimeouts()
   f.set([
     {
       address: 'offline',
@@ -556,6 +590,7 @@ test('reconnect aborts a dial in the loop and starts exactly one new attempt', a
 for (const mixed of [false, true]) {
   test(`another store is terminal after unsuccessful candidates with offline=${mixed}`, async () => {
     const f = await fixture()
+    holdCandidateTimeouts()
     const other = await startTestRelay({ identity: f.good.identity, signReply: true })
     cleanup.unshift(other.close)
     f.set([
@@ -580,6 +615,7 @@ for (const mixed of [false, true]) {
 
 test('authenticated denial is terminal with the denying address after trying alternatives', async () => {
   const f = await fixture()
+  holdCandidateTimeouts()
   const denied = await startTestRelay({
     identity: f.good.identity,
     signReply: true,
@@ -604,6 +640,7 @@ test('authenticated denial is terminal with the denying address after trying alt
 for (const recover of [false, true]) {
   test(`mixed identity and unreachable results report the mismatching address and recover=${recover}`, async () => {
     const f = await fixture()
+    holdCandidateTimeouts()
     f.denied.mockResolvedValue(recover)
     f.set([
       {
@@ -774,14 +811,22 @@ test('a declined mixed round asks again only after reconnect', async () => {
 
 test('a timeout alongside another identity remains retryable after refusal', async () => {
   const f = await fixture()
+  const timeouts = holdCandidateTimeouts()
+  const stalled = defer<void>()
   f.set([
     {
       address: 'silent',
-      createTransport: async () => new Promise<ClientTransportOf<HubProtocol>>(() => {}),
+      createTransport: async () => {
+        stalled.resolve()
+        return new Promise<ClientTransportOf<HubProtocol>>(() => {})
+      },
     },
     f.candidate(f.wrong.url),
   ])
-  await expect(f.publish()).rejects.toThrow()
+  const rejected = expect(f.publish()).rejects.toThrow()
+  await stalled.promise
+  timeouts.expireFirst()
+  await rejected
   await expect.poll(() => f.denied.mock.calls.length, { timeout: 20_000 }).toBe(1)
   expect(f.denied).toHaveBeenCalledWith({ refusedDID: f.good.identity.id, address: f.wrong.url })
   f.set([f.candidate(f.good.url)])
@@ -791,6 +836,7 @@ test('a timeout alongside another identity remains retryable after refusal', asy
 
 test('a missing signature alongside another identity provides no identity evidence', async () => {
   const f = await fixture()
+  holdCandidateTimeouts()
   const unsigned = await startTestRelay({ identity: f.good.identity, signReply: false })
   cleanup.unshift(unsigned.close)
   f.set([f.candidate(unsigned.url), f.candidate(f.wrong.url)])
@@ -803,6 +849,7 @@ test('a missing signature alongside another identity provides no identity eviden
 
 test('authenticated denial still allows a later acceptable address', async () => {
   const f = await fixture()
+  holdCandidateTimeouts()
   const denied = await startTestRelay({
     identity: f.good.identity,
     signReply: true,

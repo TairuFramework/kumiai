@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/hub-tunnel",
-  "version": "0.14.0",
+  "version": "0.13.4",
   "description": "Peer-to-peer Enkaku transport tunneled through a hub relay",
   "keywords": [
     "enkaku",
@@ -32,7 +32,7 @@
     "build:types": "del 'lib/**/*.d.ts' 'lib/**/*.d.ts.map' && tsc --emitDeclarationOnly --skipLibCheck",
     "prepublishOnly": "pnpm run build",
     "test": "pnpm run test:types && pnpm run test:unit",
-    "test:types": "tsc --noEmit -p tsconfig.test.json",
+    "test:types": "kigu-types --noEmit -p tsconfig.test.json",
     "test:unit": "vitest run"
   },
   "dependencies": {
@@ -42,6 +42,7 @@
     "@sozai/codec": "catalog:",
     "@sozai/error": "catalog:",
     "@sozai/event": "catalog:",
+    "@sozai/log": "catalog:",
     "@sozai/runtime": "catalog:",
     "@sozai/schema": "catalog:"
   },

@@ -52,7 +52,7 @@ describe('bundles', () => {
       store,
     })
 
-    const first = await provisioner.ensureProvisioned().value
+    const first = await provisioner.ensureProvisioned().orThrow()
     const original = (await store.list(hub.identity.id))[0]
     expect(original).toBeDefined()
     if (original == null) return
@@ -63,7 +63,7 @@ describe('bundles', () => {
         notAfter: Math.floor(Date.now() / 1000) + 10 * 86_400,
       },
     })
-    const second = await provisioner.ensureProvisioned().value
+    const second = await provisioner.ensureProvisioned().orThrow()
 
     const bundles = await provisioner.bundles()
     expect(bundles).toHaveLength(2)
@@ -83,7 +83,7 @@ describe('bundles', () => {
       store,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const first = (await store.list(hub.identity.id))[0]
     expect(first).toBeDefined()
     if (first == null) return
@@ -111,7 +111,7 @@ describe('bundles', () => {
     const expectedLeader = [first.ref, secondRecord.ref].sort().at(-1)
     expect(leaderRef).toBe(expectedLeader)
 
-    const settled = await provisioner.ensureProvisioned().value
+    const settled = await provisioner.ensureProvisioned().orThrow()
     expect(settled.ref).toBe(expectedLeader)
   })
 
@@ -124,7 +124,7 @@ describe('bundles', () => {
       store,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const record = (await store.list(hub.identity.id))[0]
     expect(record).toBeDefined()
     if (record == null) return
@@ -145,7 +145,7 @@ describe('bundles', () => {
       store,
     })
 
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
     const record = (await store.list(hub.identity.id))[0]
     expect(record).toBeDefined()
     if (record == null) return
@@ -178,7 +178,7 @@ describe('a provisioned bundle against real MLS', () => {
       client: hub.client,
       store,
     })
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
 
     const [bundle] = await provisioner.bundles()
     expect(bundle).toBeDefined()
@@ -226,7 +226,7 @@ describe('a provisioned bundle against real MLS', () => {
       client: hub.client,
       store,
     })
-    await provisioner.ensureProvisioned().value
+    await provisioner.ensureProvisioned().orThrow()
 
     const [bundle] = await provisioner.bundles()
     expect(bundle).toBeDefined()

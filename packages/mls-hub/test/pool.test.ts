@@ -7,7 +7,7 @@ import {
   MAX_PAYLOAD_LENGTH,
 } from '@kumiai/hub-protocol'
 import { ORDINARY_KEY_PACKAGE_LIFETIME_DAYS, readKeyPackageInfo } from '@kumiai/mls'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { HubRefusedError, HubRetryableError } from '../src/errors.js'
 import { createKeyPackagePool } from '../src/pool.js'
@@ -58,7 +58,7 @@ describe('ensureStocked', () => {
       lowWater: 2,
     })
 
-    const result = await pool.ensureStocked().value
+    const result = await pool.ensureStocked().orThrow()
 
     expect(result).toEqual({ minted: 3, depth: 3 })
     expect(upload).toHaveBeenCalledTimes(1)
@@ -86,7 +86,7 @@ describe('ensureStocked', () => {
       lowWater: 1,
     })
 
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
 
     const records = await store.list(hub.identity.id)
     expect(await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 1 })).toEqual([
@@ -110,10 +110,10 @@ describe('ensureStocked', () => {
       target: 4,
       lowWater: 2,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     const upload = vi.spyOn(hub.client, 'uploadKeyPackages')
 
-    const result = await pool.ensureStocked().value
+    const result = await pool.ensureStocked().orThrow()
 
     expect(result).toEqual({ minted: 0, depth: 4 })
     expect(upload).not.toHaveBeenCalled()
@@ -129,11 +129,11 @@ describe('ensureStocked', () => {
       target: 4,
       lowWater: 2,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 1 })
     const upload = vi.spyOn(hub.client, 'uploadKeyPackages')
 
-    const result = await pool.ensureStocked().value
+    const result = await pool.ensureStocked().orThrow()
 
     expect(result).toEqual({ minted: 0, depth: 3 })
     expect(upload).not.toHaveBeenCalled()
@@ -149,10 +149,10 @@ describe('ensureStocked', () => {
       target: 4,
       lowWater: 3,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 2 })
 
-    const result = await pool.ensureStocked().value
+    const result = await pool.ensureStocked().orThrow()
 
     expect(result).toEqual({ minted: 2, depth: 4 })
   })
@@ -170,7 +170,7 @@ describe('ensureStocked', () => {
       lowWater: 1,
     })
 
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
 
     expect(store.put.mock.invocationCallOrder[0]).toBeLessThan(
       upload.mock.invocationCallOrder[0] as number,
@@ -198,7 +198,7 @@ describe('ensureStocked', () => {
       },
     })
 
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
 
     expect(
       await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 5 }),
@@ -217,7 +217,7 @@ describe('ensureStocked', () => {
       lowWater: 1,
       retainAfterExpiryDays: 7,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     const nowSeconds = Math.floor(Date.now() / 1000)
     await store.put({
       ownerDID: hub.identity.id,
@@ -240,7 +240,7 @@ describe('ensureStocked', () => {
       },
     })
 
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
 
     const refs = (await store.list(hub.identity.id)).map((entry) => entry.ref)
     expect(refs).not.toContain('stale')
@@ -275,7 +275,7 @@ describe('ensureStocked', () => {
         lowWater: 1,
       })
 
-      const result = await pool.ensureStocked().value
+      const result = await pool.ensureStocked().orThrow()
 
       expect(result.minted).toBe(1)
       const refs = (await store.list(hub.identity.id)).map((entry) => entry.ref)
@@ -309,7 +309,7 @@ describe('ensureStocked', () => {
       target,
     })
 
-    expect(await pool.ensureStocked().value).toEqual({ minted: target, depth: target })
+    expect(await pool.ensureStocked().orThrow()).toEqual({ minted: target, depth: target })
 
     const batches = upload.mock.calls.map(([params]) => params)
     expect(batches.length).toBeGreaterThan(1)
@@ -346,13 +346,13 @@ describe('ensureStocked', () => {
 
     const failed = await pool.ensureStocked()
 
-    expect(failed.isError()).toBe(true)
+    expect(failed.ok).toBe(false)
     expect(upload).toHaveBeenCalledTimes(2)
     const landed = upload.mock.calls[0]?.[0].keyPackages.length as number
     expect(await hub.hubStore.countKeyPackages({ ownerDID: hub.identity.id })).toBe(landed)
     expect(await store.list(hub.identity.id)).toHaveLength(target)
 
-    expect(await pool.ensureStocked().value).toEqual({ minted: target - landed, depth: target })
+    expect(await pool.ensureStocked().orThrow()).toEqual({ minted: target - landed, depth: target })
     expect(await hub.hubStore.countKeyPackages({ ownerDID: hub.identity.id })).toBe(target)
   })
 
@@ -369,8 +369,8 @@ describe('ensureStocked', () => {
     })
 
     const [first, second] = await Promise.all([
-      pool.ensureStocked().value,
-      pool.ensureStocked().value,
+      pool.ensureStocked().orThrow(),
+      pool.ensureStocked().orThrow(),
     ])
 
     expect(first).toEqual(second)
@@ -389,7 +389,7 @@ describe('bundles', () => {
       target: 2,
       lowWater: 2,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
 
     const bundles = await pool.bundles()
 
@@ -413,7 +413,7 @@ describe('bundles', () => {
       target: 1,
       lowWater: 1,
     })
-    await pool.ensureStocked().value
+    await pool.ensureStocked().orThrow()
     await store.put({
       ownerDID: hub.identity.id,
       record: {
@@ -474,9 +474,9 @@ describe('ensureStocked failure paths', () => {
 
     const result = await pool.ensureStocked()
 
-    expect(result.isError()).toBe(true)
+    assert(!result.ok)
     expect(result.error).toBeInstanceOf(HubRetryableError)
-    expect(result.error?.stage).toBe('status')
+    expect(result.error.stage).toBe('status')
     expect(await store.list(hub.identity.id)).toHaveLength(0)
   })
 
@@ -505,8 +505,8 @@ describe('ensureStocked failure paths', () => {
     try {
       const result = await pool.ensureStocked()
 
-      expect(result.isError()).toBe(true)
-      expect(result.error?.stage).toBe('upload')
+      assert(!result.ok)
+      expect(result.error.stage).toBe('upload')
       expect(await store.list(hub.identity.id)).toHaveLength(3)
     } finally {
       dateSpy.mockRestore()
@@ -619,7 +619,7 @@ describe('ensureStocked failure paths', () => {
 
     const result = await pool.ensureStocked()
 
-    expect(result.isError()).toBe(true)
+    assert(!result.ok)
     expect(result.error).toBeInstanceOf(HubRetryableError)
     expect(HubErrors.is(result.error, 'KEYPACKAGE_QUOTA')).toBe(true)
   })
@@ -638,12 +638,12 @@ describe('ensureStocked failure paths', () => {
       lowWater: 2,
     })
 
-    expect((await pool.ensureStocked()).isError()).toBe(true)
+    expect((await pool.ensureStocked()).ok).toBe(false)
     const stranded = (await store.list(hub.identity.id)).map((record) => record.ref)
 
-    const second = await pool.ensureStocked()
+    const second = await pool.ensureStocked().orThrow()
 
-    expect(second.value).toEqual({ minted: 3, depth: 3 })
+    expect(second).toEqual({ minted: 3, depth: 3 })
     const secondUploadParams = upload.mock.calls[1]?.[0] as UploadKeyPackagesParams
     const secondUpload = secondUploadParams.keyPackages
     const strandedPackages = new Set(
@@ -670,6 +670,7 @@ describe('ensureStocked failure paths', () => {
     const [first, second] = await Promise.all([pool.ensureStocked(), pool.ensureStocked()])
 
     expect(status).toHaveBeenCalledTimes(1)
+    assert(!first.ok && !second.ok)
     expect(first.error).toBe(second.error)
   })
 })

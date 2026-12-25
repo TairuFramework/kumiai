@@ -2,6 +2,7 @@ import type { TransportType } from '@enkaku/transport'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
 
+import { guardCallback } from './callbacks.js'
 import type { Encryptor } from './encryptor.js'
 import { decodeEnvelope, encodeEnvelope, type TunnelEnvelope } from './envelope.js'
 import { TunnelErrors } from './error-registry.js'
@@ -240,15 +241,8 @@ function wrapHub({
 export function createEncryptedHubTunnelTransport<R, W>(
   params: EncryptedHubTunnelTransportParams,
 ): TransportType<R, W> {
-  const {
-    hub,
-    encryptor,
-    groupID,
-    onEvent,
-    signal: externalSignal,
-    drainTimeoutMs = 5000,
-    ...rest
-  } = params
+  const { hub, encryptor, groupID, signal: externalSignal, drainTimeoutMs = 5000, ...rest } = params
+  const onEvent = guardCallback({ name: 'onEvent', callback: params.onEvent })
   const drains = new Set<Promise<void>>()
 
   const internalController = new AbortController()

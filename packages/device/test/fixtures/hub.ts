@@ -108,7 +108,7 @@ async function createHub(serverDID: string) {
     serverDID,
     calls: 0,
     repliesLost: false,
-    lostReply: () =>
+    lostReply: (): Error =>
       HubClientErrors.create('HUB_REQUEST_INTERRUPTED', { message: 'hub connection lost' }),
     open,
     down: false,

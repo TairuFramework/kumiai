@@ -10,7 +10,7 @@
     "ios:release": "expo run:ios --no-bundler --configuration Release",
     "start": "expo start",
     "test": "MAESTRO_CLI_NO_ANALYTICS=true MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true maestro test .maestro/",
-    "test:types": "tsc --noEmit -p tsconfig.json"
+    "test:types": "kigu-types --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@kokuin/expo": "catalog:",
