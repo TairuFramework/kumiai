@@ -141,6 +141,14 @@ function createInboxQueue(onClose: () => void) {
   }
 }
 
+type DirectedCall = { ended: boolean }
+
+type QueuedMessage = {
+  typ: string
+  rid?: string
+  call?: DirectedCall
+}
+
 export type DirectedClient<Protocol extends ProtocolDefinition> = {
   client: Client<Protocol>
   readonly closed: boolean
@@ -156,17 +164,15 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   const sessionID = getRandomID()
   let closed = false
   let unsubscribe: (() => void) | undefined
-  const pending = new Set<string>()
+  const pending = new Map<string, Array<DirectedCall>>()
+  const writing: Array<QueuedMessage> = []
   const unsent = new Set<string>()
-  const isStillWanted = (bytes: Uint8Array): boolean => {
-    const frame = decodeFrame(bytes)
-    if (frame.kind !== 'message') return true
-    const { typ, rid } = frame.body.payload
-    if (typeof rid !== 'string') return true
-    if (OPENING_CALL_TYPES.has(typ)) {
-      if (pending.has(rid)) return true
-      unsent.add(rid)
-      return false
+  const isStillWanted = ({ typ, rid, call }: QueuedMessage): boolean => {
+    if (rid == null) return true
+    if (call != null) {
+      if (call.ended) unsent.add(rid)
+      else unsent.delete(rid)
+      return !call.ended
     }
     if (!unsent.has(rid)) return true
     if (typ === 'abort') unsent.delete(rid)
@@ -176,7 +182,9 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     publishSignal: mux.mailbox.publishSignal,
     ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
     async publish(publishParams) {
-      if (!isStillWanted(publishParams.payload)) return { sequenceID: '' }
+      const message =
+        decodeFrame(publishParams.payload).kind === 'message' ? writing.shift() : undefined
+      if (message != null && !isStillWanted(message)) return { sequenceID: '' }
       const tagged = encodeDirectedPayload(protocol, publishParams.payload)
       const sealed =
         params.seal == null
@@ -188,7 +196,7 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
               }),
             }
           : await params.seal({ recipientDID: memberDID, bytes: tagged })
-      if (!isStillWanted(publishParams.payload)) return { sequenceID: '' }
+      if (message != null && !isStillWanted(message)) return { sequenceID: '' }
       return mux.mailbox.publish({ senderDID: publishParams.senderDID, ...sealed })
     },
     subscribe() {},
@@ -226,6 +234,13 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     sendTopicID,
     receiveTopicID,
   }) as ClientTransportOf<Protocol>
+  const write = transport.write.bind(transport)
+  transport.write = (message) => {
+    const { typ, rid } = message.payload as { typ: string; rid?: string }
+    const call = rid != null && OPENING_CALL_TYPES.has(typ) ? pending.get(rid)?.at(-1) : undefined
+    writing.push({ typ, rid, call })
+    return write(message)
+  }
   const read = transport.read.bind(transport)
   transport.read = async () => {
     const next = await read()
@@ -239,11 +254,15 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   }
   const client = new Client<Protocol>({ transport, serverID: memberDID, requestTimeoutMs })
   client.events.on('requestStart', ({ rid }) => {
-    pending.add(rid)
-    unsent.delete(rid)
+    const calls = pending.get(rid) ?? []
+    calls.push({ ended: false })
+    pending.set(rid, calls)
   })
   client.events.on('requestEnd', ({ rid }) => {
-    pending.delete(rid)
+    const calls = pending.get(rid)
+    const ended = calls?.shift()
+    if (ended != null) ended.ended = true
+    if (calls?.length === 0) pending.delete(rid)
   })
   return {
     client,

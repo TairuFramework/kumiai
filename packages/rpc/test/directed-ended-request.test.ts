@@ -184,3 +184,30 @@ test('a direct request ended after it was sent still sends its abort', async () 
     await f.dispose()
   }
 })
+
+test.each(['after the first one ended', 'at once'] as const)(
+  'an aborted direct request is not sent when a new one takes its ID %s',
+  async (moment) => {
+    const f = fixture()
+    const controller = new AbortController()
+    try {
+      const first = f.client.request('double', {
+        id: 'same',
+        param: { n: 1 },
+        signal: controller.signal,
+      })
+      const ended = expect(first).rejects.toThrow('Request aborted')
+      await f.sealing
+      controller.abort(new Error('Request aborted'))
+      if (moment !== 'at once') await ended
+      const second = f.client.request('double', { id: 'same', param: { n: 2 } })
+      await ended
+      f.sealed.resolve()
+      expect(await second).toEqual({ doubled: true })
+      expect(f.handled).toEqual([{ n: 2 }])
+      expect(f.sent).toEqual(['request'])
+    } finally {
+      await f.dispose()
+    }
+  },
+)

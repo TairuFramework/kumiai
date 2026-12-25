@@ -1,14 +1,15 @@
+import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { BroadcastBus } from '../src/bus.js'
 import { BroadcastClient } from '../src/client.js'
-import { createBroadcastTransport } from '../src/transport.js'
+import { createBroadcastTransport, decodeFrame } from '../src/transport.js'
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
-function wrappingClient() {
+function wrappingClient(getRandomID = createRuntime().getRandomID) {
   const wrapping = Promise.withResolvers<void>()
   const wrapped = Promise.withResolvers<void>()
   const publish = vi.fn<BroadcastBus['publish']>()
@@ -18,6 +19,7 @@ function wrappingClient() {
     return bytes
   })
   const client = new BroadcastClient({
+    runtime: createRuntime({ getRandomID }),
     transport: createBroadcastTransport({
       topicID: 'group-topic',
       bus: { publish, subscribe: () => () => {} },
@@ -90,4 +92,47 @@ test('a pending request is sent once its message is encrypted', async () => {
   controller.abort()
   expect(await gathering).toEqual([])
   await client.dispose()
+})
+
+test.each(['request', 'gather'] as const)(
+  'a %s that ended is not sent when a new one takes the same ID',
+  async (kind) => {
+    const { client, publish, wrapping, wrapped } = wrappingClient(() => 'same')
+    const first = new AbortController()
+    const second = new AbortController()
+    const settled = (promise: Promise<unknown>) => promise.catch(() => {})
+    const ended = settled(client[kind]({ prc: 'chat/first', signal: first.signal }))
+    await wrapping
+    first.abort(new Error('Request aborted'))
+    await ended
+    const current = settled(client[kind]({ prc: 'chat/second', signal: second.signal }))
+    wrapped.resolve()
+    await vi.waitFor(() => expect(publish).toHaveBeenCalled())
+    second.abort(new Error('Request aborted'))
+    await current
+    await client.dispose()
+    expect(publish.mock.calls.map(([{ payload }]) => decodeFrame(payload).payload.prc)).toEqual([
+      'chat/second',
+    ])
+  },
+)
+
+test('a failed send of an ended request leaves the new one with its ID pending', async () => {
+  const { client, publish, wrap, wrapped } = wrappingClient(() => 'same')
+  const failing = Promise.withResolvers<Uint8Array>()
+  wrap.mockImplementationOnce(() => failing.promise)
+  const first = new AbortController()
+  const ended = expect(client.request({ prc: 'chat/first', signal: first.signal })).rejects.toThrow(
+    'First aborted',
+  )
+  await vi.waitFor(() => expect(wrap).toHaveBeenCalledOnce())
+  first.abort(new Error('First aborted'))
+  await ended
+  const current = client.request({ prc: 'chat/second' })
+  const rejected = expect(current).rejects.toThrow('BroadcastClient disposed')
+  failing.reject(new Error('Encryption failed'))
+  wrapped.resolve()
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce())
+  await client.dispose()
+  await rejected
 })
