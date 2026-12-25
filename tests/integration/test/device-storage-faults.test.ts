@@ -11,7 +11,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 import { createFaultyStorage, type StorageFault } from './fixtures/faulty-storage.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -47,6 +47,7 @@ test.each<FaultCase>([
       operation === 'read' ? faulty.failRead(position) : faulty.failWrite(position, fault)
     const lost = vi.fn(async () => {})
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity,
       storage,
@@ -54,6 +55,7 @@ test.each<FaultCase>([
     })
     cleanup.push(() => alice.dispose())
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
@@ -168,11 +170,13 @@ for (const outcome of ['installed', 'lost', 'rebuilt'] as const) {
         const alice = await createDevice(params)
         const bobIdentity = await deviceIdentity()
         const bob = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity: bobIdentity,
           storage: await createMemoryDeviceWorld().open(),
         })
         const carol = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity: await deviceIdentity(),
           storage: await createMemoryDeviceWorld().open(),
@@ -276,6 +280,7 @@ for (const role of ['admin', 'member'] as const) {
       const moves = { alice: [] as Array<string>, bob: [] as Array<string> }
       const openDevice = async (name: 'alice' | 'bob', identity: MultiKeyIdentity) => {
         const device = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity,
           storage: (name === 'alice') === (role === 'admin') ? storage : healthy,

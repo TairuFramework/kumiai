@@ -8,7 +8,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const StorageErrors = defineErrors('ST', { CONNECTION_DOWN: 'unavailable' })
 const cleanup: Array<() => Promise<unknown>> = []
@@ -83,6 +83,7 @@ test.each<{ change: string; promote: boolean; release: Release; outcome: Outcome
       deviceStorage: DeviceStorage<MemoryScope>,
     ) => {
       const device = await createDevice({
+        hubs: unpacedHubs(),
         runtime: createRuntime({
           fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
         }),

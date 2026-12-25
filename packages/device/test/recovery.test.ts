@@ -8,14 +8,17 @@ afterEach(() => {
   for (const control of controls.splice(0)) control.dispose()
   vi.useRealTimers()
 })
-function setup() {
+function setup({ isLocal }: { isLocal?: boolean } = {}) {
   vi.useFakeTimers()
   let eligible = true
   let epoch = 0
   const eligibleCheck = vi.fn(() => eligible)
   const run = vi.fn(async () => ({ advanced: false }))
+  const onAdvanced = vi.fn()
   const control = createDeviceRecovery({
     groupID: 'group',
+    isLocal,
+    onAdvanced,
     runtime: createRuntime({ monotonicNow: Date.now }),
     eligible: eligibleCheck,
     epoch: () => epoch,
@@ -26,6 +29,7 @@ function setup() {
   return {
     control,
     run,
+    onAdvanced,
     eligibleCheck,
     remove: () => {
       eligible = false
@@ -371,4 +375,102 @@ test('a manual recovery of a stopped group keeps the refusal', async () => {
   remove()
   await expect(control.recover()).rejects.toThrow('unavailable')
   expect(control.state().refused).toBe(true)
+})
+
+test('a group that is not proven is stranded and recovers until it is proven', async () => {
+  const { control, run } = setup()
+  control.report('unproven')
+  expect(control.state().recovery).toBe('stranded')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(control.state().recovery).toBe('stranded')
+  run.mockResolvedValueOnce({ advanced: true })
+  await vi.advanceTimersByTimeAsync(119_999)
+  expect(run).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(run).toHaveBeenCalledTimes(2)
+  expect(control.state().recovery).toBe('stranded')
+  run.mockImplementationOnce(async () => {
+    control.caughtUp()
+    return { advanced: true }
+  })
+  await vi.advanceTimersByTimeAsync(240_000)
+  expect(run).toHaveBeenCalledTimes(3)
+  expect(control.state().recovery).toBe('idle')
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  expect(run).toHaveBeenCalledTimes(3)
+})
+
+test('a proven group drops the report of a missing proof and no other', async () => {
+  const { control, run } = setup()
+  await control.recover()
+  control.report('unproven')
+  control.caughtUp()
+  expect(control.state().recovery).toBe('idle')
+  await vi.advanceTimersByTimeAsync(600_000)
+  expect(run).toHaveBeenCalledTimes(1)
+  await control.recover()
+  control.report('unproven')
+  control.report('ratchetWindow')
+  control.caughtUp()
+  expect(control.state().recovery).toBe('stranded')
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(run).toHaveBeenCalledTimes(3)
+})
+
+test('a missing proof keeps a refusal and is dropped with the group', async () => {
+  const { control, run, remove } = setup()
+  control.observe({
+    groupID: 'group',
+    attemptID: 'refused',
+    trigger: 'automatic',
+    phase: 'failed',
+    reason: 'refused',
+  })
+  control.report('unproven')
+  expect(control.state().refused).toBe(true)
+  await vi.advanceTimersByTimeAsync(600_000)
+  expect(run).not.toHaveBeenCalled()
+  const removed = setup()
+  removed.remove()
+  removed.control.report('unproven')
+  expect(removed.control.state().recovery).toBe('idle')
+  remove()
+})
+
+test('a group without a hub is stranded and does not recover', async () => {
+  const { control, run } = setup({ isLocal: true })
+  control.report('unproven')
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  expect(control.state().recovery).toBe('stranded')
+  expect(run).not.toHaveBeenCalled()
+})
+
+test('a recovery that RPC ran asks for a new proof', () => {
+  const { control, onAdvanced } = setup()
+  const event = { groupID: 'group', attemptID: 'rpc', trigger: 'automatic' as const }
+  control.report('unproven')
+  control.observe({ ...event, phase: 'started' })
+  control.observe({ ...event, phase: 'succeeded' })
+  expect(control.state().recovery).toBe('stranded')
+  expect(onAdvanced).toHaveBeenCalledTimes(1)
+  control.caughtUp()
+  expect(control.state().recovery).toBe('idle')
+})
+
+test('a recovery of the device asks for a new proof itself', async () => {
+  const { control, run, onAdvanced } = setup()
+  run.mockImplementationOnce(async () => {
+    const event = { groupID: 'group', attemptID: 'own', trigger: 'automatic' as const }
+    control.observe({ ...event, phase: 'started' })
+    control.observe({ ...event, phase: 'succeeded' })
+    expect(control.state().recovery).toBe('running')
+    control.caughtUp()
+    return { advanced: true }
+  })
+  control.report('unproven')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(onAdvanced).not.toHaveBeenCalled()
+  expect(control.state().recovery).toBe('idle')
 })

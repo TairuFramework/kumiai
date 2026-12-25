@@ -12,7 +12,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -43,6 +43,7 @@ for (const operation of ['commit', 'remove', 'invite'] as const) {
       if (refuse) throw new RangeError('app refuses settlement')
     })
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity,
       storage,
@@ -79,6 +80,7 @@ for (const operation of ['commit', 'remove', 'invite'] as const) {
     })
     cleanup.push(() => alice.dispose())
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
@@ -87,6 +89,7 @@ for (const operation of ['commit', 'remove', 'invite'] as const) {
     const a = await alice.createGroup({ hub: 'https://hub.example/', anchored: false })
     await bob.join(await a.invite((await bob.prepareJoin()).request))
     const carol = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
@@ -174,6 +177,7 @@ for (const interruption of ['throwing hook', 'lost reply', 'refusal'] as const) 
     })
     cleanup.push(() => alice.dispose())
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
@@ -216,13 +220,15 @@ for (const custom of [false, true]) {
       createHubTransport: () => wire.openTransport(),
     }
     const storage = await createMemoryDeviceWorld().open()
-    const alice = await createDevice({ ...common, identity, storage })
+    const alice = await createDevice({ hubs: unpacedHubs(), ...common, identity, storage })
     const bob = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
     })
     const carol = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
@@ -296,13 +302,20 @@ test('every durable loss settlement write preserves effects with an open own com
       createHubTransport: () => wire.openTransport(),
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
     })
     const interrupted = createCrashingStorage(storage)
-    let bob = await createDevice({ ...common, identity, storage: interrupted.storage })
+    let bob = await createDevice({
+      hubs: unpacedHubs(),
+      ...common,
+      identity,
+      storage: interrupted.storage,
+    })
     const carol = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
@@ -359,11 +372,21 @@ test('every durable loss settlement write preserves effects with an open own com
         commitLost: hook,
       }
       const initial = crash.writes()
-      bob = await createDevice({ ...common, identity, storage: crash.storage, hooks }).catch(
-        async () => {
-          return await createDevice({ ...common, identity, storage: await world.open(), hooks })
-        },
-      )
+      bob = await createDevice({
+        hubs: unpacedHubs(),
+        ...common,
+        identity,
+        storage: crash.storage,
+        hooks,
+      }).catch(async () => {
+        return await createDevice({
+          hubs: unpacedHubs(),
+          ...common,
+          identity,
+          storage: await world.open(),
+          hooks,
+        })
+      })
       await vi.waitFor(
         async () => {
           if (boundary > 0 && crash.writes() >= initial + boundary) return
@@ -386,7 +409,13 @@ test('every durable loss settlement write preserves effects with an open own com
       const effect = await (await storage.device(storage.base)).hubs.getServerDID('settled-effect')
       if (effect === '1') expect(durable?.receipts).toEqual([])
       await bob.dispose().catch(() => {})
-      bob = await createDevice({ ...common, identity, storage: await world.open(), hooks })
+      bob = await createDevice({
+        hubs: unpacedHubs(),
+        ...common,
+        identity,
+        storage: await world.open(),
+        hooks,
+      })
       await vi.waitFor(
         async () => {
           expect(
@@ -416,6 +445,7 @@ test('rejoin clears a stalled encrypted message from the previous membership', a
     createHubTransport: () => wire.openTransport(),
   }
   const alice = await createDevice({
+    hubs: unpacedHubs(),
     ...common,
     identity: await deviceIdentity(),
     storage: await createMemoryDeviceWorld().open(),
@@ -427,7 +457,12 @@ test('rejoin clears a stalled encrypted message from the previous membership', a
     if (refuse) throw new Error('opened message storage unavailable')
     return await store(scope)
   }
-  const bob = await createDevice({ ...common, identity: await deviceIdentity(), storage })
+  const bob = await createDevice({
+    hubs: unpacedHubs(),
+    ...common,
+    identity: await deviceIdentity(),
+    storage,
+  })
   cleanup.push(
     () => alice.dispose(),
     () => bob.dispose(),

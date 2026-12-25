@@ -63,7 +63,24 @@ test('comparison reports role changes, simultaneous additions and removals, and 
   ])
   expect(change?.selfRemoved).toBe(false)
   after.members = []
+  after.ownDID = null
   expect(compareSnapshots({ before, after })?.selfRemoved).toBe(true)
+})
+
+test('a device that returned on another leaf is still a member', async () => {
+  const real = await createRealGroup(2, 'snapshot-own-leaf')
+  const before = snapshotOf(real.committer.handle)
+  const [self, , last] = before.members
+  if (self == null || last == null) throw new Error('Missing fixture members')
+  const moved = { ...self, leafIndex: last.leafIndex + 1 }
+  const after = { ...before, epoch: before.epoch + 1, members: [...before.members.slice(1), moved] }
+  expect(compareSnapshots({ before, after })).toMatchObject({
+    added: [moved],
+    removed: [self],
+    selfRemoved: false,
+  })
+  const replaced = { ...after, ownDID: last.id }
+  expect(compareSnapshots({ before, after: replaced })?.selfRemoved).toBe(true)
 })
 
 test('an epoch change alone is surfaced', async () => {

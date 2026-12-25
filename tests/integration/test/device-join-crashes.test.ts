@@ -9,7 +9,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -54,6 +54,7 @@ for (const anchored of [false, true]) {
           },
         }
         const alice = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity: aliceIdentity,
           storage: operation === 'invite' ? crash.storage : otherStorage,
@@ -70,6 +71,7 @@ for (const anchored of [false, true]) {
               : undefined,
         })
         const bob = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity: bobIdentity,
           storage: operation === 'join' ? crash.storage : otherStorage,
@@ -110,6 +112,7 @@ for (const anchored of [false, true]) {
         }
         await (operation === 'invite' ? alice.dispose() : bob.dispose()).catch(() => {})
         const restored = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity: operation === 'invite' ? aliceIdentity : bobIdentity,
           storage: reopened,

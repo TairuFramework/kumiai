@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 
 import type { DeviceGroupCommits } from './commits.js'
+import { isCreatorManaged } from './creator-managed.js'
 import type { CreateDeviceParams, DeviceEventMap, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import {
@@ -12,6 +13,7 @@ import {
 import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import { sameHubChange } from './hub-move-record.js'
+import { moveCursor } from './proven-state.js'
 import type { GroupRecord, HubChange, LogSource } from './records.js'
 import type { TaskScope } from './tasks.js'
 import { withTimeout } from './timeout.js'
@@ -43,6 +45,7 @@ export type SwitchGroupParams<TScope, Protocols extends DeviceProtocols> = {
   release(): void
   verify?(tx: TScope): Promise<void>
 }
+type MovedCursorParams<TScope> = { tx: TScope; groupID: string; logSource: string }
 export type RefuseSendsParams = {
   groupID: string
   commits: DeviceGroupCommits
@@ -68,6 +71,13 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
   failed,
 }: HubSwitchParams<TScope, Protocols>): HubSwitch<TScope, Protocols> {
   const { storage } = device
+  const readMovedCursor = async ({ tx, groupID, logSource }: MovedCursorParams<TScope>) => {
+    const row = await (await storage.store(tx)).get(groupID)
+    if (row == null || row.deleted)
+      throw DeviceErrors.create('GROUP_HANDLE_MISSING', { message: 'Group state missing' })
+    const cursor = await (await storage.group(tx, groupID)).appOutbox.getCommitCursor()
+    return moveCursor({ cursor, epoch: Number(row.serialized.epoch), logSource })
+  }
   const switchSource = ({
     expected,
     hubURL,
@@ -95,7 +105,12 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
           (await ports.recoveryJournal.get()) != null
         )
           throw new GroupRecordConflictError(groupID)
+        const mayMissCommits = isCreatorManaged(record) && record.designatedHubURL != null
+        const cursor = mayMissCommits
+          ? await readMovedCursor({ tx, groupID, logSource: source.logSource })
+          : null
         await storage.detachSource(tx, groupID)
+        if (cursor != null) await ports.appOutbox.putCommitCursor(cursor)
         await store.presence.deleteAnnouncement({
           groupID,
           memberDID: normalizeDID(device.identity.id),

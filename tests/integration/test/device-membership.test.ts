@@ -9,7 +9,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -71,6 +71,7 @@ for (const anchored of [false, true]) {
       },
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
@@ -78,7 +79,12 @@ for (const anchored of [false, true]) {
     cleanup.push(() => alice.dispose())
     const a = await alice.createGroup({ hub: 'https://hub.example/', anchored })
     const open = async () => {
-      const device = await createDevice({ ...common, identity, storage: await world.open() })
+      const device = await createDevice({
+        hubs: unpacedHubs(),
+        ...common,
+        identity,
+        storage: await world.open(),
+      })
       cleanup.push(() => device.dispose())
       return device
     }
@@ -150,11 +156,13 @@ for (const anchored of [false, true]) {
         }
         const aliceIdentity = await deviceIdentity()
         const alice = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity: aliceIdentity,
           storage: await createMemoryDeviceWorld().open(),
         })
         const bob = await createDevice({
+          hubs: unpacedHubs(),
           ...common,
           identity,
           storage: crash.storage,
@@ -246,7 +254,12 @@ for (const anchored of [false, true]) {
         if (row.operation !== 'dispatch') expect(effect).toBe(committed ? 'applied' : null)
         expect(stored?.deleted === true).toBe(row.operation === 'forget' && committed)
         await bob.dispose().catch(() => {})
-        const restored = await createDevice({ ...common, identity, storage: reopened })
+        const restored = await createDevice({
+          hubs: unpacedHubs(),
+          ...common,
+          identity,
+          storage: reopened,
+        })
         if (committed && row.operation === 'rejoin')
           expect((await restored.group(a.id)?.snapshot())?.members).toHaveLength(2)
         if (committed && row.operation === 'forget') expect(restored.group(a.id)).toBeUndefined()
@@ -291,6 +304,7 @@ for (const anchored of [false, true]) {
       },
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: aliceIdentity,
       storage: await createMemoryDeviceWorld().open(),
@@ -374,6 +388,7 @@ for (const anchored of [false, true]) {
         },
       }
       const alice = await createDevice({
+        hubs: unpacedHubs(),
         ...common,
         identity: await deviceIdentity(),
         storage: await createMemoryDeviceWorld().open(),
@@ -381,6 +396,7 @@ for (const anchored of [false, true]) {
       cleanup.push(() => alice.dispose())
       let losses = 0
       const bob = await createDevice({
+        hubs: unpacedHubs(),
         ...common,
         identity: await deviceIdentity(),
         storage,
@@ -472,11 +488,17 @@ for (const anchored of [false, true]) {
       },
     }
     const alice = await createDevice({
+      hubs: unpacedHubs(),
       ...common,
       identity: await deviceIdentity(),
       storage: await createMemoryDeviceWorld().open(),
     })
-    const bob = await createDevice({ ...common, identity: await deviceIdentity(), storage })
+    const bob = await createDevice({
+      hubs: unpacedHubs(),
+      ...common,
+      identity: await deviceIdentity(),
+      storage,
+    })
     cleanup.push(
       () => alice.dispose(),
       () => bob.dispose(),
@@ -520,6 +542,7 @@ for (const downgrade of [false, true]) {
       const wire = wires[index]
       if (wire == null) throw new Error('Missing hub')
       const device = await createDevice({
+        hubs: unpacedHubs(),
         ...common,
         identity: await deviceIdentity(),
         storage: await createMemoryDeviceWorld().open(),
@@ -558,6 +581,7 @@ test('a removal demotes an admin once and a custom build cannot leave the role',
   const open = async () => {
     const identity = await deviceIdentity()
     const device = await createDevice({
+      hubs: unpacedHubs(),
       identity,
       storage: await createMemoryDeviceWorld().open(),
       runtime: createRuntime({
@@ -643,6 +667,7 @@ for (const anchored of [false, true]) {
       }
       const aliceIdentity = await deviceIdentity()
       const alice = await createDevice({
+        hubs: unpacedHubs(),
         ...common,
         identity: aliceIdentity,
         storage: await createMemoryDeviceWorld().open(),
@@ -721,6 +746,7 @@ for (const anchored of [false, true]) {
       const changes: Array<boolean> = []
       const left: Array<string> = []
       const restarted = await createDevice({
+        hubs: unpacedHubs(),
         ...common,
         identity,
         storage: await world.open(),

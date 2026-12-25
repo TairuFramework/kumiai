@@ -1,4 +1,5 @@
 import {
+  buildCurrentGroupAnchorExtension,
   type CreateGroupResult,
   commitLedgerEntries,
   createGroup,
@@ -7,6 +8,7 @@ import {
 import { createHubAnchoredGroup } from '@kumiai/mls-rpc'
 import { toB64U } from '@sozai/codec'
 
+import { refuseAnchored } from './creator-managed.js'
 import type {
   CreateDeviceGroupParams,
   CreateDeviceParams,
@@ -40,6 +42,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
     const groupID = input.groupID ?? toB64U(params.runtime.getRandomValues(new Uint8Array(24)))
     const hubURL = input.hub == null ? null : hubs.canonical(input.hub)
     const anchored = hubURL != null && input.anchored !== false
+    if (anchored && input.creatorManaged === true) refuseAnchored()
     if (anchored && params.controllerSigner == null) throw new ControllerSignerMissingError()
     let source: LogSource | null = null
     if (anchored && hubURL != null) {
@@ -136,7 +139,22 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
           })
         return saved
       }
-      return await persist(await createGroup(creation))
+      return await persist(
+        await createGroup({
+          ...creation,
+          ...(input.creatorManaged === true
+            ? {
+                extensions: [
+                  buildCurrentGroupAnchorExtension({
+                    creatorDID: params.identity.id,
+                    creatorManaged: true,
+                    runtime: params.runtime,
+                  }),
+                ],
+              }
+            : {}),
+        }),
+      )
     })
 
     return record

@@ -8,7 +8,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { wireFixture } from './fixtures/delegated-recovery.js'
-import { deviceIdentity } from './fixtures/device.js'
+import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
 type Incoming = AnyServerMessageOf<HubProtocol>
 type Outgoing = AnyClientMessageOf<HubProtocol>
@@ -82,6 +82,7 @@ for (const anchored of [false, true]) {
     const open = async (committer: boolean) => {
       const identity = await deviceIdentity()
       const device = await createDevice({
+        hubs: unpacedHubs(),
         identity,
         storage: await createMemoryDeviceWorld().open(),
         runtime: createRuntime({

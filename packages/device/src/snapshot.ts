@@ -8,6 +8,7 @@ export type GroupSnapshot = ControlSnapshot & {
   epoch: number
   members: Array<GroupMember>
   ownDID: string | null
+  removedDIDs: Set<string>
 }
 
 export type SnapshotChange = {
@@ -41,6 +42,7 @@ export function snapshotOf(handle: GroupHandle): GroupSnapshot {
         return binding == null ? [] : [[did, binding] as const]
       }),
     ),
+    removedDIDs: new Set(handle.removedDIDs),
     revokedDIDs: new Set(handle.revokedDevices().map(({ device }) => normalizeDID(device))),
     terminalRevokedDIDs: new Set(
       [...handle.registry.devices]
@@ -58,6 +60,7 @@ export function snapshotOf(handle: GroupHandle): GroupSnapshot {
 export type CompareSnapshotsParams = { before: GroupSnapshot; after: GroupSnapshot }
 
 export function compareSnapshots({ before, after }: CompareSnapshotsParams): SnapshotChange | null {
+  const { ownDID } = before
   const key = (member: GroupMember) => JSON.stringify([normalizeDID(member.id), member.leafIndex])
   const oldMembers = new Set(before.members.map(key))
   const newMembers = new Set(after.members.map(key))
@@ -97,12 +100,6 @@ export function compareSnapshots({ before, after }: CompareSnapshotsParams): Sna
           !oldEntries.has(entry.entryID) && !entry.verified.entry.type.startsWith('kumiai.'),
       )
       .map((entry) => entry.verified),
-    selfRemoved:
-      before.ownDID != null &&
-      before.members.some(
-        (member) =>
-          normalizeDID(member.id) === normalizeDID(before.ownDID ?? '') &&
-          !newMembers.has(key(member)),
-      ),
+    selfRemoved: ownDID != null && normalizeDID(after.ownDID ?? '') !== normalizeDID(ownDID),
   })
 }

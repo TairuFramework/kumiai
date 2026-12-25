@@ -13,6 +13,7 @@ export type ConformanceCommitCursor = {
   position: string | null
   epoch: number
   stranded?: true
+  unproven?: true
   authority?: { audience: string; chainID: string; nodeID: string }
 }
 
@@ -61,6 +62,19 @@ export function testAppOutboxConformance(params: AppOutboxConformanceParams): vo
       })
       await outbox.putCommitCursor(null)
       expect(await outbox.getCommitCursor()).toBeNull()
+    })
+    test('a commit cursor keeps its unproven mark', async () => {
+      const outbox = params.createOutbox()
+      const cursor = {
+        source: 'loopback:test',
+        position: '000000000004',
+        epoch: 3,
+        unproven: true as const,
+      }
+      await outbox.putCommitCursor(cursor)
+      expect(await outbox.getCommitCursor()).toEqual(cursor)
+      await outbox.putCommitCursor({ ...cursor, position: null })
+      expect(await outbox.getCommitCursor()).toEqual({ ...cursor, position: null })
     })
     test('commit cursor authority owns nested values', async () => {
       const outbox = params.createOutbox()

@@ -1,5 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
-import { commitLedgerEntries, HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, HUB_ENTRY_TYPE, isGroupCreator, signLedgerEntry } from '@kumiai/mls'
 import { createKeyedQueue } from '@sozai/async'
 
 import type { DeviceGroupCommits } from './commits.js'
@@ -111,6 +111,14 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
       throw DeviceErrors.create('HUB_CHANGE_DENIED', {
         message: 'Only an admin may change the hub',
       })
+    if (snapshot.anchor?.creatorManaged === true) {
+      if (!isGroupCreator(snapshot.anchor, did))
+        throw DeviceErrors.create('HUB_CHANGE_DENIED', {
+          message: 'Only the creator may change the hub',
+        })
+      const refused = activeGroup(groupID).groupCommits.refusal()
+      if (refused != null) throw refused
+    }
     if (record.hubChange != null)
       throw new HubMovePendingError({ groupID, hubURL: record.hubChange.hubURL })
     if (record.designatedHubURL === hubURL) return

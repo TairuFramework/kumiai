@@ -5,6 +5,7 @@ import { raceSignal } from '@sozai/async'
 
 import { decodeCommitRecord } from './commit-record.js'
 import { createDeviceGroupCommits, type DeviceGroupCommits } from './commits.js'
+import { isCreatorManaged } from './creator-managed.js'
 import type {
   CreateDeviceParams,
   DeviceEventMap,
@@ -139,12 +140,19 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     records.set(record.groupID, record)
     locations.set(record.groupID, locationOf(record))
     change(record, {})
+    const creatorManaged = isCreatorManaged(record)
     const commits = createDeviceGroupCommits({
       device: params,
       registry,
       groupID: record.groupID,
+      creatorManaged,
       onReconcile: (): void => runtime.reconcile(),
+      onProof: (state): void => {
+        if (state === 'current') runtime.recovery?.caughtUp()
+        else if (state === 'stranded') load.report(record.groupID, 'unproven')
+      },
       isLogClosed: (): boolean => runtime.status().closed,
+      isRecovering: (): boolean => runtime.recovery?.state().recovery === 'running',
     })
     let presenceSurface: ProtocolSurface<typeof presenceProtocol> | undefined
     const membership = { acceptedAt: params.runtime.monotonicNow() }
@@ -311,6 +319,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             }
             await commits.replay(peer)
             signal.throwIfAborted()
+            if (creatorManaged) return notify()
             const ports = await storage.group(storage.base, record.groupID)
             const cursor = await ports.appOutbox.getCommitCursor()
             signal.throwIfAborted()
@@ -375,6 +384,11 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             onRecovery: (event) => created.recovery?.observe(event),
             onReconcile: () => created.reconcile(),
             ...(record.anchored ? {} : { isLogClosed }),
+            ...(creatorManaged
+              ? {
+                  onUnproven: () => load.report(record.groupID, 'unproven'),
+                }
+              : {}),
             onHubFailure: (error) => {
               if (!signal.aborted) hubFailed(error)
             },
@@ -436,6 +450,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         runtime: params.runtime,
         epoch: () => registry.registry.groupEpoch(record.groupID),
         eligible,
+        isLocal: record.designatedHubURL == null,
+        onAdvanced: () => created.reconcile(),
         run: () =>
           work.run(() =>
             created.run(async (peer) => {

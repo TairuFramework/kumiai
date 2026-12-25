@@ -59,8 +59,9 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   logger?: Logger
 }
 export type CreateDeviceGroupParams = (
-  | { hub: string; anchored?: boolean }
-  | { hub?: never; anchored?: false }
+  | { hub: string; anchored?: boolean; creatorManaged?: never }
+  | { hub: string; anchored: false; creatorManaged: true }
+  | { hub?: never; anchored?: false; creatorManaged?: true }
 ) & {
   groupID?: string
   ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
@@ -81,6 +82,7 @@ export type InviteDetails = {
   appData?: Uint8Array
 }
 export type RemoveParams = {
+  permanent?: true
   controllerChains?: DeviceControllerChains
   ledgerEntries?: Array<string>
   appData?: Uint8Array
@@ -129,6 +131,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   status: 'active' | 'removed'
   forget(): Promise<void>
   anchored: boolean
+  creatorManaged: boolean
   hubURL: string | null
   setHub(params: { hub: string }): Promise<void>
   snapshot(): Promise<GroupSnapshot>
