@@ -1135,6 +1135,27 @@ test('a throwing precondition changes nothing and surfaces its error', async () 
   await f.device.registry.dispose()
 })
 
+test('a handle behind the held one is refused and the precondition leaves no writes', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const behind = await access.read((live) => live.clone())
+  await access.replace({ next: f.candidate, guard: noGuard })
+  const hubURL = 'https://behind.example'
+  const precondition = vi.fn(async (tx: typeof f.storage.base) => {
+    const { hubs } = await f.storage.device(tx)
+    await hubs.setServerDID({ hubURL, expected: null, serverDID: 'written' })
+    return true
+  })
+  access.withPrecondition(behind, precondition)
+  await expect(access.replace({ next: behind, guard: noGuard })).rejects.toMatchObject({
+    reason: 'GROUP_REPLACEMENT_REFUSED',
+  })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await (await f.storage.device(f.storage.base)).hubs.getServerDID(hubURL)).toBeNull()
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
 test('releasing an older registration keeps the newer one', async () => {
   const f = await fixture()
   const access = f.device.access(f.group.groupID)

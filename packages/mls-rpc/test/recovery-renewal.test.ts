@@ -8,6 +8,7 @@ import {
   digestOf,
   epochHeads,
   foldLog,
+  keyTarget,
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
@@ -295,17 +296,19 @@ async function headState({ epoch }: World, log: ControllerLog) {
   return folded.head
 }
 
-async function rotated(f: World, count = 1): Promise<ControllerLog> {
-  const state = await headState(f, f.logOf(count))
+async function rotated(f: World, log = f.logOf(1)): Promise<ControllerLog> {
+  const state = await headState(f, log)
+  const prior = log.chain.at(-1)
+  if (prior == null) throw new Error('Missing chain event')
   const rotation = await createRotate({
     seed: f.epoch.seed,
     profile: 0,
     did: f.epoch.did,
-    prior: f.epoch.inception.event,
+    prior: prior.event,
     state,
     snapshot: snapshotOf({ state }),
   })
-  return { chain: [f.epoch.inception, rotation], events: [] }
+  return { chain: [...log.chain, rotation], events: [] }
 }
 
 type ExcludeSecondParams = { kind: 'removed' | 'denied'; to: Array<Side> }
@@ -458,9 +461,33 @@ test.each([true, false])(
   },
 )
 
+test.each([true, false])(
+  'a retired key that only the own group still denies is refused: %s',
+  async (denied) => {
+    const f = await world()
+    const key = f.epoch.inception.event.k[0]
+    if (key == null) throw new Error('Missing controller key')
+    const log = await rotated(f)
+    const denial = await createRevoke({
+      did: f.epoch.did,
+      head: await headState(f, log),
+      parents: await epochHeads({ did: f.epoch.did, log }),
+      signer: f.epoch.root,
+      target: keyTarget(key),
+    })
+    await f.rejectHeld()
+    await f.publish(denied ? { ...log, events: [denial] } : log, { from: f.helper, to: [f.own] })
+    await f.publish(await rotated(f, log), { from: f.helper })
+    f.offer(await f.rootBinding(f.own.identity, 5))
+    const result = await f.recover({ helper: f.helper, requestID: 'retired-key' })
+    if (denied) expect(result).toEqual({ renewalRequired: true })
+    else candidate(result)
+  },
+)
+
 test('a manager grant that names a newer head of the recovered group is accepted', async () => {
   const f = await world()
-  const log = await rotated(f, 2)
+  const log = await rotated(f, f.logOf(2))
   await f.publish(f.logOf(2), { from: f.helper, to: [f.own] })
   await f.publish(log, { from: f.helper })
   await f.rejectHeld()
