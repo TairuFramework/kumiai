@@ -2,13 +2,16 @@ import { audienceConfirmation } from '@kokuin/capability'
 import {
   type ControllerLog,
   createRemove,
+  createRenew,
+  createRevoke,
   createRotate,
   digestOf,
   epochHeads,
   foldLog,
+  type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
-import { type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
 import * as mls from '@kumiai/mls'
 import {
   attestedTreeTime,
@@ -18,6 +21,7 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
+  type DeviceRecord,
   type DeviceWriteResult,
   type GroupHandle,
   processWelcome,
@@ -25,17 +29,29 @@ import {
   renewLeaf,
   revokeWithProof,
 } from '@kumiai/mls'
-import type { GroupMLS } from '@kumiai/rpc'
-import { afterEach, expect, test, vi } from 'vitest'
+import type { AppliedRecovery, GroupMLS, PendingRecovery } from '@kumiai/rpc'
+import { afterEach, expect, type Mock, test, vi } from 'vitest'
 
 import {
   createGroupMLS,
   createLedgerEntrySlot,
+  type LedgerEntrySlot,
   type RecoveryBindingRequest,
   simpleHandleAccess,
 } from '../src/index.js'
-import { bindingTokens, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
-import { agent, buildEpoch, type EpochMember, timedBinding } from './fixtures/controller.js'
+import {
+  bindingTokens,
+  fixtureOptions,
+  fixtureToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
+import {
+  agent,
+  buildEpoch,
+  type Epoch,
+  type EpochMember,
+  timedBinding,
+} from './fixtures/controller.js'
 import { fixtureHead } from './fixtures/controller-head.js'
 
 afterEach(() => {
@@ -46,10 +62,16 @@ type Side = { identity: MultiKeyIdentity; handle: GroupHandle; mls: GroupMLS }
 type SideParams = {
   identity: MultiKeyIdentity
   handle: GroupHandle
+  entrySlot?: LedgerEntrySlot
   host?: (request: RecoveryBindingRequest) => Promise<ControllerBinding | null>
 }
 
-function createSide({ identity, handle, host }: SideParams): Side {
+function createSide({
+  identity,
+  handle,
+  entrySlot = createLedgerEntrySlot(),
+  host,
+}: SideParams): Side {
   const state = { identity, handle }
   const side: Side = Object.assign(state, {
     mls: createGroupMLS({
@@ -60,7 +82,7 @@ function createSide({ identity, handle, host }: SideParams): Side {
           state.handle = next
         },
       }),
-      entrySlot: createLedgerEntrySlot(),
+      entrySlot,
       ...(host == null
         ? {}
         : {
@@ -93,8 +115,31 @@ async function exchange({ from, to, result }: ExchangeParams): Promise<void> {
 }
 
 type RecoverParams = { helper: Side; requestID: string }
+type GrantParams = { exp?: number; prefix?: Array<SignedEvent> }
+type PublishParams = { from: Side; to?: Array<Side> }
 
-async function world() {
+type World = {
+  now: number
+  epoch: Epoch
+  first: EpochMember
+  second: EpochMember
+  third: EpochMember
+  logOf: (count: number) => ControllerLog
+  held: ControllerBinding
+  grant: (member: EpochMember, age: number, params?: GrantParams) => Promise<ControllerBinding>
+  rootBinding: (identity: MultiKeyIdentity, age: number) => Promise<ControllerBinding>
+  own: Side
+  helper: Side
+  host: Mock<(request: RecoveryBindingRequest) => Promise<ControllerBinding | null>>
+  recover: (params: RecoverParams) => Promise<AppliedRecovery>
+  offer: (binding: ControllerBinding) => void
+  clone: (side: Side) => Side
+  publish: (log: ControllerLog, params: PublishParams) => Promise<void>
+  renew: (binding: ControllerBinding, params: PublishParams) => Promise<void>
+  rejectHeld: () => Promise<void>
+}
+
+async function world(): Promise<World> {
   const now = Math.floor(Date.now() / 1000)
   const epoch = await buildEpoch({ members: 3, renewEvery: now + 10_000 })
   const [first, second, third] = epoch.members
@@ -107,9 +152,13 @@ async function world() {
   const bob = await agent(61)
   const rootBinding = (identity: MultiKeyIdentity, age: number) =>
     timedBinding({ identity, iat: now - age, exp: now + 1000 })
-  const grant = async (member: EpochMember, age: number): Promise<ControllerBinding> => ({
+  const grant = async (
+    member: EpochMember,
+    age: number,
+    { exp = now + 1000, prefix = epoch.log.chain }: GrantParams = {},
+  ): Promise<ControllerBinding> => ({
     id: epoch.did,
-    head: fixtureHead(epoch.log.chain),
+    head: fixtureHead(prefix),
     capabilityDigest: rememberToken(
       stringifyToken(
         await member.identity.signAuthorityToken({
@@ -121,7 +170,7 @@ async function world() {
             res: 'kumiai/mls-leaf',
             cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: bob.writeKey.publicKey }),
             iat: now - age,
-            exp: now + 1000,
+            exp,
             mbr: { add: member.add, g: 0 },
           },
         }),
@@ -153,15 +202,17 @@ async function world() {
     keyPackage: bundle.publicPackage,
     invite,
   })
+  const entrySlot = createLedgerEntrySlot()
   const joined = await processWelcome({
     identity: bob,
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
+    options: { resolveLedgerEntries: entrySlot.resolve },
   })
   let offered: ControllerBinding | null = null
   const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
-  const own = createSide({ identity: bob, handle: joined.group, host })
+  const own = createSide({ identity: bob, handle: joined.group, entrySlot, host })
   const helper = createSide({ identity: alice, handle: added.newGroup })
   const recover = async ({ helper, requestID }: RecoverParams) => {
     const request = await own.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
@@ -171,6 +222,7 @@ async function world() {
     })
   }
   return {
+    now,
     epoch,
     first,
     second,
@@ -187,7 +239,7 @@ async function world() {
       offered = binding
     },
     clone: (side: Side) => createSide({ identity: side.identity, handle: side.handle.clone() }),
-    publish: async (log: ControllerLog, params: { from: Side; to?: Array<Side> }) => {
+    publish: async (log: ControllerLog, params: PublishParams) => {
       const result = await publishControllerLog({
         identity: params.from.identity,
         group: params.from.handle,
@@ -196,7 +248,7 @@ async function world() {
       if (result == null) throw new Error('Missing log commit')
       await exchange({ from: params.from, to: params.to ?? [], result })
     },
-    renew: async (binding: ControllerBinding, params: { from: Side; to?: Array<Side> }) => {
+    renew: async (binding: ControllerBinding, params: PublishParams) => {
       const result = await renewLeaf(
         fixtureOptions({
           identity: params.from.identity,
@@ -216,7 +268,7 @@ async function world() {
   }
 }
 
-function candidate(result: Awaited<ReturnType<GroupMLS['applyRecovery']>>) {
+function candidate(result: AppliedRecovery): PendingRecovery {
   if (result == null || 'renewalRequired' in result) throw new Error('Expected a candidate')
   return result
 }
@@ -238,18 +290,58 @@ function headOf(log: ControllerLog) {
   return { sequence: event.s, digest: digestOf(event) }
 }
 
-async function rotated(f: Awaited<ReturnType<typeof world>>): Promise<ControllerLog> {
-  const folded = await foldLog({ did: f.epoch.did, input: f.logOf(1) })
+async function headState({ epoch }: World, log: ControllerLog) {
+  const folded = await foldLog({ did: epoch.did, input: log })
   if (!folded.ok) throw new Error(folded.reason)
+  return folded.head
+}
+
+async function rotated(f: World, count = 1): Promise<ControllerLog> {
+  const state = await headState(f, f.logOf(count))
   const rotation = await createRotate({
     seed: f.epoch.seed,
     profile: 0,
     did: f.epoch.did,
     prior: f.epoch.inception.event,
-    state: folded.head,
-    snapshot: snapshotOf({ state: folded.head }),
+    state,
+    snapshot: snapshotOf({ state }),
   })
   return { chain: [f.epoch.inception, rotation], events: [] }
+}
+
+type ExcludeSecondParams = { kind: 'removed' | 'denied'; to: Array<Side> }
+
+async function excludeSecond(f: World, { kind, to }: ExcludeSecondParams): Promise<void> {
+  const log = f.logOf(2)
+  const params = {
+    did: f.epoch.did,
+    head: await headState(f, log),
+    parents: await epochHeads({ did: f.epoch.did, log }),
+    signer: f.epoch.root,
+  }
+  const event =
+    kind === 'removed'
+      ? await createRemove({ ...params, add: f.second.add })
+      : await createRevoke({ ...params, target: f.second.identity.id })
+  const built = await revokeWithProof({
+    identity: f.helper.identity,
+    group: f.helper.handle,
+    log: { ...log, events: [...log.events, event] },
+    ...(kind === 'removed'
+      ? { remove: [{ did: f.second.identity.id, add: f.second.add }] }
+      : { deny: [f.second.identity.id] }),
+  })
+  if (built.status !== 'built') throw new Error(`No commit: ${built.status}`)
+  await exchange({ from: f.helper, to, result: built.result })
+}
+
+function denyInOwnGroup(f: World, record: { did: string; reason?: 'reset' }): void {
+  const devices = f.own.handle.registry.devices as Map<string, DeviceRecord>
+  devices.set(normalizeDID(record.did), {
+    controller: normalizeDID(f.epoch.did),
+    status: 'revoked',
+    ...(record.reason == null ? {} : { reason: record.reason }),
+  })
 }
 
 test('a binding from a manager that only the recovered group knows is accepted', async () => {
@@ -275,49 +367,132 @@ test('a binding from a manager that only the recovered group knows is accepted',
   expect(f.host).toHaveBeenCalledTimes(1)
 })
 
-test('a manager that the recovered group does not know ends as renewal-required', async () => {
+test.each(['prepared', 'requested in join'] as const)(
+  'a helper without the manager is passed over and the next one is accepted: %s',
+  async (origin) => {
+    const f = await world()
+    const late = f.clone(f.helper)
+    await f.publish(f.logOf(2), { from: f.helper })
+    await f.rejectHeld()
+    f.host.mockClear()
+    f.offer(await f.grant(f.second, 5))
+    if (origin === 'prepared') await expect(f.own.mls.prepareRecovery()).resolves.toBe('ready')
+    for (const requestID of ['late-1', 'late-2'])
+      await expect(f.recover({ helper: late, requestID })).resolves.toBeNull()
+    candidate(await f.recover({ helper: f.helper, requestID: 'current' }))
+    expect(f.host).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('a manager that no helper knows gives no candidate', async () => {
   const f = await world()
   await f.publish(f.logOf(2), { from: f.helper })
   await f.rejectHeld()
+  f.host.mockClear()
   f.offer(await f.grant(f.third, 5))
-  const checks = vi.spyOn(mls, 'assertRecoveryBinding')
   await expect(f.own.mls.prepareRecovery()).resolves.toBe('ready')
-  await expect(f.recover({ helper: f.helper, requestID: 'unknown-manager' })).resolves.toEqual({
-    renewalRequired: true,
-  })
-  const recovered = checks.mock.calls.filter(([{ group }]) => group !== f.own.handle)
-  expect(recovered.length).toBeGreaterThan(0)
-  expect(recovered.some(([params]) => params.deferMissingMember === true)).toBe(false)
+  for (const requestID of ['unknown-1', 'unknown-2'])
+    await expect(f.recover({ helper: f.helper, requestID })).resolves.toBeNull()
+  expect(f.host).toHaveBeenCalledTimes(1)
 })
 
-test('a manager that the recovered group has removed ends as renewal-required', async () => {
+test.each(['removed', 'denied'] as const)(
+  'a manager that the recovered group has %s ends as renewal-required',
+  async (kind) => {
+    const f = await world()
+    await f.publish(f.logOf(2), { from: f.helper })
+    await excludeSecond(f, { kind, to: [] })
+    await f.rejectHeld()
+    f.offer(await f.grant(f.second, 5))
+    await expect(f.own.mls.prepareRecovery()).resolves.toBe('ready')
+    await expect(f.recover({ helper: f.helper, requestID: 'excluded' })).resolves.toEqual({
+      renewalRequired: true,
+    })
+  },
+)
+
+test.each(['removed', 'denied'] as const)(
+  'a manager that the own group has %s is refused by every helper',
+  async (kind) => {
+    const f = await world()
+    await f.publish(f.logOf(2), { from: f.helper, to: [f.own] })
+    const late = f.clone(f.helper)
+    await excludeSecond(f, { kind, to: [f.own] })
+    await f.rejectHeld()
+    f.offer(await f.grant(f.second, 5))
+    await expect(f.recover({ helper: late, requestID: 'late' })).resolves.toBeNull()
+    await expect(f.recover({ helper: f.helper, requestID: 'current' })).resolves.toEqual({
+      renewalRequired: true,
+    })
+    await expect(f.own.mls.prepareRecovery()).resolves.toBe('renewal-required')
+  },
+)
+
+test('an own device that only the own group denies is refused', async () => {
   const f = await world()
-  const log = f.logOf(2)
-  await f.publish(log, { from: f.helper })
-  const folded = await foldLog({ did: f.epoch.did, input: log })
-  if (!folded.ok) throw new Error(folded.reason)
-  const removal = await createRemove({
-    did: f.epoch.did,
-    head: folded.head,
-    parents: await epochHeads({ did: f.epoch.did, log }),
-    signer: f.epoch.root,
-    add: f.second.add,
-  })
-  const built = await revokeWithProof({
-    identity: f.helper.identity,
-    group: f.helper.handle,
-    log: { ...log, events: [...log.events, removal] },
-    remove: [{ did: f.second.identity.id, add: f.second.add }],
-  })
-  if (built.status !== 'built') throw new Error(`No removal commit: ${built.status}`)
-  await exchange({ from: f.helper, to: [], result: built.result })
   await f.rejectHeld()
-  f.offer(await f.grant(f.second, 5))
-  await expect(f.own.mls.prepareRecovery()).resolves.toBe('ready')
-  await expect(f.recover({ helper: f.helper, requestID: 'removed-manager' })).resolves.toEqual({
-    renewalRequired: true,
-  })
+  f.offer(await f.rootBinding(f.own.identity, 5))
+  denyInOwnGroup(f, { did: f.own.identity.id })
+  await expect(f.recover({ helper: f.helper, requestID: 'denied-device' })).resolves.toBeNull()
 })
+
+test.each([true, false])(
+  'an issuer that only the own group removed with a reset is refused: %s',
+  async (denied) => {
+    const f = await world()
+    const issuer = await agent(71)
+    const trusted = await timedBinding({ identity: issuer, iat: f.now - 20, exp: f.now + 1000 })
+    await f.rejectHeld()
+    f.offer(
+      await timedBinding({
+        identity: f.own.identity,
+        issuer,
+        parent: fixtureToken(trusted.capabilityDigest),
+        iat: f.now - 5,
+        exp: f.now + 500,
+      }),
+    )
+    if (denied) denyInOwnGroup(f, { did: issuer.id, reason: 'reset' })
+    const result = await f.recover({ helper: f.helper, requestID: 'reset-issuer' })
+    if (denied) expect(result).toEqual({ renewalRequired: true })
+    else candidate(result)
+  },
+)
+
+test('a manager grant that names a newer head of the recovered group is accepted', async () => {
+  const f = await world()
+  const log = await rotated(f, 2)
+  await f.publish(f.logOf(2), { from: f.helper, to: [f.own] })
+  await f.publish(log, { from: f.helper })
+  await f.rejectHeld()
+  f.host.mockClear()
+  f.offer(await f.grant(f.second, 5, { prefix: log.chain }))
+  candidate(await f.recover({ helper: f.helper, requestID: 'newer-head' }))
+  expect(f.host).toHaveBeenCalledTimes(1)
+  expect(f.host.mock.calls[0]?.[0].recorded.head).toEqual(headOf(log))
+})
+
+test.each([true, false])(
+  'a manager grant beyond the lease in the own group needs a renewed lease in the recovered group: %s',
+  async (renewed) => {
+    const f = await world()
+    const log = f.logOf(1)
+    const renewal = await createRenew({
+      did: f.epoch.did,
+      head: await headState(f, log),
+      parents: await epochHeads({ did: f.epoch.did, log }),
+      signer: f.epoch.root,
+      add: f.first.add,
+      lease: f.now + 30_000,
+    })
+    if (renewed) await f.publish({ ...log, events: [...log.events, renewal] }, { from: f.helper })
+    await f.rejectHeld()
+    f.offer(await f.grant(f.first, 5, { exp: f.now + 20_000 }))
+    const result = await f.recover({ helper: f.helper, requestID: 'renewed-lease' })
+    if (renewed) candidate(result)
+    else expect(result).toEqual({ renewalRequired: true })
+  },
+)
 
 test('a recovered group behind the own tree time is refused', async () => {
   const f = await world()
@@ -330,6 +505,19 @@ test('a recovered group behind the own tree time is refused', async () => {
   f.host.mockClear()
   f.offer(await f.grant(f.second, 5))
   await expect(f.own.mls.prepareRecovery()).resolves.toBe('ready')
+  await expect(f.recover({ helper: stale, requestID: 'stale-reply' })).resolves.toBeNull()
+  candidate(await f.recover({ helper: f.helper, requestID: 'current-reply' }))
+  expect(f.host).toHaveBeenCalledTimes(1)
+})
+
+test('a known manager does not make up for a recovered group behind the own tree time', async () => {
+  const f = await world()
+  await f.publish(f.logOf(2), { from: f.helper, to: [f.own] })
+  const stale = f.clone(f.helper)
+  await f.renew(await f.rootBinding(f.helper.identity, 10), { from: f.helper, to: [f.own] })
+  await f.rejectHeld()
+  f.host.mockClear()
+  f.offer(await f.grant(f.second, 5))
   await expect(f.recover({ helper: stale, requestID: 'stale-reply' })).resolves.toBeNull()
   candidate(await f.recover({ helper: f.helper, requestID: 'current-reply' }))
   expect(f.host).toHaveBeenCalledTimes(1)

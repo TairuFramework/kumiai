@@ -1,5 +1,5 @@
 import { decodeKey, digestOf } from '@kokuin/controller'
-import { type CryptoOptions, normalizeDID } from '@kokuin/token'
+import { type CryptoOptions, documentDenied, normalizeDID } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
 
@@ -77,6 +77,7 @@ import {
   type DeviceValue,
   denySetOf,
   mayReadmitResetDevice,
+  recordedKeyDenials,
   registryApply,
 } from './registry.js'
 import { assertNewerBinding, bindingIssuedAt, stalePairedAdd } from './stale-leaf.js'
@@ -361,6 +362,33 @@ function replacesRevokedIssuer({
   )
 }
 
+type AssertSuccessorParams = {
+  tokens: TokenLookup
+  group: GroupHandle
+  leaf: LeafCredentialFacts
+  previous: LeafCredentialFacts
+}
+
+function assertSuccessor({ tokens, group, leaf, previous }: AssertSuccessorParams): void {
+  const next = identity(leaf)
+  const old = identity(previous)
+  const binding = next.controller
+  if (
+    next.id !== old.id ||
+    next.longForm !== old.longForm ||
+    !equalBytes(leaf.signaturePublicKey, previous.signaturePublicKey) ||
+    (old.controller != null && (binding == null || binding.id !== old.controller.id))
+  )
+    throw new LeafBindingError('identity-change')
+  if (
+    binding != null &&
+    old.controller != null &&
+    bindingIssuedAt(binding, tokens) < bindingIssuedAt(old.controller, tokens) &&
+    !replacesRevokedIssuer({ tokens, group, binding, old: old.controller })
+  )
+    throw new LeafBindingError('renewal-order')
+}
+
 type CheckBindingParams = {
   group: GroupHandle
   leaf: LeafCredentialFacts
@@ -415,23 +443,7 @@ async function checkBinding({
   const record = full ? registry?.devices.get(normalizeDID(parsed.id)) : undefined
   if (record != null && (binding == null || normalizeDID(binding.id) !== record.controller))
     throw new LeafBindingError('controller-mismatch')
-  if (previous != null) {
-    const old = identity(previous)
-    if (
-      parsed.id !== old.id ||
-      parsed.longForm !== old.longForm ||
-      !equalBytes(leaf.signaturePublicKey, previous.signaturePublicKey) ||
-      (old.controller != null && (binding == null || binding.id !== old.controller.id))
-    )
-      throw new LeafBindingError('identity-change')
-    if (
-      binding != null &&
-      old.controller != null &&
-      bindingIssuedAt(binding, tokens) < bindingIssuedAt(old.controller, tokens) &&
-      !replacesRevokedIssuer({ tokens, group, binding, old: old.controller })
-    )
-      throw new LeafBindingError('renewal-order')
-  }
+  if (previous != null) assertSuccessor({ tokens, group, leaf, previous })
   if (binding == null) return
   checkHolderEvidence({
     tokens,
@@ -1247,7 +1259,6 @@ export type AssertRecoveryBindingParams = YieldOptions & {
   identity: MLSIdentity
   controller: ControllerBinding
   deferMissingMember?: boolean
-  controllerHeadCache?: ControllerHeadCache
 }
 
 /** @internal */
@@ -1256,7 +1267,7 @@ export async function assertRecoveryBinding(
 ): Promise<{ deferred: boolean }> {
   const deferredMembers = params.deferMissingMember === true ? new Set<DeferredMember>() : undefined
   const { group, identity: ownIdentity, controller } = params
-  const controllerHeadCache = params.controllerHeadCache ?? createControllerHeadCache()
+  const controllerHeadCache = createControllerHeadCache()
   const tokens: TokenLookup = {
     held: group.tokenLookup().held,
     carried: tokenSetOf(params.capabilityTokens ?? []),
@@ -1324,6 +1335,57 @@ export async function assertRecoveryBinding(
   )
     throw new LeafBindingError('history-horizon')
   return { deferred }
+}
+
+export type AssertReplacementBindingParams = YieldOptions & {
+  capabilityTokens: Array<string>
+  group: GroupHandle
+  identity: MLSIdentity
+  controller: ControllerBinding
+}
+
+/** @internal */
+export async function assertReplacementBinding(
+  params: AssertReplacementBindingParams,
+): Promise<void> {
+  const { group, identity: ownIdentity, controller } = params
+  const tokens: TokenLookup = {
+    held: group.tokenLookup().held,
+    carried: tokenSetOf(params.capabilityTokens),
+  }
+  const index = group.findMemberLeafIndex(normalizeDID(ownIdentity.id))
+  if (index == null) throw new LeafBindingError('identity-change')
+  const { old, leaf } = candidateIdentity({
+    state: engineStateFor(group),
+    index,
+    identity: ownIdentity,
+    controller,
+  })
+  assertSuccessor({ tokens, group, leaf: leafFacts(leaf), previous: leafFacts(old) })
+  if (controller.capabilityDigest == null) return
+  const read = (digest: string) => readCapability(resolveToken({ digest, lookup: tokens }))
+  const capability = read(controller.capabilityDigest)
+  const evidence = [
+    capability,
+    ...[capability.payload.capDigest, controller.holderGrantDigest].flatMap((digest) =>
+      digest == null ? [] : [read(digest)],
+    ),
+  ]
+  const denied = denySetOf(group.registry)
+  const deniedKeys = await recordedKeyDenials({
+    registry: group.registry,
+    controllerID: controller.id,
+    crypto: group.crypto,
+    yield: params.yield,
+  })
+  for (const { header, payload } of evidence) {
+    if (
+      documentDenied({ deny: denied, did: payload.iss }) ||
+      (normalizeDID(payload.iss) === normalizeDID(controller.id) &&
+        deniedKeys.has(header.kid ?? ''))
+    )
+      throw new LeafBindingError('denied-issuer')
+  }
 }
 
 export type RecordedController = { head: ControllerHeadRef | null; generation: number }
