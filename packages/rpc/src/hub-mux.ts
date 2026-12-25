@@ -1,3 +1,4 @@
+import { RequestTimeoutError } from '@enkaku/client'
 import type { BroadcastBus } from '@kumiai/broadcast'
 import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type {
@@ -10,7 +11,7 @@ import type {
   LogHub,
   MailboxHub,
 } from '@kumiai/hub-tunnel'
-import { raceSignal } from '@sozai/async'
+import { onAbort, raceSignal } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 import { createRuntime, type Now } from '@sozai/runtime'
 
@@ -28,6 +29,8 @@ export type SubscribeFailure = {
 const DEFAULT_SUBSCRIBE_RETRY_DELAYS_MS: ReadonlyArray<number> = [100, 500, 2_000, 10_000]
 
 const DEFAULT_ACK_TTL_MS = 60_000
+
+const DEFAULT_ANSWER_TIMEOUT_MS = 30_000
 
 export type ReceiveLaneEnded = {
   error?: unknown
@@ -63,6 +66,7 @@ export type HubMuxParams = {
   subscribeRetryDelaysMs?: ReadonlyArray<number>
   assertPublishing?: (publication: MuxPublishParams) => void
   ackTTLMs?: number
+  answerTimeoutMs?: number
 }
 
 export type InboundListener = (message: StoredMessage, ack: () => void) => void
@@ -171,6 +175,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const onReceiveEnded = params.onReceiveEnded ?? warnReceiveEnded
   const retryDelaysMs = params.subscribeRetryDelaysMs ?? DEFAULT_SUBSCRIBE_RETRY_DELAYS_MS
   const ackTTLMs = params.ackTTLMs ?? DEFAULT_ACK_TTL_MS
+  const answerTimeoutMs = params.answerTimeoutMs ?? DEFAULT_ANSWER_TIMEOUT_MS
 
   const listeners = new Map<string, Set<InboundListener>>()
   const refcount = new Map<string, number>()
@@ -364,12 +369,31 @@ export function createHubMux(params: HubMuxParams): HubMux {
     for (const topicID of refused) rearmTopic(topicID)
   }
 
-  const whenAsked = ({ ready, proofWait, proofWaiters }: AskingSubscription): Promise<void> => {
+  const whenAsked = ({
+    ready,
+    abort,
+    proofWait,
+    proofWaiters,
+  }: AskingSubscription): Promise<void> => {
     if (proofWait?.isPending()) return Promise.reject(proofWait)
     return new Promise((resolve, reject) => {
-      proofWaiters.add(reject)
+      const stop = () => {
+        clearTimeout(timer)
+        detach()
+        proofWaiters.delete(refuse)
+      }
+      const refuse = (error: Error) => {
+        stop()
+        reject(error)
+      }
+      const timer = setTimeout(
+        () => refuse(new RequestTimeoutError('hub/v1/subscribe', answerTimeoutMs)),
+        answerTimeoutMs,
+      )
+      const detach = onAbort(abort.signal, () => clearTimeout(timer))
+      proofWaiters.add(refuse)
       void ready.then(() => {
-        proofWaiters.delete(reject)
+        stop()
         resolve()
       })
     })
