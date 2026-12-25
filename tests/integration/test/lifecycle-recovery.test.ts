@@ -13,6 +13,7 @@ import {
   joinGroupExternal,
   parseMLSCredentialIdentity,
   processWelcome,
+  recordedController,
   renewLeaf,
   revokeWithProof,
   signLedgerEntry,
@@ -301,6 +302,7 @@ test('recovery replaces an expired cached binding with one host call', async () 
   let fresh: ControllerBinding
   const host = vi.fn(async () => fresh)
   const s = await setup(host)
+  const recorded = await recordedController(s.bobGroup())
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
   fresh = await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
   expect(await s.mls.prepareRecovery()).toBe('ready')
@@ -339,7 +341,9 @@ test('recovery replaces an expired cached binding with one host call', async () 
     groupID: 'lifecycle-recovery',
     controllerID: fixture.controllerID,
     current: s.cached,
+    recorded,
   })
+  expect(recorded).toMatchObject({ head: { sequence: 0 }, generation: 0 })
   expect(await s.mls.prepareRecovery()).toBe('ready')
   expect(host).toHaveBeenCalledTimes(1)
 })
