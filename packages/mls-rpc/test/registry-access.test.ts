@@ -28,8 +28,10 @@ import {
   createRegistryHandleAccess,
   GroupHandleRegistry,
   type GroupStatePrecondition,
+  type GroupStateScopes,
   guardedReplace,
   NoPublishedAdmissionError,
+  type RegistryHandleAccessParams,
 } from '@kumiai/mls-rpc'
 import {
   createMemoryGroupStateWorld,
@@ -614,7 +616,7 @@ test('composed adoption refuses a candidate that lost a denial learnt meanwhile'
 })
 
 type PreconditionSetupParams = Pick<
-  Parameters<typeof createRegistryHandleAccess<MemoryScope>>[0],
+  RegistryHandleAccessParams<MemoryScope>,
   'precondition' | 'adoptHandle'
 >
 
@@ -808,6 +810,87 @@ test('a failed reload keeps the original error and drops the cached state', asyn
     dropped: Promise.reject(new Error('reload failed')),
   }))
   await expect(f.access.replace({ next, guard: noGuard })).rejects.toBe(failure)
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+const writtenID = 'written-by-precondition'
+
+function writingPrecondition(scopes: GroupStateScopes<MemoryScope>, result: boolean) {
+  return vi.fn<GroupStatePrecondition<MemoryScope>>(async (tx, next) => {
+    const saved = await (await scopes.store(tx)).save({
+      groupID: writtenID,
+      serialized: serializeGroupState(next),
+      stateVersion: 0,
+      expected: null,
+    })
+    expect(saved).toBe(true)
+    return result
+  })
+}
+
+async function hasWritten(scopes: GroupStateScopes<MemoryScope>): Promise<boolean> {
+  return (await (await scopes.store(scopes.base)).get(writtenID)) != null
+}
+
+test.each(['host', 'added'] as const)(
+  'a refused precondition leaves no writes: %s',
+  async (origin) => {
+    const f = await preconditionSetup({
+      precondition: () => (tx, next) => precondition(tx, next),
+    })
+    const passing = async () => true
+    const refusing = writingPrecondition(f.scopes, false)
+    const precondition = origin === 'host' ? refusing : passing
+    const next = await f.candidate('next')
+    if (origin === 'added') f.access.withPrecondition(next, refusing)
+    await expect(f.access.replace({ next, guard: noGuard })).rejects.toMatchObject({
+      reason: 'GROUP_STATE_PRECONDITION_REFUSED',
+    })
+    expect(refusing).toHaveBeenCalledTimes(1)
+    expect(await hasWritten(f.scopes)).toBe(false)
+    expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+  },
+)
+
+test("in the caller's own transaction the caller decides about a refused precondition", async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const replaceIn = async (tx: MemoryScope) => {
+    const access = createRegistryHandleAccess({
+      registry: f.registry,
+      groupID: f.groupID,
+      scope: tx,
+      initialEpoch: 0,
+    })
+    access.withPrecondition(next, writingPrecondition(f.scopes, false))
+    await access.replace({ next, guard: noGuard })
+  }
+  const refused = { reason: 'GROUP_STATE_PRECONDITION_REFUSED' }
+  await expect(f.scopes.withTransaction(f.scopes.base, replaceIn)).rejects.toMatchObject(refused)
+  expect(await hasWritten(f.scopes)).toBe(false)
+  await f.scopes.withTransaction(f.scopes.base, async (tx) => {
+    await expect(replaceIn(tx)).rejects.toMatchObject(refused)
+  })
+  expect(await hasWritten(f.scopes)).toBe(true)
+  expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+})
+
+test('a handle behind the held one fails with its own reason before the precondition runs', async () => {
+  const f = await preconditionSetup()
+  const behind = await f.registry.readHandle({ groupID: f.groupID, fn: (live) => live.clone() })
+  await f.access.replace({ next: await f.candidate('next'), guard: noGuard })
+  const precondition = writingPrecondition(f.scopes, true)
+  const release = f.access.withPrecondition(behind, precondition)
+  const guard = vi.fn(noGuard)
+  await expect(f.access.replace({ next: behind, guard })).rejects.toMatchObject({
+    reason: 'GROUP_HANDLE_BEHIND',
+    message: expect.stringContaining('behind'),
+  })
+  expect(guard).toHaveBeenCalledTimes(1)
+  expect(precondition).not.toHaveBeenCalled()
+  expect(await hasWritten(f.scopes)).toBe(false)
+  release()
+  await expect(f.access.replace({ next: behind, guard })).resolves.toBeUndefined()
   expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
 })
 

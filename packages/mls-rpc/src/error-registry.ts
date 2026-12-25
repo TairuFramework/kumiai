@@ -6,4 +6,5 @@ export const GroupStateErrors = defineErrors('KM', {
   GROUP_HANDLE_CONFLICT: 'conflict',
   GROUP_STATE_STALE: 'conflict',
   GROUP_STATE_PRECONDITION_REFUSED: 'conflict',
+  GROUP_HANDLE_BEHIND: 'conflict',
 })

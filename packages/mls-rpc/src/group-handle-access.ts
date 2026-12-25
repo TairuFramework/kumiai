@@ -76,26 +76,36 @@ export function createRegistryHandleAccess<TScope>(
               passed = tx !== scope
               return true
             }
-      let replaced = true
       try {
         if (params.adoptHandle != null)
           await params.adoptHandle({ handle: next, guard, precondition })
         else
-          replaced = await registry.replaceHandle({
+          await registry.replaceHandle({
             groupID,
             handle: next,
             scope,
-            precondition,
-            guard,
+            ...(precondition == null
+              ? { guard }
+              : {
+                  guard: async (live) => {
+                    await guard(live)
+                    if (next.epoch < live.epoch)
+                      throw GroupStateErrors.create('GROUP_HANDLE_BEHIND', {
+                        message: `Replacement handle for group ${groupID} is behind the held one`,
+                      })
+                  },
+                  precondition: async (tx, handle) => {
+                    if (await precondition(tx, handle)) return true
+                    throw GroupStateErrors.create('GROUP_STATE_PRECONDITION_REFUSED', {
+                      message: 'Group state precondition refused',
+                    })
+                  },
+                }),
           })
       } catch (error) {
         if (passed) await settleStoredState()
         throw error
       }
-      if (precondition != null && !replaced)
-        throw GroupStateErrors.create('GROUP_STATE_PRECONDITION_REFUSED', {
-          message: 'Group state precondition refused',
-        })
     },
     open: ({ fn }) => registry.openStaged(groupID, fn),
   }
