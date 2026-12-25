@@ -21,6 +21,7 @@ import { createHubIdentityResolver } from './hub-identity.js'
 import { checkHubConnection, createHubRegistry } from './hub-registry.js'
 import { createHubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
+import { HUB_REQUEST_TIMEOUT_MS } from './timeout.js'
 
 export function createDeviceHubConnections<TScope, Protocols extends DeviceProtocols>(
   params: CreateDeviceParams<TScope, Protocols> & {
@@ -292,6 +293,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
           authenticatedHub: {
             identity: params.identity,
             crypto: params.crypto,
+            requestTimeoutMs: params.requestTimeoutMs ?? HUB_REQUEST_TIMEOUT_MS,
             getHubDID: () => pins.get(hubURL),
             resolveHubDID: async (signal) => {
               knownBeforeResolve = firstOpening

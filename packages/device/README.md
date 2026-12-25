@@ -234,6 +234,12 @@ The application decides which identities and topics it trusts.
 Unanchored groups do not require chain support.
 All device leases use the `authenticatedHub` form, including unanchored groups.
 
+A hub that accepts a request but never answers must not block a group for ever. A request without an answer ends after `requestTimeoutMs`, 120 seconds by default.
+Set it on `createDevice`, or on `createHubRegistry`, where it applies to every connection of that registry and replaces the value of the device.
+Devices that share a connection use the value of the first one, unless the registry sets one. A custom `hubs` registry receives the value in `authenticatedHub` and must pass it on.
+The limit covers single requests only. The channel that receives messages stays open for as long as the connection lives.
+A commit whose publish times out may still have reached the hub: the command rejects with category `outcomeUnknown`, and the device settles it in the background. Do not repeat it before `stateChanged` or `commitLost` reports its outcome.
+
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
 refuses every call, and is never used to connect again. Each opening takes its identity, addresses and callbacks from one live lease. A refused connection is handled by a lease that is still live.

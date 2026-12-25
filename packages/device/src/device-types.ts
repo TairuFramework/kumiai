@@ -42,6 +42,7 @@ export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> &
 export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   presence?: PresenceProfile
   hubs?: HubRegistry
+  requestTimeoutMs?: number
   addresses?: HubAddresses
   createHubTransport?: (params: {
     dialURL: string

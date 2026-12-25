@@ -44,6 +44,7 @@ export const DeviceErrors = defineErrors('KM', {
   HUB_REQUIRED: 'unsupported',
   HUB_CHAINS_UNSUPPORTED: 'unsupported',
   HUB_INFO_UNSUPPORTED: 'unsupported',
+  HUB_TIMEOUT_INVALID: 'invalid',
   HUB_STORE_MISMATCH: 'conflict',
   HUB_URL_INVALID: 'invalid',
   HUB_ADDRESS_MISSING: 'notFound',

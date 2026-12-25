@@ -31,6 +31,7 @@ import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
 import { createTaskScope } from './tasks.js'
+import { checkRequestTimeout } from './timeout.js'
 import { createDeviceTunnelSlots } from './tunnel-limits.js'
 import { checkTunnelDefinitions } from './tunnels.js'
 
@@ -48,6 +49,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       throw DeviceErrors.create('PROTOCOL_RESERVED', { message: `Reserved protocol: ${name}` })
   }
   checkTunnelDefinitions(params.tunnels ?? {})
+  checkRequestTimeout(params.requestTimeoutMs)
   const { storage } = params
   const work = createTaskScope()
   const joining = new Set<string>()
