@@ -228,6 +228,20 @@ test.each(kinds)(
   },
 )
 
+test('an event that ingest drops is missing in the recorded log', async () => {
+  const add: SignedEvent<AddEvent> = { ...missing.event, sigs: [] }
+  const { group, identity } = await setup({ log: { ...knownLog(), events: [known.event, add] } })
+  const recorded = group.registry.controllers.get(normalizeDID(epoch.did))?.recordedLog
+  expect(recorded?.events.map(({ event }) => digestOf(event))).toEqual([known.add])
+  const controller = await replacement({ kind: 'capability', identity })
+  await expect(check({ group, identity, controller })).rejects.toMatchObject({
+    detail: 'member-unavailable',
+  })
+  await expect(check({ group, identity, controller, deferMissingMember: true })).resolves.toEqual({
+    deferred: true,
+  })
+})
+
 test.each(kinds)('a known membership is judged in full: %s', async (kind) => {
   const { group, identity } = await setup({ kind, iat: 0, log: epoch.log })
   const controller = await replacement({ kind, identity })
