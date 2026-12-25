@@ -1,13 +1,12 @@
 import { normalizeDID } from '@kokuin/token'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import { getHubErrorReason } from '@kumiai/hub-protocol'
-import type { LogHub } from '@kumiai/hub-tunnel'
-import { createKeyedQueue } from '@sozai/async'
+import type { HubChainCapability, LogHub } from '@kumiai/hub-tunnel'
+import { createKeyedQueue, onAbort } from '@sozai/async'
 import { fromB64U } from '@sozai/codec'
 
 import { RollbackSuspectedError } from './adoption-errors.js'
 import type { ProvedPosition } from './adoption-types.js'
-import { validateInfo } from './adoption-validation.js'
 import type { AppCursorKey } from './app-cursor.js'
 import type { PendingAppFrame } from './crypto.js'
 import { HubActivationError } from './errors.js'
@@ -20,8 +19,17 @@ export type TopicBindings = {
   guard(topicID: string): Promise<void>
   acknowledge(params: { topicID: string; audience: string; chainID: string }): void
   guardRestored(records: Array<PendingAppFrame>): Promise<void>
+  forget(topicID: string): void
   drained(): Promise<void>
 }
+type Scope = {
+  chain: HubChainCapability
+  audience: string
+  nodeID: string
+  epoch: number
+  revision: number
+}
+type Confirmation = { scope: Scope; isBound: boolean }
 export type TopicBindingsParams = {
   source: string
   identity: HubGroupIdentity
@@ -35,6 +43,16 @@ export type TopicBindingsParams = {
   signal: AbortSignal
 }
 
+function isSameScope(a: Scope, b: Scope): boolean {
+  return (
+    a.chain === b.chain &&
+    a.audience === b.audience &&
+    a.nodeID === b.nodeID &&
+    a.epoch === b.epoch &&
+    a.revision === b.revision
+  )
+}
+
 export function createTopicBindings(params: TopicBindingsParams): TopicBindings {
   const { source, hub, proofs, signal } = params
   const identity = structuredClone(params.identity)
@@ -44,6 +62,18 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
   const evidence = new Map<string, ProvedPosition>()
   const queue = createKeyedQueue<string>()
   const work = new Set<Promise<unknown>>()
+  const confirmations = new Map<string, Confirmation>()
+  const forget = (topicID: string) => {
+    confirmations.delete(topicID)
+  }
+  const events = hub.events
+  if (events != null && !signal.aborted)
+    onAbort(
+      signal,
+      events.on('status', (event) => {
+        if (event.type === 'subscriptionFailed') forget(event.topicID)
+      }),
+    )
   const fail = (cause: string): never => {
     throw new HubActivationError({ phase: 'binding', cause })
   }
@@ -62,6 +92,7 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
     topicID: string
     tag?: string
     historical: boolean
+    canReuse: boolean
   }): Promise<'bound' | 'empty'> =>
     track(() =>
       queue.run(options.topicID, async () => {
@@ -87,13 +118,24 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
             fail('Installed binding position changed')
         }
         await check()
+        const revision = proofs.revision()
+        const scope: Scope | undefined =
+          events == null || hub.events !== events || revision == null
+            ? undefined
+            : { chain, audience, nodeID: position.nodeID, epoch: position.epoch, revision }
+        const previous = confirmations.get(options.topicID)
+        if (
+          options.canReuse &&
+          scope != null &&
+          previous?.isBound &&
+          isSameScope(previous.scope, scope)
+        )
+          return 'bound'
+        forget(options.topicID)
         await hub.connectionGate?.ready()
         await check()
-        await proofs.checkSaved()
+        await proofs.checkedInfo()
         await check()
-        const info = await chain.info({ chainID: identity.chainID })
-        await check()
-        validateInfo(info, identity.anchor.genesisKey)
         const key: AppCursorKey = {
           source,
           topicID: options.topicID,
@@ -114,6 +156,8 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
           loaded.add(keyID)
         }
         const subscribe = async () => {
+          const confirmation = scope == null ? undefined : { scope, isBound: false }
+          if (confirmation != null) confirmations.set(options.topicID, confirmation)
           await hub.subscribe({
             subscriberDID: params.localDID,
             topicID: options.topicID,
@@ -122,6 +166,8 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
           await check()
           known.add(knownID)
           evidence.set(knownID, position)
+          if (confirmation != null && proofs.revision() === confirmation.scope.revision)
+            confirmation.isBound = true
         }
         try {
           await subscribe()
@@ -169,10 +215,11 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
       }),
     )
   const guard = async (topicID: string): Promise<void> => {
-    await run({ topicID, historical: true })
+    await run({ topicID, historical: true, canReuse: false })
   }
   return {
-    prepare: ({ tag, historical }) => run({ topicID: resolver.resolve(tag), tag, historical }),
+    prepare: ({ tag, historical }) =>
+      run({ topicID: resolver.resolve(tag), tag, historical, canReuse: true }),
     guard,
     acknowledge: ({ topicID, audience, chainID }) => {
       signal.throwIfAborted()
@@ -192,6 +239,7 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
         await guard(topicID)
       }
     },
+    forget,
     async drained() {
       while (work.size > 0) await Promise.allSettled([...work])
     },

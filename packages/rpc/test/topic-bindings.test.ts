@@ -1,26 +1,63 @@
 import { deriveChainID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import { HubErrors, TopicNotBoundError } from '@kumiai/hub-protocol'
-import type { LogHub } from '@kumiai/hub-tunnel'
+import type { HubChainCapability, LogHub, MailboxHubEvents } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores, FakeHub } from '@kumiai/rpc-testing'
 import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
-import { expect, test, vi } from 'vitest'
+import { EventEmitter } from '@sozai/event'
+import { expect, type Mock, test, vi } from 'vitest'
 
 import { RollbackSuspectedError } from '../src/adoption-errors.js'
+import { validateInfo } from '../src/adoption-validation.js'
 import type { AppCursorKey } from '../src/app-cursor.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import type { HubGroupIdentity } from '../src/hub-activation.js'
-import { createTopicBindings } from '../src/topic-bindings.js'
+import { createTopicBindings, type TopicBindings } from '../src/topic-bindings.js'
 import { createTopicResolver } from '../src/topic-resolver.js'
 import { adoptionGenesis } from './fixtures/adoption-genesis.js'
 
-function fixture(input?: {
+type BindingsFixtureParams = {
   bindError?: Error
   onRefusal?: () => void
   holdBind?: Promise<void>
   bindEntered?: () => void
-}) {
+  events?: MailboxHubEvents
+  revision?: number
+}
+type InstalledPosition = { audience: string; chainID: string; nodeID: string; epoch: number }
+type BindingsFixture = {
+  abort: AbortController
+  bindings: TopicBindings
+  hub: LogHub
+  info: Mock<HubChainCapability['info']>
+  epochProof: Mock<() => Promise<string>>
+  checkSaved: Mock<() => Promise<void>>
+  bind: Mock<() => Promise<{ topicIDs: Array<string> }>>
+  load: Mock<(key: AppCursorKey) => Promise<string | null>>
+  notice: Mock<(proved: InstalledPosition) => void>
+  order: Array<string>
+  subscribe: Mock<LogHub['subscribe']>
+  topicID: string
+  readonly position: InstalledPosition
+  setTrusted(value: string | null): void
+  setMissing(value: boolean): void
+  setStatus(value: ChainNodeStatus['state']): void
+  setNode(nodeID: string): void
+  advance(): void
+  setPosition(value: Partial<InstalledPosition>): void
+  setRevision(value: number | undefined): void
+  replaceChain(): void
+  setAudience(value: string): void
+  requests(): number
+}
+type ArmedFixture = BindingsFixture & {
+  events: MailboxHubEvents
+  prepare(historical?: boolean): Promise<'bound' | 'empty'>
+}
+type ArmedFixtureChange = [name: string, change: (f: ArmedFixture) => unknown]
+
+function fixture(input?: BindingsFixtureParams): BindingsFixture {
   const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
   const chainID = deriveChainID(genesisKey)
   const identity: HubGroupIdentity = {
@@ -33,15 +70,22 @@ function fixture(input?: {
   }
   const base = new FakeHub()
   const hub: LogHub = {
+    ...(input?.events == null ? {} : { events: input.events }),
     subscribe: base.subscribe.bind(base),
     publish: base.publish.bind(base),
     receive: base.receive.bind(base),
     fetchTopic: async () => ({ messages: [], head: null, oldest: null, gap: false }),
   }
   let missing = true
+  let revision = input?.revision
   let trusted: string | null = null
   const order: Array<string> = []
-  let position = { audience: 'hub', chainID: identity.chainID, nodeID: 'P', epoch: 1 }
+  let position: InstalledPosition = {
+    audience: 'hub',
+    chainID: identity.chainID,
+    nodeID: 'P',
+    epoch: 1,
+  }
   let status: ChainNodeStatus['state'] = 'live'
   const topicID = createTopicResolver({ chainID }).resolve(toB64U(new Uint8Array(32).fill(10)))
   const bind = vi.fn(async () => {
@@ -52,7 +96,7 @@ function fixture(input?: {
     missing = false
     return { topicIDs: [topicID] }
   })
-  hub.chain = {
+  const chain: HubChainCapability = {
     audience: 'hub',
     bind,
     info: async () => ({
@@ -72,6 +116,7 @@ function fixture(input?: {
       throw new Error('unused')
     },
   }
+  hub.chain = chain
   const subscribe = vi.spyOn(hub, 'subscribe').mockImplementation(() => {
     order.push('guard')
     if (missing) throw new TopicNotBoundError()
@@ -83,7 +128,7 @@ function fixture(input?: {
   const notice = vi.fn()
   const checkSaved = vi.fn(async () => {})
   const epochProof = vi.fn(async () => 'proof')
-  const info = vi.spyOn(hub.chain, 'info')
+  const info = vi.spyOn(chain, 'info')
   const abort = new AbortController()
   const bindings = createTopicBindings({
     source: 'hub:A',
@@ -103,6 +148,13 @@ function fixture(input?: {
     proofs: {
       position: async () => position,
       checkSaved,
+      checkedInfo: async () => {
+        await checkSaved()
+        const result = await chain.info({ chainID: identity.chainID })
+        validateInfo(result, genesisKey)
+        return result
+      },
+      revision: () => revision,
       proveInstalled: async () => position,
       epochProof,
       rendezvousProof: async () => 'proof',
@@ -141,6 +193,20 @@ function fixture(input?: {
     advance: () => {
       position = { ...position, nodeID: 'C', epoch: 2 }
     },
+    setPosition: (value: Partial<InstalledPosition>) => {
+      position = { ...position, ...value }
+    },
+    setRevision: (value: number | undefined) => {
+      revision = value
+    },
+    replaceChain: () => {
+      hub.chain = { ...chain }
+    },
+    setAudience: (value: string) => {
+      Object.assign(chain, { audience: value })
+      position = { ...position, audience: value }
+    },
+    requests: () => info.mock.calls.length + subscribe.mock.calls.length + bind.mock.calls.length,
   }
 }
 
@@ -575,4 +641,169 @@ test('an aborted binding ignores a late authenticated refusal', async () => {
   await expect(work).rejects.toBeInstanceOf(Error)
   await f.bindings.drained()
   expect(triggered).toBe(0)
+})
+
+function armedFixture(input?: BindingsFixtureParams): ArmedFixture {
+  const events: MailboxHubEvents = new EventEmitter()
+  const f = fixture({ events, revision: 1, ...input })
+  const prepare = (historical = false) => f.bindings.prepare({ tag: appTag, historical })
+  return { ...f, events, prepare }
+}
+
+test('a confirmed topic is prepared again without a request', async () => {
+  const f = armedFixture()
+  expect(await f.prepare()).toBe('bound')
+  const before = f.requests()
+  expect(await f.prepare()).toBe('bound')
+  expect(await f.prepare(true)).toBe('bound')
+  expect(f.requests()).toBe(before)
+  expect(f.checkSaved).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  ['a new proof', (f) => f.setRevision(2)],
+  ['a disarmed proof', (f) => f.setRevision(undefined)],
+  ['another node', (f) => f.setPosition({ nodeID: 'C' })],
+  ['another epoch', (f) => f.setPosition({ epoch: 2 })],
+  ['another audience', (f) => f.setAudience('other-hub')],
+  ['another chain capability', (f) => f.replaceChain()],
+  ['a forgotten topic', (f) => f.bindings.forget(f.topicID)],
+  [
+    'a failed subscription',
+    (f) =>
+      f.events.emit('status', {
+        type: 'subscriptionFailed',
+        topicID: f.topicID,
+        error: new Error('refused'),
+      }),
+  ],
+] satisfies Array<ArmedFixtureChange>)(
+  '%s makes the next preparation ask the hub',
+  async (_, change) => {
+    const f = armedFixture()
+    f.setMissing(false)
+    expect(await f.prepare()).toBe('bound')
+    await change(f)
+    const before = f.requests()
+    expect(await f.prepare()).toBe('bound')
+    expect(f.requests()).toBe(before + 2)
+  },
+)
+
+test('losing one topic keeps the others confirmed', async () => {
+  const f = armedFixture()
+  f.setMissing(false)
+  await f.prepare()
+  await f.events.emit('status', {
+    type: 'subscriptionFailed',
+    topicID: 'other-topic',
+    error: new Error('refused'),
+  })
+  f.bindings.forget('other-topic')
+  const before = f.requests()
+  expect(await f.prepare()).toBe('bound')
+  expect(f.requests()).toBe(before)
+})
+
+test.each([
+  ['the hub adapter has no events', { events: undefined, revision: 1 }],
+  ['no proof is armed', { revision: undefined }],
+])('every preparation asks when %s', async (_, input) => {
+  const f = armedFixture(input)
+  f.setMissing(false)
+  for (let count = 1; count <= 3; count++) {
+    expect(await f.prepare()).toBe('bound')
+    expect(f.subscribe).toHaveBeenCalledTimes(count)
+  }
+})
+
+test('empty history and errors are not remembered', async () => {
+  const f = armedFixture()
+  expect(await f.prepare(true)).toBe('empty')
+  expect(await f.prepare(true)).toBe('empty')
+  expect(f.subscribe).toHaveBeenCalledTimes(2)
+  f.subscribe.mockImplementationOnce(() => {
+    throw new Error('offline')
+  })
+  await expect(f.prepare(true)).rejects.toThrow('offline')
+  expect(await f.prepare(true)).toBe('empty')
+  expect(f.subscribe).toHaveBeenCalledTimes(4)
+})
+
+test.each([
+  ['the proof changes', (f) => f.setRevision(2)],
+  ['the topic is forgotten', (f) => f.bindings.forget(f.topicID)],
+] satisfies Array<ArmedFixtureChange>)(
+  'a confirmation is not remembered when %s during its requests',
+  async (_, change) => {
+    const f = armedFixture()
+    f.setMissing(false)
+    f.subscribe.mockImplementationOnce(() => {
+      change(f)
+    })
+    expect(await f.prepare()).toBe('bound')
+    const before = f.requests()
+    expect(await f.prepare()).toBe('bound')
+    expect(f.requests()).toBe(before + 2)
+  },
+)
+
+test('a confirmation made under another proof is dropped even if the revision returns', async () => {
+  const f = armedFixture()
+  f.setMissing(false)
+  f.subscribe.mockImplementationOnce(() => {
+    f.setRevision(2)
+  })
+  expect(await f.prepare()).toBe('bound')
+  f.setRevision(1)
+  const before = f.requests()
+  expect(await f.prepare()).toBe('bound')
+  expect(f.requests()).toBe(before + 2)
+})
+
+test('preparations at the same time ask and bind once', async () => {
+  const f = armedFixture()
+  expect(await Promise.all([f.prepare(), f.prepare(), f.prepare()])).toEqual([
+    'bound',
+    'bound',
+    'bound',
+  ])
+  expect(f.bind).toHaveBeenCalledTimes(1)
+  expect(f.info).toHaveBeenCalledTimes(1)
+  expect(f.subscribe).toHaveBeenCalledTimes(2)
+})
+
+test('a disposed peer gets no remembered answer and stops listening', async () => {
+  const f = armedFixture()
+  await f.prepare()
+  f.abort.abort(new Error('disposed'))
+  await expect(f.prepare()).rejects.toThrow('disposed')
+  expect(f.events.listenerCount('status')).toBe(0)
+})
+
+test.each(['guard', 'guardRestored'] as const)(
+  '%s reports a binding that vanished after a remembered preparation',
+  async (method) => {
+    const f = armedFixture()
+    await f.prepare()
+    f.setMissing(true)
+    expect(await f.prepare()).toBe('bound')
+    await expect(
+      method === 'guard'
+        ? f.bindings.guard(f.topicID)
+        : f.bindings.guardRestored([{ frame: { topicID: f.topicID } } as PendingAppFrame]),
+    ).rejects.toBeInstanceOf(RollbackSuspectedError)
+    await expect(f.prepare()).rejects.toBeInstanceOf(RollbackSuspectedError)
+    expect(f.bind).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('a forgotten topic keeps its evidence and is not bound again', async () => {
+  const f = armedFixture()
+  await f.prepare()
+  f.setMissing(true)
+  f.bindings.forget(f.topicID)
+  await expect(f.prepare()).rejects.toBeInstanceOf(RollbackSuspectedError)
+  expect(f.notice).toHaveBeenCalledTimes(1)
+  expect(f.bind).toHaveBeenCalledTimes(1)
 })

@@ -833,3 +833,97 @@ test('installed reproof does not invalidate independently signed rendezvous auth
   release.resolve()
   await expect(pending).resolves.toEqual(expect.any(String))
 })
+
+test.each([true, false])(
+  'the checked info comes from one request (saved proof: %s)',
+  async (saved) => {
+    const f = await fixture()
+    if (saved) await f.slots.mutate({ kind: 'proved', proved: f.saved })
+    else await f.slots.mutate({ kind: 'proved', proved: { ...f.saved, audience: 'did:key:other' } })
+    const info = await f.manager.checkedInfo()
+    expect(f.chain.info).toHaveBeenCalledTimes(1)
+    expect(f.chain.info).toHaveBeenCalledWith({
+      chainID: f.saved.chainID,
+      ...(saved ? { nodes: [f.saved.nodeID] } : {}),
+    })
+    expect(info.controllerIndex).toBe(0)
+    expect(info.nodes?.map(({ nodeID }) => nodeID)).toEqual(saved ? [f.saved.nodeID] : [])
+  },
+)
+
+test('the checked info asks about the saved node while another node is installed', async () => {
+  const f = await fixture()
+  await f.manager.proveInstalled()
+  f.crypto.setEpoch(9)
+  vi.mocked(f.chain.info).mockClear()
+  await f.manager.checkedInfo()
+  expect((await f.manager.position()).nodeID).not.toBe(f.saved.nodeID)
+  expect(f.chain.info).toHaveBeenCalledWith({
+    chainID: f.saved.chainID,
+    nodes: [f.saved.nodeID],
+  })
+})
+
+test('the checked info reports a missing saved node as a rollback and refuses the proof', async () => {
+  for (const kind of ['unknown', 'null state'] as const) {
+    const f = await fixture()
+    const onRefused = vi.fn()
+    const manager = createHubProofManager({ ...f.params, onRefused })
+    await manager.proveInstalled()
+    if (kind === 'unknown') vi.mocked(f.chain.info).mockRejectedValueOnce(new NodeUnknownError())
+    else f.nodes.delete(f.saved.nodeID)
+    await expect(manager.checkedInfo()).rejects.toBeInstanceOf(RollbackSuspectedError)
+    expect(onRefused).toHaveBeenCalledTimes(1)
+    expect(manager.revision()).toBeUndefined()
+  }
+})
+
+test('the checked info keeps the proof only when the hub gave no answer', async () => {
+  const f = await fixture()
+  const onRefused = vi.fn()
+  const manager = createHubProofManager({ ...f.params, onRefused })
+  await manager.proveInstalled()
+  const revision = manager.revision()
+  const dropped = new Error('hub-like connection replaced during request')
+  vi.mocked(f.chain.info).mockRejectedValueOnce(dropped)
+  await expect(manager.checkedInfo()).rejects.toBe(dropped)
+  expect(manager.revision()).toBe(revision)
+  expect(onRefused).not.toHaveBeenCalled()
+  const denied = new AuthorizationDeniedError()
+  vi.mocked(f.chain.info).mockRejectedValueOnce(denied)
+  await expect(manager.checkedInfo()).rejects.toBe(denied)
+  expect(onRefused).toHaveBeenCalledExactlyOnceWith(denied)
+  expect(manager.revision()).toBeUndefined()
+})
+
+test('without a saved proof the checked info is still validated', async () => {
+  const f = await fixture()
+  const info = await f.chain.info({ chainID: f.saved.chainID })
+  vi.mocked(f.chain.info).mockResolvedValueOnce({ ...info, genesis: new Uint8Array([1]) })
+  await expect(f.manager.checkedInfo()).rejects.toThrow('genesis')
+  const missing = new NodeUnknownError()
+  vi.mocked(f.chain.info).mockRejectedValueOnce(missing)
+  await expect(f.manager.checkedInfo()).rejects.toBe(missing)
+})
+
+test('the proof revision exists only while a proof is armed and changes with each proof', async () => {
+  const f = await fixture()
+  expect(f.manager.revision()).toBeUndefined()
+  await f.manager.proveInstalled()
+  const first = f.manager.revision()
+  expect(first).toBeDefined()
+  const lookup = vi.mocked(f.chain.info).getMockImplementation()
+  if (lookup == null) throw new Error('Missing lookup')
+  const duringProof: Array<number | undefined> = []
+  vi.mocked(f.chain.info).mockImplementationOnce((params) => {
+    duringProof.push(f.manager.revision())
+    return lookup(params)
+  })
+  await f.manager.proveInstalled()
+  expect(duringProof).toEqual([undefined])
+  const second = f.manager.revision()
+  expect(second).toBeDefined()
+  expect(second).not.toBe(first)
+  f.manager.disarm()
+  expect(f.manager.revision()).toBeUndefined()
+})

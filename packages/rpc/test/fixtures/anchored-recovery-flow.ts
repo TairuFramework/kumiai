@@ -367,6 +367,9 @@ export async function recoveryFlowFixture(
         prepare: async (tag) => {
           await bindings.prepare({ tag, historical: false })
         },
+        checkRefusal: async ({ error }) => {
+          throw error
+        },
         sealingState: async () => ({ ...(await proofs.position()), handle: crypto }),
         assertPublishing: () => {
           if (effects.lifecycleNode !== node(mls.epoch()))

@@ -1,4 +1,4 @@
-import type { StoredMessage } from '@kumiai/hub-protocol'
+import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
   HubFetchTopicParams,
@@ -10,6 +10,7 @@ import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
+import { InstalledProofUnavailableError } from '../src/proof-readiness.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 10))
@@ -77,6 +78,93 @@ describe('createHubMux', () => {
     } finally {
       await mux.dispose()
     }
+  })
+
+  test('waiting for an answer ends while the subscription still waits for a proof', async () => {
+    const base = new FakeHub()
+    let hasProof = false
+    const armed = Promise.withResolvers<void>()
+    let failure: Error = HubErrors.create('AUTHORIZATION_DENIED', { message: 'refused' })
+    const mux = createHubMux({
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+      hub: {
+        subscribe: async (request) => {
+          if (!hasProof) throw failure
+          await base.subscribe(request)
+        },
+        publish: (request) => base.publish(request),
+        fetchTopic: (request) => base.fetchTopic(request),
+        receive: (request) => base.receive(request),
+      },
+    })
+    mux.start()
+    try {
+      mux.retainTopic('topic:proof')
+      await mux.waitForSubscription('topic:proof')
+      failure = new InstalledProofUnavailableError({
+        wait: () => armed.promise,
+        isPending: () => !hasProof,
+      })
+      mux.rearmTopic('topic:proof')
+      let isHeld = false
+      const held = mux.waitForSubscription('topic:proof')?.then(() => {
+        isHeld = true
+      })
+      await mux.waitForAnswer('topic:proof')
+      await mux.waitForAnswer('topic:proof')
+      expect(isHeld).toBe(false)
+      hasProof = true
+      armed.resolve()
+      await held
+      expect(isHeld).toBe(true)
+      expect(mux.waitForAnswer('topic:proof')).toBeUndefined()
+    } finally {
+      await mux.dispose()
+    }
+  })
+
+  test('waiting for an answer ends when the mux is disposed', async () => {
+    const base = new FakeHub()
+    const released = Promise.withResolvers<void>()
+    const mux = createHubMux({
+      localDID: 'bob',
+      hub: {
+        subscribe: () => released.promise,
+        publish: (request) => base.publish(request),
+        fetchTopic: (request) => base.fetchTopic(request),
+        receive: (request) => base.receive(request),
+      },
+    })
+    mux.start()
+    mux.retainTopic('topic:held')
+    const answered = mux.waitForAnswer('topic:held')
+    expect(answered).toBeDefined()
+    await mux.dispose()
+    await answered
+    released.resolve()
+  })
+
+  test('waiting for an answer ends when the subscription is released', async () => {
+    const base = new FakeHub()
+    const released = Promise.withResolvers<void>()
+    const mux = createHubMux({
+      localDID: 'bob',
+      hub: {
+        subscribe: () => released.promise,
+        publish: (request) => base.publish(request),
+        fetchTopic: (request) => base.fetchTopic(request),
+        receive: (request) => base.receive(request),
+      },
+    })
+    mux.start()
+    const stop = mux.onInbound({ topicID: 'topic:held', listener: () => {} })
+    const answered = mux.waitForAnswer('topic:held')
+    expect(answered).toBeDefined()
+    stop()
+    await answered
+    released.resolve()
+    await mux.dispose()
   })
 
   test('mailbox view preserves store identity', async () => {

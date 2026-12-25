@@ -21,6 +21,7 @@ async function refusedLookupFixture({ durable }: { durable: boolean }) {
   const alice = await f.openMember({ localDID: 'alice' })
   const proved = (await f.member.anchorStore.load())?.proved
   if (proved == null) throw new Error('Missing saved position')
+  await expect.poll(() => f.appFetches).not.toHaveLength(0)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   f.errors.splice(0)
   const lookups: { refuse?: () => Error; refused: number } = { refused: 0 }
@@ -29,14 +30,25 @@ async function refusedLookupFixture({ durable }: { durable: boolean }) {
     lookups.refused++
     throw lookups.refuse()
   })
+  const readAgain = async () => {
+    const topicID = f.appFetches.at(-1)
+    if (topicID == null) throw new Error('Missing application topic')
+    await f.hubEvents.emit('status', {
+      type: 'subscriptionFailed',
+      topicID,
+      error: new AuthorizationDeniedError(),
+    })
+    await f.member.peer.retryAppDelivery()
+  }
   return {
     ...f,
     delivered,
     proved,
     lookups,
+    readAgain,
     refuse: async (create: () => Error) => {
       lookups.refuse = create
-      await f.member.peer.retryAppDelivery()
+      await readAgain()
       await vi.advanceTimersByTimeAsync(0)
       expect(lookups.refused).toBe(1)
     },
@@ -103,7 +115,7 @@ test('disconnecting or disposing after a refusal cancels its retry', async () =>
   await f.hubEvents.emit('status', { type: 'connected' })
   await vi.advanceTimersByTimeAsync(10_000)
   await f.seal()
-  await f.member.peer.retryAppDelivery()
+  await f.readAgain()
   f.lookups.refuse = () => new AuthorizationDeniedError()
   await vi.advanceTimersByTimeAsync(0)
   expect(f.lookups.refused).toBe(2)

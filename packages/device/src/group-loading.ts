@@ -162,6 +162,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     let refused = false
     let lastHealth: GroupHealth | undefined
     let notify = () => {}
+    let activating = () => false
     const stalled = new Map<string, AppDeliveryStalled>()
     const buildRuntime = () => {
       provedEpoch = undefined
@@ -409,14 +410,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         !failures.has(record.groupID) &&
         !created.status().stopped
       const eligible = () => usable() && !isLogClosed()
+      const announcing = () => eligible() && hubStatus === 'connected' && created.status().settled
+      activating = () => announcing() && !refused && !created.status().activated
       created.presence = createDevicePresence({
         local: () => localPresence.get(),
         announcedClock: () => presenceRecords.announcedClock(record.groupID),
-        eligible: () =>
-          eligible() &&
-          hubStatus === 'connected' &&
-          created.status().settled &&
-          created.status().activated,
+        eligible: () => announcing() && created.status().activated,
+        activating,
         outboxSize: async () =>
           (await (await storage.group(storage.base, record.groupID)).appOutbox.list()).length,
         send: (value) =>
@@ -539,6 +539,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           (await registry.snapshot(record.groupID)).members.map((member) => member.id),
         records: presenceRecords,
         signal: () => AbortSignal.any([work.signal, lifetime.signal]),
+        activating: () => activating(),
         run: (fn) =>
           runtime.run(async () => {
             if (presenceSurface == null)

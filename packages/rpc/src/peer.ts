@@ -8,6 +8,7 @@ import { hasCategory } from '@sozai/error'
 import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 
+import { RollbackSuspectedError } from './adoption-errors.js'
 import { requestedNodes, validateInfo } from './adoption-validation.js'
 import { createAnchorSlotQueue } from './anchor-slot.js'
 import type { AppliedCommit } from './classify.js'
@@ -47,6 +48,7 @@ import {
 import { retentionOf } from './protocol.js'
 import { commitTopic, rendezvousTopic } from './topic.js'
 import { createTopicResolver } from './topic-resolver.js'
+import { isUnansweredLookup } from './unanswered-lookup.js'
 
 const report = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
 
@@ -111,6 +113,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           : state.proofs.epochProof,
     }
   }
+  const forgetRefused = (topicID: string, error: unknown) => {
+    if (!isUnansweredLookup(error)) state.bindings?.forget(topicID)
+  }
   const hub: LogHub = {
     get chain() {
       return transport.chain
@@ -137,25 +142,38 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               }),
         })
       } catch (error) {
+        forgetRefused(request.topicID, error)
         const reason = getHubErrorReason(error)
         if (reason === 'STALE_EPOCH' || reason === 'SUPERSEDED') state.watcher?.trigger()
         throw error
       }
     },
-    subscribe: (request) =>
-      transport.subscribe({
-        ...request,
-        ownerSignal: abort.signal,
-        ...(state.hubIdentity == null ? {} : { requireBound: state.hubIdentity.chainID }),
-        ...proofOptions(request.topicID),
-      }),
+    subscribe: async (request) => {
+      try {
+        await transport.subscribe({
+          ...request,
+          ownerSignal: abort.signal,
+          ...(state.hubIdentity == null ? {} : { requireBound: state.hubIdentity.chainID }),
+          ...proofOptions(request.topicID),
+        })
+      } catch (error) {
+        forgetRefused(request.topicID, error)
+        throw error
+      }
+    },
     unsubscribe: (request) => transport.unsubscribe?.({ ...request, ownerSignal: abort.signal }),
-    fetchTopic: (request) =>
-      transport.fetchTopic({
-        ...request,
-        ...(state.hubIdentity == null ? {} : { requireBound: state.hubIdentity.chainID }),
-        ...proofOptions(request.topicID),
-      }),
+    fetchTopic: async (request) => {
+      try {
+        return await transport.fetchTopic({
+          ...request,
+          ...(state.hubIdentity == null ? {} : { requireBound: state.hubIdentity.chainID }),
+          ...proofOptions(request.topicID),
+        })
+      } catch (error) {
+        forgetRefused(request.topicID, error)
+        throw error
+      }
+    },
     receive: (request) => transport.receive(request),
   }
   const resolveTopic = (tag: string) =>
@@ -276,6 +294,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         resolve: resolveTopic,
         prepare: async (tag: string) => {
           await state.bindings?.prepare({ tag, historical: false })
+        },
+        checkRefusal: async ({ topicID, error }: { topicID: string; error: unknown }) => {
+          const reason = getHubErrorReason(error)
+          if (reason == null || reason === 'RATE_LIMITED') return
+          try {
+            await state.bindings?.guard(topicID)
+          } catch (failure) {
+            if (failure instanceof RollbackSuspectedError) throw failure
+          }
         },
         sealingState: async () => {
           const position = await manager.position()

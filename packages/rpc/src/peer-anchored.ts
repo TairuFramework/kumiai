@@ -334,12 +334,15 @@ export function createAnchored(params: AnchoredParams): Anchored {
     state.refreshCommitReplay = async () => {
       await manager.proveInstalled()
     }
-    const activateRuntime = async () => {
+    const listenForControl = () => {
       if (state.commitUnsubscribe == null)
         installControlListeners({
           commitTopicID: group.commitTopicID,
           rendezvousTopicID: group.rendezvousTopicID,
         })
+    }
+    const activateRuntime = async () => {
+      listenForControl()
       await appDelivery.restorePending()
       await rebuildEpoch()
     }
@@ -517,6 +520,8 @@ export function createAnchored(params: AnchoredParams): Anchored {
       checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),
       buildRuntime: async () => {
         appPullOwed = true
+        listenForControl()
+        await active.whileConnected(mux.waitForAnswer(group.commitTopicID))
         await activateRuntime()
         if (active.isPublishing()) pullOwedApp()
       },

@@ -8,7 +8,7 @@ import {
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import { getHubErrorReason } from '@kumiai/hub-protocol'
-import type { HubChainCapability, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
+import type { HubChainCapability, HubChainInfo, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import type { Now } from '@sozai/runtime'
@@ -25,6 +25,8 @@ import { isUnansweredLookup } from './unanswered-lookup.js'
 
 export type HubProofManager = {
   checkSaved(position?: ProvedPosition): Promise<void>
+  checkedInfo(): Promise<HubChainInfo>
+  revision(): number | undefined
   proveInstalled(): Promise<ProvedPosition>
   position(): Promise<ProvedPosition>
   epochProof(): Promise<string>
@@ -147,30 +149,43 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     )
     return pending
   }
-  const checkSaved = async (position?: ProvedPosition, onUnanswered?: () => void) => {
+  const lookupSaved = async ({
+    position,
+    required,
+    onUnanswered,
+  }: {
+    position?: ProvedPosition
+    required?: boolean
+    onUnanswered?: () => void
+  }): Promise<HubChainInfo | undefined> => {
     const { chain, audience, check } = context()
     await hub.connectionGate?.ready()
     check()
     const saved = position ?? (await slots.load())?.proved
     check()
-    if (
+    const node =
       saved == null ||
       normalizeDID(saved.audience) !== audience ||
       saved.chainID !== identity.chainID
-    )
-      return
+        ? undefined
+        : saved
+    if (node == null && !required) return
     let requesting = true
     try {
-      const info = await chain.info({ chainID: saved.chainID, nodes: [saved.nodeID] })
+      const info = await chain.info({
+        chainID: identity.chainID,
+        ...(node == null ? {} : { nodes: [node.nodeID] }),
+      })
       requesting = false
       check()
       validateInfo(info, identity.anchor.genesisKey)
-      if (requestedNodes(info, [saved.nodeID]).get(saved.nodeID)?.state === null)
-        throw new RollbackSuspectedError(saved)
+      if (node != null && requestedNodes(info, [node.nodeID]).get(node.nodeID)?.state === null)
+        throw new RollbackSuspectedError(node)
+      return info
     } catch (error) {
       check()
-      if (getHubErrorReason(error) === 'NODE_UNKNOWN') {
-        const rollback = new RollbackSuspectedError(saved)
+      if (node != null && getHubErrorReason(error) === 'NODE_UNKNOWN') {
+        const rollback = new RollbackSuspectedError(node)
         rollback.cause = error
         throw rollback
       }
@@ -210,27 +225,36 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       fail('Signature differs from installed proof')
     return encodeSignedHubStatement(signed.signed)
   }
-  return {
-    checkSaved: (position) => {
-      const token = invalidation
-      return track(() =>
-        queue.run('proof', async () => {
-          if (token !== invalidation) fail('Proof context changed')
-          let answered = true
-          try {
-            await checkSaved(position, () => {
+  const queuedLookup = (lookup: { position?: ProvedPosition; required?: boolean }) => {
+    const token = invalidation
+    return track(() =>
+      queue.run('proof', async () => {
+        if (token !== invalidation) fail('Proof context changed')
+        let answered = true
+        try {
+          return await lookupSaved({
+            ...lookup,
+            onUnanswered: () => {
               answered = false
-            })
-          } catch (error) {
-            if (answered && token === invalidation) {
-              disarm()
-              params.onRefused?.(error)
-            }
-            throw error
+            },
+          })
+        } catch (error) {
+          if (answered && token === invalidation) {
+            disarm()
+            params.onRefused?.(error)
           }
-        }),
-      )
+          throw error
+        }
+      }),
+    )
+  }
+  return {
+    checkSaved: async (position) => {
+      await queuedLookup({ position })
     },
+    checkedInfo: async () =>
+      (await queuedLookup({ required: true })) ?? fail('Missing chain information'),
+    revision: () => (armed == null ? undefined : generation),
     proveInstalled: () => {
       const token = invalidation
       return track(() =>
@@ -239,7 +263,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
           generation++
           armed = undefined
           const { chain, check } = context()
-          await checkSaved()
+          await lookupSaved({})
           check()
           const { key, position } = await installed(chain, check)
           check()

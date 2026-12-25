@@ -52,6 +52,9 @@ function fixture(
       prepared.push(tag)
       order.push(`bind:final:${tag}`)
     },
+    checkRefusal: async ({ error }) => {
+      throw error
+    },
     sealingState: async () => state,
     assertPublishing: () => {
       if (gated) throw new Error('gated')

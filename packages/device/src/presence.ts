@@ -3,6 +3,7 @@ import type { Logger } from '@sozai/log'
 import type { PresenceEnvelope } from './presence-protocol.js'
 
 const RETRY_MS = 60_000
+const ACTIVATION_RETRY_MS = 250
 
 export type DevicePresence = {
   trigger(): void
@@ -15,6 +16,7 @@ export function createDevicePresence(params: {
   local(): PresenceEnvelope | null
   announcedClock(): Promise<string | null>
   eligible(): boolean
+  activating(): boolean
   outboxSize(): Promise<number>
   send(value: PresenceEnvelope): Promise<void>
   markAnnounced(value: PresenceEnvelope): Promise<void>
@@ -28,6 +30,7 @@ export function createDevicePresence(params: {
   let timer: ReturnType<typeof setTimeout> | undefined
   let retrying = false
   let failed = false
+  let activationDelay = ACTIVATION_RETRY_MS
   const available = () => !stopped && params.eligible()
   const schedule = (delay = 50) => {
     if (stopped || sending || (timer != null && (!retrying || delay > 50))) return
@@ -43,19 +46,31 @@ export function createDevicePresence(params: {
       })
     }, delay)
   }
+  const awaitActivation = () => {
+    if (available()) schedule()
+    else if (!stopped && params.activating()) {
+      schedule(activationDelay)
+      activationDelay = Math.min(activationDelay * 2, RETRY_MS)
+    }
+  }
   const announce = async () => {
     failed = false
-    if (!available()) return
+    if (stopped || !(params.eligible() || params.activating())) return
     let full = false
+    let blocked = false
     sending = true
     const startedRevision = revision
     try {
       const value = params.local()
       if (value == null) return
       const clock = await params.announcedClock()
-      if (!available() || (clock === value.clock && params.membership.owed !== true)) return
+      if (clock === value.clock && params.membership.owed !== true) return
+      blocked = !available()
+      if (blocked) return
+      activationDelay = ACTIVATION_RETRY_MS
       full = (await params.outboxSize()) >= 64
-      if (full || !available()) return
+      blocked = !full && !available()
+      if (full || blocked) return
       if (params.local()?.clock !== value.clock) return
       await params.send(value)
       if (stopped) return
@@ -67,6 +82,7 @@ export function createDevicePresence(params: {
       sending = false
       if (revision !== startedRevision) schedule()
       else if (full) schedule(RETRY_MS)
+      else if (blocked) awaitActivation()
     }
   }
   const control: DevicePresence = {

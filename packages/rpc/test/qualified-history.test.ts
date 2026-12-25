@@ -204,6 +204,8 @@ async function historyFixture() {
     proofs: {
       position: async () => position(),
       checkSaved: async () => {},
+      checkedInfo: () => readerChain.info({ chainID }),
+      revision: () => undefined,
       proveInstalled: async () => position(),
       epochProof: async () => {
         throw new Error('Historical preparation must not prove erased epochs')

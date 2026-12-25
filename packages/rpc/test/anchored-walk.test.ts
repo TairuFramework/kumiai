@@ -219,6 +219,7 @@ function fixture(epoch = 0) {
     guard: async () => {},
     acknowledge: () => {},
     guardRestored: async () => {},
+    forget: () => {},
     drained: async () => {},
   }
   const appliedPositions: Array<string> = []

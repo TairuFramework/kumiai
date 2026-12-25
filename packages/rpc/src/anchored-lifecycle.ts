@@ -54,6 +54,7 @@ export type AnchoredLifecycle = {
   isPublishing(): boolean
   assertPublishing(): void
   waitForPublishing(): Promise<void> | undefined
+  whileConnected(work: Promise<void> | undefined): Promise<void>
   disconnect(): void
   dispose(): void
   drained(): Promise<void>
@@ -553,7 +554,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       const operation = track(
         params.runInLane(async () => {
           fresh()
-          if (coordinator == null || chain == null) return
+          if (coordinator == null || chain == null || watchedNode !== status.nodeID) return
           await params.proofs.proveInstalled()
           fresh()
           refusal = undefined
@@ -705,6 +706,27 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
           : undefined)
       if (inFlight == null) return
       return raceSignal(inFlight, publicationWait.signal).catch(() => {})
+    },
+    async whileConnected(work) {
+      const version = generation
+      const { signal } = publicationWait
+      const assertConnected = () => {
+        if (disposed || params.signal.aborted)
+          throw new PeerDisposedError('Anchored lifecycle is disposed')
+        if (!connected || version !== generation)
+          throw new HubActivationError({
+            phase: 'proof',
+            cause: 'Lifecycle connection changed',
+            interrupted: true,
+          })
+      }
+      assertConnected()
+      if (work == null) return
+      try {
+        await raceSignal(work, signal)
+      } finally {
+        assertConnected()
+      }
     },
     isPublishing,
     assertPublishing() {
