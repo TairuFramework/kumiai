@@ -9,9 +9,14 @@ export function isHubReply(error: unknown): boolean {
   if (getErrorDetails(error)?.namespace !== 'EK') return error instanceof RequestError
   return (
     !EnkakuErrors.isDirect(error, 'CONNECTION_FAILED', 'CONNECTION_LOST', 'CLIENT_CLOSED') &&
+    !isRequestTimeout(error) &&
     !isReplyAuthenticationFailure(error) &&
     !isHTTPFailure(error)
   )
+}
+
+export function isRequestTimeout(error: unknown): boolean {
+  return EnkakuErrors.isDirect(error, 'REQUEST_TIMEOUT')
 }
 
 export function isReplyAuthenticationFailure(error: unknown): boolean {
