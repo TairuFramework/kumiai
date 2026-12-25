@@ -492,7 +492,10 @@ export async function delegatedPeers(
             ...mls,
             applyRecovery: async (params) => {
               const pending = await mls.applyRecovery(params)
-              if (pending != null && !('renewalRequired' in pending)) trackChild(pending)
+              if (pending != null && !('renewalRequired' in pending)) {
+                candidate = pending
+                trackChild(pending)
+              }
               return pending
             },
           },

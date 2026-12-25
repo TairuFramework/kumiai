@@ -222,6 +222,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     },
     hub,
     localDID,
+    answerTimeoutMs: recoveryDeadlineMs,
     ...(params.onSubscribeFailed != null ? { onSubscribeFailed: params.onSubscribeFailed } : {}),
     ...(params.onReceiveEnded != null ? { onReceiveEnded: params.onReceiveEnded } : {}),
   })

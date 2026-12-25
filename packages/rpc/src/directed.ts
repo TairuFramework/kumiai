@@ -94,6 +94,13 @@ export type DirectedClientParams = {
 
 const CALL_TYPES = new Set(['request', 'stream', 'channel', 'event', 'send', 'abort'])
 const REPLY_TYPES = new Set(['result', 'receive', 'error'])
+const OPENING_CALL_TYPES = new Set(['request', 'stream', 'channel'])
+const FINAL_REPLY_TYPES = new Set(['result', 'error'])
+
+function isFinalReply(bytes: Uint8Array): boolean {
+  const frame = decodeFrame(bytes)
+  return frame.kind === 'message' && FINAL_REPLY_TYPES.has(frame.body.payload.typ)
+}
 
 function createInboxQueue(onClose: () => void) {
   const queue: Array<StoredMessage> = []
@@ -134,6 +141,14 @@ function createInboxQueue(onClose: () => void) {
   }
 }
 
+type DirectedCall = { ended: boolean }
+
+type QueuedMessage = {
+  typ: string
+  rid?: string
+  call?: DirectedCall
+}
+
 export type DirectedClient<Protocol extends ProtocolDefinition> = {
   client: Client<Protocol>
   readonly closed: boolean
@@ -149,10 +164,27 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   const sessionID = getRandomID()
   let closed = false
   let unsubscribe: (() => void) | undefined
+  const pending = new Map<string, Array<DirectedCall>>()
+  const writing: Array<QueuedMessage> = []
+  const unsent = new Set<string>()
+  const isStillWanted = ({ typ, rid, call }: QueuedMessage): boolean => {
+    if (rid == null) return true
+    if (call != null) {
+      if (call.ended) unsent.add(rid)
+      else unsent.delete(rid)
+      return !call.ended
+    }
+    if (!unsent.has(rid)) return true
+    if (typ === 'abort') unsent.delete(rid)
+    return false
+  }
   const hub: MailboxHub = {
     publishSignal: mux.mailbox.publishSignal,
     ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
     async publish(publishParams) {
+      const message =
+        decodeFrame(publishParams.payload).kind === 'message' ? writing.shift() : undefined
+      if (message != null && !isStillWanted(message)) return { sequenceID: '' }
       const tagged = encodeDirectedPayload(protocol, publishParams.payload)
       const sealed =
         params.seal == null
@@ -164,6 +196,7 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
               }),
             }
           : await params.seal({ recipientDID: memberDID, bytes: tagged })
+      if (message != null && !isStillWanted(message)) return { sequenceID: '' }
       return mux.mailbox.publish({ senderDID: publishParams.senderDID, ...sealed })
     },
     subscribe() {},
@@ -201,6 +234,13 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     sendTopicID,
     receiveTopicID,
   }) as ClientTransportOf<Protocol>
+  const write = transport.write.bind(transport)
+  transport.write = (message) => {
+    const { typ, rid } = message.payload as { typ: string; rid?: string }
+    const call = rid != null && OPENING_CALL_TYPES.has(typ) ? pending.get(rid)?.at(-1) : undefined
+    writing.push({ typ, rid, call })
+    return write(message)
+  }
   const read = transport.read.bind(transport)
   transport.read = async () => {
     const next = await read()
@@ -213,6 +253,17 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     return next
   }
   const client = new Client<Protocol>({ transport, serverID: memberDID, requestTimeoutMs })
+  client.events.on('requestStart', ({ rid }) => {
+    const calls = pending.get(rid) ?? []
+    calls.push({ ended: false })
+    pending.set(rid, calls)
+  })
+  client.events.on('requestEnd', ({ rid }) => {
+    const calls = pending.get(rid)
+    const ended = calls?.shift()
+    if (ended != null) ended.ended = true
+    if (calls?.length === 0) pending.delete(rid)
+  })
   return {
     client,
     get closed() {
@@ -306,16 +357,22 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
       ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
       async publish(publishParams) {
         const tagged = encodeDirectedPayload(protocolName, publishParams.payload)
-        const sealed =
-          params.seal == null
-            ? {
-                topicID: publishParams.topicID,
-                payload: await wrap({
-                  bytes: tagged,
-                  aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
-                }),
-              }
-            : await params.seal({ recipientDID: senderDID, bytes: tagged })
+        let sealed: SegmentFrame
+        try {
+          sealed =
+            params.seal == null
+              ? {
+                  topicID: publishParams.topicID,
+                  payload: await wrap({
+                    bytes: tagged,
+                    aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
+                  }),
+                }
+              : await params.seal({ recipientDID: senderDID, bytes: tagged })
+        } catch (error) {
+          if (isFinalReply(publishParams.payload)) return { sequenceID: '' }
+          throw error
+        }
         return mux.mailbox.publish({ senderDID: publishParams.senderDID, ...sealed })
       },
       subscribe() {},

@@ -1,3 +1,4 @@
+import { RequestTimeoutError } from '@enkaku/client'
 import type { BroadcastBus } from '@kumiai/broadcast'
 import { HubErrors, type StoredMessage } from '@kumiai/hub-protocol'
 import type {
@@ -10,7 +11,7 @@ import type {
   LogHub,
   MailboxHub,
 } from '@kumiai/hub-tunnel'
-import { raceSignal } from '@sozai/async'
+import { defer, onAbort, raceSignal } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 import { createRuntime, type Now } from '@sozai/runtime'
 
@@ -28,6 +29,8 @@ export type SubscribeFailure = {
 const DEFAULT_SUBSCRIBE_RETRY_DELAYS_MS: ReadonlyArray<number> = [100, 500, 2_000, 10_000]
 
 const DEFAULT_ACK_TTL_MS = 60_000
+
+const DEFAULT_ANSWER_TIMEOUT_MS = 30_000
 
 export type ReceiveLaneEnded = {
   error?: unknown
@@ -63,6 +66,7 @@ export type HubMuxParams = {
   subscribeRetryDelaysMs?: ReadonlyArray<number>
   assertPublishing?: (publication: MuxPublishParams) => void
   ackTTLMs?: number
+  answerTimeoutMs?: number
 }
 
 export type InboundListener = (message: StoredMessage, ack: () => void) => void
@@ -140,13 +144,18 @@ type PendingAck = {
   unmatched?: StoredMessage
 }
 
+type AnswerWaiter = {
+  settle: () => void
+  proofUnavailable: (error: InstalledProofUnavailableError) => void
+}
+
 type AskingSubscription = {
   kind: 'asking'
   ready: Promise<void>
   abort: AbortController
   askAgain: boolean
   proofWait?: InstalledProofUnavailableError
-  proofWaiters: Set<(error: InstalledProofUnavailableError) => void>
+  waiters: Set<AnswerWaiter>
 }
 
 type TopicSubscription =
@@ -160,6 +169,12 @@ type TopicSubscription =
       options: HubSubscribeOptions | undefined
     }
 
+type WhenAskedParams = {
+  asking: AskingSubscription
+  signals?: Array<AbortSignal>
+  waitsForProof?: boolean
+}
+
 function isPermanentSubscribeFailure(error: unknown): boolean {
   return HubErrors.isDirect(error, 'RETENTION_EXCEEDED', 'AUTHORIZATION_DENIED', 'TOPIC_DENIED')
 }
@@ -171,6 +186,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const onReceiveEnded = params.onReceiveEnded ?? warnReceiveEnded
   const retryDelaysMs = params.subscribeRetryDelaysMs ?? DEFAULT_SUBSCRIBE_RETRY_DELAYS_MS
   const ackTTLMs = params.ackTTLMs ?? DEFAULT_ACK_TTL_MS
+  const answerTimeoutMs = params.answerTimeoutMs ?? DEFAULT_ANSWER_TIMEOUT_MS
 
   const listeners = new Map<string, Set<InboundListener>>()
   const refcount = new Map<string, number>()
@@ -250,7 +266,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       if (disposed || signal.aborted) return
       if (rearmed && error instanceof InstalledProofUnavailableError) {
         asking.proofWait = error
-        for (const notify of asking.proofWaiters) notify(error)
+        for (const waiter of asking.waiters) waiter.proofUnavailable(error)
         await error.wait(signal).catch(() => {})
         if (disposed || signal.aborted) return
         return attemptSubscribe({ topicID, options, attempt, asking, rearmed })
@@ -304,10 +320,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
       ready,
       abort,
       askAgain: false,
-      proofWaiters: new Set(),
+      waiters: new Set(),
     }
+    const settleWaiters = () => {
+      for (const waiter of asking.waiters) waiter.settle()
+    }
+    onAbort(abort.signal, settleWaiters)
     subscriptions.set(topicID, asking)
-    void attemptSubscribe({ topicID, options, attempt: 0, asking, rearmed }).finally(settle)
+    void attemptSubscribe({ topicID, options, attempt: 0, asking, rearmed }).finally(() => {
+      settle()
+      settleWaiters()
+    })
   }
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
@@ -364,15 +387,32 @@ export function createHubMux(params: HubMuxParams): HubMux {
     for (const topicID of refused) rearmTopic(topicID)
   }
 
-  const whenAsked = ({ ready, proofWait, proofWaiters }: AskingSubscription): Promise<void> => {
-    if (proofWait?.isPending()) return Promise.reject(proofWait)
-    return new Promise((resolve, reject) => {
-      proofWaiters.add(reject)
-      void ready.then(() => {
-        proofWaiters.delete(reject)
-        resolve()
-      })
-    })
+  const whenAsked = async ({
+    asking,
+    signals = [],
+    waitsForProof = false,
+  }: WhenAskedParams): Promise<void> => {
+    if (!waitsForProof && asking.proofWait?.isPending()) throw asking.proofWait
+    const { promise, resolve, reject } = defer<void>()
+    const waiter: AnswerWaiter = {
+      settle: resolve,
+      proofUnavailable: waitsForProof ? () => {} : reject,
+    }
+    asking.waiters.add(waiter)
+    const timer = waitsForProof
+      ? undefined
+      : setTimeout(
+          () => reject(new RequestTimeoutError('hub/v1/subscribe', answerTimeoutMs)),
+          answerTimeoutMs,
+        )
+    const detach = signals.map((signal) => onAbort(signal, () => reject(signal.reason)))
+    try {
+      await promise
+    } finally {
+      clearTimeout(timer)
+      asking.waiters.delete(waiter)
+      for (const stop of detach) stop()
+    }
   }
 
   const waitForSubscription = (topicID: string): Promise<void> | undefined => {
@@ -384,7 +424,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const waitForAnswer = (topicID: string): Promise<void> | undefined => {
     const state = subscriptions.get(topicID)
     if (disposed || state?.kind !== 'asking') return
-    return raceSignal(whenAsked(state), state.abort.signal).catch(() => {})
+    return whenAsked({ asking: state }).catch(() => {})
   }
 
   const assertSubscribable = (topicID: string): void => {
@@ -662,13 +702,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   const fetchTopic = async (params: MuxFetchTopicParams): Promise<HubFetchTopicResult> => {
-    const state = subscriptions.get(params.topicID)
-    if (state?.kind === 'asking') {
-      const ready = raceSignal(
-        params.waitsForProof ? state.ready : whenAsked(state),
-        suspended.signal,
-      )
-      await (params.guard == null ? ready : raceSignal(ready, params.guard.signal))
+    const signals = [suspended.signal, ...(params.guard == null ? [] : [params.guard.signal])]
+    let state = subscriptions.get(params.topicID)
+    while (state?.kind === 'asking') {
+      await whenAsked({ asking: state, signals, waitsForProof: params.waitsForProof })
+      state = subscriptions.get(params.topicID)
     }
     if (suspended.signal.aborted) throw new PeerDisposedError('mux: fetch after dispose')
     params.guard?.assert()

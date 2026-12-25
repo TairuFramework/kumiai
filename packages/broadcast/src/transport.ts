@@ -1,7 +1,8 @@
-import { Transport, type TransportType } from '@enkaku/transport'
+import { Transport, type TransportParams, type TransportType } from '@enkaku/transport'
 import { fromUTF, toUTF } from '@sozai/codec'
 
 import type { BroadcastBus } from './bus.js'
+import { isStillWanted } from './send-condition.js'
 
 export const BROADCAST_VERSION = 2
 
@@ -49,6 +50,23 @@ export function decodeFrame(bytes: Uint8Array): BroadcastMessage {
 
 function normalizeUnwrap(result: Uint8Array | UnwrapResult): UnwrapResult {
   return result instanceof Uint8Array ? { payload: result } : result
+}
+
+type SendOutcome = { ok: true } | { ok: false; error: unknown }
+
+class BroadcastTransport<R, W> extends Transport<R, W> {
+  #outcomes: Array<SendOutcome>
+
+  constructor({ outcomes, ...params }: TransportParams<R, W> & { outcomes: Array<SendOutcome> }) {
+    super(params)
+    this.#outcomes = outcomes
+  }
+
+  override async write(value: W): Promise<void> {
+    await super.write(value)
+    const outcome = this.#outcomes.shift()
+    if (outcome?.ok === false) throw outcome.error
+  }
 }
 
 export function createBroadcastTransport<R = BroadcastMessage, W = BroadcastMessage>(
@@ -106,16 +124,29 @@ export function createBroadcastTransport<R = BroadcastMessage, W = BroadcastMess
     },
   })
 
+  const send = async (value: W): Promise<void> => {
+    const typ = (value as BroadcastMessage | undefined)?.payload?.typ
+    if (typ !== 'event' && typ !== 'ctrl') {
+      throw new Error(
+        `Broadcast transport only carries 'event' and 'ctrl' payloads; got '${typ ?? 'undefined'}'`,
+      )
+    }
+    const message = value as BroadcastMessage
+    if (!isStillWanted(message)) return
+    const bytes = await wrap(encodeFrame(message))
+    if (!isStillWanted(message)) return
+    await bus.publish({ topicID, payload: bytes })
+  }
+
+  const outcomes: Array<SendOutcome> = []
   const writable = new WritableStream<W>({
     async write(value) {
-      const typ = (value as BroadcastMessage | undefined)?.payload?.typ
-      if (typ !== 'event' && typ !== 'ctrl') {
-        throw new Error(
-          `Broadcast transport only carries 'event' and 'ctrl' payloads; got '${typ ?? 'undefined'}'`,
-        )
+      try {
+        await send(value)
+        outcomes.push({ ok: true })
+      } catch (error) {
+        outcomes.push({ ok: false, error })
       }
-      const bytes = await wrap(encodeFrame(value as BroadcastMessage))
-      await bus.publish({ topicID, payload: bytes })
     },
     close() {
       unsubscribe?.()
@@ -124,5 +155,5 @@ export function createBroadcastTransport<R = BroadcastMessage, W = BroadcastMess
     },
   })
 
-  return new Transport<R, W>({ stream: { readable, writable }, signal })
+  return new BroadcastTransport<R, W>({ stream: { readable, writable }, signal, outcomes })
 }
