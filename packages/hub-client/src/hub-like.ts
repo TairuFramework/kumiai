@@ -107,9 +107,9 @@ type SelectCandidateParams = {
   signal: AbortSignal
 }
 
-type RetryTopicsParams = {
+type RepairTopicParams = {
   client: Client<HubProtocol>
-  topics: Array<string>
+  topicID: string
   connection: number
 }
 
@@ -149,7 +149,7 @@ class HubLikeAdapter {
   #topics: TopicSubscriptions
   #failedTopics = new Map<string, unknown>()
   #timeoutRetries = new Map<string, { connection: number; task: Promise<void> }>()
-  #retryingTopics = new Map<string, number>()
+  #repairingTopics = new Map<string, number>()
   #pendingSubscribes = new Set<Promise<void>>()
   #reconnectAttempt = 0
   #reconnectGate: Promise<void> | null = null
@@ -867,7 +867,7 @@ class HubLikeAdapter {
         result.status === 'rejected' &&
         isSubscriptionProofFailure(result.reason)
       ) {
-        await this.#subscriptionFailed(topicID, result.reason)
+        this.#subscriptionFailed(topicID, result.reason)
         this.#assertCurrent(client, connection)
       }
     }
@@ -907,7 +907,7 @@ class HubLikeAdapter {
         continue
       }
       if (isSubscriptionProofFailure(result.reason)) continue
-      await this.#subscriptionFailed(topicID, result.reason)
+      this.#subscriptionFailed(topicID, result.reason)
       this.#assertCurrent(client, connection)
       const error = result.reason
       this.#logger?.warn('hub-like re-subscribe failed', {
@@ -921,12 +921,10 @@ class HubLikeAdapter {
         failed.push(topicID)
       }
     }
-    if (failed.length > 0) {
-      void this.#retryTopics({ client, topics: failed, connection })
-    }
+    for (const topicID of failed) void this.#repairTopic({ client, topicID, connection })
   }
 
-  async #subscriptionFailed(topicID: string, reason: unknown): Promise<void> {
+  #subscriptionFailed(topicID: string, reason: unknown): void {
     const error = isSubscriptionProofFailure(reason) ? reason.error : reason
     this.#failedTopics.set(topicID, error)
     void this.#emit({ type: 'subscriptionFailed', topicID, error })
@@ -953,12 +951,6 @@ class HubLikeAdapter {
     return task
   }
 
-  #endRetries(topics: Array<string>, connection: number): void {
-    for (const topicID of topics) {
-      if (this.#retryingTopics.get(topicID) === connection) this.#retryingTopics.delete(topicID)
-    }
-  }
-
   #backoff(attempt: number): number {
     return computeBackoff({
       attempt,
@@ -969,62 +961,61 @@ class HubLikeAdapter {
     })
   }
 
-  async #retryTopics({ client, topics, connection }: RetryTopicsParams): Promise<void> {
-    const started = topics.filter((topicID) => this.#retryingTopics.get(topicID) !== connection)
-    if (started.length === 0) return
-    for (const topicID of started) this.#retryingTopics.set(topicID, connection)
-    let pending = started
-    let attempt = 0
+  async #repairTopic({ client, topicID, connection }: RepairTopicParams): Promise<void> {
+    if (this.#repairingTopics.get(topicID) === connection) return
+    this.#repairingTopics.set(topicID, connection)
     try {
-      while (pending.length > 0 && this.#client === client && !this.#disposed) {
-        const timedOut = new Set(pending.filter((topicID) => this.#isTimedOut(topicID)))
+      for (let attempt = 0; this.#client === client && !this.#disposed; attempt++) {
+        const timedOut = this.#isTimedOut(topicID)
         try {
-          await sleep(this.#backoff(attempt++), this.#controller.signal)
+          await sleep(this.#backoff(attempt), this.#controller.signal)
         } catch {
           return
         }
-        if (this.#client !== client || this.#disposed) {
-          return
-        }
-        const stillFailing: Array<string> = []
-        const due: Array<string> = []
-        for (const topicID of pending) {
-          if (!timedOut.has(topicID)) due.push(topicID)
-          else if (!this.#failedTopics.has(topicID)) continue
-          else if (this.#topics.isSubscribing(topicID)) stillFailing.push(topicID)
-          else due.push(topicID)
-        }
-        const results = await Promise.allSettled(due.map((topicID) => this.#retryTopic(topicID)))
         if (this.#client !== client || this.#disposed) return
-        for (const [i, result] of results.entries()) {
-          const topicID = due[i]
-          if (topicID == null) continue
-          if (result.status !== 'rejected') {
-            this.#failedTopics.delete(topicID)
-            continue
-          }
-          await this.#subscriptionFailed(topicID, result.reason)
+        if (timedOut) {
+          if (!this.#failedTopics.has(topicID)) return
+          if (this.#topics.isSubscribing(topicID)) continue
+        }
+        try {
+          await this.#retryTopic(topicID)
+          if (this.#client !== client || this.#disposed) return
+          this.#failedTopics.delete(topicID)
+          this.#logger?.debug('hub-like re-subscribe recovered', { topicID })
+          return
+        } catch (error) {
           if (this.#client !== client || this.#connection !== connection || this.#disposed) return
-          if (isSubscriptionProofFailure(result.reason)) continue
-          if (await this.#settleDenial(result.reason, connection)) return
-          if (isPermanentSubscribeFailure(result.reason)) {
+          this.#subscriptionFailed(topicID, error)
+          if (isSubscriptionProofFailure(error)) return
+          if (await this.#settleDenial(error, connection)) return
+          if (isPermanentSubscribeFailure(error)) {
             this.#topics.forget(topicID)
             this.#failedTopics.delete(topicID)
-          } else if (this.#topics.has(topicID)) {
-            stillFailing.push(topicID)
           }
+          if (!this.#topics.has(topicID)) return
         }
-        this.#endRetries(
-          pending.filter((topicID) => !stillFailing.includes(topicID)),
-          connection,
-        )
-        pending = stillFailing
-      }
-      if (pending.length === 0) {
-        this.#logger?.debug('hub-like re-subscribe recovered', { topics: topics.length })
       }
     } finally {
-      this.#endRetries(pending, connection)
+      if (this.#repairingTopics.get(topicID) === connection) this.#repairingTopics.delete(topicID)
+    }
+  }
+
+  async #retryFailedTopic(topicID: string): Promise<void> {
+    const connection = this.#connection
+    try {
+      await this.#retryTopic(topicID)
+      if (connection === this.#connection) this.#failedTopics.delete(topicID)
+    } catch (error) {
+      if (connection === this.#connection) {
+        this.#subscriptionFailed(topicID, error)
+        if (isRequestTimeout(error) && this.#client != null)
+          void this.#repairTopic({ client: this.#client, topicID, connection })
+        if (isPermanentSubscribeFailure(error)) {
+          this.#topics.forget(topicID)
+          this.#failedTopics.delete(topicID)
+        }
+      }
+      throw error
     }
   }
 
@@ -1318,30 +1309,17 @@ class HubLikeAdapter {
           this.#topics.has(topicID) &&
           !(this.#isTimedOut(topicID) && this.#topics.isSubscribing(topicID)),
       )
-      const results = await Promise.allSettled(topics.map((topicID) => this.#retryTopic(topicID)))
+      const results = await Promise.allSettled(
+        topics.map((topicID) => this.#retryFailedTopic(topicID)),
+      )
       if (connection !== this.#connection) return false
-      for (const [i, result] of results.entries()) {
-        const topicID = topics[i]
-        if (topicID == null) continue
-        if (result.status === 'fulfilled') {
-          this.#failedTopics.delete(topicID)
-        } else {
-          await this.#subscriptionFailed(topicID, result.reason)
-          if (!isSubscriptionProofFailure(result.reason) && isAccessDenied(result.reason)) {
-            await this.#settleDenial(result.reason, connection)
-            return false
-          }
-          if (isReplyAuthenticationFailure(result.reason)) return false
-          if (isRequestTimeout(result.reason) && this.#client != null)
-            void this.#retryTopics({ client: this.#client, topics: [topicID], connection })
-          if (
-            !isSubscriptionProofFailure(result.reason) &&
-            isPermanentSubscribeFailure(result.reason)
-          ) {
-            this.#topics.forget(topicID)
-            this.#failedTopics.delete(topicID)
-          }
+      for (const result of results) {
+        if (result.status === 'fulfilled' || isSubscriptionProofFailure(result.reason)) continue
+        if (isAccessDenied(result.reason)) {
+          await this.#settleDenial(result.reason, connection)
+          return false
         }
+        if (isReplyAuthenticationFailure(result.reason)) return false
       }
       return true
     }
@@ -1491,11 +1469,7 @@ class HubLikeAdapter {
         )
           this.#failedTopics.set(topicID, error)
         if (isRetained && isTimeout && this.#client != null)
-          void this.#retryTopics({
-            client: this.#client,
-            topics: [topicID],
-            connection: this.#connection,
-          })
+          void this.#repairTopic({ client: this.#client, topicID, connection: this.#connection })
         throw error
       } finally {
         this.#pendingSubscribes.delete(settled)

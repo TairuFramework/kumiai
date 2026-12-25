@@ -206,11 +206,13 @@ If no subscribe gets an answer while the adapter opens a connection, and at leas
 
 A `subscribe()` that times out while the connection stays open rejects with `REQUEST_TIMEOUT`. What happens next depends on its owner:
 
-- Without an `ownerSignal` the topic stays armed. The adapter sends the subscribe again on the same connection, with backoff, until the hub answers or `unsubscribe` drops the topic. `retryNow()` sends it at once.
+- Without an `ownerSignal` the topic stays armed. The adapter sends the subscribe again on the same connection, with backoff. `retryNow()` sends it at once.
+  The retries stop when the hub accepts the subscribe or refuses it permanently, when the proof factory fails, when `unsubscribe` drops the topic, or when the connection ends. A temporary refusal does not stop them.
 - With an `ownerSignal` the call releases its retain, and the owner decides whether to subscribe again. A group peer from `@kumiai/rpc` does so itself.
 
 A subscription that already had an answer keeps its retain in both cases, so the adapter also retries it when it times out during a reconnect.
-The adapter has at most one subscribe request open per topic. A call for a topic with an open retry waits for that retry first.
+The adapter waits for at most one subscribe request per topic at a time. A call for a topic with an open retry waits for that retry first.
+This holds on the client only: the hub may still be working on a request that timed out.
 
 ## Recognising failures
 

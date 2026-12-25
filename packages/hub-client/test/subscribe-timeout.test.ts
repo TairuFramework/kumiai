@@ -6,7 +6,7 @@ import { EnkakuErrors } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { createUnsignedToken } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
-import { sleep } from '@sozai/async'
+import { defer, sleep } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -422,6 +422,83 @@ test('a topic that times out in retryNow is retried until the hub answers', asyn
   expect(f.count(second)).toBe(3)
   await advance(10 * timeoutMs)
   expect(f.count(second)).toBe(3)
+})
+
+async function slowProofBesideAnswered(retryNow: boolean) {
+  const f = fixture()
+  const third = topicOf('third')
+  const proof = defer<string>()
+  let proofs = 0
+  await f.adapter.subscribe({ subscriberDID, topicID: first })
+  await f.adapter.subscribe({ subscriberDID, topicID: second })
+  await f.adapter.subscribe({
+    subscriberDID,
+    topicID: third,
+    proof: async () => (++proofs > 2 ? await proof.promise : 'proof'),
+  })
+  f.held.add(second).add(third)
+  const reconnecting = f.adapter.reconnect()
+  await advance(timeoutMs)
+  await expect(reconnecting).resolves.toBe(true)
+  f.held.clear()
+  const retrying = retryNow ? f.adapter.retryNow() : undefined
+  await advance(backoffMs)
+  expect([f.count(second), f.count(third), proofs]).toEqual([3, 2, 3])
+  return {
+    f,
+    release: async () => {
+      proof.resolve('proof')
+      await advance(0)
+      await retrying
+    },
+  }
+}
+
+test.each([false, true])(
+  'a new timeout is repaired while another topic is slow (retryNow: %s)',
+  async (retryNow) => {
+    const { f, release } = await slowProofBesideAnswered(retryNow)
+    await f.adapter.unsubscribe?.({ subscriberDID, topicID: second })
+    f.held.add(second)
+    await f.timedOut(second)
+    expect(f.count(second)).toBe(4)
+    f.held.clear()
+    await advance(backoffMs)
+    expect(f.count(second)).toBe(5)
+    await release()
+    await advance(10 * timeoutMs)
+    expect(f.count(second)).toBe(5)
+    expect(f.mostOpen()).toBe(1)
+  },
+)
+
+test.each([false, true])(
+  'a slow topic does not delete a newer timeout of another one (retryNow: %s)',
+  async (retryNow) => {
+    const { f, release } = await slowProofBesideAnswered(retryNow)
+    await f.adapter.unsubscribe?.({ subscriberDID, topicID: second })
+    f.held.add(second)
+    await f.timedOut(second)
+    await release()
+    f.held.clear()
+    await expect(f.adapter.retryNow()).resolves.toBe(true)
+    expect(f.count(second)).toBe(5)
+    await advance(10 * timeoutMs)
+    expect(f.count(second)).toBe(5)
+  },
+)
+
+test('a temporary refusal does not stop the retries of a subscribe that timed out', async () => {
+  const f = await secondTimedOut()
+  f.held.clear()
+  f.refused.add(second)
+  await advance(backoffMs)
+  await advance(backoffMs)
+  expect(f.count(second)).toBe(3)
+  f.refused.clear()
+  await advance(backoffMs)
+  await advance(10 * timeoutMs)
+  expect(f.count(second)).toBe(4)
 })
 
 test('a refused subscribe is not retried on its own', async () => {
