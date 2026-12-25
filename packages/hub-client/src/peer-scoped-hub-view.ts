@@ -56,10 +56,7 @@ export function createPeerScopedHubView({
     receive: ({ subscriberDID, ...options }): HubReceiveSubscription => {
       const inner = hub.receive({ subscriberDID, ...options })
       const innerIterator = inner[Symbol.asyncIterator]()
-      let closed = false
       const close = (closeInner: () => unknown): void => {
-        if (closed) return
-        closed = true
         try {
           void Promise.resolve(closeInner()).catch(() => {})
         } catch {}
@@ -83,14 +80,14 @@ export function createPeerScopedHubView({
           }
         },
         return: (): Promise<IteratorResult<StoredMessage>> => {
-          close(() => (innerIterator.return != null ? innerIterator.return() : inner.return?.()))
+          close(() => innerIterator.return?.())
           return Promise.resolve({ value: undefined, done: true })
         },
       }
       return {
         [Symbol.asyncIterator]: () => iterator,
         return: () => {
-          close(() => (inner.return != null ? inner.return() : innerIterator.return?.()))
+          close(() => inner.return?.())
         },
         ...(inner.ack != null
           ? {

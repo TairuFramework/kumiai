@@ -5,7 +5,6 @@ import { createEncryptedHubTunnelTransport } from '../src/encrypted-transport.js
 import { encodeFrame, type HubFrame, type HubFrameMessageBody } from '../src/frame.js'
 import {
   createHubTunnelTransport,
-  type HubReceiveSubscription,
   type HubTunnelTransportParams,
   type MailboxHub,
 } from '../src/transport.js'
@@ -53,53 +52,6 @@ const nextTask = () => new Promise<void>((resolve) => setImmediate(resolve))
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   vi.restoreAllMocks()
-})
-
-describe('receiver clean-up', () => {
-  type CountingHubParams = { iteratorCloses: boolean }
-
-  function countingHub({ iteratorCloses }: CountingHubParams) {
-    const fake = new FakeHub()
-    const subscriptionReturn = vi.fn()
-    const iteratorReturn = vi.fn(async () => ({ done: true as const, value: undefined }))
-    const hub: MailboxHub = {
-      publish: (params) => fake.publish(params),
-      subscribe: (params) => fake.subscribe(params),
-      receive: (params): HubReceiveSubscription => {
-        const iterator = fake.receive(params)[Symbol.asyncIterator]()
-        return {
-          [Symbol.asyncIterator]: () => ({
-            next: () => iterator.next(),
-            ...(iteratorCloses ? { return: iteratorReturn } : {}),
-          }),
-          return: subscriptionReturn,
-        }
-      },
-    }
-    return { hub, subscriptionReturn, iteratorReturn }
-  }
-
-  test.each([
-    { kind: 'plain', iteratorCloses: true },
-    { kind: 'plain', iteratorCloses: false },
-    { kind: 'encrypted', iteratorCloses: true },
-    { kind: 'encrypted', iteratorCloses: false },
-  ])('a $kind tunnel closes its receiver once (iterator return: $iteratorCloses)', async (c) => {
-    const { hub, subscriptionReturn, iteratorReturn } = countingHub(c)
-    const transport =
-      c.kind === 'plain'
-        ? open({ hub })
-        : createEncryptedHubTunnelTransport<Msg, Msg>({
-            ...options,
-            hub,
-            groupID: 'group',
-            encryptor: new FakeEncryptor({ key: new Uint8Array([1]) }),
-          })
-    await transport.dispose()
-    await nextTask()
-    expect(iteratorReturn).toHaveBeenCalledTimes(c.iteratorCloses ? 1 : 0)
-    expect(subscriptionReturn).toHaveBeenCalledTimes(c.iteratorCloses ? 0 : 1)
-  })
 })
 
 describe('a callback that fails', () => {

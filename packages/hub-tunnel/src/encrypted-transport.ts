@@ -207,8 +207,7 @@ function wrapHub({
             }
             ackedOnDecrypt.clear()
             try {
-              const result: unknown =
-                innerIterator.return != null ? innerIterator.return() : inner.return?.()
+              const result = innerIterator.return?.()
               if (result != null) void Promise.resolve(result).catch(() => {})
             } catch {}
             return { value: undefined, done: true }

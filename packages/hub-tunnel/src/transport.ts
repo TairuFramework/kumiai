@@ -323,8 +323,7 @@ export function createHubTunnelTransport<R, W>(
       .then(() => hub.unsubscribe?.({ subscriberDID: localDID, topicID: receiveTopicID }))
       .catch(() => {})
     try {
-      const rawClose: unknown =
-        iterator.return != null ? iterator.return() : subscription.return?.()
+      const rawClose = iterator.return?.()
       if (rawClose != null) void Promise.resolve(rawClose).catch(() => {})
     } catch {}
   }
