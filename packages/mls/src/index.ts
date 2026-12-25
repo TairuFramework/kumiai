@@ -358,6 +358,8 @@ export {
   attestedTreeTime,
   isCommitRejectionReason,
   leafExpiry,
+  type RecordedController,
+  recordedController,
 } from './lifecycle.js'
 export type {
   CascadeOfParams,

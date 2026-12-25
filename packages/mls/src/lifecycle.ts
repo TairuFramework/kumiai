@@ -1,4 +1,4 @@
-import { decodeKey } from '@kokuin/controller'
+import { decodeKey, digestOf } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
@@ -13,14 +13,22 @@ import {
 } from './capability.js'
 import { resolveToken, type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
-import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import {
+  type ControllerBinding,
+  type ControllerHeadRef,
+  parseMLSCredentialIdentity,
+} from './credential.js'
 import {
   type ControllerHeadResolutionOptions,
   createControllerHeadCache,
   prefixRelation,
   resolveControllerHead,
 } from './embedded-resolver.js'
-import { checkHolderEvidence, type JudgingContext } from './engine/authentication.js'
+import {
+  checkHolderEvidence,
+  type DeferredMember,
+  type JudgingContext,
+} from './engine/authentication.js'
 import {
   type IncomingFacts,
   type LeafCredentialFacts,
@@ -598,7 +606,10 @@ export async function validateEntry({
     controllerHeadCache: judging.controllerHeadCache ?? createControllerHeadCache(),
   }
   await validateBoundLeaf({ group, leaf, previous, welcome: false, judging })
-  if (judging.mode === 'admit')
+  const leaseDeferred =
+    judging.deferredMembers?.has('primary') === true &&
+    identity(leafFacts(leaf)).controller?.member != null
+  if (judging.mode === 'admit' && !leaseDeferred)
     await checkAdmissionExpiry({
       group,
       leaf: leafFacts(leaf),
@@ -1234,10 +1245,14 @@ export type AssertRecoveryBindingParams = YieldOptions & {
   group: GroupHandle
   identity: MLSIdentity
   controller: ControllerBinding
+  deferMissingMember?: boolean
 }
 
 /** @internal */
-export async function assertRecoveryBinding(params: AssertRecoveryBindingParams): Promise<void> {
+export async function assertRecoveryBinding(
+  params: AssertRecoveryBindingParams,
+): Promise<{ deferred: boolean }> {
+  const deferredMembers = params.deferMissingMember === true ? new Set<DeferredMember>() : undefined
   const { group, identity: ownIdentity, controller } = params
   const tokens: TokenLookup = {
     held: group.tokenLookup().held,
@@ -1267,12 +1282,15 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
       stage: 'full',
       mode: 'admit',
       yield: params.yield,
+      ...(deferredMembers == null ? {} : { deferredMembers }),
     },
   })
+  const deferred = deferredMembers != null && deferredMembers.size > 0
   const tree = preview()
   const controllerID = group.anchor.controller
-  if (controllerID == null) return
+  if (controllerID == null) return { deferred }
   if (
+    deferredMembers?.has('primary') !== true &&
     (await attestedTreeTime({
       tree: tree,
       tokens,
@@ -1282,12 +1300,12 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
       crypto: group.crypto,
       yield: params.yield,
     })) <
-    (await treeTime({
-      group,
-      controllerID,
-      registry: group.registry,
-      options: { tokens, yield: params.yield },
-    }))
+      (await treeTime({
+        group,
+        controllerID,
+        registry: group.registry,
+        options: { tokens, yield: params.yield },
+      }))
   )
     throw new RevokeProofError('effects-mismatch')
   const ledger = group.ledger.map(({ verified }) => verified)
@@ -1300,4 +1318,21 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     size > historySize({ tree: treeView(engineStateFor(group)), entries: ledger })
   )
     throw new LeafBindingError('history-horizon')
+  return { deferred }
+}
+
+export type RecordedController = { head: ControllerHeadRef | null; generation: number }
+
+export async function recordedController(group: GroupHandle): Promise<RecordedController | null> {
+  if (group.anchor.controller == null) return null
+  const controller = normalizeDID(group.anchor.controller)
+  const projection = group.registry.controllers.get(controller)
+  const genFloor = projection?.genFloor ?? 0
+  const last = projection?.recordedLog?.chain.at(-1)?.event
+  const folded = await projectionFold({ controller, projection, options: { crypto: group.crypto } })
+  if (last == null || !folded?.ok) return { head: null, generation: genFloor }
+  return {
+    head: { sequence: last.s, digest: digestOf(last) },
+    generation: Math.max(folded.head.gen, genFloor),
+  }
 }

@@ -54,7 +54,12 @@ import {
 } from '../embedded-resolver.js'
 import { LeafBindingError } from '../errors.js'
 import { epochEventCount, MAX_EPOCH_EVENTS_FOR_LEAVES } from '../history.js'
-import { effectiveAuthorityOf, memberRootStatus, memberRootsOf } from '../member-root.js'
+import {
+  effectiveAuthorityOf,
+  isUnrecordedMember,
+  memberRootStatus,
+  memberRootsOf,
+} from '../member-root.js'
 import {
   type DeviceRegistry,
   denySetOf,
@@ -95,12 +100,15 @@ function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8
   }
 }
 
+export type DeferredMember = 'primary' | 'holder'
+
 export type JudgingContext = ControllerHeadResolutionOptions &
   YieldOptions & {
     tokens?: TokenLookup
     registry?: DeviceRegistry
     stage: 'structural' | 'full'
     mode: 'admit' | 'retain' | 'rejudge'
+    deferredMembers?: Set<DeferredMember>
   }
 
 export type DIDAuthenticationDependenciesMayKeepDeniedIssuerParams = {
@@ -465,6 +473,23 @@ export async function verifyLeafCredential({
     }
     if (!structural && registry == null && roots.some(({ root }) => root.kind === 'member'))
       throw new LeafBindingError('controller-mismatch')
+    const missing = new Set<DeferredMember>()
+    if (
+      !structural &&
+      registry != null &&
+      judging.mode === 'admit' &&
+      judging.deferredMembers != null
+    ) {
+      for (const { slot, root } of roots) {
+        if (
+          await isUnrecordedMember({ registry, controller: binding.id, root, prefix, ...options })
+        )
+          missing.add(slot === 'holder' ? 'holder' : 'primary')
+      }
+    }
+    const recordDeferred = () => {
+      for (const slot of missing) judging.deferredMembers?.add(slot)
+    }
     const frozen = createRegistryControllerResolver({
       controllerHeadCache: options.controllerHeadCache,
       controllerID: binding.id,
@@ -483,6 +508,11 @@ export async function verifyLeafCredential({
       if (registry == null) throw new LeafBindingError('controller-mismatch')
       const root = primary?.root
       if (root == null) throw new LeafBindingError('member-unavailable')
+      if (missing.has('primary')) {
+        await checkEpochCap()
+        recordDeferred()
+        return
+      }
       const status = await memberRootStatus({ registry, controller: binding.id, root, ...options })
       if (status.status === 'removed') {
         if (judging.mode === 'admit') throw new LeafBindingError('member-removed')
@@ -603,8 +633,19 @@ export async function verifyLeafCredential({
     if (holderGrant != null) await verifyHolder(holderGrant, 'structural')
     if (structural) return
     await checkEpochCap()
+    if (missing.size > 0) {
+      const capability = resolveToken({ digest: binding.capabilityDigest, lookup: tokens })
+      const { capDigest } = readCapability(capability).payload
+      const evidence = [
+        capability,
+        ...(capDigest == null ? [] : [resolveToken({ digest: capDigest, lookup: tokens })]),
+        ...(holderGrant == null ? [] : [holderGrant]),
+      ]
+      if (evidence.some((token) => isDenied(denySet, readCapability(token).payload.iss)))
+        throw new LeafBindingError('denied-issuer')
+    }
 
-    if (primary?.root.kind === 'member') {
+    if (primary?.root.kind === 'member' && !missing.has('primary')) {
       const status =
         registry == null
           ? { status: 'unavailable' as const }
@@ -629,7 +670,11 @@ export async function verifyLeafCredential({
       }
       if (registry == null) throw new LeafBindingError('member-unavailable')
       const authority = await effectiveAuthorityOf({
-        leaf: { did: parsed.id, binding, leafKey: signaturePublicKey },
+        leaf: {
+          did: parsed.id,
+          binding: missing.has('holder') ? { ...binding, holderGrantDigest: undefined } : binding,
+          leafKey: signaturePublicKey,
+        },
         registry,
         controller: binding.id,
         ...options,
@@ -662,12 +707,13 @@ export async function verifyLeafCredential({
       })
         ? withoutIssuer(denySet, resolveToken({ digest: binding.capabilityDigest, lookup: tokens }))
         : denySet
-    await verifyPinnedCapability({
-      ...common,
-      capability: resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
-      denySet: leafDenySet,
-    })
-    if (holderGrant != null) {
+    if (!missing.has('primary'))
+      await verifyPinnedCapability({
+        ...common,
+        capability: resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
+        denySet: leafDenySet,
+      })
+    if (holderGrant != null && !missing.has('holder')) {
       const holder = roots.find(({ slot }) => slot === 'holder')
       if (holder?.root.kind === 'member' && registry != null) {
         const status = await memberRootStatus({
@@ -676,6 +722,8 @@ export async function verifyLeafCredential({
           root: holder.root,
           ...options,
         })
+        if (missing.has('primary') && status.status === 'removed')
+          throw new LeafBindingError('member-removed')
         if (
           status.status === 'unavailable' ||
           (status.status !== 'removed' &&
@@ -690,6 +738,7 @@ export async function verifyLeafCredential({
       }
       await verifyHolder(holderGrant, 'full')
     }
+    recordDeferred()
   } catch (error) {
     if (error instanceof LeafBindingError || error instanceof ControllerHeadUnavailableError)
       throw error

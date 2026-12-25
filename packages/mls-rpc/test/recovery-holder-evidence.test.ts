@@ -323,7 +323,7 @@ test('recovery binding state carries a membership binding', async () => {
     binding: offered,
     capabilityTokens: bindingTokens(offered),
   }))
-  const validation = vi.spyOn(mls, 'assertRecoveryBinding').mockResolvedValue()
+  const validation = vi.spyOn(mls, 'assertRecoveryBinding').mockResolvedValue({ deferred: false })
   const join = vi.spyOn(mls, 'joinGroupExternal').mockResolvedValue({
     group,
     carriedTokens: [],
