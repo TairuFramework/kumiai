@@ -12,7 +12,6 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { type MultiKeyIdentity, normalizeDID, stringifyToken } from '@kokuin/token'
-import * as mls from '@kumiai/mls'
 import {
   attestedTreeTime,
   type ControllerBinding,

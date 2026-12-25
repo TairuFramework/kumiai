@@ -19,7 +19,6 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import {
-  type ControllerHeadCache,
   type ControllerHeadResolutionOptions,
   createControllerHeadCache,
   prefixRelation,
