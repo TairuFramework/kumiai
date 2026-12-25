@@ -47,27 +47,30 @@ export function createDevicePresence(params: {
     }, delay)
   }
   const awaitActivation = () => {
-    if (stopped || !params.activating()) return
-    schedule(activationDelay)
-    activationDelay = Math.min(activationDelay * 2, RETRY_MS)
+    if (available()) schedule()
+    else if (!stopped && params.activating()) {
+      schedule(activationDelay)
+      activationDelay = Math.min(activationDelay * 2, RETRY_MS)
+    }
   }
   const announce = async () => {
     failed = false
-    if (!available()) {
-      awaitActivation()
-      return
-    }
-    activationDelay = ACTIVATION_RETRY_MS
+    if (stopped || !(params.eligible() || params.activating())) return
     let full = false
+    let blocked = false
     sending = true
     const startedRevision = revision
     try {
       const value = params.local()
       if (value == null) return
       const clock = await params.announcedClock()
-      if (!available() || (clock === value.clock && params.membership.owed !== true)) return
+      if (clock === value.clock && params.membership.owed !== true) return
+      blocked = !available()
+      if (blocked) return
+      activationDelay = ACTIVATION_RETRY_MS
       full = (await params.outboxSize()) >= 64
-      if (full || !available()) return
+      blocked = !full && !available()
+      if (full || blocked) return
       if (params.local()?.clock !== value.clock) return
       await params.send(value)
       if (stopped) return
@@ -79,7 +82,7 @@ export function createDevicePresence(params: {
       sending = false
       if (revision !== startedRevision) schedule()
       else if (full) schedule(RETRY_MS)
-      else if (!available()) awaitActivation()
+      else if (blocked) awaitActivation()
     }
   }
   const control: DevicePresence = {

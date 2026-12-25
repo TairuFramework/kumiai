@@ -310,7 +310,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         },
         assertPublishing: assertMemberPublishing,
         waitForPublishing: () => active.waitForPublishing(),
-        waitForReconciliation: () => active.waitForReconciliation(),
       }
     },
     boundary,

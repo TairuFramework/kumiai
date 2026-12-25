@@ -124,6 +124,49 @@ describe('createHubMux', () => {
     }
   })
 
+  test('waiting for an answer ends when the mux is disposed', async () => {
+    const base = new FakeHub()
+    const released = Promise.withResolvers<void>()
+    const mux = createHubMux({
+      localDID: 'bob',
+      hub: {
+        subscribe: () => released.promise,
+        publish: (request) => base.publish(request),
+        fetchTopic: (request) => base.fetchTopic(request),
+        receive: (request) => base.receive(request),
+      },
+    })
+    mux.start()
+    mux.retainTopic('topic:held')
+    const answered = mux.waitForAnswer('topic:held')
+    expect(answered).toBeDefined()
+    await mux.dispose()
+    await answered
+    released.resolve()
+  })
+
+  test('waiting for an answer ends when the subscription is released', async () => {
+    const base = new FakeHub()
+    const released = Promise.withResolvers<void>()
+    const mux = createHubMux({
+      localDID: 'bob',
+      hub: {
+        subscribe: () => released.promise,
+        publish: (request) => base.publish(request),
+        fetchTopic: (request) => base.fetchTopic(request),
+        receive: (request) => base.receive(request),
+      },
+    })
+    mux.start()
+    const stop = mux.onInbound({ topicID: 'topic:held', listener: () => {} })
+    const answered = mux.waitForAnswer('topic:held')
+    expect(answered).toBeDefined()
+    stop()
+    await answered
+    released.resolve()
+    await mux.dispose()
+  })
+
   test('mailbox view preserves store identity', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })

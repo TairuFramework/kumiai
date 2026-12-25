@@ -90,14 +90,40 @@ test('checks during a long activation gap slow down and disposal ends them', asy
   const control = f.open({ eligible: () => false, activating })
   control.trigger()
   await vi.advanceTimersByTimeAsync(600_000)
-  expect(activating.mock.calls.length).toBeGreaterThan(5)
-  expect(activating.mock.calls.length).toBeLessThan(20)
+  expect(f.read.mock.calls.length).toBeGreaterThan(5)
+  expect(f.read.mock.calls.length).toBeLessThan(20)
   control.dispose()
   activating.mockClear()
   await vi.advanceTimersByTimeAsync(600_000)
   expect(activating).not.toHaveBeenCalled()
   expect(f.send).not.toHaveBeenCalled()
 })
+
+test.each(['no profile', 'an announced profile'] as const)(
+  'an activation gap starts no repeated checks with %s',
+  async (kind) => {
+    const f = setup()
+    if (kind === 'no profile') f.off()
+    else {
+      f.control.trigger()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(f.send).toHaveBeenCalledOnce()
+    }
+    f.eligible(false)
+    f.activating(true)
+    f.control.settled()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(vi.getTimerCount()).toBe(0)
+    f.eligible(true)
+    f.activating(false)
+    if (kind === 'an announced profile') {
+      f.change()
+      f.control.settled()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(f.send).toHaveBeenCalledTimes(2)
+    }
+  },
+)
 
 test('an announcement that is ineligible for another reason waits for the next trigger', async () => {
   const f = setup()

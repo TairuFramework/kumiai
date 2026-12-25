@@ -2180,7 +2180,6 @@ test.each([
   'healthyCoordinator',
   'blockedAtEntry',
   'reconcilingAtEntry',
-  'stillReconcilingAtEntry',
   'dead',
   'disposed',
   'aborted',
@@ -2204,7 +2203,6 @@ test.each([
     },
   })
   await f.lifecycle.check({ trigger: 'startup' })
-  let reconciliation = vi.fn(async () => {})
   const waitEntered = Promise.withResolvers<void>()
   const prepEntered = Promise.withResolvers<void>()
   const prepRelease = Promise.withResolvers<void>()
@@ -2240,10 +2238,6 @@ test.each([
       },
       sealingState: async () => ({ ...(await f.proofs.position()), handle }),
       assertPublishing: () => f.lifecycle.assertPublishing(),
-      waitForReconciliation: () =>
-        ending === 'stillReconcilingAtEntry'
-          ? reconciliation()
-          : f.lifecycle.waitForReconciliation(),
       waitForPublishing: () => {
         if (holdCheck) waitEntered.resolve()
         return f.lifecycle.waitForPublishing()
@@ -2255,30 +2249,19 @@ test.each([
     const checking = f.coordinators[0]?.reconcile({ trigger: 'timer' })
     if (checking == null) throw new Error('Missing coordinator check')
     await checkEntered.promise
-    prepRelease.resolve()
-    const outcome = runtime.sealForSegment({ name: 'chat', bytes: new Uint8Array([1]) }).then(
-      (value) => ({ value, error: undefined }),
-      (error: unknown) => ({ value: undefined, error }),
-    )
-    checkRelease.resolve()
-    await checking
-    const result = await outcome
-    expect(result.error).toBeUndefined()
-    expect(result.value?.node).toBe(f.installed)
-    await mux.dispose()
-    return
-  }
-  if (ending === 'stillReconcilingAtEntry') {
-    prepRelease.resolve()
-    reconciliation = vi.fn(async () => {
-      if (reconciliation.mock.calls.length > 5) throw new Error('Waited without end')
-    })
-    f.lifecycle.disconnect()
-    await expect(
-      runtime.sealForSegment({ name: 'chat', bytes: new Uint8Array([1]) }),
-    ).rejects.toMatchObject({ name: 'HubActivationError' })
-    expect(reconciliation).toHaveBeenCalledOnce()
-    await mux.dispose()
+    try {
+      await expect(
+        runtime.sealForSegment({ name: 'chat', bytes: new Uint8Array([1]) }),
+      ).rejects.toMatchObject({
+        name: 'HubActivationError',
+        cause: 'Anchored publication is blocked',
+      })
+    } finally {
+      prepRelease.resolve()
+      checkRelease.resolve()
+      await checking
+      await mux.dispose()
+    }
     return
   }
   if (ending === 'blockedAtEntry') {

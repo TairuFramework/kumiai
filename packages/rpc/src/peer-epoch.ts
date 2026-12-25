@@ -49,7 +49,6 @@ export type MemberLaneContext = {
   sealingState(): Promise<{ nodeID: string; epoch: number; handle: object }>
   assertPublishing(): void
   waitForPublishing?(): Promise<void> | undefined
-  waitForReconciliation?(): Promise<void> | undefined
 }
 
 export type InstalledEpoch = { anchor: Anchor; epoch: number; generation: object }
@@ -369,17 +368,10 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     bytes: Uint8Array
     intent: 'ephemeral' | 'log'
   }): Promise<SegmentFrame> => {
-    let hasWaited = false
     while (true) {
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refused = sealError()
       if (refused != null) throw refused
-      const reconciling = hasWaited ? undefined : params.member?.waitForReconciliation?.()
-      if (reconciling != null) {
-        hasWaited = true
-        await reconciling
-        continue
-      }
       params.member?.assertPublishing()
       const barrier = sealBarrier()
       if (barrier != null) {

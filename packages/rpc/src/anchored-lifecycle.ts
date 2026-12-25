@@ -54,7 +54,7 @@ export type AnchoredLifecycle = {
   isPublishing(): boolean
   assertPublishing(): void
   waitForPublishing(): Promise<void> | undefined
-  waitForReconciliation(): Promise<void> | undefined
+  whileConnected(work: Promise<void> | undefined): Promise<void>
   disconnect(): void
   dispose(): void
   drained(): Promise<void>
@@ -508,21 +508,6 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     params.hub.chain === authorised.chain &&
     normalizeDID(authorised.chain.audience) === authorised.audience &&
     coordinator?.state() === 'ready'
-  const waitForPublishing = (): Promise<void> | undefined => {
-    if (disposed || params.signal.aborted || !connected || securityBlocked) return
-    if (publishing && coordinator?.state() === 'ready') return
-    const queued = pending?.generation === generation ? pending : undefined
-    const current = queued ?? passInFlight
-    if (current != null && current.generation !== generation) return
-    const inFlight =
-      queued?.followUp ??
-      current?.promise ??
-      (publishing && coordinator?.state() === 'reconciling'
-        ? track(params.runInLane(async () => {}))
-        : undefined)
-    if (inFlight == null) return
-    return raceSignal(inFlight, publicationWait.signal).catch(() => {})
-  }
   params.signal.addEventListener('abort', dispose, { once: true })
   if (params.signal.aborted) dispose()
   return {
@@ -707,9 +692,42 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       void request.then(settled, settled)
       return request
     },
-    waitForPublishing,
-    waitForReconciliation: () =>
-      publishing && coordinator?.state() === 'reconciling' ? waitForPublishing() : undefined,
+    waitForPublishing() {
+      if (disposed || params.signal.aborted || !connected || securityBlocked) return
+      if (publishing && coordinator?.state() === 'ready') return
+      const queued = pending?.generation === generation ? pending : undefined
+      const current = queued ?? passInFlight
+      if (current != null && current.generation !== generation) return
+      const inFlight =
+        queued?.followUp ??
+        current?.promise ??
+        (publishing && coordinator?.state() === 'reconciling'
+          ? track(params.runInLane(async () => {}))
+          : undefined)
+      if (inFlight == null) return
+      return raceSignal(inFlight, publicationWait.signal).catch(() => {})
+    },
+    async whileConnected(work) {
+      const version = generation
+      const { signal } = publicationWait
+      const assertConnected = () => {
+        if (disposed || params.signal.aborted)
+          throw new PeerDisposedError('Anchored lifecycle is disposed')
+        if (!connected || version !== generation)
+          throw new HubActivationError({
+            phase: 'proof',
+            cause: 'Lifecycle connection changed',
+            interrupted: true,
+          })
+      }
+      assertConnected()
+      if (work == null) return
+      try {
+        await raceSignal(work, signal)
+      } finally {
+        assertConnected()
+      }
+    },
     isPublishing,
     assertPublishing() {
       if (disposed || params.signal.aborted)

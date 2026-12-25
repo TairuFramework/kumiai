@@ -1,6 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import type { ProtocolSurface } from '@kumiai/rpc'
-import { raceSignal } from '@sozai/async'
+import { raceSignal, sleep } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import type { GroupPresence, MemberPresence } from './device-types.js'
@@ -9,6 +9,9 @@ import { acceptsPresenceClock } from './presence-clock.js'
 import { parsePresence, type presenceProtocol, presenceProtocols } from './presence-protocol.js'
 import type { PresenceRecords } from './presence-records.js'
 
+const ACTIVATION_CHECK_MS = 50
+const ACTIVATION_WAIT_MS = 1000
+
 export function createGroupPresence(params: {
   groupID: string
   did: string
@@ -16,10 +19,19 @@ export function createGroupPresence(params: {
   members(): Promise<Array<string>>
   records: PresenceRecords
   signal(): AbortSignal
+  activating(): boolean
   run<T>(fn: (surface: ProtocolSurface<typeof presenceProtocol>) => Promise<T>): Promise<T>
   now(): number
   logger?: Logger
 }): GroupPresence {
+  const passActivationGap = async (signal: AbortSignal) => {
+    for (
+      let waited = 0;
+      waited < ACTIVATION_WAIT_MS && params.activating();
+      waited += ACTIVATION_CHECK_MS
+    )
+      await sleep(ACTIVATION_CHECK_MS, signal)
+  }
   return {
     list: async () =>
       (await params.records.list(params.groupID)).map(({ memberDID, profile }) => ({
@@ -50,6 +62,7 @@ export function createGroupPresence(params: {
         if (members.size === 0 || protocols?.length === 0) return []
         await raceSignal(
           params.run(async (surface) => {
+            await passActivationGap(signal)
             if (signal.aborted) return
             await surface.gather('presence/query', {
               param: { protocols },

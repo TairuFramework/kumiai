@@ -384,7 +384,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const waitForAnswer = (topicID: string): Promise<void> | undefined => {
     const state = subscriptions.get(topicID)
     if (disposed || state?.kind !== 'asking') return
-    return whenAsked(state).catch(() => {})
+    return raceSignal(whenAsked(state), state.abort.signal).catch(() => {})
   }
 
   const assertSubscribable = (topicID: string): void => {

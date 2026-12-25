@@ -6,25 +6,58 @@ import { createMemoryPeerStores, FakeHub } from '@kumiai/rpc-testing'
 import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
-import { expect, test, vi } from 'vitest'
+import { expect, type Mock, test, vi } from 'vitest'
 
 import { RollbackSuspectedError } from '../src/adoption-errors.js'
 import { validateInfo } from '../src/adoption-validation.js'
 import type { AppCursorKey } from '../src/app-cursor.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import type { HubGroupIdentity } from '../src/hub-activation.js'
-import { createTopicBindings } from '../src/topic-bindings.js'
+import { createTopicBindings, type TopicBindings } from '../src/topic-bindings.js'
 import { createTopicResolver } from '../src/topic-resolver.js'
 import { adoptionGenesis } from './fixtures/adoption-genesis.js'
 
-function fixture(input?: {
+type BindingsFixtureParams = {
   bindError?: Error
   onRefusal?: () => void
   holdBind?: Promise<void>
   bindEntered?: () => void
   events?: MailboxHubEvents
   revision?: number
-}) {
+}
+type InstalledPosition = { audience: string; chainID: string; nodeID: string; epoch: number }
+type BindingsFixture = {
+  abort: AbortController
+  bindings: TopicBindings
+  hub: LogHub
+  info: Mock<HubChainCapability['info']>
+  epochProof: Mock<() => Promise<string>>
+  checkSaved: Mock<() => Promise<void>>
+  bind: Mock<() => Promise<{ topicIDs: Array<string> }>>
+  load: Mock<(key: AppCursorKey) => Promise<string | null>>
+  notice: Mock<(proved: InstalledPosition) => void>
+  order: Array<string>
+  subscribe: Mock<LogHub['subscribe']>
+  topicID: string
+  readonly position: InstalledPosition
+  setTrusted(value: string | null): void
+  setMissing(value: boolean): void
+  setStatus(value: ChainNodeStatus['state']): void
+  setNode(nodeID: string): void
+  advance(): void
+  setPosition(value: Partial<InstalledPosition>): void
+  setRevision(value: number | undefined): void
+  replaceChain(): void
+  setAudience(value: string): void
+  requests(): number
+}
+type ArmedFixture = BindingsFixture & {
+  events: MailboxHubEvents
+  prepare(historical?: boolean): Promise<'bound' | 'empty'>
+}
+type ArmedFixtureChange = [name: string, change: (f: ArmedFixture) => unknown]
+
+function fixture(input?: BindingsFixtureParams): BindingsFixture {
   const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
   const chainID = deriveChainID(genesisKey)
   const identity: HubGroupIdentity = {
@@ -47,7 +80,12 @@ function fixture(input?: {
   let revision = input?.revision
   let trusted: string | null = null
   const order: Array<string> = []
-  let position = { audience: 'hub', chainID: identity.chainID, nodeID: 'P', epoch: 1 }
+  let position: InstalledPosition = {
+    audience: 'hub',
+    chainID: identity.chainID,
+    nodeID: 'P',
+    epoch: 1,
+  }
   let status: ChainNodeStatus['state'] = 'live'
   const topicID = createTopicResolver({ chainID }).resolve(toB64U(new Uint8Array(32).fill(10)))
   const bind = vi.fn(async () => {
@@ -155,7 +193,7 @@ function fixture(input?: {
     advance: () => {
       position = { ...position, nodeID: 'C', epoch: 2 }
     },
-    setPosition: (value: Partial<typeof position>) => {
+    setPosition: (value: Partial<InstalledPosition>) => {
       position = { ...position, ...value }
     },
     setRevision: (value: number | undefined) => {
@@ -605,7 +643,7 @@ test('an aborted binding ignores a late authenticated refusal', async () => {
   expect(triggered).toBe(0)
 })
 
-function armedFixture(input?: Parameters<typeof fixture>[0]) {
+function armedFixture(input?: BindingsFixtureParams): ArmedFixture {
   const events: MailboxHubEvents = new EventEmitter()
   const f = fixture({ events, revision: 1, ...input })
   const prepare = (historical = false) => f.bindings.prepare({ tag: appTag, historical })
@@ -639,7 +677,7 @@ test.each([
         error: new Error('refused'),
       }),
   ],
-] satisfies Array<[string, (f: ReturnType<typeof armedFixture>) => unknown]>)(
+] satisfies Array<ArmedFixtureChange>)(
   '%s makes the next preparation ask the hub',
   async (_, change) => {
     const f = armedFixture()
@@ -695,7 +733,7 @@ test('empty history and errors are not remembered', async () => {
 test.each([
   ['the proof changes', (f) => f.setRevision(2)],
   ['the topic is forgotten', (f) => f.bindings.forget(f.topicID)],
-] satisfies Array<[string, (f: ReturnType<typeof armedFixture>) => void]>)(
+] satisfies Array<ArmedFixtureChange>)(
   'a confirmation is not remembered when %s during its requests',
   async (_, change) => {
     const f = armedFixture()

@@ -498,6 +498,84 @@ test.each(['ordinary', 'registry'] as const)(
   },
 )
 
+test.each(['ordinary', 'registry'] as const)(
+  'a disconnect during the commit topic subscription ends recovery and keeps its journal (%s)',
+  async (variant) => {
+    const entered = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    let armed = false
+    let builds = 0
+    let commitID = ''
+    let parentEpoch = 0
+    let installed: GroupCrypto | undefined
+    const f = await strandedRecovery({
+      variant,
+      hooks: {
+        crypto: (crypto) => {
+          installed = crypto
+          return crypto
+        },
+        hub: (adapter) => {
+          const hub = withholdLiveCommitTraffic(adapter)
+          return {
+            ...hub,
+            subscribe: async (request) => {
+              if (
+                armed &&
+                request.topicID === commitID &&
+                request.retention != null &&
+                (installed?.epoch() ?? 0) > parentEpoch
+              ) {
+                entered.resolve()
+                await released.promise
+              }
+              return hub.subscribe(request)
+            },
+          }
+        },
+        params: (params) => ({
+          ...params,
+          recovery: { timeoutMs: 500, deadlineMs: 5000, getDelayMs: () => 0 },
+          protocols: {
+            get chat() {
+              if (armed && (installed?.epoch() ?? 0) > parentEpoch) builds++
+              return chat
+            },
+          },
+        }),
+      },
+    })
+    cleanup.push(async () => released.resolve())
+    commitID = f.commitID
+    parentEpoch = f.parent.epoch
+    armed = true
+    await f.bob.restart({ resync: false })
+    let isSettled = false
+    const recovery = f.bob.peer.recover().then(
+      () => {
+        isSettled = true
+      },
+      () => {
+        isSettled = true
+      },
+    )
+    await entered.promise
+    const buildsBefore = builds
+    await f.bob.connection.goOffline()
+    await expect.poll(() => isSettled, { timeout: 10_000 }).toBe(true)
+    await recovery
+    expect(builds).toBe(buildsBefore)
+    expect(await f.bob.recoveryJournal.get()).not.toBeNull()
+    released.resolve()
+    await f.bob.connection.goOnline()
+    await f.bob.peer.resync()
+    await expect.poll(async () => await f.bob.recoveryJournal.get(), { timeout: 20_000 }).toBeNull()
+    expect(f.bob.crypto.epoch()).toBeGreaterThan(parentEpoch)
+    await expect.poll(() => f.bob.peer.isActivated(), { timeout: 20_000 }).toBe(true)
+    expect(builds).toBeGreaterThan(buildsBefore)
+  },
+)
+
 for (const replayCondition of ['spent nonce', 'expired delegation'] as const) {
   test.each(['ordinary', 'registry'] as const)(
     `accepted recovery replays exact publication after ${replayCondition} (%s)`,

@@ -21,6 +21,7 @@ function setup() {
   }
   let members = [own, other]
   let membersBlocked = false
+  let activating = false
   const stopped = new AbortController()
   let wait: Promise<never> | undefined
   const run = async <T>(
@@ -35,6 +36,7 @@ function setup() {
     local: () => false,
     members: async () => (membersBlocked ? new Promise<never>(() => {}) : members),
     signal: () => stopped.signal,
+    activating: () => activating,
     now: Date.now,
     run,
     records: {
@@ -53,6 +55,9 @@ function setup() {
     stored,
     stopped,
     surface,
+    activating: (value: boolean) => {
+      activating = value
+    },
     remove: () => {
       members = [own]
     },
@@ -70,6 +75,46 @@ test('one deadline covers waiting for the peer', async () => {
   await vi.advanceTimersByTimeAsync(100)
   expect(await result).toEqual([])
   release.reject(new Error('Stopped'))
+})
+
+test('a query that meets a short activation gap asks once the gap ends', async () => {
+  const f = setup()
+  const gather = vi.spyOn(f.surface, 'gather')
+  f.activating(true)
+  const result = f.api.query({ timeoutMs: 3000 })
+  await vi.advanceTimersByTimeAsync(300)
+  expect(gather).not.toHaveBeenCalled()
+  f.activating(false)
+  await vi.advanceTimersByTimeAsync(50)
+  expect(gather).toHaveBeenCalledOnce()
+  expect(await result).toEqual([])
+})
+
+test('a query in a longer activation gap still gets the refusal of the peer', async () => {
+  const f = setup()
+  f.surface.gather = async () => {
+    throw new Error('Not active')
+  }
+  f.activating(true)
+  const result = expect(f.api.query({ timeoutMs: 3000 })).rejects.toThrow('Not active')
+  await vi.advanceTimersByTimeAsync(1100)
+  await result
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+test('the deadline and a stop end a query in an activation gap', async () => {
+  const f = setup()
+  const gather = vi.spyOn(f.surface, 'gather')
+  f.activating(true)
+  const expired = f.api.query({ timeoutMs: 100 })
+  await vi.advanceTimersByTimeAsync(100)
+  expect(await expired).toEqual([])
+  const stopped = f.api.query({ timeoutMs: 3000 })
+  await vi.advanceTimersByTimeAsync(100)
+  f.stopped.abort()
+  expect(await stopped).toEqual([])
+  expect(gather).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 test('valid answers abort early but await storage and filter final membership', async () => {

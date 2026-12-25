@@ -1,7 +1,6 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
-import { raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 
@@ -522,8 +521,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       buildRuntime: async () => {
         appPullOwed = true
         listenForControl()
-        const answered = mux.waitForAnswer(group.commitTopicID)
-        if (answered != null) await raceSignal(answered, abort.signal)
+        await active.whileConnected(mux.waitForAnswer(group.commitTopicID))
         await activateRuntime()
         if (active.isPublishing()) pullOwedApp()
       },
