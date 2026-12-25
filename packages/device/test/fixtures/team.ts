@@ -83,6 +83,7 @@ async function createTeamHub(serverDID: string) {
       throw new Error('Unknown committer')
     },
     beforeCommit: async (_params: HubPublishParams): Promise<void> => {},
+    afterCommit: async (_did: string): Promise<void> => {},
     beforeReply: async (_did: string): Promise<void> => {},
     beforeFetch: async (_did: string, _topicID: string): Promise<void> => {},
     count: (did: string, kind?: RequestKind) =>
@@ -150,6 +151,7 @@ async function createTeamHub(serverDID: string) {
             })
           const { sequenceID } = await log.publish(params)
           commits.push({ did, topicID: params.topicID, sequenceID })
+          await hub.afterCommit(did)
           return { sequenceID }
         },
         fetchTopic: async (params) => {

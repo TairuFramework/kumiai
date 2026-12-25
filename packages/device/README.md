@@ -128,6 +128,7 @@ Only the replaced role entries are left out. The other entries of the same commi
 The app always learns which entries were left out, from `droppedTokens`: the ledger entries of the commit that are not in the group.
 
 - `commitLost` runs once for the lost commit, also if only some of its entries were dropped. Entries that `droppedTokens` does not list are in the group.
+  It also runs once for entries that an earlier attempt of `commitLedger` left out, if the call ended with an unknown outcome and the entries are still not in the group. The other entries can be in the group by then.
 - `commitLedger` applies the same rule when another commit overtakes it. It commits the remaining entries, if there are any, then rejects with `CommitLostError`, whose `droppedTokens` lists the others. `admitCommit` receives the same list for the rebuilt commit.
 - `invite` and `remove` with a replaced role entry in `ledgerEntries` commit nothing and reject with `CommitLostError`. Role entries that the device signs itself, for example to demote a removed admin, are signed again for each attempt and are not checked.
 - A builder passed to `group.commit` receives the current group on each run and decides itself which entries still apply.

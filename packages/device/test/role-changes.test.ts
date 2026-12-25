@@ -197,3 +197,91 @@ test('a rebuilt removal still demotes an admin whose role changed meanwhile', as
   expect(await overtake({ f, winner, run })).toBeUndefined()
   await waitFor(() => expect(f.member.group.status).toBe('removed'))
 }, 60_000)
+
+type RebuildParams = { f: Team; tokens: Array<string>; winner: string; accepted: boolean }
+async function rebuildWithoutAnswer({ f, tokens, winner, accepted }: RebuildParams) {
+  const reached = defer<void>()
+  const go = defer<void>()
+  let attempts = 0
+  f.hub.beforeCommit = async ({ senderDID }) => {
+    if (senderDID !== f.manager.did) return
+    attempts++
+    if (attempts === 1) {
+      reached.resolve()
+      await go.promise
+    } else if (!accepted) throw LinkErrors.create('LINK_DOWN')
+  }
+  f.hub.afterCommit = async (did) => {
+    if (did === f.manager.did) throw LinkErrors.create('LINK_DOWN')
+  }
+  const outcome = expect(f.manager.group.commitLedger({ tokens })).rejects.toMatchObject({
+    category: 'outcomeUnknown',
+  })
+  await reached.promise
+  await f.creator.group.commitLedger({ tokens: [winner] })
+  go.resolve()
+  await outcome
+}
+
+test.each([
+  { name: 'committed by another member', accepted: false, restarted: false, held: false },
+  { name: 'committed by another member', accepted: false, restarted: true, held: false },
+  { name: 'accepted without an answer', accepted: true, restarted: false, held: false },
+  { name: 'accepted without an answer', accepted: true, restarted: true, held: false },
+  { name: 'committed with the dropped one', accepted: false, restarted: false, held: true },
+  { name: 'accepted before the dropped one', accepted: true, restarted: true, held: true },
+])(
+  'a dropped role change is lost once unless it is held when the others are $name (restarted: $restarted)',
+  async ({ accepted, restarted, held }) => {
+    const f = await createTeam({ creatorManaged: false })
+    const demotion = await role({ f, by: f.manager, value: 'member' })
+    const other = await example(f, f.manager)
+    const winner = await role({ f, by: f.creator, value: 'admin' })
+    await rebuildWithoutAnswer({ f, tokens: [demotion, other], winner, accepted })
+    const { commitJournal } = await f.manager.ports(f.groupID)
+    const entry = await commitJournal.get()
+    if (!accepted || restarted) expect(entry?.bodies).toEqual([other])
+    if (restarted) await f.manager.device.dispose()
+    const tokens = [...(held ? [demotion] : []), ...(accepted ? [] : [other])]
+    if (tokens.length > 0) await f.creator.group.commitLedger({ tokens })
+    f.hub.beforeCommit = async () => {}
+    f.hub.afterCommit = async () => {}
+    if (restarted) await f.manager.open()
+    await isSettled(f)
+    expect(await tokensOf(f)).toContain(other)
+    expect((await tokensOf(f)).includes(demotion)).toBe(held)
+    expect(f.manager.lost.map(({ droppedTokens }) => droppedTokens)).toEqual(
+      held ? [] : [[demotion]],
+    )
+  },
+  60_000,
+)
+
+test('a waiting command reports the dropped role change itself when others commit the rest', async () => {
+  const f = await createTeam({ creatorManaged: false })
+  const demotion = await role({ f, by: f.manager, value: 'member' })
+  const other = await example(f, f.manager)
+  const attempts = [defer<void>(), defer<void>()]
+  const go = [defer<void>(), defer<void>()]
+  let count = 0
+  f.hub.beforeCommit = async ({ senderDID }) => {
+    if (senderDID !== f.manager.did) return
+    const attempt = count++
+    attempts[attempt]?.resolve()
+    await go[attempt]?.promise
+  }
+  const outcome = expect(
+    f.manager.group.commitLedger({ tokens: [demotion, other] }),
+  ).rejects.toMatchObject({ reason: 'COMMIT_LOST', droppedTokens: [demotion] })
+  await attempts[0]?.promise
+  await f.creator.group.commitLedger({
+    tokens: [await role({ f, by: f.creator, value: 'admin' })],
+  })
+  go[0]?.resolve()
+  await attempts[1]?.promise
+  await f.creator.group.commitLedger({ tokens: [other] })
+  go[1]?.resolve()
+  await outcome
+  await isSettled(f)
+  expect(f.manager.lost).toEqual([])
+}, 60_000)

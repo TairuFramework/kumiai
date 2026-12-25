@@ -12,6 +12,7 @@ import {
 import { equalBytes } from '@sozai/bytes'
 import { fromUTF, toB64U } from '@sozai/codec'
 
+import { createCommitReceipt } from './commit-journal.js'
 import { refuseAnchored } from './creator-managed.js'
 import type { CreateDeviceParams, DeviceProtocols, InviteDetails } from './device-types.js'
 import {
@@ -193,16 +194,14 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
             const receipts = [...current.receipts]
             if (
               entry != null &&
-              current.installedPublishID !== entry.publishID &&
               !receipts.some((receipt) => receipt.publishID === entry.publishID)
             ) {
-              receipts.push({
-                publishID: entry.publishID,
+              const receipt = createCommitReceipt({
+                entry,
                 outcome: 'lost',
-                kind: entry.kind,
-                bodies: entry.bodies,
-                journal: entry.journal,
+                isCovered: current.installedPublishID === entry.publishID,
               })
+              if (receipt != null) receipts.push(receipt)
             }
             await storage.clearMembership(tx, body.groupID)
             const next: GroupRecord = {

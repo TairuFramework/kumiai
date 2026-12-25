@@ -385,10 +385,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
     const record = decodeCommitRecord(receipt.journal)
     const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
-    const held = new Set(handle.ledgerTokens.map(ledgerEntryDigest))
+    const tokens = [...receipt.bodies, ...(record.droppedTokens ?? [])]
     return (
-      (receipt.bodies.length > 0 || record.added.length > 0 || record.removed.length > 0) &&
-      receipt.bodies.every((body) => held.has(ledgerEntryDigest(body))) &&
+      (tokens.length > 0 || record.added.length > 0 || record.removed.length > 0) &&
+      withoutHeld({ ledger: handle.ledger, tokens }).length === 0 &&
       record.added.every((did) => members.has(normalizeDID(did))) &&
       record.removed.every((did) => !members.has(normalizeDID(did)))
     )

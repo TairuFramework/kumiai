@@ -1,4 +1,4 @@
-import type { CommitJournal, CommitKind } from '@kumiai/rpc'
+import type { CommitJournal, CommitKind, JournalEntry } from '@kumiai/rpc'
 
 import { decodeCommitRecord } from './commit-record.js'
 import { DeviceErrors } from './error-registry.js'
@@ -38,6 +38,28 @@ function isOwed({ entry, receipts }: OwedEntryParams): boolean {
       receipt.outcome !== 'rebuilding' &&
       entry.bodies.every((body) => receipt.bodies.includes(body)),
   )
+}
+
+type CommitReceiptParams = {
+  entry: JournalEntry
+  outcome: CommitReceipt['outcome']
+  isCovered: boolean
+}
+
+export function createCommitReceipt({
+  entry,
+  outcome,
+  isCovered,
+}: CommitReceiptParams): CommitReceipt | null {
+  const { droppedTokens = [] } = decodeCommitRecord(entry.journal)
+  if (isCovered && droppedTokens.length === 0) return null
+  return {
+    publishID: entry.publishID,
+    outcome,
+    kind: entry.kind,
+    bodies: isCovered ? [] : entry.bodies,
+    journal: entry.journal,
+  }
 }
 
 export function createDeviceCommitJournal<TScope>({
@@ -99,16 +121,16 @@ export function createDeviceCommitJournal<TScope>({
         const group = await records.get(groupID)
         if (group == null)
           throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
-        if (params.outcome !== 'installed' && group.installedPublishID !== entry.publishID) {
-          const receipts = group.receipts.filter((receipt) => receipt.publishID !== entry.publishID)
-          if (!isOwed({ entry, receipts }))
-            receipts.push({
-              publishID: entry.publishID,
-              outcome: params.outcome,
-              kind: entry.kind,
-              bodies: entry.bodies,
-              journal: entry.journal,
-            })
+        const receipts = group.receipts.filter((receipt) => receipt.publishID !== entry.publishID)
+        const outcome = group.installedPublishID === entry.publishID ? 'installed' : params.outcome
+        const isInstalled = outcome === 'installed'
+        const receipt = createCommitReceipt({
+          entry,
+          outcome: isInstalled ? 'lost' : outcome,
+          isCovered: isInstalled || isOwed({ entry, receipts }),
+        })
+        if (receipt != null) receipts.push(receipt)
+        if (!isInstalled || receipt != null) {
           if (!(await records.replace({ ...group, receipts })))
             throw new GroupRecordConflictError(groupID)
         }
