@@ -94,6 +94,7 @@ export type DirectedClientParams = {
 
 const CALL_TYPES = new Set(['request', 'stream', 'channel', 'event', 'send', 'abort'])
 const REPLY_TYPES = new Set(['result', 'receive', 'error'])
+const OPENING_CALL_TYPES = new Set(['request', 'stream', 'channel'])
 const FINAL_REPLY_TYPES = new Set(['result', 'error'])
 
 function isFinalReply(bytes: Uint8Array): boolean {
@@ -155,10 +156,27 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
   const sessionID = getRandomID()
   let closed = false
   let unsubscribe: (() => void) | undefined
+  const pending = new Set<string>()
+  const unsent = new Set<string>()
+  const isStillWanted = (bytes: Uint8Array): boolean => {
+    const frame = decodeFrame(bytes)
+    if (frame.kind !== 'message') return true
+    const { typ, rid } = frame.body.payload
+    if (typeof rid !== 'string') return true
+    if (OPENING_CALL_TYPES.has(typ)) {
+      if (pending.has(rid)) return true
+      unsent.add(rid)
+      return false
+    }
+    if (!unsent.has(rid)) return true
+    if (typ === 'abort') unsent.delete(rid)
+    return false
+  }
   const hub: MailboxHub = {
     publishSignal: mux.mailbox.publishSignal,
     ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
     async publish(publishParams) {
+      if (!isStillWanted(publishParams.payload)) return { sequenceID: '' }
       const tagged = encodeDirectedPayload(protocol, publishParams.payload)
       const sealed =
         params.seal == null
@@ -170,6 +188,7 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
               }),
             }
           : await params.seal({ recipientDID: memberDID, bytes: tagged })
+      if (!isStillWanted(publishParams.payload)) return { sequenceID: '' }
       return mux.mailbox.publish({ senderDID: publishParams.senderDID, ...sealed })
     },
     subscribe() {},
@@ -219,6 +238,13 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
     return next
   }
   const client = new Client<Protocol>({ transport, serverID: memberDID, requestTimeoutMs })
+  client.events.on('requestStart', ({ rid }) => {
+    pending.add(rid)
+    unsent.delete(rid)
+  })
+  client.events.on('requestEnd', ({ rid }) => {
+    pending.delete(rid)
+  })
   return {
     client,
     get closed() {
