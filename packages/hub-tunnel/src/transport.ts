@@ -10,6 +10,7 @@ import type { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
 import type { FromSchema } from '@sozai/schema'
 
+import { guardCallback } from './callbacks.js'
 import {
   BackpressureError,
   FrameDecodeError,
@@ -197,6 +198,10 @@ export type HubTunnelTransportParams = {
 
 const DEFAULT_INBOX_CAPACITY = 1024
 
+function isRefusedTopic(error: unknown): boolean {
+  return HubErrors.isDirect(error, 'TOPIC_DENIED', 'RETENTION_EXCEEDED')
+}
+
 export function createHubTunnelTransport<R, W>(
   params: HubTunnelTransportParams,
 ): TransportType<R, W> {
@@ -210,9 +215,9 @@ export function createHubTunnelTransport<R, W>(
     signal,
     idleTimeoutMs,
     reconnectTimeoutMs,
-    onEvent,
-    onSessionEnd,
   } = params
+  const onEvent = guardCallback({ name: 'onEvent', callback: params.onEvent })
+  const onSessionEnd = guardCallback({ name: 'onSessionEnd', callback: params.onSessionEnd })
   const preAborted = signal?.aborted === true
   const inboxCapacity = params.inboxCapacity ?? DEFAULT_INBOX_CAPACITY
 
@@ -220,10 +225,13 @@ export function createHubTunnelTransport<R, W>(
 
   let outboundSeq = 0
   let expectedSeq = 0
+  let refusal: { error: unknown } | undefined
   const subscribed = (async () => {
     try {
       await hub.subscribe({ subscriberDID: localDID, topicID: receiveTopicID })
-    } catch {}
+    } catch (error) {
+      if (isRefusedTopic(error)) refusal = { error }
+    }
   })()
   const subscription = hub.receive({ subscriberDID: localDID, topicID: receiveTopicID })
   const iterator = subscription[Symbol.asyncIterator]()
@@ -231,6 +239,8 @@ export function createHubTunnelTransport<R, W>(
   let abortHandler: (() => void) | undefined
   let torndown = false
   const lifetime = new AbortController()
+  let refused = false
+  const sessionEndWait = new AbortController()
   let readableController: ReadableStreamDefaultController<R> | undefined
   let lastActivity = monotonicNow()
   let idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -277,6 +287,7 @@ export function createHubTunnelTransport<R, W>(
     let unsubscribe: (() => void) | undefined
     const cleanup = () => {
       publishSignal?.removeEventListener('abort', expire)
+      sessionEndWait.signal.removeEventListener('abort', expire)
       clearTimeout(timer)
       const off = unsubscribe
       unsubscribe = undefined
@@ -291,6 +302,7 @@ export function createHubTunnelTransport<R, W>(
     }
     const timer = setTimeout(expire, limit)
     publishSignal?.addEventListener('abort', expire, { once: true })
+    sessionEndWait.signal.addEventListener('abort', expire, { once: true })
     try {
       unsubscribe = hub.events.on('status', (event) => {
         if (event.type === 'connected') connected.resolve(true)
@@ -327,8 +339,8 @@ export function createHubTunnelTransport<R, W>(
       .then(() => hub.unsubscribe?.({ subscriberDID: localDID, topicID: receiveTopicID }))
       .catch(() => {})
     try {
-      const rawClose = iterator.return?.()
-      if (rawClose != null) void Promise.resolve(rawClose).catch(() => {})
+      const closed = subscription.return != null ? subscription.return() : iterator.return?.()
+      void Promise.resolve(closed).catch(() => {})
     } catch {}
   }
 
@@ -341,6 +353,12 @@ export function createHubTunnelTransport<R, W>(
         readableController.error(error)
       } catch {}
     }
+  }
+
+  const refuse = (error: unknown): void => {
+    if (torndown) return
+    refused = true
+    teardown(error)
   }
 
   const scheduleIdleTimer = (): void => {
@@ -520,6 +538,11 @@ export function createHubTunnelTransport<R, W>(
 
   transport.events.on('disposed', () => {
     teardown()
+    if (refused) sessionEndWait.abort()
+  })
+
+  void subscribed.then(() => {
+    if (refusal != null) refuse(refusal.error)
   })
 
   if (!torndown && reconnectTimeoutMs != null && hub.events != null) {
@@ -542,11 +565,7 @@ export function createHubTunnelTransport<R, W>(
           clearReconnectTimer()
           return
         case 'subscriptionFailed':
-          if (
-            event.topicID === receiveTopicID &&
-            HubErrors.isDirect(event.error, 'TOPIC_DENIED', 'RETENTION_EXCEEDED')
-          )
-            teardown(event.error)
+          if (event.topicID === receiveTopicID && isRefusedTopic(event.error)) refuse(event.error)
           return
       }
     })

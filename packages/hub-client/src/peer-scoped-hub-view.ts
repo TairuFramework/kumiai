@@ -1,11 +1,32 @@
 import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
-import type { HubReceiveSubscription, MailboxHub, MailboxPublishParams } from '@kumiai/hub-tunnel'
+import type {
+  HubReceiveSubscription,
+  MailboxHub,
+  MailboxHubEvents,
+  MailboxPublishParams,
+} from '@kumiai/hub-tunnel'
+
+import { isPermanentSubscribeFailure } from './hub-errors.js'
 
 export type PeerScopedHubViewParams = {
   hub: MailboxHub
   peerDID: string
   hubStoreID?: string
+}
+
+const refusalsByHub = new WeakMap<MailboxHubEvents, Map<string, number>>()
+
+function watchRefusals(events: MailboxHubEvents): Map<string, number> {
+  const watched = refusalsByHub.get(events)
+  if (watched != null) return watched
+  const refusals = new Map<string, number>()
+  refusalsByHub.set(events, refusals)
+  events.on('status', (event) => {
+    if (event.type === 'subscriptionFailed' && isPermanentSubscribeFailure(event.error))
+      refusals.set(event.topicID, (refusals.get(event.topicID) ?? 0) + 1)
+  })
+  return refusals
 }
 
 export function createPeerScopedHubView({
@@ -18,7 +39,8 @@ export function createPeerScopedHubView({
   if (hubStoreID != null && hub.connectionGate?.expectedStoreID !== hubStoreID) {
     throw new Error('Hub view store expectation conflicts with the connection gate')
   }
-  const armed = new Set<string>()
+  const refusals = hub.events == null ? undefined : watchRefusals(hub.events)
+  const armed = new Map<string, number>()
   const acknowledged = new Set<string>()
   const maxAcknowledged = 4096
   const rememberAcknowledged = (sequenceID: string): void => {
@@ -39,14 +61,15 @@ export function createPeerScopedHubView({
         await hub.subscribe({ subscriberDID, topicID, ...options })
         return
       }
-      if (armed.has(topicID)) {
+      const refused = refusals?.get(topicID) ?? 0
+      if (armed.get(topicID) === refused) {
         return
       }
-      armed.add(topicID)
+      armed.set(topicID, refused)
       try {
         await hub.subscribe({ subscriberDID, topicID, ...options })
       } catch (error) {
-        armed.delete(topicID)
+        if (armed.get(topicID) === refused) armed.delete(topicID)
         throw error
       }
     },
@@ -56,6 +79,15 @@ export function createPeerScopedHubView({
     receive: ({ subscriberDID, ...options }): HubReceiveSubscription => {
       const inner = hub.receive({ subscriberDID, ...options })
       const innerIterator = inner[Symbol.asyncIterator]()
+      let closed = false
+      const close = (): void => {
+        if (closed) return
+        closed = true
+        try {
+          const closing = inner.return != null ? inner.return() : innerIterator.return?.()
+          void Promise.resolve(closing).catch(() => {})
+        } catch {}
+      }
       const iterator: AsyncIterator<StoredMessage> = {
         next: async (): Promise<IteratorResult<StoredMessage>> => {
           while (true) {
@@ -75,15 +107,13 @@ export function createPeerScopedHubView({
           }
         },
         return: (): Promise<IteratorResult<StoredMessage>> => {
-          void innerIterator.return?.()
+          close()
           return Promise.resolve({ value: undefined, done: true })
         },
       }
       return {
         [Symbol.asyncIterator]: () => iterator,
-        return: () => {
-          inner.return?.()
-        },
+        return: close,
         ...(inner.ack != null
           ? {
               ack: (sequenceID: string) => {

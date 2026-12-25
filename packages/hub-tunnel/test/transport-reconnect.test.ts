@@ -18,7 +18,6 @@ type SendInboundFrameParams = {
   hub: FakeHub
   sessionID: string
   peerDID: string
-  localDID: string
   receiveTopicID: string
   seq: number
   msg: string
@@ -28,7 +27,6 @@ const sendInboundFrame = async ({
   hub,
   sessionID,
   peerDID,
-  localDID,
   receiveTopicID,
   seq,
   msg,
@@ -40,7 +38,6 @@ const sendInboundFrame = async ({
     seq,
     body: { header: {}, payload: { typ: 'test', msg } },
   }
-  hub.subscribe({ subscriberDID: localDID, topicID: receiveTopicID })
   await hub.publish({
     senderDID: peerDID,
     topicID: receiveTopicID,
@@ -73,7 +70,6 @@ describe('createHubTunnelTransport reconnect', () => {
         hub,
         sessionID,
         peerDID,
-        localDID,
         receiveTopicID: topicA,
         seq: 0,
         msg: 'hello',
@@ -122,7 +118,6 @@ describe('createHubTunnelTransport reconnect', () => {
         hub,
         sessionID,
         peerDID,
-        localDID,
         receiveTopicID: topicA,
         seq: 0,
         msg: 'after-reconnect',
@@ -168,7 +163,6 @@ describe('createHubTunnelTransport reconnect', () => {
         hub: fakeHub,
         sessionID,
         peerDID,
-        localDID,
         receiveTopicID: topicA,
         seq: 0,
         msg: 'still-alive',
@@ -239,7 +233,6 @@ describe('createHubTunnelTransport reconnect', () => {
         hub,
         sessionID,
         peerDID: 'did:peer:remote',
-        localDID,
         receiveTopicID,
         seq: 0,
         msg: 'still-alive',

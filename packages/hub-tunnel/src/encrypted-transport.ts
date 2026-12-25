@@ -2,6 +2,7 @@ import type { TransportType } from '@enkaku/transport'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
 
+import { guardCallback } from './callbacks.js'
 import type { Encryptor } from './encryptor.js'
 import { decodeEnvelope, encodeEnvelope, type TunnelEnvelope } from './envelope.js'
 import { TunnelErrors } from './error-registry.js'
@@ -102,6 +103,40 @@ function wrapHub({
         }
       }
 
+      const close = (): Promise<IteratorResult<StoredMessage>> => {
+        if (closePromise != null) return closePromise
+        closing = true
+        closePromise = (async () => {
+          if (inFlightDecrypts.size > 0) {
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const expiry = new Promise<'expired'>((resolve) => {
+              timer = setTimeout(() => resolve('expired'), drainTimeoutMs)
+            })
+            const outcome = await Promise.race([
+              Promise.allSettled([...inFlightDecrypts]).then(() => 'drained' as const),
+              expiry,
+            ])
+            if (timer != null) clearTimeout(timer)
+            if (outcome === 'expired') {
+              onEvent?.({ type: 'decrypt-drain-timeout', timeoutMs: drainTimeoutMs })
+            }
+          }
+          ackedOnDecrypt.clear()
+          try {
+            const closed = inner.return != null ? inner.return() : innerIterator.return?.()
+            void Promise.resolve(closed).catch(() => {})
+          } catch {}
+          return { value: undefined, done: true }
+        })()
+        const drain = closePromise.then(() => {})
+        drains.add(drain)
+        void drain.then(
+          () => drains.delete(drain),
+          () => drains.delete(drain),
+        )
+        return closePromise
+      }
+
       const iterator: AsyncIterator<StoredMessage> = {
         async next(): Promise<IteratorResult<StoredMessage>> {
           while (true) {
@@ -186,47 +221,15 @@ function wrapHub({
             return { value: decrypted, done: false }
           }
         },
-        return(): Promise<IteratorResult<StoredMessage>> {
-          if (closePromise != null) return closePromise
-          closing = true
-          closePromise = (async () => {
-            if (inFlightDecrypts.size > 0) {
-              let timer: ReturnType<typeof setTimeout> | undefined
-              const expiry = new Promise<'expired'>((resolve) => {
-                timer = setTimeout(() => resolve('expired'), drainTimeoutMs)
-              })
-              const outcome = await Promise.race([
-                Promise.allSettled([...inFlightDecrypts]).then(() => 'drained' as const),
-                expiry,
-              ])
-              if (timer != null) clearTimeout(timer)
-              if (outcome === 'expired') {
-                onEvent?.({ type: 'decrypt-drain-timeout', timeoutMs: drainTimeoutMs })
-              }
-            }
-            ackedOnDecrypt.clear()
-            try {
-              const result = innerIterator.return?.()
-              if (result != null) void Promise.resolve(result).catch(() => {})
-            } catch {}
-            return { value: undefined, done: true }
-          })()
-          const drain = closePromise.then(() => {})
-          drains.add(drain)
-          void drain.then(
-            () => drains.delete(drain),
-            () => drains.delete(drain),
-          )
-          return closePromise
-        },
+        return: close,
       }
 
       return {
         [Symbol.asyncIterator]() {
           return iterator
         },
-        return() {
-          inner.return?.()
+        return: () => {
+          void close()
         },
         ...(inner.ack != null ? { ack: ackHandled } : {}),
       }
@@ -240,15 +243,8 @@ function wrapHub({
 export function createEncryptedHubTunnelTransport<R, W>(
   params: EncryptedHubTunnelTransportParams,
 ): TransportType<R, W> {
-  const {
-    hub,
-    encryptor,
-    groupID,
-    onEvent,
-    signal: externalSignal,
-    drainTimeoutMs = 5000,
-    ...rest
-  } = params
+  const { hub, encryptor, groupID, signal: externalSignal, drainTimeoutMs = 5000, ...rest } = params
+  const onEvent = guardCallback({ name: 'onEvent', callback: params.onEvent })
   const drains = new Set<Promise<void>>()
 
   const internalController = new AbortController()
