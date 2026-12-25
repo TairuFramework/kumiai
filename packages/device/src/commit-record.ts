@@ -6,6 +6,7 @@ import { asType, createValidator, type Schema } from '@sozai/schema'
 
 import type { DeviceControllerChains } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
+import type { KnownRoles } from './role-changes.js'
 
 export type DeviceCommitRecord = {
   controllerChains?: DeviceControllerChains
@@ -15,6 +16,8 @@ export type DeviceCommitRecord = {
   invite?: Uint8Array
   added: Array<string>
   removed: Array<string>
+  knownRoles?: KnownRoles
+  droppedTokens?: Array<string>
 }
 
 export function encodeCommitRecord(record: DeviceCommitRecord): Uint8Array {
@@ -38,6 +41,8 @@ const commitRecordSchema = {
     kind: { enum: ['ledger', 'invite', 'remove'] },
     added: stringsSchema,
     removed: stringsSchema,
+    knownRoles: { type: 'object', additionalProperties: stringsSchema },
+    droppedTokens: stringsSchema,
     candidate: {
       type: 'object',
       properties: {
@@ -109,6 +114,8 @@ export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
       ...(value.controllerChains === undefined ? {} : { controllerChains: value.controllerChains }),
       added: value.added,
       removed: value.removed,
+      ...(value.knownRoles === undefined ? {} : { knownRoles: value.knownRoles }),
+      ...(value.droppedTokens === undefined ? {} : { droppedTokens: value.droppedTokens }),
       candidate: {
         mlsState: fromB64U(candidate.mlsState),
         epoch: candidate.epoch,

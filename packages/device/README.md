@@ -64,7 +64,7 @@ The app must store it durably and send it only after the commit is installed.
 A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice.
 `stateChanged` with cause `ownCommit` carries the `publishID` that was installed.
 Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
-Lost ledger entries are reissued. A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
+Lost ledger entries are reissued, except role changes that a newer one replaced (see "Role changes in a lost commit"). A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
 After restart, unresolved losses run `commitLost` with receipt deletion in one transaction.
 The hook also receives custom commits whose outcome cannot be known because they have no comparable bodies, additions or removals.
 A throwing loss hook preserves its receipt and retries with backoff. An unreadable journal blocks the group and keeps the stored bytes.
@@ -114,6 +114,24 @@ If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
 The underlying peer's automatic recovery remains active.
+
+### Role changes in a lost commit
+
+The ledger applies role entries in the order they were committed. If the device resent every entry of a lost commit, an old promotion could undo a demotion that was committed in the meantime.
+So a role entry of a lost commit is not resent when the group now holds another role entry for the same member that the author had not seen, unless the lost one is newer.
+The device compares the `ord` of both entries as hybrid logical clock stamps, as `HLC.serialize` from `@sozai/hlc` writes them: first the time, then the counter, then the node ID.
+If either entry has no `ord`, or one that does not parse, or if both are equal, the entry already in the group wins.
+An app that wants the latest decision to win must therefore set `ord` on every role entry it signs.
+If the device no longer knows what the author had seen, for example after a restart during a recovery, every other role entry for that member counts as not seen.
+
+Only the replaced role entries are left out. The other entries of the same commit are still resent.
+The app always learns which entries were left out, from `droppedTokens`: the ledger entries of the commit that are not in the group.
+
+- `commitLost` runs once for the lost commit, also if only some of its entries were dropped. Entries that `droppedTokens` does not list are in the group.
+  It also runs once for entries that an earlier attempt of `commitLedger` left out, if the call ended with an unknown outcome and the entries are still not in the group. The other entries can be in the group by then.
+- `commitLedger` applies the same rule when another commit overtakes it. It commits the remaining entries, if there are any, then rejects with `CommitLostError`, whose `droppedTokens` lists the others. `admitCommit` receives the same list for the rebuilt commit.
+- `invite` and `remove` with a replaced role entry in `ledgerEntries` commit nothing and reject with `CommitLostError`. Role entries that the device signs itself, for example to demote a removed admin, are signed again for each attempt and are not checked.
+- A builder passed to `group.commit` receives the current group on each run and decides itself which entries still apply.
 
 ## Errors
 
@@ -216,6 +234,12 @@ Unanchored groups use unbound topics. Their hub's `authorize` hook must allow `p
 The application decides which identities and topics it trusts.
 Unanchored groups do not require chain support.
 All device leases use the `authenticatedHub` form, including unanchored groups.
+
+A hub that accepts a request but never answers must not block a group for ever. A request without an answer ends after `requestTimeoutMs`, 120 seconds by default.
+Set it on `createDevice`, or on `createHubRegistry`, where it applies to every connection of that registry and replaces the value of the device.
+Devices that share a connection use the value of the first one, unless the registry sets one. A custom `hubs` registry receives the value in `authenticatedHub` and must pass it on.
+The limit covers single requests only. The channel that receives messages stays open for as long as the connection lives.
+A commit whose publish times out may still have reached the hub: the command rejects with category `outcomeUnknown`, and the device settles it in the background. Do not repeat it before `stateChanged` or `commitLost` reports its outcome.
 
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
@@ -447,6 +471,17 @@ Each command first reads the commit log to its end, so it needs a hub that answe
 
 Recovery runs automatically when RPC detects a stranded group, or the device detects lost decrypt state or a state mismatch.
 In a group managed by its creator, it also runs when the device may have missed a commit. "Groups managed by their creator" says who can help.
+`await group.catchUp()` reads the commit log to its end and says whether this device has the current state of the group:
+
+- `current`: the device has applied every commit that the hub held when the call was made.
+- `behind`: it has not, for example because it missed the content of a commit, or because a recovery is running. If the log cannot be followed any more, the call also starts the automatic recovery, with the usual cooldown. This applies to every group, not only to those managed by their creator.
+
+Calls that arrive while a read is running share one new read, which starts after it. Each call waits up to 30 seconds, then rejects with `HubUnavailableError`. It also rejects if the hub cannot be reached, so a hub without an answer is never reported as `current`.
+A group with a local log works the same way, but does not recover by itself.
+Anchored groups reject with `GROUP_OPERATION_UNSUPPORTED`: they follow their hub chain.
+During a move to another hub, after `dispose()` or `forget()`, and once this device is removed, the call rejects like the commit commands.
+Commit hooks and builders run while the device holds the commit log or a storage transaction, so a call that they wait for could never end. While a hook of the device or a builder of this group runs, `catchUp()` therefore rejects at once with `GROUP_COMMANDS_PENDING` for every caller. Try again after it. Protocol handlers and event listeners can wait for `catchUp()`.
+
 Device reports coalesce during recovery and its 60-second cooldown. A failed attempt is repeated after a wait that doubles up to ten minutes. Refusals hold automatic attempts. Renewal holds end when the epoch changes.
 `await group.recover()` retries immediately, clears those holds and joins an existing attempt. Local groups reject with `NoHubError`.
 Recovery preserves owed ledger entries and settles commit receipts through the usual application hooks.

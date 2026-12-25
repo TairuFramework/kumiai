@@ -7,10 +7,17 @@ import type {
 
 import type { DeviceGroupCommits } from './commits.js'
 import { isCreatorManaged } from './creator-managed.js'
-import type { DeviceGroup, DeviceProtocols, GroupHealth, GroupPresence } from './device-types.js'
+import type {
+  DeviceGroup,
+  DeviceProtocols,
+  GroupCatchUp,
+  GroupHealth,
+  GroupPresence,
+} from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { GroupForgottenError, HubChangingError } from './errors.js'
 import type { GroupRuntime } from './group-runtime.js'
+import type { HostCalls } from './host-calls.js'
 import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 
@@ -18,6 +25,8 @@ export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
   members: GroupPresence
   health(): GroupHealth
   recover(): Promise<{ advanced: boolean }>
+  catchUp(): Promise<GroupCatchUp>
+  builders: HostCalls
   forget?(): Promise<void>
   setHub?(hub: string): Promise<void>
   commits: DeviceGroupCommits
@@ -39,6 +48,8 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
   setHub,
   health,
   recover,
+  catchUp,
+  builders,
 }: CreateDeviceGroupViewParams<Protocols>): DeviceGroup<Protocols> {
   const check = () => {
     if (record().status === 'forgotten') throw new GroupForgottenError()
@@ -63,6 +74,10 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       if (runtime().status().stopped) throw runtime().refusal()
       if (runtime().status().closed) throw new HubChangingError(record().groupID)
       return recover()
+    },
+    catchUp: async () => {
+      check()
+      return catchUp()
     },
     get status() {
       check()
@@ -106,7 +121,13 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       })
     },
     invite: (request, input) => command((peer) => commits.invite(peer, request, input)),
-    commit: (input) => command((peer) => commits.commit(peer, input)),
+    commit: (input) =>
+      command((peer) =>
+        commits.commit(peer, {
+          ...input,
+          build: (params) => builders.run(() => input.build(params)),
+        }),
+      ),
     commitLedger: (input) => command((peer) => commits.commitLedger(peer, input)),
     remove: (memberDID, input) => command((peer) => commits.remove(peer, memberDID, input)),
     tunnel: async (request) => {

@@ -22,6 +22,7 @@ import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
+import { createHostCalls, trackHooks } from './host-calls.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
 import { createHubMover } from './hub-move.js'
@@ -31,6 +32,7 @@ import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
 import { createTaskScope } from './tasks.js'
+import { checkRequestTimeout } from './timeout.js'
 import { createDeviceTunnelSlots } from './tunnel-limits.js'
 import { checkTunnelDefinitions } from './tunnels.js'
 
@@ -41,13 +43,16 @@ type RestartPass = {
 }
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
-  params: CreateDeviceParams<TScope, Protocols>,
+  input: CreateDeviceParams<TScope, Protocols>,
 ): Promise<Device<Protocols>> {
+  const hookCalls = createHostCalls()
+  const params = { ...input, hooks: trackHooks({ calls: hookCalls, hooks: input.hooks }) }
   for (const name of Object.keys(params.protocols)) {
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
       throw DeviceErrors.create('PROTOCOL_RESERVED', { message: `Reserved protocol: ${name}` })
   }
   checkTunnelDefinitions(params.tunnels ?? {})
+  checkRequestTimeout(params.requestTimeoutMs)
   const { storage } = params
   const work = createTaskScope()
   const joining = new Set<string>()
@@ -341,6 +346,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     restarts,
     failures,
     commits,
+    isHookRunning: hookCalls.isRunning,
     forget,
     setHub,
   })

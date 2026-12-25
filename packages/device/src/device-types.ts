@@ -42,6 +42,7 @@ export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> &
 export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   presence?: PresenceProfile
   hubs?: HubRegistry
+  requestTimeoutMs?: number
   addresses?: HubAddresses
   createHubTransport?: (params: {
     dialURL: string
@@ -123,9 +124,11 @@ export type GroupHealth = {
   }
   move: null | { hubURL: string; step: GroupMoveStep; error?: unknown }
 }
+export type GroupCatchUp = 'current' | 'behind'
 export type DeviceGroup<Protocols extends DeviceProtocols> = {
   members: GroupPresence
   recover(): Promise<{ advanced: boolean }>
+  catchUp(): Promise<GroupCatchUp>
   health(): GroupHealth
   id: string
   status: 'active' | 'removed'

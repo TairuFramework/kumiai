@@ -211,10 +211,20 @@ export class ControllerSignerMissingError extends CodedError {
   }
 }
 
+export type CommitLostErrorOptions = ErrorOptions & { droppedTokens?: Array<string> }
+
 export class CommitLostError extends CodedError {
-  constructor(groupID: string, options?: ErrorOptions) {
-    super(DeviceErrors.params('COMMIT_LOST', { ...options, message: `Commit lost: ${groupID}` }))
+  #droppedTokens: Array<string>
+
+  constructor(groupID: string, options: CommitLostErrorOptions = {}) {
+    const { droppedTokens = [], ...rest } = options
+    super(DeviceErrors.params('COMMIT_LOST', { ...rest, message: `Commit lost: ${groupID}` }))
     this.name = 'CommitLostError'
+    this.#droppedTokens = droppedTokens
+  }
+
+  get droppedTokens(): Array<string> {
+    return this.#droppedTokens
   }
 }
 

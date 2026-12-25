@@ -105,6 +105,25 @@ test('admission refusal rolls back app writes and the journal', async () => {
   expect(await (await storage.device(storage.base)).hubs.getServerDID('effect')).toBeNull()
 })
 
+test('admission names the entries that a rebuild left out', async () => {
+  const { storage, groupID, entry } = await fixture()
+  const admitted: Array<Array<string>> = []
+  const journal = createDeviceCommitJournal({
+    storage,
+    groupID,
+    hooks: {
+      admitCommit: async (_tx, { droppedTokens }) => {
+        admitted.push(droppedTokens)
+      },
+    },
+  })
+  await journal.put(entry)
+  await journal.clear({ publishID: entry.publishID, outcome: 'rebuilding' })
+  const record = { ...decodeCommitRecord(entry.journal), droppedTokens: ['outdated'] }
+  await journal.put({ ...entry, publishID: 'rebuilt', journal: encodeCommitRecord(record) })
+  expect(admitted).toEqual([[], ['outdated']])
+})
+
 test('an unreadable journal blocks reads and clears without discarding it', async () => {
   const { storage, groupID, entry } = await fixture()
   const raw = (await storage.group(storage.base, groupID)).commitJournal
@@ -156,3 +175,54 @@ test('a failed journal clear rolls back its receipt in the same transaction', as
   )
   expect((await journal.get())?.publishID).toBe(f.entry.publishID)
 }, 30_000)
+
+test.each([
+  { name: 'installed', installed: true, outcome: 'rebuilding' },
+  { name: 'already owed', installed: false, outcome: 'lost' },
+] as const)(
+  'a commit whose entries are $name keeps a receipt for its dropped ones',
+  async ({ installed, outcome }) => {
+    const { storage, groupID, entry } = await fixture()
+    const record = decodeCommitRecord(entry.journal)
+    const journal = createDeviceCommitJournal({ storage, groupID })
+    const rebuilt: JournalEntry = {
+      ...entry,
+      kind: 'ledger',
+      bodies: ['kept'],
+      journal: encodeCommitRecord({
+        ...record,
+        kind: 'ledger',
+        removed: [],
+        droppedTokens: ['dropped'],
+      }),
+    }
+    await journal.put(rebuilt)
+    const { groups } = await storage.device(storage.base)
+    const group = await groups.get(groupID)
+    if (group == null) throw new Error('Missing record')
+    const owed = {
+      publishID: 'owed',
+      outcome: 'recovered' as const,
+      kind: 'ledger' as const,
+      bodies: ['kept'],
+      journal: rebuilt.journal,
+    }
+    const receipts = installed ? [] : [owed]
+    await groups.replace({
+      ...group,
+      installedPublishID: installed ? entry.publishID : null,
+      receipts,
+    })
+    await journal.clear({ publishID: entry.publishID, outcome })
+    expect((await groups.get(groupID))?.receipts).toEqual([
+      ...receipts,
+      {
+        publishID: entry.publishID,
+        outcome: 'lost',
+        kind: 'ledger',
+        bodies: [],
+        journal: rebuilt.journal,
+      },
+    ])
+  },
+)

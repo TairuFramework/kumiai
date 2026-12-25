@@ -17,6 +17,7 @@ import { EventEmitter } from '@sozai/event'
 
 import { DeviceErrors } from './error-registry.js'
 import { createHubAddresses, type HubAddresses } from './hub-url.js'
+import { checkRequestTimeout, HUB_REQUEST_TIMEOUT_MS } from './timeout.js'
 
 export type HubRegistry = {
   acquire: (params: AcquireHubParams) => ReconnectingDeviceHub
@@ -31,6 +32,7 @@ export type AcquireHubParams = HubParams & {
 export type CreateHubRegistryParams = {
   addresses?: HubAddresses
   create?: (params: HubParams) => ReconnectingDeviceHub
+  requestTimeoutMs?: number
 }
 
 type Dialer = HubParams
@@ -91,6 +93,7 @@ export async function checkHubConnection(
 }
 
 export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
+  checkRequestTimeout(options.requestTimeoutMs)
   const create = options.create ?? createHubLike
   const addresses = options.addresses ?? createHubAddresses()
   const entries = new Map<string, Entry>()
@@ -151,6 +154,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                 ...adapterParams,
                 authenticatedHub: {
                   ...adapterParams.authenticatedHub,
+                  requestTimeoutMs:
+                    options.requestTimeoutMs ??
+                    adapterParams.authenticatedHub.requestTimeoutMs ??
+                    HUB_REQUEST_TIMEOUT_MS,
                   getHubDID: () => {
                     const live = (opening ?? current()).authenticatedHub
                     if (live == null)

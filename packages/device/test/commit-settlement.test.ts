@@ -3,7 +3,9 @@ import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { HubClientErrors } from '@kumiai/hub-client'
 import {
   type AuthorityIdentity,
+  commitLedgerEntries,
   encodeGroupAnchor,
+  ROLE_ENTRY_TYPE,
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
@@ -616,6 +618,81 @@ test('replay retains and installs reenact entries that the peer has drained', as
   )
   await f.registry.registry.dispose()
 })
+
+test.each(['before', 'after'] as const)(
+  'a role change that recovery removed is judged by a role change made %s it',
+  async (order) => {
+    const f = await fixture()
+    const { identity } = f.real.committer
+    const role = (value: 'admin' | 'member') =>
+      signLedgerEntry({
+        identity,
+        entry: {
+          type: ROLE_ENTRY_TYPE,
+          groupID: f.groupID,
+          subject: f.member.identity.id,
+          value,
+          ord: 'unordered',
+        },
+      })
+    const removed = await role('member')
+    const other = await role('admin')
+    const dropped: Array<Array<string>> = []
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity,
+        runtime: f.runtime,
+        storage: f.storage,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: {
+          commitLost: async (_tx, { droppedTokens }) => {
+            dropped.push(droppedTokens)
+          },
+        },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    const apply = async (group: typeof f.group, tokens: Array<string>) =>
+      (await commitLedgerEntries({ group, identity, tokens })).newGroup
+    const seen = order === 'before' ? await apply(f.group, [other]) : f.group
+    const own = await apply(seen, [removed])
+    await f.registry.adoptOwn({ groupID: f.groupID, handle: own, publishID: 'own' })
+    const winner = await apply(seen, [order === 'before' ? await ledgerToken(f, 'any') : other])
+    const recovered = await apply(winner, [await ledgerToken(f, 'next')])
+    await f.registry.replaceRecovery({ groupID: f.groupID, handle: recovered })
+    const commit = vi.fn(async ({ build }: GroupPeerCommitParams) => {
+      const pending = await build()
+      await commits.journal.put({
+        publishID: 'resent',
+        expectedHead: null,
+        epoch: Number(recovered.epoch),
+        commit: pending.commit,
+        tokens: pending.tokens,
+        bodies: pending.bodies,
+        kind: pending.kind,
+        journal: pending.journal,
+      })
+      await pending.onAccepted()
+      await commits.journal.clear({ publishID: 'resent', outcome: 'installed' })
+      return {}
+    })
+    const release = vi.fn(releaseReenact)
+    await commits.replay({
+      replay: async () => ({ reenact: [removed] }),
+      releaseReenact: release,
+      catchUpCommits,
+      commit,
+    })
+    const { roster } = await f.registry.snapshot(f.groupID)
+    expect(roster.roles.get(f.member.identity.id)).toBe(order === 'before' ? 'member' : 'admin')
+    expect(commit).toHaveBeenCalledTimes(order === 'before' ? 1 : 0)
+    expect(dropped).toEqual(order === 'before' ? [] : [[removed]])
+    expect(release).toHaveBeenCalledWith([removed])
+    await f.registry.registry.dispose()
+  },
+)
 
 test.each(['applied', 'not applied'] as const)(
   'a loss whose receipt write was interrupted and %s is stored once',

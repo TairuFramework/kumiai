@@ -10,6 +10,7 @@ import {
   isHubReply,
   isPermanentSubscribeFailure,
   isReplyAuthenticationFailure,
+  isRequestTimeout,
 } from './hub-errors.js'
 import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
@@ -120,6 +121,10 @@ export class TopicSubscriptions {
     return this.#activeTopics.has(topicID)
   }
 
+  isSubscribing(topicID: string): boolean {
+    return this.#subscribingTopics.has(topicID)
+  }
+
   forget(topicID: string): void {
     if (!this.#topicGenerations.has(topicID)) this.#forgottenTopics.add(topicID)
     this.#pendingRemovals.delete(topicID)
@@ -190,7 +195,10 @@ export class TopicSubscriptions {
       const localConflict = error instanceof TopicNotBoundError
       const requestFailure =
         !localConflict &&
-        (isHubReply(error) || isHTTPFailure(error) || isReplyAuthenticationFailure(error))
+        (isHubReply(error) ||
+          isHTTPFailure(error) ||
+          isReplyAuthenticationFailure(error) ||
+          isRequestTimeout(error))
       if (
         isSubscriptionProofFailure(error) ||
         requestFailure ||
