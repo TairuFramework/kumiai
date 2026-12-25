@@ -94,6 +94,12 @@ export type DirectedClientParams = {
 
 const CALL_TYPES = new Set(['request', 'stream', 'channel', 'event', 'send', 'abort'])
 const REPLY_TYPES = new Set(['result', 'receive', 'error'])
+const FINAL_REPLY_TYPES = new Set(['result', 'error'])
+
+function isFinalReply(bytes: Uint8Array): boolean {
+  const frame = decodeFrame(bytes)
+  return frame.kind === 'message' && FINAL_REPLY_TYPES.has(frame.body.payload.typ)
+}
 
 function createInboxQueue(onClose: () => void) {
   const queue: Array<StoredMessage> = []
@@ -306,16 +312,22 @@ export function createInboxAcceptor<Protocol extends ProtocolDefinition>(
       ...(mux.mailbox.events == null ? {} : { events: mux.mailbox.events }),
       async publish(publishParams) {
         const tagged = encodeDirectedPayload(protocolName, publishParams.payload)
-        const sealed =
-          params.seal == null
-            ? {
-                topicID: publishParams.topicID,
-                payload: await wrap({
-                  bytes: tagged,
-                  aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
-                }),
-              }
-            : await params.seal({ recipientDID: senderDID, bytes: tagged })
+        let sealed: SegmentFrame
+        try {
+          sealed =
+            params.seal == null
+              ? {
+                  topicID: publishParams.topicID,
+                  payload: await wrap({
+                    bytes: tagged,
+                    aad: encodeAppAAD({ topicID: publishParams.topicID, intent: 'ephemeral' }),
+                  }),
+                }
+              : await params.seal({ recipientDID: senderDID, bytes: tagged })
+        } catch (error) {
+          if (isFinalReply(publishParams.payload)) return { sequenceID: '' }
+          throw error
+        }
         return mux.mailbox.publish({ senderDID: publishParams.senderDID, ...sealed })
       },
       subscribe() {},
