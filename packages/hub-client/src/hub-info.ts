@@ -14,7 +14,9 @@ function isHubInfo(value: unknown): value is HubInfo {
     typeof candidate.did === 'string' &&
     candidate.did.length > 0 &&
     candidate.protocols !== null &&
-    typeof candidate.protocols === 'object'
+    typeof candidate.protocols === 'object' &&
+    !Array.isArray(candidate.protocols) &&
+    Object.values(candidate.protocols).every((path) => typeof path === 'string')
   )
 }
 
@@ -28,7 +30,7 @@ export type FetchHubInfoParams = {
 const DEFAULT_INFO_TIMEOUT_MS = 5000
 
 function isTemporary(status: number): boolean {
-  return status >= 500 || status === 408 || status === 429
+  return (status >= 500 && status < 600) || status === 408 || status === 429
 }
 
 function parseHubInfo(text: string, infoURL: string): HubInfo {

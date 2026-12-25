@@ -58,6 +58,16 @@ describe('fetchHubInfo', () => {
       Response.json({ did: 'did:key:hub', protocols: null }),
       'returned an unexpected shape',
     ],
+    [
+      'a list of protocols',
+      Response.json({ did: 'did:key:hub', protocols: ['/relay'] }),
+      'returned an unexpected shape',
+    ],
+    [
+      'a protocol without a path',
+      Response.json({ did: 'did:key:hub', protocols: { relay: 2 } }),
+      'returned an unexpected shape',
+    ],
     ['a page that is not JSON', new Response('<html></html>'), 'returned invalid JSON'],
   ])('reports %s as an invalid answer', async (_label, response, message) => {
     const { fetch } = routedFetch(() => response)
