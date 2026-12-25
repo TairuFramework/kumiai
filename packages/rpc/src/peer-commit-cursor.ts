@@ -4,8 +4,8 @@ import type { PeerState } from './peer-state.js'
 import type { GroupPeerMLSParams } from './peer-types.js'
 
 export type CommitCursorHost =
-  | Pick<GroupPeerMLSParams, 'mls' | 'appOutbox' | 'recoveryJournal'>
-  | { mls?: undefined; appOutbox?: undefined; recoveryJournal?: undefined }
+  | Pick<GroupPeerMLSParams, 'mls' | 'appOutbox' | 'journal' | 'recoveryJournal'>
+  | { mls?: undefined; appOutbox?: undefined; journal?: undefined; recoveryJournal?: undefined }
 
 export type CommitCursorParams = {
   state: PeerState
@@ -15,6 +15,7 @@ export type CommitCursorParams = {
 }
 
 export type CommitCursorStore = {
+  readPosition: () => string | null
   qualifyCommitCursor: () => Promise<void>
   persistStrand: (position?: LogPosition) => Promise<void>
   pruneAbandoned: () => Promise<void>
@@ -25,6 +26,22 @@ export function createCommitCursor(params: CommitCursorParams): CommitCursorStor
   const { state, host, logSource, abandoned } = params
   const { mls, recoveryJournal } = host
   let durableCursor: CommitCursor | null = null
+  const findInstalledPosition = async (
+    cursor: CommitCursor,
+    epoch: number,
+  ): Promise<string | undefined> => {
+    if (epoch !== cursor.epoch + 1) return
+    const pending = state.anchorPending
+    if (
+      pending?.epochBefore === cursor.epoch &&
+      pending.epochAfter === epoch &&
+      pending.cursor?.from === cursor.position
+    )
+      return pending.cursor.to
+    const entry = await host.journal?.get()
+    if (entry?.epoch === cursor.epoch && entry.expectedHead === cursor.position)
+      return entry.acceptedAs
+  }
   let cursorQualification: 'unqualified' | 'pending-rejection-write' | 'qualified' = 'unqualified'
   const qualifyCommitCursor = async (): Promise<void> => {
     if (mls == null || host.appOutbox == null) {
@@ -32,8 +49,20 @@ export function createCommitCursor(params: CommitCursorParams): CommitCursorStor
       return
     }
     if (cursorQualification === 'unqualified') {
-      const cursor = await host.appOutbox.getCommitCursor()
+      let cursor = await host.appOutbox.getCommitCursor()
       const epoch = await mls.readEpoch()
+      if (
+        cursor != null &&
+        cursor.source === logSource &&
+        cursor.authority == null &&
+        cursor.stranded !== true
+      ) {
+        const position = await findInstalledPosition(cursor, epoch)
+        if (position != null) {
+          cursor = { ...cursor, position, epoch }
+          await host.appOutbox.putCommitCursor(cursor)
+        }
+      }
       if (cursor?.unproven === true) state.commitsUnproven = true
       if (
         cursor != null &&
@@ -128,6 +157,7 @@ export function createCommitCursor(params: CommitCursorParams): CommitCursorStor
   }
 
   return {
+    readPosition: () => durableCursor?.position ?? null,
     qualifyCommitCursor,
     persistStrand,
     pruneAbandoned,

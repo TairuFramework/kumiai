@@ -233,6 +233,9 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
             admissionsBefore: admissionsOf(entriesBefore),
             forced: identity.forced,
             advance: identity.advance,
+            ...(floorPosition != null && identity.recovery !== true
+              ? { cursor: { from: commitCursor.readPosition(), to: floorPosition } }
+              : {}),
           }
     const captured = state.anchor
     await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured, pending: record }) })

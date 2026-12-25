@@ -1,6 +1,7 @@
 import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
+import { encodeCommitFrame } from '../src/commit-frame.js'
 import { HubActivationError, PeerDisposedError } from '../src/errors.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND, HANDSHAKE_MAGIC } from '../src/handshake.js'
 import { createGroupPeer, type StrandObservation } from '../src/peer.js'
@@ -234,6 +235,60 @@ test.each(['earlier', 'catching up'] as const)(
     expect(observations).toEqual([])
   },
 )
+
+test('reports stranded after a commit whose companion data is damaged, until a recovery', async () => {
+  const hub = new FakeHub()
+  const observations: Array<StrandObservation> = []
+  const options: MakeMLSPeerOptions = {
+    onStrand: (observation) => {
+      observations.push(observation)
+    },
+  }
+  const alice = member({ hub, options })
+  const processCommit = alice.mls.processCommit.bind(alice.mls)
+  alice.mls.processCommit = async (params) => {
+    try {
+      await params.context.resolveCarriedTokens?.()
+    } catch {
+      return { advanced: false, epochBefore: 1, epochAfter: 1, refusal: 'binding' }
+    }
+    return await processCommit(params)
+  }
+  await alice.peer.resync()
+  const saved: Array<unknown> = []
+  const save = alice.appOutbox.putCommitCursor.bind(alice.appOutbox)
+  alice.appOutbox.putCommitCursor = async (cursor) => {
+    saved.push(cursor)
+    await save(cursor)
+  }
+  const { sealed } = await createFakeCrypto({ epoch: 1, localDID: 'carol' }).sealEntries(
+    new Uint8Array([255, 1, 2]),
+  )
+  const { sequenceID } = await hub.publish({
+    senderDID: 'carol',
+    topicID: commits,
+    retain: 'log',
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit: encodeMemoryCommit({ epoch: 1, committerDID: 'carol', entryIDs: [] }),
+        sealedEntries: sealed,
+      }),
+    }),
+  })
+  expect(await alice.peer.catchUpCommits()).toBe('stranded')
+  expect(alice.mls.epoch()).toBe(1)
+  expect(saved.length).toBeGreaterThan(0)
+  for (const cursor of saved) expect(cursor).toMatchObject({ position: sequenceID, unproven: true })
+  expect(observations).toEqual([])
+  await alice.peer.dispose()
+
+  const restarted = member({ hub, options: { ...options, restartOf: alice } })
+  expect(await restarted.peer.catchUpCommits()).toBe('stranded')
+  await publish({ hub, epoch: 1 })
+  expect(await restarted.peer.catchUpCommits()).toBe('stranded')
+  expect(restarted.mls.epoch()).toBe(2)
+})
 
 test('stays stranded after its own commit on top of a skipped change', async () => {
   const hub = new FakeHub()

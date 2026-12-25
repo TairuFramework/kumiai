@@ -23,7 +23,7 @@ import {
   HANDSHAKE_VERSION,
 } from './handshake.js'
 import type { HubMux } from './hub-mux.js'
-import { createCommitEntryResolvers } from './ledger-entries.js'
+import { openCommitCompanion } from './ledger-entries.js'
 import { checkedFetchResult } from './log-delivery.js'
 import type { AnchorRotation } from './peer-anchor-rotation.js'
 import type { CommitCursorStore } from './peer-commit-cursor.js'
@@ -223,7 +223,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
         }
 
         const commitDigest = digestAppliedCommit(commitFrame.commit)
-        const resolvers = createCommitEntryResolvers({
+        const companion = openCommitCompanion({
           sealedEntries: commitFrame.sealedEntries,
           openEntries: crypto.openEntries,
         })
@@ -341,9 +341,10 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
                     : {}),
                   context: {
                     senderDID: message.senderDID,
-                    ...resolvers,
+                    ...companion.resolvers,
                   },
                 })
+                if (!result.advanced && companion.isMalformed()) state.commitsUnproven = true
                 if (header?.external && result.advanced && !state.stranded) {
                   const derived = await port.confirmationKey({ position, commitDigest })
                   handshakes.recordCommitOutcome(position, {

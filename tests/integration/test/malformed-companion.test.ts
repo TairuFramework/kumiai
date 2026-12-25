@@ -80,7 +80,9 @@ test.each(['garbage ciphertext', 'undecodable plaintext'])(
       expect(receiver.handle().epoch).toBe(epoch)
       expect(await receiver.appOutbox.getCommitCursor()).toMatchObject({
         position: rejected.sequenceID,
+        unproven: true,
       })
+      expect(await receiver.peer.catchUpCommits()).toBe('stranded')
       expect(await process.mock.results[0]?.value).toMatchObject({
         advanced: false,
         refusal: 'binding',
@@ -112,6 +114,7 @@ test.each(['garbage ciphertext', 'undecodable plaintext'])(
       expect(await process.mock.results[1]?.value).toMatchObject({ advanced: true })
       expect(receiver.handle().epoch).toBe(epoch + 1n)
       expect(process).toHaveBeenCalledTimes(2)
+      expect(await receiver.peer.catchUpCommits()).toBe('stranded')
     } finally {
       await receiver.peer.dispose()
       await receiver.disconnect()

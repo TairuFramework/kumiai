@@ -15,6 +15,7 @@ export type AnchorSlot = {
     admissionsBefore?: Array<string>
     forced: boolean
     advance: string
+    cursor?: { from: string | null; to: string }
   }
 }
 
