@@ -6,6 +6,7 @@ import {
   type GroupPeer,
   type GroupPeerMLSParams,
   type GroupPeerParams,
+  type RecoveryEvent,
 } from '@kumiai/rpc'
 
 import type { DeviceGroupCommits } from './commits.js'
@@ -39,7 +40,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
 export type DevicePeerNotices = {
   onAppWindowPruned?: GroupPeerParams<DeviceProtocols>['onAppWindowPruned']
   onStrand?: GroupPeerParams<DeviceProtocols>['onStrand']
-  onRecovery?: GroupPeerParams<DeviceProtocols>['onRecovery']
+  onRecovery?: (event: RecoveryEvent) => void
   onError?: GroupPeerMLSParams['onError']
   onActivated?: GroupPeerMLSParams['onActivated']
   onSecurityNotice?: GroupPeerMLSParams['onSecurityNotice']

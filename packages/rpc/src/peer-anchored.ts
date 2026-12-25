@@ -406,7 +406,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           readProved: async () => (await slotQueue.load())?.proved ?? null,
           signer: host.controllerSigner,
           onSecurityNotice: host.onSecurityNotice,
-          onError,
+          onError: (failure) => notifyHost(onError, failure),
           signal: abort.signal,
         })
         state.coordinator = next

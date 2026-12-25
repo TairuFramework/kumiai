@@ -236,7 +236,7 @@ export function createAdoptionCoordinator(
     } finally {
       checking = false
       if (notices.length !== 0) {
-        track(
+        void track(
           params
             .runInLane(async () => {})
             .then(() => {
@@ -244,7 +244,8 @@ export function createAdoptionCoordinator(
                 if (publishID == null || notice.kind !== 'controllerAdoptionPending')
                   pending(notice, current)
               }
-            }),
+            })
+            .catch((error: unknown) => report(error, current.trigger)),
         )
       }
       arm()
@@ -311,7 +312,7 @@ export function createAdoptionCoordinator(
     const current = pass
     if (current == null || working || abort.signal.aborted || securityBlock) return
     working = true
-    track(
+    void track(
       params
         .runInLane(async () => {})
         .then(() => work())
@@ -325,7 +326,7 @@ export function createAdoptionCoordinator(
           working = false
           if (hostRequested && !abort.signal.aborted) {
             hostRequested = false
-            track(
+            void track(
               params
                 .runInLane(() => foreground({ trigger: 'hostRequest' }))
                 .catch((error: unknown) => {
@@ -348,12 +349,13 @@ export function createAdoptionCoordinator(
       if (candidate == null || !sameCandidate(candidate, open.candidate)) open.abort.abort()
       else {
         current.attempted.add(open.candidate.record.publishID)
-        track(
+        void track(
           params
             .runInLane(async () => {})
             .then(() => {
               pending(pendingAdoption({ candidate, params, chainID, reason: 'deferred' }), current)
-            }),
+            })
+            .catch((error: unknown) => report(error, current.trigger)),
         )
       }
     }

@@ -1,5 +1,10 @@
 import { Transport, type TransportType } from '@enkaku/transport'
-import type { ChainNodeStatus, HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
+import {
+  type ChainNodeStatus,
+  HubErrors,
+  type HubProtocol,
+  type StoredMessage,
+} from '@kumiai/hub-protocol'
 import { AbortInterruption, raceSignal, TimeoutInterruption } from '@sozai/async'
 import type { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
@@ -535,6 +540,13 @@ export function createHubTunnelTransport<R, W>(
           return
         case 'connected':
           clearReconnectTimer()
+          return
+        case 'subscriptionFailed':
+          if (
+            event.topicID === receiveTopicID &&
+            HubErrors.isDirect(event.error, 'TOPIC_DENIED', 'RETENTION_EXCEEDED')
+          )
+            teardown(event.error)
           return
       }
     })

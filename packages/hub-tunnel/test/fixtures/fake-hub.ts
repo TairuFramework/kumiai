@@ -79,6 +79,10 @@ export class FakeHub {
     this.#events.fire('status', { type: 'disconnected' })
   }
 
+  simulateSubscriptionFailed(failure: { topicID: string; error: unknown }): void {
+    this.#events.fire('status', { type: 'subscriptionFailed', ...failure })
+  }
+
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
     options.ownerSignal?.throwIfAborted()
     if (options.requireBound !== undefined)
