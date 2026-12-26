@@ -173,6 +173,7 @@ export type ValidateMemberCredentialParams = {
   deviceDenySet?: () => ReadonlySet<string>
   leafLifetime?: () => number | undefined
   trustedGrantLifetime?: () => number | undefined
+  directGrantsOnly: () => boolean
 }
 
 export function validateMemberCredential({

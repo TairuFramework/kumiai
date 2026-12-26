@@ -603,6 +603,7 @@ test('losing a managing device is rmv only', async () => {
       credential: leaf.credential,
       signaturePublicKey: leaf.signaturePublicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: result.newGroup.registry, stage: 'full', mode: 'admit' }),
@@ -635,6 +636,7 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
         credential: stale.publicPackage.leafNode.credential,
         signaturePublicKey: (await agent(83)).writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
@@ -837,6 +839,7 @@ test('removed membership with a registered survivor refuses admission but keeps 
       credential: leaf.credential,
       signaturePublicKey: leaf.signaturePublicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: newGroup.registry, stage: 'full', mode }),
@@ -1387,6 +1390,7 @@ test.each(['retain', 'Welcome rejudge'] as const)(
         credential: leaf.credential,
         signaturePublicKey: leaf.signaturePublicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),

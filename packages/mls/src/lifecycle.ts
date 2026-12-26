@@ -3,7 +3,7 @@ import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
 
-import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import { bindingLimitsOf, LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
 import {
   assertCapabilityLifetime,
   capabilityKey,
@@ -25,6 +25,7 @@ import {
   resolveControllerHead,
 } from './embedded-resolver.js'
 import {
+  assertDirectGrant,
   checkHolderEvidence,
   type DeferredMember,
   type JudgingContext,
@@ -443,35 +444,27 @@ async function checkBinding({
     throw new LeafBindingError('controller-mismatch')
   if (previous != null) assertSuccessor({ tokens, group, leaf, previous })
   if (binding == null) return
+  const limits = bindingLimitsOf(group.anchor)
+  if (limits.directGrantsOnly) assertDirectGrant({ binding, tokens })
+  const trustedGrantLifetime = limits.trustedGrantLifetime ?? MAX_TRUSTED_GRANT_LIFETIME
   checkHolderEvidence({
     tokens,
     parsed,
     signaturePublicKey: leaf.signaturePublicKey,
-    trustedGrantLifetime:
-      controller == null
-        ? MAX_TRUSTED_GRANT_LIFETIME
-        : (group.anchor.trustedGrantLifetime ?? 2_592_000),
+    trustedGrantLifetime,
   })
   if (binding.member == null) {
     if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
     const payload = readCapability(
       resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
     ).payload
-    assertCapabilityLifetime(
-      payload,
-      controller == null ? MAX_LEAF_LIFETIME : (group.anchor.leafLifetime ?? 86_400),
-    )
+    assertCapabilityLifetime(payload, limits.leafLifetime ?? MAX_LEAF_LIFETIME)
     const parent =
       payload.capDigest == null
         ? undefined
         : resolveToken({ digest: payload.capDigest, lookup: tokens })
     if (parent != null)
-      assertCapabilityLifetime(
-        readCapability(parent).payload,
-        controller == null
-          ? MAX_TRUSTED_GRANT_LIFETIME
-          : (group.anchor.trustedGrantLifetime ?? 2_592_000),
-      )
+      assertCapabilityLifetime(readCapability(parent).payload, trustedGrantLifetime)
     if (
       payload.capDigest != null &&
       denied.has(normalizeDID(payload.iss)) &&
@@ -570,6 +563,7 @@ async function validateBoundLeaf({
   judging = { registry: group.registry, stage: 'full', mode: 'admit' },
 }: ValidateBoundLeafParams): Promise<void> {
   const tokens = judging.tokens ?? group.tokenLookup()
+  const limits = bindingLimitsOf(group.anchor)
   await checkBinding({
     group,
     leaf: leafFacts(leaf),
@@ -590,12 +584,9 @@ async function validateBoundLeaf({
     deviceDenySet: () => (judging.registry == null ? new Set() : denySetOf(judging.registry)),
     mayKeepDeniedIssuer: () =>
       (welcome || judging.mode === 'retain') && group.anchor.controller != null,
-    leafLifetime: () =>
-      group.anchor.controller == null ? undefined : (group.anchor.leafLifetime ?? 86_400),
-    trustedGrantLifetime: () =>
-      group.anchor.controller == null
-        ? undefined
-        : (group.anchor.trustedGrantLifetime ?? 2_592_000),
+    leafLifetime: () => limits.leafLifetime,
+    trustedGrantLifetime: () => limits.trustedGrantLifetime,
+    directGrantsOnly: () => limits.directGrantsOnly,
   })
 }
 
@@ -671,6 +662,7 @@ async function checkSurvivors({
 }: CheckSurvivorsParams): Promise<void> {
   const denied = denySetOf(registry)
   const controller = group.anchor.controller
+  const { directGrantsOnly } = bindingLimitsOf(group.anchor)
   const options = {
     controllerHeadCache: policy?.controllerHeadCache ?? createControllerHeadCache(),
     resolveControllerChain: group.resolveControllerChain,
@@ -697,6 +689,8 @@ async function checkSurvivors({
       binding.member != null || binding.capabilityDigest == null
         ? undefined
         : readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
+    if (directGrantsOnly && payload?.capDigest !== undefined)
+      throw new LeafBindingError('chain-depth')
     if (
       payload?.capDigest != null &&
       denied.has(normalizeDID(payload.iss)) &&

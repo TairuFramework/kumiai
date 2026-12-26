@@ -1,6 +1,6 @@
 import { generateKeyPackageWithKey, createGroup as mlsCreateGroup } from 'ts-mls'
 
-import type { GroupAnchor } from '../anchor.js'
+import { bindingLimitsOf, type GroupAnchor } from '../anchor.js'
 import { tokenSetOf } from '../capability-tokens.js'
 import type { ControllerHeadResolutionOptions } from '../embedded-resolver.js'
 import { buildLeafCapabilities, withJudging } from '../group-context.js'
@@ -30,6 +30,7 @@ export async function prepareEngineCreator({
   const leafKey = leafKeyPair(identity)
   const mlsCredential = makeMLSCredential({ identity, controller: options?.controller })
   if (options?.controller != null) {
+    const limits = bindingLimitsOf(anchor)
     await verifyLeafCredential({
       credential: mlsCredential,
       signaturePublicKey: leafKey.publicKey,
@@ -40,8 +41,9 @@ export async function prepareEngineCreator({
         crypto: options.crypto,
         yield: options.yield,
         judging: () => ({ registry, stage: 'full', mode: 'admit', yield: options.yield }),
-        leafLifetime: () => anchor.leafLifetime ?? 86_400,
-        trustedGrantLifetime: () => anchor.trustedGrantLifetime ?? 2_592_000,
+        leafLifetime: () => limits.leafLifetime,
+        trustedGrantLifetime: () => limits.trustedGrantLifetime,
+        directGrantsOnly: () => limits.directGrantsOnly,
       },
     })
   }

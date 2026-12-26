@@ -19,6 +19,7 @@ import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 describe('createDIDAuthenticationService', () => {
   const authService = createDIDAuthenticationService({
+    directGrantsOnly: () => false,
     resolveControllerChain: fixtureResolveControllerChain,
     tokens: fixtureLookup,
   })
@@ -43,7 +44,9 @@ describe('createDIDAuthenticationService', () => {
     }
     for (const longForm of [undefined, peer.longForm]) {
       const identity = new TextEncoder().encode(JSON.stringify({ id: key.id, longForm }))
-      expect(await validateMemberCredential({ ...params, identity })).toBe(false)
+      expect(
+        await validateMemberCredential({ directGrantsOnly: () => false, ...params, identity }),
+      ).toBe(false)
     }
   })
 
@@ -106,6 +109,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const identity = await createFixtureIdentity({})
     const credential = makeMLSCredential({ identity })
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -117,6 +121,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const identity = await createFixtureIdentity({})
     const credential = makeMLSCredential({ identity })
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -132,6 +137,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ id: identity.id }))
     const credential = { credentialType: defaultCredentialTypes.basic, identity: bytes }
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -145,6 +151,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ id: a.id, longForm: b.longForm }))
     const credential = { credentialType: defaultCredentialTypes.basic, identity: bytes }
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -157,6 +164,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const wrongKey = new Uint8Array(32)
     const credential = makeMLSCredential({ identity: a })
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -170,6 +178,7 @@ describe('createDIDAuthenticationService — peer4', () => {
       identity: new TextEncoder().encode('not-json'),
     }
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -181,6 +190,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const identity = await createFixtureIdentity({})
     const credential = makeMLSCredential({ identity })
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -203,6 +213,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ id: shortForm, longForm }))
     const credential = { credentialType: defaultCredentialTypes.basic, identity: bytes }
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -216,6 +227,7 @@ describe('createDIDAuthenticationService — peer4', () => {
       identity: (makeMLSCredential({ identity }) as { identity: Uint8Array }).identity,
     }
     const service = createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     })
@@ -267,6 +279,7 @@ test('DID batch authentication accepts valid credentials and exposes typed bindi
   const other = await randomIdentity()
   const credential = makeMLSCredential({ identity })
   const service = createDIDAuthenticationService({
+    directGrantsOnly: () => false,
     resolveControllerChain: fixtureResolveControllerChain,
     tokens: fixtureLookup,
   })
@@ -286,6 +299,7 @@ test('DID batch authentication accepts valid credentials and exposes typed bindi
 test('DID batch authentication returns a rejection for unsupported credential types', async () => {
   const identity = await randomIdentity()
   const service = createDIDAuthenticationService({
+    directGrantsOnly: () => false,
     resolveControllerChain: fixtureResolveControllerChain,
     tokens: fixtureLookup,
   })
@@ -329,6 +343,7 @@ test('validateMemberCredential matches the engine authentication service', async
   ]) {
     expect(
       await validateMemberCredential({
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: [...fixtureLookup().held.values()],
         identity: credential.identity,
@@ -336,6 +351,7 @@ test('validateMemberCredential matches the engine authentication service', async
       }),
     ).toBe(
       await createDIDAuthenticationService({
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         ...params,
@@ -348,6 +364,7 @@ test('validateMemberCredential matches the engine authentication service', async
   const params = { leafLifetime: () => 1 }
   expect(
     await validateMemberCredential({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: [...fixtureLookup().held.values()],
       identity: bound.identity,
@@ -357,6 +374,7 @@ test('validateMemberCredential matches the engine authentication service', async
   ).toBe(false)
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       ...params,
@@ -371,12 +389,14 @@ test('a LeafBindingError yields false', async () => {
   if (!('identity' in credential)) throw new Error('Expected basic credential')
   await expect(
     createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     }).validateCredentialBatch([[{ credential, signaturePublicKey: other.writeKey.publicKey }]]),
   ).rejects.toBeInstanceOf(LeafBindingError)
   expect(
     await validateMemberCredential({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: [...fixtureLookup().held.values()],
       identity: credential.identity,

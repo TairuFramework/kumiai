@@ -72,7 +72,11 @@ describe('capability issuing', () => {
     expect(payloadOf(token).cap).toBeUndefined()
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: makeMLSCredential({
           identity: await agent(41),
           controller: {
@@ -134,7 +138,11 @@ describe('capability issuing', () => {
     })
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: f.credential(token),
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
@@ -261,7 +269,11 @@ describe('capability issuing', () => {
       })
       await expect(
         verifyLeafCredential({
-          deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+          deps: {
+            directGrantsOnly: () => false,
+            resolveControllerChain: fixtureResolveControllerChain,
+            tokens: fixtureLookup,
+          },
           credential: f.credential(token),
           signaturePublicKey: f.device.writeKey.publicKey,
         }),

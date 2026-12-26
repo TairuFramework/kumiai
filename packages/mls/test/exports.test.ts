@@ -185,6 +185,7 @@ test('judging context is available through the package entry point', () => {
   const dependencies: DIDAuthenticationDependencies = {
     tokens: fixtureLookup,
     judging: () => judging,
+    directGrantsOnly: () => false,
   }
   expect(createDIDAuthenticationService(dependencies).validateCredential).toEqual(
     expect.any(Function),

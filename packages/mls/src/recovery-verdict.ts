@@ -10,6 +10,7 @@ import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { Now } from '@sozai/runtime'
 
+import { bindingLimitsOf } from './anchor.js'
 import { readCapability } from './capability.js'
 import { resolveToken } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
@@ -212,6 +213,8 @@ export async function recoverySignerEligible(
         : readCapability(
             resolveToken({ digest: binding.capabilityDigest, lookup: group.tokenLookup() }),
           ).payload
+    if (bindingLimitsOf(group.anchor).directGrantsOnly && payload?.capDigest !== undefined)
+      return false
     if (
       registry.devices.get(normalizeDID(signer))?.status === 'revoked' ||
       (payload?.capDigest != null &&

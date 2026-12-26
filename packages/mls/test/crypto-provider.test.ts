@@ -287,7 +287,11 @@ describe('leaf authentication', async () => {
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential,
         signaturePublicKey: leaf.writeKey.publicKey,
       }),
@@ -297,6 +301,7 @@ describe('leaf authentication', async () => {
         credential,
         signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusingToken(fixtureToken(binding.capabilityDigest as string)),
@@ -308,6 +313,7 @@ describe('leaf authentication', async () => {
         credential,
         signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusing(),
@@ -329,7 +335,11 @@ describe('leaf authentication', async () => {
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential,
         signaturePublicKey: leaf.writeKey.publicKey,
       }),
@@ -339,6 +349,7 @@ describe('leaf authentication', async () => {
         credential,
         signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusingToken(fixtureToken(binding.capabilityDigest as string)),
@@ -361,6 +372,7 @@ describe('leaf authentication', async () => {
         credential,
         signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusingToken(parent),
@@ -372,6 +384,7 @@ describe('leaf authentication', async () => {
         credential,
         signaturePublicKey: leaf.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusingToken(parent),
@@ -391,6 +404,7 @@ describe('leaf authentication', async () => {
     expect(
       await validate(
         createDIDAuthenticationService({
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
         }),
@@ -399,6 +413,7 @@ describe('leaf authentication', async () => {
     expect(
       await validate(
         createDIDAuthenticationService({
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           crypto: refusing(),

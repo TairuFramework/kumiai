@@ -39,6 +39,21 @@ export type GroupAnchor = {
   app?: unknown
 }
 
+export type BindingLimits = {
+  leafLifetime: number | undefined
+  trustedGrantLifetime: number | undefined
+  directGrantsOnly: boolean
+}
+
+export function bindingLimitsOf(anchor: GroupAnchor | null | undefined): BindingLimits {
+  const isControlled = anchor?.controller != null
+  return {
+    leafLifetime: isControlled ? (anchor.leafLifetime ?? 86_400) : undefined,
+    trustedGrantLifetime: isControlled ? (anchor.trustedGrantLifetime ?? 2_592_000) : undefined,
+    directGrantsOnly: anchor?.directGrantsOnly === true,
+  }
+}
+
 export type HubAnchorKeys = {
   genesisKey: Uint8Array
   initialControllerKey: Uint8Array | null

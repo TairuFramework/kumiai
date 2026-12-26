@@ -195,6 +195,7 @@ test.each([false, true])(
         credential: makeEngineCredential({ identity: f.alice, controller: f.bound }),
         signaturePublicKey: f.alice.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           controllerHeadCache,
           tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
           judging: () => ({ registry, stage: 'full', mode: 'admit' }),
@@ -229,6 +230,7 @@ test.each([false, true])(
         credential: makeEngineCredential({ identity: f.bob, controller: old }),
         signaturePublicKey: f.bob.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           controllerHeadCache,
           tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
           judging: () => ({ registry, stage: 'full', mode: 'admit' }),
@@ -295,6 +297,7 @@ test('public credential verification without a registry resolves through the res
   if (!('identity' in credential)) throw new Error('Missing identity')
   expect(
     await validateMemberCredential({
+      directGrantsOnly: () => false,
       identity: credential.identity,
       signaturePublicKey: f.bob.writeKey.publicKey,
       tokens: f.tokens,
@@ -670,6 +673,7 @@ test('a later event cannot supply the key for a committed older head', async () 
       credential: makeEngineCredential({ identity: f.alice, controller }),
       signaturePublicKey: f.alice.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
         resolveControllerChain: f.resolveControllerChain,
       },

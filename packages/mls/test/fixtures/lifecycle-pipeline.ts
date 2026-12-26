@@ -222,6 +222,7 @@ export type PipelineGroupOptions = {
   controllerLog?: ControllerLog
   leafLifetime?: number
   trustedGrantLifetime?: number
+  directGrantsOnly?: true
   standard?: boolean
 }
 
@@ -247,6 +248,7 @@ export async function pipelineGroup(options: PipelineGroupOptions = {}) {
           }),
       leafLifetime: options.leafLifetime,
       trustedGrantLifetime: options.trustedGrantLifetime,
+      directGrantsOnly: options.directGrantsOnly,
       commitPolicy: () => 'accept',
       resolveLedgerEntries: async (ids) =>
         ids.map((id) => {

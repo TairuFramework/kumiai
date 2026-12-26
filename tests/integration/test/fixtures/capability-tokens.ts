@@ -80,7 +80,7 @@ type RenewableAuthor = {
     binding: ControllerBinding,
     entries?: Array<string>,
     capabilityTokens?: Array<string>,
-  ): Promise<void>
+  ): Promise<unknown>
 }
 
 export async function renewAuthor(
