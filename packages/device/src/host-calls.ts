@@ -1,4 +1,5 @@
 import type { RecoveryBinding } from '@kumiai/mls-rpc'
+import { raceSignal } from '@sozai/async'
 
 import type { DeviceHooks } from './device-types.js'
 
@@ -40,12 +41,24 @@ export function trackHooks<TScope>({
 export function trackControllers({
   calls,
   controllers,
+  signal,
 }: {
   calls: HostCalls
   controllers?: { renew?: RecoveryBinding }
+  signal?: AbortSignal
 }): { renew?: RecoveryBinding } | undefined {
   const renew = controllers?.renew
   return controllers == null
     ? undefined
-    : { renew: renew == null ? undefined : (request) => calls.run(() => renew(request)) }
+    : {
+        renew:
+          renew == null
+            ? undefined
+            : (request) =>
+                calls.run(() => {
+                  signal?.throwIfAborted()
+                  const result = renew(request)
+                  return signal == null ? result : raceSignal(Promise.resolve(result), signal)
+                }),
+      }
 }

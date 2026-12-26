@@ -179,3 +179,22 @@ test('controller creation resolves chains on the base scope before its transacti
   expect(resolve).toHaveBeenCalled()
   expect(opened).toBe(true)
 })
+
+test('a refused local binding leaves a store ID that a valid retry reuses', async () => {
+  const f = await controllerFixture()
+  const member = await f.addMember()
+  const device = await member.open()
+  const groupID = 'refused-local-binding'
+  const refused = { ...(await f.bindingFor({ member, kind: 'delegated' })), log: f.log }
+  await expect(device.createGroup({ groupID, controller: refused })).rejects.toThrow('chain-depth')
+  expect(await (await member.base.device(member.base.base)).groups.get(groupID)).toBeNull()
+  expect(await (await member.base.store(member.base.base)).get(groupID)).toBeUndefined()
+  const storeID = await (await member.ports(groupID)).localLog.storeID()
+  await device.dispose()
+  const restarted = await member.open()
+  const controller = { ...(await f.bindingFor({ member, kind: 'controller' })), log: f.log }
+  const group = await restarted.createGroup({ groupID, controller })
+  await active(group)
+  expect((await member.read(groupID)).source?.logSource).toBe(`loopback:${storeID}`)
+  expect(await group.catchUp()).toBe('current')
+})

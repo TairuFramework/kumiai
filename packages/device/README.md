@@ -478,8 +478,11 @@ and publish ID. The call stays pending until there is evidence of installation o
 It can stay pending for as long as the hub cannot be asked. The 30-second settlement limit ends an attempt, not the renewal call.
 Installation resolves the call, even if a later renewal has since replaced that binding.
 If a known loss cannot be built or stored again, the call rejects with `CommitLostError` and the build or storage error as `cause`, without a loss notice.
-A final refusal or loss through recovery runs `commitLost` and rejects the waiting call. A refused commit retained for late acceptance keeps the call pending
-until it is installed or another installed commit drops it. Its earlier `commitLost` notice can therefore precede installation.
+A final refusal or loss through recovery resolves if the installed state holds that exact binding; otherwise it runs `commitLost` and rejects the waiting call.
+A refused commit retained for late acceptance keeps the call pending
+until it is installed or another installed commit drops it. In a quiet group this can wait without limit.
+The app can stop waiting for the promise without cancelling settlement. Keep a rejection handler and observe `stateChanged` or `commitLost`.
+Its earlier `commitLost` notice can therefore precede installation.
 
 Dispose, runtime failure, removal, forgetting or rejoining ends a waiting call with the corresponding stop error.
 If the group stopped, the renewal may still be installed; `stateChanged` or `commitLost` tells. After a restart,
@@ -489,7 +492,9 @@ A failed forget keeps the old membership and settles its renewal after restartin
 
 `controllers.renew` is the optional recovery binding callback. It receives the group ID, controller ID, current binding,
 and the recorded controller head and generation. Return `{ binding, capabilityTokens }`, or `null` to leave recovery at `health().recovery === 'renewalRequired'`.
-A later callback answer or an explicit `renewBinding` lets recovery continue. The callback runs as tracked app code;
+The callback must answer promptly. While it runs, commands of this group wait and `catchUp` is refused on the whole device.
+Return `null` when no answer is available, then call `renewBinding` later or return a binding on a later `recover()`.
+Stopping the group ends the wait and ignores a late answer or rejection. The callback runs as tracked app code;
 it must not call device or group commands. Groups without a controller never call it.
 Recovery authorisation is still decided by MLS and its RPC adapter. There are no app callbacks to authorise requesters or recovery candidates.
 

@@ -35,7 +35,7 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
   refusal(): unknown
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
-  reconcile(): void
+  reconcile(options?: { preserveRetry?: boolean }): void
   commit<TValue>(
     fn: (peer: GroupPeer<Protocols>, signal: AbortSignal) => Promise<TValue>,
   ): Promise<TValue>
@@ -180,7 +180,10 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           }
           clearTimeout(retryTimer)
           retryTimer = setTimeout(
-            () => runtime.reconcile(),
+            () => {
+              retryTimer = undefined
+              runtime.reconcile()
+            },
             getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++attempt),
           )
         }
@@ -202,13 +205,15 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       )
       return current
     },
-    reconcile: () => {
+    reconcile: (options) => {
       if (stopping != null || (settled && params.isLogClosed?.() === true)) return
+      if (options?.preserveRetry === true && retryTimer != null) return
       if (reconciling) {
         again = true
         return
       }
       clearTimeout(retryTimer)
+      retryTimer = undefined
       starting = undefined
       if (settled) {
         settled = false

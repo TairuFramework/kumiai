@@ -112,3 +112,111 @@ test('groups without a controller never call the renewal callback', async () => 
   expect(await group.recover()).toMatchObject({ advanced: true })
   expect(renew).not.toHaveBeenCalled()
 })
+
+test.each(['answer', 'rejection'] as const)(
+  'dispose ends a recovery callback wait and ignores a late %s',
+  async (late) => {
+    const f = await lapsedTeam()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<RecoveryBindingResult | null>()
+    const device = await f.own.open({
+      controllers: {
+        renew: async () => {
+          entered.resolve()
+          return release.promise
+        },
+      },
+    })
+    const group = groupOf(device, f.groupID)
+    await active(group)
+    const result = group.recover().catch(() => {})
+    await entered.promise
+    let stopped = false
+    const disposing = device.dispose().then(() => {
+      stopped = true
+    })
+    try {
+      await vi.waitFor(() => expect(stopped).toBe(true), { timeout: 5000 })
+    } finally {
+      if (late === 'answer') release.resolve(f.binding)
+      else release.reject(new Error('late callback failure'))
+      await result
+      await disposing
+    }
+  },
+)
+
+test('forget releases a callback wait so another group can catch up before the answer', async () => {
+  const f = await lapsedTeam()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<null>()
+  const device = await f.own.open({
+    controllers: {
+      renew: async () => {
+        entered.resolve()
+        return release.promise
+      },
+    },
+  })
+  const group = groupOf(device, f.groupID)
+  const other = await device.createGroup()
+  await active(group)
+  await active(other)
+  const recovering = group.recover().catch(() => {})
+  await entered.promise
+  await expect(other.catchUp()).rejects.toMatchObject({ reason: 'GROUP_COMMANDS_PENDING' })
+  let forgotten = false
+  const forgetting = group.forget().then(() => {
+    forgotten = true
+  })
+  try {
+    await vi.waitFor(() => expect(forgotten).toBe(true), { timeout: 5000 })
+    expect(await other.catchUp()).toBe('current')
+  } finally {
+    release.resolve(null)
+    await recovering
+    await forgetting
+  }
+})
+
+test('a public rejoin releases a recovery callback wait before its answer', async () => {
+  const f = await lapsedTeam()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<null>()
+  const device = await f.own.open({
+    controllers: {
+      renew: async () => {
+        entered.resolve()
+        return release.promise
+      },
+    },
+  })
+  const group = groupOf(device, f.groupID)
+  const other = await device.createGroup()
+  await active(group)
+  await active(other)
+  const { request } = await device.prepareJoin({
+    controller: { ...f.binding, controllerLog: f.log },
+  })
+  const recovering = group.recover().catch(() => {})
+  await entered.promise
+  const manager = f.groups[0]
+  if (manager == null) throw new Error('Missing manager')
+  f.hub.muted.add(f.own.did)
+  let rejoined = false
+  let checked: Promise<unknown> | undefined
+  try {
+    const invite = await manager.invite(request)
+    const joining = device.join(invite).then(() => {
+      rejoined = true
+    })
+    checked = joining.catch((error: unknown) => error)
+    await vi.waitFor(() => expect(rejoined).toBe(true), { timeout: 5000 })
+    expect(await other.catchUp()).toBe('current')
+  } finally {
+    f.hub.muted.delete(f.own.did)
+    release.resolve(null)
+    await recovering
+    expect(await checked).toBeUndefined()
+  }
+})

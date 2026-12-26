@@ -29,7 +29,7 @@ import type {
   RecoveryDriverPeer,
 } from '@kumiai/rpc'
 import { commitThroughPeer, PeerErrors, recoverThroughPeer } from '@kumiai/rpc'
-import { createMutex, raceSignal } from '@sozai/async'
+import { createMutex, getBackoffDelay, raceSignal } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
@@ -66,7 +66,12 @@ import { buildMemberRemoval } from './member-removal.js'
 import { createProvenState, createUnprovenError, type ProvingPeer } from './proven-state.js'
 import type { CommitReceipt } from './records.js'
 import { createRemovalNotes, type OwedEntriesPeer } from './removal-notes.js'
-import { createRenewalClaims, type RenewalClaim, type RenewalStored } from './renewal-claims.js'
+import {
+  createRenewalClaims,
+  type RenewalClaim,
+  type RenewalDecision,
+  type RenewalStored,
+} from './renewal-claims.js'
 import { type KnownRoles, knownRolesOf, withoutHeld, withoutReplacedRoles } from './role-changes.js'
 import { compareSnapshots, snapshotOf } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
@@ -112,7 +117,7 @@ export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> 
   groupID: string
   creatorManaged?: boolean
   controlled?: boolean
-  onReconcile?(): void
+  onReconcile?(options?: { preserveRetry?: boolean }): void
   onProof?(state: CommitCatchUp): void
   isLogClosed?(): boolean
   isRecovering?(): boolean
@@ -253,6 +258,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     roles: CommandRoles,
   ): Promise<PendingCommit> =>
     registry.access(groupID).read(async (live) => {
+      const assertActive = () => {
+        if (input.claim?.active === false)
+          throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN', { message: 'Renewal call has ended' })
+      }
+      assertActive()
       const controllerChains = structuredClone(input.controllerChains)
       const before = snapshotOf(live)
       if (input.claim != null && live.anchor.controller == null)
@@ -266,7 +276,9 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       )
         throw DeviceErrors.create('COMMIT_DENIED', { message: 'Only an admin may commit' })
       await proven.assertStored()
+      assertActive()
       const built = await input.build({ group: live.clone(), snapshot: structuredClone(before) })
+      assertActive()
       const next = built.result.newGroup
       if (
         next.groupID !== groupID ||
@@ -764,10 +776,24 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       return claims.decide(claim)
     try {
       stored = await readStored()
-    } catch {
-      onReconcile?.()
+    } catch {}
+    const outcome = claims.decide(claim, stored)
+    if (outcome.state === 'lost' && claim.records.at(-1)?.ended) {
+      const installed = await registry.registry.readHandle({
+        groupID,
+        fn: (handle) =>
+          claim.records.some((attempt) => {
+            if (!attempt.ended) return false
+            const renewal = decodeCommitRecord(attempt.record).renewal
+            return (
+              renewal != null &&
+              isSameBinding(handle.bindingOfDID(device.identity.id), renewal.binding)
+            )
+          }),
+      })
+      if (installed) return { state: 'installed' as const }
     }
-    return claims.decide(claim, stored)
+    return outcome
   }
   const renew = async ({
     peer,
@@ -784,6 +810,58 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     const abort = () => claims.drop(claim)
     signal.addEventListener('abort', abort, { once: true })
     let retry = true
+    let attempt = 0
+    let version = claims.version(claim)
+    let reconciled: string | undefined
+    let decisionState: string | undefined
+    const decisionKey = (outcome: RenewalDecision) =>
+      JSON.stringify([outcome.state, outcome.state === 'wait' && outcome.reconcile])
+    const readDecision = () => {
+      const decision = commands.catch(() => {}).then(() => decide(claim))
+      commands = decision
+      return decision
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const reset = () => {
+      const current = claims.version(claim)
+      if (current === version) return false
+      version = current
+      attempt = 0
+      reconciled = undefined
+      return true
+    }
+    const backoff = async (initial: Promise<void>) => {
+      let changed = initial
+      const elapsed = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++attempt))
+      })
+      try {
+        for (;;) {
+          const next = claim.changed.promise
+          if (reset()) return
+          const result = await raceSignal(
+            Promise.race([elapsed.then(() => 'elapsed'), changed.then(() => 'changed')]),
+            signal,
+          )
+          if (result === 'elapsed' || reset()) return
+          const outcome = await raceSignal(readDecision(), signal)
+          if (reset() || decisionKey(outcome) !== decisionState) {
+            attempt = 0
+            reconciled = undefined
+            return
+          }
+          changed = next === changed ? claim.changed.promise : next
+        }
+      } finally {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    const reconcile = () => {
+      if (reconciled === version) return
+      reconciled = version
+      onReconcile?.({ preserveRetry: true })
+    }
     try {
       for (;;) {
         signal.throwIfAborted()
@@ -836,10 +914,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           }
         }
         const changed = claim.changed.promise
-        const decision = commands.catch(() => {}).then(() => decide(claim))
-        commands = decision
-        const outcome = await raceSignal(decision, signal)
+        const outcome = await raceSignal(readDecision(), signal)
         signal.throwIfAborted()
+        reset()
+        decisionState = decisionKey(outcome)
         if (outcome.state === 'installed' || claim.records.some((attempt) => attempt.installed))
           return
         if (outcome.state === 'failed' || outcome.state === 'lost') {
@@ -862,9 +940,9 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               })
             } catch (error) {
               device.logger?.warn('Renewal receipt cleanup failed', { groupID, error })
-              onReconcile?.()
               retry = false
-              await raceSignal(changed, signal)
+              await backoff(changed)
+              reconcile()
               continue
             }
           }
@@ -880,12 +958,18 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           throw error
         }
         retry = outcome.state === 'retry'
-        if (!retry || attemptFailed) {
-          if (retry || (outcome.state === 'wait' && outcome.reconcile)) onReconcile?.()
-          await raceSignal(changed, signal)
-        }
+        if (retry && !attemptFailed) continue
+        if (attemptFailed) {
+          await backoff(changed)
+          if (!retry) reconcile()
+          retry = false
+        } else if (outcome.state === 'wait' && outcome.reconcile) {
+          reconcile()
+          await backoff(changed)
+        } else await raceSignal(changed, signal)
       }
     } finally {
+      clearTimeout(timer)
       signal.removeEventListener('abort', abort)
       claims.drop(claim)
     }

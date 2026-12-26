@@ -36,3 +36,26 @@ test.each([false, true])(
     expect(calls.isRunning()).toBe(false)
   },
 )
+
+test.each(['dispose', 'failure', 'removal', 'forget', 'rejoin'] as const)(
+  'a %s signal releases the tracked callback before its late rejection',
+  async (event) => {
+    const calls = createHostCalls()
+    const signal = new AbortController()
+    const release = Promise.withResolvers<null>()
+    const controllers = trackControllers({
+      calls,
+      signal: signal.signal,
+      controllers: { renew: () => release.promise },
+    })
+    const error = new Error(event)
+    const result = expect(controllers?.renew?.(request)).rejects.toBe(error)
+    expect(calls.isRunning()).toBe(true)
+    signal.abort(error)
+    await result
+    expect(calls.isRunning()).toBe(false)
+    release.reject(new Error('late rejection'))
+    await Promise.resolve()
+    expect(calls.isRunning()).toBe(false)
+  },
+)

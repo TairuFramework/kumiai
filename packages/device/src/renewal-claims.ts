@@ -86,6 +86,18 @@ export function createRenewalClaims() {
       })
       claim.failure = undefined
     },
+    version: (claim: RenewalClaim) =>
+      JSON.stringify([
+        claim.failure != null,
+        ...claim.records.map((attempt) => [
+          attempt.state,
+          attempt.publishID,
+          attempt.installed,
+          attempt.beaten,
+          attempt.ended,
+          attempt.error !== undefined,
+        ]),
+      ]),
     find: (record: Uint8Array) => records.get(toB64U(record)),
     observe,
     fail: (claim: RenewalClaim, error: unknown) => {

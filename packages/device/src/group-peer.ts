@@ -14,6 +14,7 @@ import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-
 import { DeviceErrors } from './error-registry.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
+import { createHostCalls, type HostCalls, trackControllers } from './host-calls.js'
 import { acceptsPresenceClock } from './presence-clock.js'
 import type { LocalPresence } from './presence-local.js'
 import {
@@ -33,6 +34,7 @@ export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols
   registry: DeviceGroupRegistry<TScope>
   group: DeviceGroup<Protocols>
   signal: AbortSignal
+  controllerCalls?: HostCalls
   commits: DeviceGroupCommits
   source: GroupSource
   isLogClosed?: () => boolean
@@ -122,7 +124,11 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       entrySlot,
       runtime: device.runtime,
       onControllerChains: access.controllerChains,
-      recoveryBinding: device.controllers?.renew,
+      recoveryBinding: trackControllers({
+        controllers: device.controllers,
+        calls: params.controllerCalls ?? createHostCalls(),
+        signal: params.signal,
+      })?.renew,
     }),
     appOutbox:
       params.onUnproven == null ? ports.appOutbox : watchOutbox(ports.appOutbox, params.onUnproven),

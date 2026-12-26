@@ -23,7 +23,7 @@ import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
-import { createHostCalls, trackControllers, trackHooks } from './host-calls.js'
+import { createHostCalls, trackHooks } from './host-calls.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
 import { createHubMover } from './hub-move.js'
@@ -50,7 +50,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const params = {
     ...input,
     hooks: trackHooks({ calls: hookCalls, hooks: input.hooks }),
-    controllers: trackControllers({ calls: hookCalls, controllers: input.controllers }),
   }
   for (const name of Object.keys(params.protocols)) {
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
@@ -352,6 +351,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     failures,
     commits,
     isHookRunning: hookCalls.isRunning,
+    controllerCalls: hookCalls,
     forget,
     setHub,
   })

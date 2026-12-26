@@ -48,7 +48,7 @@ export async function renewalFixture() {
   const admit: Mock<(tx: typeof storage.base, notice: DeviceCommitNotice) => Promise<void>> = vi.fn(
     async (_tx: typeof storage.base, _notice: DeviceCommitNotice) => {},
   )
-  const reconcile: Mock<() => void> = vi.fn()
+  const reconcile: Mock<(options?: { preserveRetry?: boolean }) => void> = vi.fn()
   const commits = createDeviceGroupCommits({
     device: {
       identity: member.identity,

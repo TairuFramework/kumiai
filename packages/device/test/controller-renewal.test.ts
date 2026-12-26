@@ -2,13 +2,14 @@ import { HubClientErrors } from '@kumiai/hub-client'
 import {
   attestTreeTime,
   commitLedgerEntries,
+  restoreGroupState,
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
 import { PeerErrors, type PendingCommit } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
-import { encodeCommitRecord } from '../src/commit-record.js'
+import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { DeviceErrors } from '../src/error-registry.js'
 import { DeviceDisposedError, GroupForgottenError } from '../src/errors.js'
@@ -415,49 +416,46 @@ test('a replay queued right after a failed attempt still resolves the call', asy
   expect(f.admit).toHaveBeenCalledTimes(1)
 })
 
-test.each(['catchUp', 'background'] as const)(
-  'an installation by a concurrent %s resolves after an empty read',
-  async (_path) => {
-    const f = await renewalFixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const device = f.storage.device.bind(f.storage)
-    let hold = false
-    let built: PendingCommit | undefined
-    f.peer.commit = async ({ build }) => {
-      built = await build()
-      await f.put(built)
-      hold = true
-      throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
-    }
-    let reads = 0
-    vi.spyOn(f.storage, 'device').mockImplementation(async (scope) => {
-      const port = await device(scope)
-      return {
-        ...port,
-        groups: {
-          ...port.groups,
-          get: async (id) => {
-            if (hold && scope !== f.storage.base && ++reads === 2) {
-              entered.resolve()
-              await release.promise
-            }
-            return port.groups.get(id)
-          },
+test('a concurrent installation resolves after an empty read', async () => {
+  const f = await renewalFixture()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const device = f.storage.device.bind(f.storage)
+  let hold = false
+  let built: PendingCommit | undefined
+  f.peer.commit = async ({ build }) => {
+    built = await build()
+    await f.put(built)
+    hold = true
+    throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
+  }
+  let reads = 0
+  vi.spyOn(f.storage, 'device').mockImplementation(async (scope) => {
+    const port = await device(scope)
+    return {
+      ...port,
+      groups: {
+        ...port.groups,
+        get: async (id) => {
+          if (hold && scope !== f.storage.base && ++reads === 2) {
+            entered.resolve()
+            await release.promise
+          }
+          return port.groups.get(id)
         },
-      }
-    })
-    const result = f.commits.renew({ peer: f.peer, params: f.params, signal: f.signal.signal })
-    await entered.promise
-    if (built == null) throw new Error('Missing attempt')
-    await f.commits.adoptJournalled(built.journal)
-    await f.commits.journal.clear({ publishID: 'attempt-1', outcome: 'installed' })
-    expect(await f.commits.journal.get()).toBeNull()
-    release.resolve()
-    await result
-    expect(f.admit).toHaveBeenCalledTimes(1)
-  },
-)
+      },
+    }
+  })
+  const result = f.commits.renew({ peer: f.peer, params: f.params, signal: f.signal.signal })
+  await entered.promise
+  if (built == null) throw new Error('Missing attempt')
+  await f.commits.adoptJournalled(built.journal)
+  await f.commits.journal.clear({ publishID: 'attempt-1', outcome: 'installed' })
+  expect(await f.commits.journal.get()).toBeNull()
+  release.resolve()
+  await result
+  expect(f.admit).toHaveBeenCalledTimes(1)
+})
 
 test('a renewal with a signer that only the given log contains', async () => {
   const f = await renewalFixture()
@@ -590,6 +588,12 @@ test('a lapsed device renews and asks another member to publish an unknown signe
   const group = f.groups[2]
   if (own == null || group == null) throw new Error('Missing member')
   const { manager, log } = await f.extendLog()
+  const known = await f.bindingFor({
+    member: own,
+    manager: f.first,
+    kind: 'management',
+    expires: now + 7200,
+  })
   const params = await f.bindingFor({
     member: own,
     manager,
@@ -600,12 +604,6 @@ test('a lapsed device renews and asks another member to publish an unknown signe
     reason: 'RENEWAL_LOG_REFUSED',
   })
   expect(await (await own.ports(f.groupID)).commitJournal.get()).toBeNull()
-  const known = await f.bindingFor({
-    member: own,
-    manager: f.first,
-    kind: 'management',
-    expires: now + 7200,
-  })
   await group.renewBinding(known)
   await together(...f.groups)
   const invitee = await f.addMember()
@@ -931,3 +929,75 @@ test('an unclaimed renewal loss keeps normal settlement scheduling', async () =>
   await f.commits.journal.clear({ publishID: 'unclaimed', outcome: 'lost' })
   expect(f.reconcile).not.toHaveBeenCalled()
 })
+
+test('a dropped claim cannot build another attempt after rebuilding', async () => {
+  const f = await renewalFixture()
+  const released = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  let builds = 0
+  let built: PendingCommit | undefined
+  f.peer.commit = async ({ build }) => {
+    built = await build()
+    builds++
+    const publishID = await f.put(built)
+    entered.resolve()
+    await released.promise
+    await f.commits.journal.clear({ publishID, outcome: 'rebuilding' })
+    built = await build()
+    builds++
+    await f.put(built)
+    return {}
+  }
+  const stop = new Error('stop waiting')
+  const result = expect(
+    f.commits.renew({ peer: f.peer, params: f.params, signal: f.signal.signal }),
+  ).rejects.toBe(stop)
+  await entered.promise
+  f.signal.abort(stop)
+  await result
+  released.resolve()
+  await f.commits.drained()
+  expect(builds).toBe(1)
+  expect(await f.commits.journal.get()).toBeNull()
+  await f.commits.settle()
+  await f.commits.settle()
+  expect(f.lost).toHaveBeenCalledTimes(1)
+})
+
+test.each([true, false])(
+  'a refused renewal whose receipt ended uses the installed binding: matching=%s',
+  async (matching) => {
+    const f = await renewalFixture()
+    let built: PendingCommit | undefined
+    f.peer.commit = async ({ build }) => {
+      built = await build()
+      await f.put(built)
+      throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
+    }
+    const result = f.commits.renew({ peer: f.peer, params: f.params, signal: f.signal.signal })
+    const checked = result.then(
+      () => 'installed',
+      (error: unknown) => error,
+    )
+    await waitFor(() => expect(f.reconcile).toHaveBeenCalled())
+    await f.commits.journal.clear({ publishID: 'attempt-1', outcome: 'refused' })
+    if (built == null) throw new Error('Missing attempt')
+    if (matching) {
+      const record = decodeCommitRecord(built.journal)
+      await f.registry.replaceRecovery({
+        groupID: f.group.groupID,
+        handle: await restoreGroupState({
+          serialized: record.candidate,
+          resolveControllerChain: f.storage.resolveControllerChain?.(f.storage.base),
+        }),
+      })
+    }
+    const ports = await f.storage.group(f.storage.base, f.group.groupID)
+    await ports.commitJournal.forgetRefused()
+    await f.commits.settle()
+    f.commits.changed()
+    if (matching) expect(await checked).toBe('installed')
+    else expect(await checked).toMatchObject({ name: 'CommitLostError' })
+    expect(f.lost).toHaveBeenCalledTimes(matching ? 0 : 1)
+  },
+)
