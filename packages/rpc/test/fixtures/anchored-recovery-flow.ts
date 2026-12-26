@@ -314,6 +314,7 @@ export async function recoveryFlowFixture(
     const applied: Array<string> = []
     const walker = createAnchoredCommitWalker({
       source: 'hub:recovery',
+      localDID: device.id,
       identity,
       mux,
       mls,
@@ -837,6 +838,7 @@ export async function recoveryFlowFixture(
   return {
     ...current,
     adoptMemberCommit,
+    witnessProve,
     publishMemberCommit,
     candidate,
     makeCandidate,

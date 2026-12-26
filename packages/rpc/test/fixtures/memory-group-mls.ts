@@ -1084,7 +1084,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           advanced: false,
           epochBefore: epoch,
           epochAfter: epoch,
-          ...(parsed.external === true ? {} : { refusal: 'invalid' as const }),
+          refusal: 'invalid' as const,
         }
       }
       if (!acceptsCommitter(parsed.committerDID)) {

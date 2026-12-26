@@ -635,6 +635,7 @@ async function composeStartupHistory(f: Fixture) {
   const outbox = createMemoryAppOutbox()
   const walker = createAnchoredCommitWalker({
     source,
+    localDID: 'did:peer:4zAlice',
     identity: f.identity,
     mux,
     mls: f.host.mls,

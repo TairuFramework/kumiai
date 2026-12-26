@@ -245,6 +245,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     }
     const incoming = createAnchoredCommitWalker({
       source: logSource,
+      localDID,
       identity: group,
       mux,
       mls: port,

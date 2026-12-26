@@ -1192,6 +1192,34 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       })
     })
 
+    test('a member refuses its own external commit', async ({ skip }) => {
+      await withGroup({
+        size: 2,
+        id: 'own-external',
+        run: async (group) => {
+          if (group.buildExternalCommit == null) {
+            skip('the harness cannot build an external commit for this implementation')
+            return
+          }
+          const { did, mls } = memberAt(group.members, 1)
+          const { genuine } = await group.buildExternalCommit({
+            rejoining: 1,
+            forgeAs: memberAt(group.members, 0).did,
+          })
+          const epoch = await mls.readEpoch()
+          expect(await mls.processCommit({ commit: genuine, context: { senderDID: did } })).toEqual(
+            expect.objectContaining({
+              advanced: false,
+              epochBefore: epoch,
+              epochAfter: epoch,
+              refusal: 'invalid',
+            }),
+          )
+          expect(await mls.readEpoch()).toBe(epoch)
+        },
+      })
+    })
+
     describe('the recovery round trip', () => {
       for (const scenario of [
         'a recovery exposes its delegated parent and child',
