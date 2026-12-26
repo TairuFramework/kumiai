@@ -34,11 +34,15 @@ import {
 } from './adoption-validation.js'
 import type { CommitJournal, CommitJournalOutcome, JournalEntry, PendingCommit } from './commit.js'
 import type { GroupMLS } from './crypto.js'
+import { HubActivationError } from './errors.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 import type { HubProofManager } from './hub-proof.js'
 import { isPlainError, isReplyAuthenticationFailure } from './unanswered-lookup.js'
 
 export type LostOutcome = Extract<CommitJournalOutcome, 'lost' | 'refused'>
+
+const unsettledStatus = (cause: string) =>
+  new HubActivationError({ phase: 'proof', cause, isTemporary: true })
 
 export type AnchoredCommitLane = {
   prepare(params: {
@@ -247,7 +251,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
       const readStatus = async () => {
         const status = await params.installedStatus()
         check()
-        if (status.state === null) protocol('Installed node is unknown')
+        if (status.state === null) throw unsettledStatus('Installed node is unknown')
         return status
       }
       let status = await readStatus()
@@ -256,7 +260,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
         check()
         status = await readStatus()
         if (status.state === 'live' && status.head == null && entry.expectedHead != null)
-          protocol('Installed node head is unknown')
+          throw unsettledStatus('Installed node head is unknown')
       }
       return status.state === 'live' && status.head === entry.expectedHead ? 'open' : 'settled'
     },

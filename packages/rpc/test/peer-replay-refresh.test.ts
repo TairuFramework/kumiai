@@ -393,6 +393,15 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
   }
 }
 
+async function expectNextReplayInstalls(f: Awaited<ReturnType<typeof replayFixture>>) {
+  f.readNode((node) => node)
+  expect((await f.peer.replay()).lost).toBeUndefined()
+  expect(f.asked).toEqual([f.original.publishID])
+  exactReplay(f.attempts, f.original)
+  expect(await f.journal.get()).toBeNull()
+  expect(f.epoch()).toBe(f.original.epoch + 1)
+}
+
 function exactReplay(attempts: Array<HubPublishParams>, original: JournalEntry) {
   for (const attempt of attempts) {
     expect(attempt.payload).toEqual(attempts[0]?.payload)
@@ -673,23 +682,35 @@ test('a known head that stays missing keeps the stored commit', async () => {
   const f = await replayFixture({ isFirst: false })
   f.refuse(async () => {})
   f.readNode((node) => ({ ...node, head: null }))
-  await expect(f.peer.replay()).rejects.toThrow('Installed node head is unknown')
+  await expect(f.peer.replay()).rejects.toMatchObject({
+    name: 'HubActivationError',
+    category: 'unavailable',
+    message: expect.stringContaining('Installed node head is unknown'),
+    isTemporary: true,
+  })
   expect(f.proofs).toBe(1)
   expect(f.asked).toEqual([])
   expect(f.attempts).toEqual([])
   expect(await f.journal.get()).toEqual(f.original)
   expect(await f.obligations.list()).toEqual(f.originalDuties)
+  await expectNextReplayInstalls(f)
 })
 
 test('an unknown parent keeps the stored commit', async () => {
   const f = await replayFixture()
   f.refuse(async () => {})
   f.readNode((node) => ({ ...node, state: null, head: null }))
-  await expect(f.peer.replay()).rejects.toThrow('Installed node is unknown')
+  await expect(f.peer.replay()).rejects.toMatchObject({
+    name: 'HubActivationError',
+    category: 'unavailable',
+    message: expect.stringContaining('Installed node is unknown'),
+    isTemporary: true,
+  })
   expect(f.asked).toEqual([])
   expect(f.attempts).toEqual([])
   expect(await f.journal.get()).toEqual(f.original)
   expect(await f.obligations.list()).toEqual(f.originalDuties)
+  await expectNextReplayInstalls(f)
 })
 
 test('the host is asked once while the replay refreshes its proof', async () => {

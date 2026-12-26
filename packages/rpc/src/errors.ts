@@ -80,10 +80,12 @@ export type HubActivationErrorParams = {
   isTemporary?: boolean
 }
 
-function activationReason({ cause, interrupted }: HubActivationErrorParams) {
+function activationReason({ cause, interrupted, isTemporary }: HubActivationErrorParams) {
   if (interrupted) return 'HUB_ACTIVATION_INTERRUPTED'
   if (hasCategory(cause, 'outcomeUnknown')) return 'HUB_ACTIVATION_OUTCOME_UNKNOWN'
-  return hasCategory(cause, 'unavailable') ? 'HUB_ACTIVATION_UNAVAILABLE' : 'HUB_ACTIVATION_FAILED'
+  return isTemporary || hasCategory(cause, 'unavailable')
+    ? 'HUB_ACTIVATION_UNAVAILABLE'
+    : 'HUB_ACTIVATION_FAILED'
 }
 
 export class HubActivationError extends CodedError {
