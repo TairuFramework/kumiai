@@ -30,3 +30,9 @@ callback is ignored.
 
 Pass `signal` to cancel one gather. Aborting resolves with replies collected so far. A signal that
 was already aborted resolves `[]` without sending.
+
+## Accepted replies
+
+`request` and `gather` take `acceptReply(value)`. A reply for which it returns `false` or throws is
+ignored: `request` waits for the next device, and `gather` neither collects it nor counts it towards
+the quorum.

@@ -7,6 +7,7 @@ import {
 import { HTTPTransportErrors, ResponseError } from '@enkaku/http-fetch'
 import { EnkakuErrors } from '@enkaku/protocol'
 import { DIDDocumentMissingError, TokenErrors } from '@kokuin/token'
+import { HubProtocolError } from '@kumiai/hub-client'
 import {
   type HubErrorReason,
   HubErrors,
@@ -56,6 +57,15 @@ export const retryCases: Array<RetryCase> = [
   [new second.RequestError(EnkakuErrors.params('REPLAY_DETECTED')), false, 'same'],
   [new second.RequestError(HTTPTransportErrors.params('HTTP_DENIED')), true, 'same'],
   [new Error('Connection replaced'), true, 'same'],
+  [
+    new HubProtocolError({
+      procedure: 'hub/v1/publish',
+      message: 'Invalid hub/v1/publish response',
+      issues: [],
+    }),
+    true,
+    'same',
+  ],
   [TokenErrors.create('INVALID_TOKEN'), false, 'same'],
   [TokenErrors.create('TOKEN_EXPIRED'), false, 'same'],
   [TokenErrors.create('INVALID_SIGNATURE'), false, 'same'],

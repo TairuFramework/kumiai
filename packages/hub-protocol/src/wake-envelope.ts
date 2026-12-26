@@ -128,6 +128,15 @@ export function sealWakeHint({ hint, recipient }: SealWakeHintParams): Uint8Arra
   return sealRecord({ record, recordSize: WAKE_RECORD_SIZE, recipient })
 }
 
+function parseHint(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes))
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the hint.
+    throw new Error('Malformed wake hint')
+  }
+}
+
 export type OpenWakeHintParams = {
   body: Uint8Array
   opener: WakeOpener
@@ -158,16 +167,15 @@ export function openWakeHint({ body, opener }: OpenWakeHintParams): WakeHint {
   if (record[end - 1] !== RECORD_DELIMITER) {
     throw new Error('Wake body has no record delimiter')
   }
-  const parsed = JSON.parse(new TextDecoder().decode(record.subarray(0, end - 1))) as {
-    v?: number
-    topicID?: string
-    sequenceID?: string
-    count?: number
+  const parsed = parseHint(record.subarray(0, end - 1))
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Malformed wake hint')
   }
-  if (parsed.v !== WAKE_HINT_VERSION) {
-    throw new Error(`Unsupported wake hint version: ${String(parsed.v)}`)
+  if (!('v' in parsed) || parsed.v !== WAKE_HINT_VERSION) {
+    throw new Error('Unsupported wake hint version')
   }
   if (
+    !('topicID' in parsed && 'sequenceID' in parsed && 'count' in parsed) ||
     typeof parsed.topicID !== 'string' ||
     typeof parsed.sequenceID !== 'string' ||
     typeof parsed.count !== 'number'

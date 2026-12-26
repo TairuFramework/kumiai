@@ -10,7 +10,7 @@ import {
 } from '@kokuin/controller'
 import { type CryptoOptions, documentDenied, normalizeDID, signingKeysOf } from '@kokuin/token'
 
-import { capabilityKey, readCapability } from './capability.js'
+import { capabilityKey, isMemberClaim, readCapability } from './capability.js'
 import { resolveToken, type TokenLookup } from './capability-tokens.js'
 import type { FoldOk } from './controller-ingest.js'
 import { effectDelta } from './controller-ingest.js'
@@ -59,6 +59,7 @@ export function memberRootsOf({
 }: MemberRootsOfParams): Array<{ slot: EvidenceSlot; root: MemberRoot }> {
   const tokenRoot = (raw: string): MemberRoot => {
     const { iss, mbr } = readCapability(raw).payload
+    if (mbr != null && !isMemberClaim(mbr)) throw new LeafBindingError('capability-invalid')
     return mbr == null
       ? { kind: 'root', controller: binding.id }
       : { kind: 'member', did: iss, add: mbr.add, gen: mbr.g }
@@ -539,6 +540,7 @@ function substituteRoot(raw: string, leaf: LeafRef): MemberRoot | undefined {
       key.some((byte, index) => byte !== leaf.leafKey[index])
     )
       return undefined
+    if (payload.mbr != null && !isMemberClaim(payload.mbr)) return undefined
     return payload.mbr == null
       ? { kind: 'root', controller: leaf.binding.id }
       : { kind: 'member', did: payload.iss, add: payload.mbr.add, gen: payload.mbr.g }

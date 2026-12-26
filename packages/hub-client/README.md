@@ -16,6 +16,9 @@ procedure is a method with named parameters instead of a `request` call and a pa
   `AuthenticatedHubParams`, `DeviceHub`, `DeviceHubReceiveOptions`,
   `DeviceHubReceiveParams`, `ReconnectingDeviceHub` - a reconnecting device hub over an injected
   `createClient(signal)`, with batched acks, reconnect backoff and request pacing.
+- `checkHubCall`, `checkHubReceive` - check the result and the received messages of a call made through a
+  plain `Client<HubProtocol>` against `hubProtocol`. A value that does not match rejects with
+  `HubProtocolError`. `HubClient` and `createHubLike` already use them.
 - `computeBackoff`, `ComputeBackoffParams`, `createRequestPacer`, `RequestPacer`,
   `RequestPacerParams`, `HUB_REQUEST_PACE`, `isRateLimited` - backoff and a token-bucket request
   pacer; `HUB_REQUEST_PACE` stays under the hub's per-DID rate limit.
@@ -70,7 +73,8 @@ Every request result and the receive channel's final result is validated against
 invalid results reject the call with an exported `HubProtocolError`. Invalid receive frames error
 the readable stream with the same type, rejecting pending reads so hosts can reconnect or recover.
 The error carries `procedure` and validation `issues` (message and path), without retaining payload
-values or the original validation error. These checks also apply to injected clients.
+values or the original validation error. Its reason is `HUB_REPLY_INVALID` with category
+`outcomeUnknown`: the hub may have carried out a call whose result is refused. These checks also apply to injected clients.
 Topic pages contain at most `MAX_TOPIC_PAGE_SIZE` (500) messages and require boolean `gap`;
 key-package results contain at most 10 packages. The server defaults an omitted topic limit to
 500 and rejects larger limits through its request schema. These checks run after JSON parsing.
