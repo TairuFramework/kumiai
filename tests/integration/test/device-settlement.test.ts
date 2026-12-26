@@ -201,8 +201,9 @@ for (const interruption of ['throwing hook', 'lost reply', 'refusal'] as const) 
     await vi.waitFor(async () =>
       expect(await (await storage.group(storage.base, a.id)).commitJournal.get()).toBeNull(),
     )
-    expect(admitted).toHaveLength(2)
-    expect(installed).toEqual(admitted)
+    expect(admitted).toHaveLength(interruption === 'refusal' ? 3 : 2)
+    expect(admitted.at(-1)).toBe(admitted[1])
+    expect(installed).toEqual([...new Set(admitted)])
     expect(alice.failedGroups()).toEqual([])
   }, 60_000)
 }

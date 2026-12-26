@@ -1080,7 +1080,12 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
         return { advanced: false, epochBefore: epoch, epochAfter: epoch }
       }
       if (localDID != null && parsed.committerDID === localDID) {
-        return { advanced: false, epochBefore: epoch, epochAfter: epoch }
+        return {
+          advanced: false,
+          epochBefore: epoch,
+          epochAfter: epoch,
+          ...(parsed.external === true ? {} : { refusal: 'invalid' as const }),
+        }
       }
       if (!acceptsCommitter(parsed.committerDID)) {
         return {

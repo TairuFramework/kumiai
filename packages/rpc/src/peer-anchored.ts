@@ -541,8 +541,8 @@ export function createAnchored(params: AnchoredParams): Anchored {
         monotonicNow() >= state.recoveryRequestKey.expiresAt,
     })
     state.anchoredCommit = createAnchoredCommitLane({
-      onLost: (entry) => {
-        state.lostCommit = lostCommitOf(entry)
+      onLost: (entry, outcome) => {
+        state.lostCommit = lostCommitOf(entry, outcome)
       },
       identity: group,
       localDID,

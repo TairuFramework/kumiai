@@ -61,7 +61,13 @@ import {
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createMemoryGroupMLS, type MemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
-import { adoptJournalledBlob, chat, makeMLSPeer, type Protocols } from './fixtures/peer.js'
+import {
+  adoptJournalledBlob,
+  buildLedgerCommit,
+  chat,
+  makeMLSPeer,
+  type Protocols,
+} from './fixtures/peer.js'
 
 class Recorder {
   #counts = new Map<string, number>()
@@ -491,6 +497,33 @@ describe('host callbacks and ports keep their own receiver', () => {
     expect(host.anchorStore.count('save')).toBeGreaterThan(0)
     expect(host.appCursorStore.count('load')).toBeGreaterThan(0)
     expect(host.recoveryJournal.count('getIntent')).toBeGreaterThan(0)
+    expectNoTypeError(host)
+    expectNoTypeError(restarted)
+  })
+
+  test("a stored commit is decided on the host's journal object after a restart", async () => {
+    const hub = new FakeHub()
+    const recoverySecret = new Uint8Array(32).fill(0xd8)
+    const common = { hub, localDID: 'alice', recoverySecret, members: ['alice'], recovery }
+    const host = new ReceiverHost(common)
+    const peer = open(host)
+    const publish = hub.publish.bind(hub)
+    const failing = vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
+      if (params.publishID != null) throw new Error('No answer from the hub')
+      return publish(params)
+    })
+    const build = buildLedgerCommit({ member: host, tokens: [] })
+    await expect(peer.commit({ build })).rejects.toThrow('No answer from the hub')
+    await close(peer)
+    failing.mockRestore()
+    const before = host.journal.count('readmit')
+    const restarted = new ReceiverHost({ ...common, restartOf: host })
+    const peerAfterRestart = open(restarted)
+    expect(await peerAfterRestart.replay()).toEqual({})
+    await close(peerAfterRestart)
+    expect(host.journal.count('readmit')).toBe(before + 1)
+    expect(host.journal.slot()).toBeNull()
+    expect(restarted.mls.epoch()).toBe(2)
     expectNoTypeError(host)
     expectNoTypeError(restarted)
   })

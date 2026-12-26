@@ -333,7 +333,7 @@ test.each(['admitCommit', 'stateChanged', 'commitLost'] as const)(
       await expect(opened.group.remove(f.member.did)).rejects.toMatchObject({
         category: 'outcomeUnknown',
       })
-      await f.manager.group.remove(f.member.did)
+      await commitBy(f, 'overtaking')
       f.hub.beforeCommit = async () => {}
       await waitFor(async () =>
         expect(await (await f.creator.ports(f.groupID)).commitJournal.get()).toBeNull(),

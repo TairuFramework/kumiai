@@ -32,11 +32,13 @@ import {
   validateLocal,
   validateRecord,
 } from './adoption-validation.js'
-import type { CommitJournal, JournalEntry, PendingCommit } from './commit.js'
+import type { CommitJournal, CommitJournalOutcome, JournalEntry, PendingCommit } from './commit.js'
 import type { GroupMLS } from './crypto.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 import type { HubProofManager } from './hub-proof.js'
 import { isPlainError, isReplyAuthenticationFailure } from './unanswered-lookup.js'
+
+export type LostOutcome = Extract<CommitJournalOutcome, 'lost' | 'refused'>
 
 export type AnchoredCommitLane = {
   prepare(params: {
@@ -45,7 +47,12 @@ export type AnchoredCommitLane = {
     builtEpoch: number
   }): Promise<Pick<JournalEntry, 'expectedHead' | 'transition'>>
   adopted(): Promise<void>
-  rejectHead(params: { entry: JournalEntry; pending?: PendingCommit }): Promise<void>
+  rejectHead(params: {
+    entry: JournalEntry
+    pending?: PendingCommit
+    outcome?: LostOutcome
+  }): Promise<void>
+  replayState(entry: JournalEntry): Promise<'open' | 'settled'>
   replayRefusal(params: {
     entry: JournalEntry
     error: unknown
@@ -63,7 +70,7 @@ export type AnchoredCommitLaneParams = {
   installedStatus: () => Promise<ChainNodeStatus>
   prepareAfterAdvance: () => Promise<void>
   signal: AbortSignal
-  onLost?: (entry: JournalEntry) => void
+  onLost?: (entry: JournalEntry, outcome: LostOutcome) => void
 }
 export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): AnchoredCommitLane {
   const identity = structuredClone(params.identity)
@@ -82,10 +89,14 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
     check()
     return { chain, audience, check }
   }
-  const rejectHead: AnchoredCommitLane['rejectHead'] = async ({ entry, pending }) => {
+  const rejectHead: AnchoredCommitLane['rejectHead'] = async ({
+    entry,
+    pending,
+    outcome = 'lost',
+  }) => {
     const { check } = await context()
-    await params.journal.clear({ publishID: entry.publishID, outcome: 'lost' })
-    params.onLost?.(entry)
+    await params.journal.clear({ publishID: entry.publishID, outcome })
+    params.onLost?.(entry, outcome)
     check()
     pending?.onDiscarded()
     check()
@@ -231,6 +242,24 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
       check()
     },
     rejectHead,
+    async replayState(entry) {
+      const { check } = await context()
+      const readStatus = async () => {
+        const status = await params.installedStatus()
+        check()
+        if (status.state === null) protocol('Installed node is unknown')
+        return status
+      }
+      let status = await readStatus()
+      if (status.state === 'live' && status.head == null) {
+        await params.proofs.proveInstalled()
+        check()
+        status = await readStatus()
+        if (status.state === 'live' && status.head == null && entry.expectedHead != null)
+          protocol('Installed node head is unknown')
+      }
+      return status.state === 'live' && status.head === entry.expectedHead ? 'open' : 'settled'
+    },
     async replayRefusal({ entry, error }) {
       const { check } = await context()
       const reason = getHubErrorReason(error)
