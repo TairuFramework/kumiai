@@ -35,6 +35,7 @@ export type GroupAnchor = {
   hubInitialController?: string
   salt?: string
   creatorManaged?: true
+  directGrantsOnly?: true
   app?: unknown
 }
 
@@ -121,6 +122,12 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
   if ('creatorManaged' in record && (record.creatorManaged !== true || 'controller' in record)) {
     return null
   }
+  if (
+    'directGrantsOnly' in record &&
+    (record.directGrantsOnly !== true || !('controller' in record))
+  ) {
+    return null
+  }
 
   const anchor: GroupAnchor = { creatorDID: record.creatorDID, version: record.version }
   if (typeof record.controller === 'string') anchor.controller = record.controller
@@ -132,6 +139,7 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
     anchor.hubInitialController = record.hubInitialController
   if (typeof record.salt === 'string') anchor.salt = record.salt
   if (record.creatorManaged === true) anchor.creatorManaged = true
+  if (record.directGrantsOnly === true) anchor.directGrantsOnly = true
   if (record.version <= CURRENT_VERSION && 'app' in record && record.app !== undefined) {
     anchor.app = record.app
   }
