@@ -156,7 +156,7 @@ async function expectRecoveredFromTheJournalAlone({
 }
 
 describe('the group of one survives the crash on its first commit', () => {
-  test('the hub took the commit and the process died before the acceptance was recorded: the journal republishes, and nobody is asked', async () => {
+  test('the hub took the commit and the process died before the acceptance was recorded: one read of the log settles the journal, and nobody is asked', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x41)
     const commits = commitTopic(recoverySecret)
@@ -177,7 +177,7 @@ describe('the group of one survives the crash on its first commit', () => {
     })
     await flush()
 
-    expect(pulled).toEqual([])
+    expect(pulled).toEqual([log.messages[0]?.sequenceID])
     await expectRecoveredFromTheJournalAlone({ hub, recoverySecret, restarted })
 
     await restarted.peer.dispose()

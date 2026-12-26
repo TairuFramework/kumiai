@@ -5,6 +5,7 @@ import { expect, test, vi } from 'vitest'
 
 import { decodeOwedIntent, encodeOwedIntent } from '../src/recovery-record.js'
 import { recoveryFlowFixture } from './fixtures/anchored-recovery-flow.js'
+import { memoryNextLineage } from './fixtures/memory-group-mls.js'
 import { deferred } from './fixtures/single-connection-host.js'
 
 test('confirmed recovery proves only the durably installed child', async () => {
@@ -538,6 +539,29 @@ test('an accepted refused recovery leaves a distinct same-epoch sibling availabl
   expect(await f.walker.walk()).toBe(true)
   expect(f.applied).toEqual([winnerPosition, next])
 })
+
+test.each([false, true])(
+  'an own recovery that was not installed stops the walk once the group adopted it: %s',
+  async (isAdopted) => {
+    const f = await recoveryFlowFixture({ distinctBranches: true })
+    await f.proofs.proveInstalled()
+    const { lineage } = f.mls.snapshot()
+    f.setVerdict('policy')
+    expect(await f.flow.attempt(f.candidate)).toBe(false)
+    const before = await f.outbox.getCommitCursor()
+    if (!isAdopted) {
+      expect(await f.walker.walk()).toBe(false)
+      expect(f.walker.isStranded()).toBe(false)
+      expect((await f.outbox.getCommitCursor())?.position ?? null).toBe(before?.position ?? null)
+      return
+    }
+    await f.witnessProve(0, lineage)
+    await f.witnessProve(1, memoryNextLineage(lineage, f.candidate.pending.commit))
+    await expect(f.walker.walk()).rejects.toThrow('Anchored commit refused: invalid')
+    expect(f.walker.isStranded()).toBe(true)
+    expect(f.mls.epoch()).toBe(0)
+  },
+)
 
 test('recovery detects a different installed identity at the same epoch', async () => {
   const f = await recoveryFlowFixture({ localEpoch: 1 })

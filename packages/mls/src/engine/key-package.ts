@@ -116,6 +116,7 @@ async function buildBundle({
         resolveControllerChain: options.resolveControllerChain,
         crypto: options.crypto,
         judging: () => ({ registry, stage: 'full', mode: 'admit' }),
+        directGrantsOnly: () => false,
       },
     })
   }

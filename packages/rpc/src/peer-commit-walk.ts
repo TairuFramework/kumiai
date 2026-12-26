@@ -27,6 +27,7 @@ import { openCommitCompanion } from './ledger-entries.js'
 import { checkedFetchResult } from './log-delivery.js'
 import type { AnchorRotation } from './peer-anchor-rotation.js'
 import type { CommitCursorStore } from './peer-commit-cursor.js'
+import type { CommitLane } from './peer-commit-lane.js'
 import type { EpochRuntime } from './peer-epoch.js'
 import type { PeerLane } from './peer-lane.js'
 import type { PeerRendezvous } from './peer-rendezvous.js'
@@ -52,6 +53,7 @@ export type CommitWalkParams = {
   epochRuntime: EpochRuntime
   appliedByEpoch: Map<number, AppliedCommit & { confirmationEpoch?: number }>
   abandoned: Map<string, Uint8Array>
+  acceptRefused: CommitLane['acceptRefused']
   localDID: string
   isLogClosed: () => boolean
   rebuildEpoch: () => Promise<void>
@@ -80,6 +82,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
     epochRuntime,
     appliedByEpoch,
     abandoned,
+    acceptRefused,
     localDID,
     isLogClosed,
     rebuildEpoch,
@@ -267,7 +270,16 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
             await commitCursor.saveCommitCursor(position, advanceStrand)
             break
           }
-          if (disposition.row === 'own-unmerged') {
+          const refused =
+            disposition.row === 'own-unmerged'
+              ? await acceptRefused({
+                  commit: commitFrame.commit,
+                  sequenceID: position,
+                  transition: message.transition,
+                })
+              : null
+          if (state.disposed) return STOPPED
+          if (disposition.row === 'own-unmerged' && refused == null) {
             state.healRequested = true
             state.stranded = true
             await commitCursor.persistStrand()
@@ -334,6 +346,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
                 if (state.disposed) {
                   return { advanced: false, epochBefore: framedEpoch, epochAfter: framedEpoch }
                 }
+                if (refused != null) return refused.install()
                 const result = await port.processCommit({
                   commit: commitFrame.commit,
                   ...(message.transition != null
@@ -390,6 +403,7 @@ export function createCommitWalk(params: CommitWalkParams): CommitWalk {
               digest: commitDigest,
               ...(confirmationEpoch == null ? {} : { confirmationEpoch }),
             })
+            await refused?.settle()
             if (header?.external) state.logDelivery?.rejoined(anchorEpochBefore)
           }
           if (header?.external && !applied.advanced && !state.stranded)

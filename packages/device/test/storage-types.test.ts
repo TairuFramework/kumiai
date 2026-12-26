@@ -4,14 +4,14 @@ import type {
   ConformanceDeviceStore,
 } from '@kumiai/device-conformance'
 import type { GroupStateScopes } from '@kumiai/mls-rpc'
-import type { GroupCrypto, GroupPeerMLSParams } from '@kumiai/rpc'
+import type { CommitJournalStore, GroupCrypto, GroupPeerMLSParams } from '@kumiai/rpc'
 import { expectTypeOf, test } from 'vitest'
 
 import type { DeviceGroupStore, DeviceStorage, DeviceStore } from '../src/index.js'
 
 test('storage ports serve the peer and MLS scopes', () => {
   expectTypeOf<DeviceStorage<string>>().toExtend<GroupStateScopes<string>>()
-  expectTypeOf<DeviceGroupStore['commitJournal']>().toExtend<GroupPeerMLSParams['journal']>()
+  expectTypeOf<DeviceGroupStore['commitJournal']>().toEqualTypeOf<CommitJournalStore>()
   expectTypeOf<DeviceGroupStore['recoveryJournal']>().toExtend<
     GroupPeerMLSParams['recoveryJournal']
   >()

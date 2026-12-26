@@ -166,7 +166,7 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
         signaturePublicKey: child.writeKey.publicKey,
       }),
     ).toBe(true)
-    holder[limit] = 1
+    holder.limits = { ...holder.limits, [limit]: 1 }
     expect(
       await acceptsCredential(engineContext(candidate).authService, {
         credential,

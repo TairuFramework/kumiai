@@ -403,6 +403,35 @@ describe('restart replay closes the crash window', () => {
     await alice.peer.dispose()
   })
 
+  test('never accepted, and someone else won: a renewal hands back its journal and no tokens', async () => {
+    const hub = new FakeHub()
+    const recoverySecret = new Uint8Array(32).fill(0x36)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
+    const blob = new TextEncoder().encode('{"requestID":"req-renew-alice"}')
+    const journal = await journalledButNeverPublished(seed, {
+      expectedHead: null,
+      kind: 'renew',
+      tokens: [],
+      bodies: ['signed-token: controller log'],
+      journal: blob,
+    })
+    await seed.peer.dispose()
+    await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: 1 })
+
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { restartOf: seed, journal },
+    })
+    const result = await alice.peer.replay()
+
+    expect(result).toEqual({ lost: { kind: 'renew', journal: blob } })
+    expect(journal.slot()).toBeNull()
+
+    await alice.peer.dispose()
+  })
+
   test('a remove that lands evicts the member', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x3a)
@@ -491,7 +520,7 @@ describe('restart replay closes the crash window', () => {
 
     const startup = async (): Promise<LostCommit | undefined> => {
       const { lost } = await alice.peer.replay()
-      if (lost?.kind === 'ledger') {
+      if (lost?.kind === 'ledger' && lost.refused !== true) {
         await alice.peer.commit({
           build: buildLedgerCommit({ member: alice, tokens: lost.tokens }),
         })

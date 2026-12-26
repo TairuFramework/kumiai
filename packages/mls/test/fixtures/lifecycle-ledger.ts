@@ -150,6 +150,7 @@ export async function addMember({ group, identity, binding }: AddMemberParams) {
     context: {
       ...engineContext(group),
       authService: createDIDAuthenticationService({
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: group.registry, stage: 'full', mode: 'admit' }),

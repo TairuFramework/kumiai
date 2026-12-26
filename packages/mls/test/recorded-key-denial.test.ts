@@ -78,6 +78,7 @@ async function fixture(deny = true) {
       credential: makeEngineCredential({ identity: device, controller }),
       signaturePublicKey: device.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry, stage, mode: keep ? 'retain' : 'admit' }),

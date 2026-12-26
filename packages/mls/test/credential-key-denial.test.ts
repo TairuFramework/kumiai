@@ -33,6 +33,7 @@ test('a key denial for another device preserves a valid bound member credential'
     exp: now + 3600,
   })
   const params = {
+    directGrantsOnly: () => false,
     signaturePublicKey: device.writeKey.publicKey,
     tokens: [capability],
     resolveControllerChain: async () => [inception],
@@ -84,6 +85,7 @@ test('delegated credentials check the holder and issuer documents against key ta
   if (!('identity' in credential)) throw new Error('Expected basic credential')
   const lookup = fixtureLookup()
   const params = {
+    directGrantsOnly: () => false,
     identity: credential.identity,
     signaturePublicKey: fixture.device.writeKey.publicKey,
     tokens: [...lookup.held.values()],

@@ -233,6 +233,8 @@ It is `null` after a join, an external join or a restore. A member that rejoined
 ## Management tier
 
 Lifecycle groups bind every leaf to one controller. Creation requires `controller` and an authoritative `controllerLog`.
+`createGroup({ directGrantsOnly: true })` states in the group anchor that only direct grants count. The setting needs a controller and is fixed when the group is created.
+A direct grant is a capability that the controller or one of its management devices signed for the device itself, without a delegation in between; a binding that rests on a membership also counts.
 The first ledger entry seeds the registry, including existing denials and removed incarnations.
 `ControllerBinding` carries a chain-only `prefix` and either `capability` or `member: { add, g }` plus ordering-only `iat`.
 Member-issued capabilities carry `mbr: { add, g }`. The registry-held log supplies their pinned keys and leases.

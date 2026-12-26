@@ -5,17 +5,19 @@ import {
   deriveNodeID,
   deriveRendezvousKeyPair,
   encodeSignedHubStatement,
+  type HubKeyPair,
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
 import { InvalidStatementError, StaleEpochError, SupersededError } from '@kumiai/hub-protocol'
-import type { HubPublishParams } from '@kumiai/hub-tunnel'
+import type { HubChainInfo, HubPublishParams } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { SecurityNotice } from '../src/adoption-types.js'
-import type { JournalEntry } from '../src/commit.js'
+import type { CommitJournalOutcome, CommitKind, JournalEntry } from '../src/commit.js'
+import type { RecoveryEvent } from '../src/peer.js'
 import { createGroupPeer } from '../src/peer.js'
 import type { GroupPeerParams } from '../src/peer-types.js'
 import type { GroupProtocolDefinition } from '../src/protocol.js'
@@ -43,13 +45,22 @@ type ReplayApp<Protocols extends Record<string, GroupProtocolDefinition>> = Pick
   'protocols' | 'handlers'
 >
 
-function replayFixture() {
-  return appReplayFixture({ protocols: {}, handlers: {} })
+type HubNodeInfo = NonNullable<HubChainInfo['nodes']>[number]
+
+type ReplayFixtureOptions = {
+  kind?: CommitKind
+  isFirst?: boolean
+}
+
+function replayFixture(options: ReplayFixtureOptions = {}) {
+  return appReplayFixture({ protocols: {}, handlers: {} }, options)
 }
 
 async function appReplayFixture<Protocols extends Record<string, GroupProtocolDefinition>>(
   app: ReplayApp<Protocols>,
+  { kind = 'ledger', isFirst = true }: ReplayFixtureOptions = {},
 ) {
+  const base = isFirst ? 1 : 2
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const recoverySecret = new Uint8Array(32).fill(0x93)
   const hubAnchor = { genesisKey: genesis.publicKey, initialControllerKey: null }
@@ -84,7 +95,17 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
   const hub = server.connection('alice')
   const chain = hub.chain
   if (chain == null) throw new Error('Missing chain')
-  const journal = createMemoryCommitJournal()
+  const asked: Array<string> = []
+  let readmission: 'admitted' | 'refused' = 'admitted'
+  const journal = createMemoryCommitJournal({
+    readmit: async (entry) => {
+      asked.push(entry.publishID)
+      return readmission
+    },
+  })
+  const outcomes: Array<CommitJournalOutcome> = []
+  const recoveries: Array<RecoveryEvent> = []
+  let readNode = (node: HubNodeInfo): HubNodeInfo => node
   const attempts: Array<HubPublishParams> = []
   let refuse: (request: HubPublishParams) => Promise<void> = async () => {}
   let proofs = 0
@@ -99,139 +120,209 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
   const forkNoticed = Promise.withResolvers<void>()
   const obligations = createAdoptionStore().port
   const appOutbox = createMemoryAppOutbox()
-  const peer = createGroupPeer({
-    ...stores,
-    hub: {
-      ...hub,
-      chain: {
-        ...chain,
-        prove: async (request) => {
-          proofs++
-          order.push('prove')
-          return chain.prove(request)
+  const recoveryJournal = createMemoryRecoveryJournal()
+  const start = () =>
+    createGroupPeer({
+      ...stores,
+      hub: {
+        ...hub,
+        chain: {
+          ...chain,
+          info: async (request) => {
+            const info = await chain.info(request)
+            return { ...info, ...(info.nodes == null ? {} : { nodes: info.nodes.map(readNode) }) }
+          },
+          prove: async (request) => {
+            proofs++
+            order.push('prove')
+            return chain.prove(request)
+          },
+        },
+        fetchTopic: async (request) => {
+          order.push('walk')
+          const result = await hub.fetchTopic(request)
+          if (duplicatePage && result.messages.length > 0)
+            return { ...result, messages: [...result.messages, ...result.messages] }
+          const attempt = attempts.at(-1)
+          if (echoUnaccepted && attempt?.transition != null) {
+            const rotation = decodeHubStatement(
+              decodeSignedHubStatement(attempt.transition.rotation).statement,
+            )
+            if (rotation.kind !== 'rotation') throw new Error('Missing rotation')
+            const sequenceID = '000000000001'
+            return {
+              ...result,
+              head: sequenceID,
+              oldest: sequenceID,
+              messages: [
+                {
+                  topicID: attempt.topicID,
+                  sequenceID,
+                  senderDID: attempt.senderDID,
+                  payload: attempt.payload,
+                  nodeID: toB64U(rotation.parent),
+                  transition: attempt.transition,
+                },
+              ],
+            }
+          }
+          return result
+        },
+        publish: async (request) => {
+          if (request.transition != null) {
+            attempts.push(request)
+            order.push('publish')
+            await refuse(request)
+          }
+          return hub.publish(request)
         },
       },
-      fetchTopic: async (request) => {
-        order.push('walk')
-        const result = await hub.fetchTopic(request)
-        if (duplicatePage && result.messages.length > 0)
-          return { ...result, messages: [...result.messages, ...result.messages] }
-        const attempt = attempts.at(-1)
-        if (echoUnaccepted && attempt?.transition != null) {
-          const rotation = decodeHubStatement(
-            decodeSignedHubStatement(attempt.transition.rotation).statement,
-          )
-          if (rotation.kind !== 'rotation') throw new Error('Missing rotation')
-          const sequenceID = '000000000001'
-          return {
-            ...result,
-            head: sequenceID,
-            oldest: sequenceID,
-            messages: [
-              {
-                topicID: attempt.topicID,
-                sequenceID,
-                senderDID: attempt.senderDID,
-                payload: attempt.payload,
-                nodeID: toB64U(rotation.parent),
-                transition: attempt.transition,
-              },
-            ],
+      logSource: 'hub:refresh',
+      crypto: {
+        ...crypto,
+        hubEpochKey: async () => {
+          const key = await crypto.hubEpochKey()
+          return differentChild
+            ? { ...key, publicKey: hubKeyPairFromSeed(new Uint8Array(32).fill(71)).publicKey }
+            : key
+        },
+      },
+      mls,
+      journal: {
+        ...journal,
+        clear: async (params) => {
+          settlement.push('journal')
+          await journal.clear(params)
+          outcomes.push(params.outcome)
+        },
+      },
+      recoveryJournal,
+      adoptionObligations: {
+        ...obligations,
+        clear: async (publishID) => {
+          settlement.push('duty')
+          if (failDutyClear) {
+            failDutyClear = false
+            throw new Error('Duty clear interrupted')
           }
-        }
-        return result
+          await obligations.clear(publishID)
+        },
       },
-      publish: async (request) => {
-        if (request.transition != null) {
-          attempts.push(request)
-          order.push('publish')
-          await refuse(request)
-        }
-        return hub.publish(request)
+      appOutbox,
+      appOutboxLimit: 128,
+      localDID: 'alice',
+      ...app,
+      adoptJournalled: async (bytes) => {
+        if (mls.epoch() === base) mls.adopt(bytes)
+        if (interruptAdoption) throw new Error('Adoption interrupted')
       },
-    },
-    logSource: 'hub:refresh',
-    crypto: {
-      ...crypto,
-      hubEpochKey: async () => {
-        const key = await crypto.hubEpochKey()
-        return differentChild
-          ? { ...key, publicKey: hubKeyPairFromSeed(new Uint8Array(32).fill(71)).publicKey }
-          : key
+      onSecurityNotice: (notice) => {
+        notices.push(notice)
+        if (notice.kind === 'forkDetected') forkNoticed.resolve()
       },
-    },
-    mls,
-    journal: {
-      ...journal,
-      clear: async (publishID) => {
-        settlement.push('journal')
-        await journal.clear(publishID)
+      onRecovery: (event) => {
+        recoveries.push(event)
       },
-    },
-    recoveryJournal: createMemoryRecoveryJournal(),
-    adoptionObligations: {
-      ...obligations,
-      clear: async (publishID) => {
-        settlement.push('duty')
-        if (failDutyClear) {
-          failDutyClear = false
-          throw new Error('Duty clear interrupted')
-        }
-        await obligations.clear(publishID)
-      },
-    },
-    appOutbox,
-    appOutboxLimit: 128,
-    localDID: 'alice',
-    ...app,
-    adoptJournalled: async (bytes) => {
-      if (mls.epoch() === 1) mls.adopt(bytes)
-      if (interruptAdoption) throw new Error('Adoption interrupted')
-    },
-    onSecurityNotice: (notice) => {
-      notices.push(notice)
-      if (notice.kind === 'forkDetected') forkNoticed.resolve()
-    },
-    onError: () => {},
-  })
-  cleanup.push(async () => {
+      onError: () => {},
+    })
+  let peer = start()
+  const stop = async () => {
     await peer.dispose()
     await peer.drained()
-  })
+  }
+  cleanup.push(stop)
   await peer.resync()
+  const build = async (tokens: Array<string> = []) => {
+    const commit = mls.buildCommit(tokens)
+    return withFakeRotationSigner({
+      parent: crypto,
+      childEpoch: mls.epoch() + 1,
+      pending: {
+        commit,
+        journal: commit,
+        tokens: [],
+        bodies: ['opaque ledger body'],
+        kind,
+        hubWitness: { needsController: true },
+        onAccepted: async () => {
+          mls.adopt(commit)
+        },
+        onDiscarded: () => {},
+      },
+    })
+  }
+  if (!isFirst) await peer.commit({ build: () => build() })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   refuse = async () => {
     throw new Error('Crash before publication')
   }
-  await expect(
-    peer.commit({
-      build: async () => {
-        const commit = mls.buildCommit([])
-        return withFakeRotationSigner({
-          parent: crypto,
-          childEpoch: 2,
-          pending: {
-            commit,
-            journal: commit,
-            tokens: [],
-            bodies: ['opaque ledger body'],
-            kind: 'ledger',
-            hubWitness: { needsController: true },
-            onAccepted: async () => {
-              mls.adopt(commit)
-            },
-            onDiscarded: () => {},
-          },
-        })
-      },
-    }),
-  ).rejects.toThrow('Crash before publication')
+  await expect(peer.commit({ build: () => build() })).rejects.toThrow('Crash before publication')
   const original = await journal.get()
   if (original == null) throw new Error('Missing journal')
+  const stored = attempts.at(-1)
+  if (stored == null) throw new Error('Missing publication')
+  const proveChild = async (child: HubKeyPair) => {
+    const observer = server.connection('bob').chain
+    if (observer == null) throw new Error('Missing observer chain')
+    const chainID = deriveChainID(genesis.publicKey)
+    const proof = await crypto.signHubProof({
+      audience: chain.audience,
+      requesterDID: 'bob',
+      chainID,
+      issuedAt: Math.floor(Date.now() / 1000),
+    })
+    await observer.prove({ proof: encodeSignedHubStatement(proof.signed) })
+    const node = deriveNodeID({ chainID, publicKey: child.publicKey })
+    await observer.prove({
+      proof: encodeSignedHubStatement(
+        signHubStatement({
+          secretKey: child.secretKey,
+          statement: {
+            kind: 'proof',
+            audience: chain.audience,
+            requesterDID: 'bob',
+            chainID,
+            node,
+            issuedAt: Math.floor(Date.now() / 1000),
+          },
+        }),
+      ),
+    })
+    return toB64U(node)
+  }
   attempts.length = 0
   proofs = 0
   order.length = 0
+  settlement.length = 0
+  outcomes.length = 0
   return {
+    asked,
+    outcomes,
+    recoveries,
+    epoch: () => mls.epoch(),
+    build,
+    refuseStored: () => {
+      readmission = 'refused'
+    },
+    admitStored: () => {
+      readmission = 'admitted'
+    },
+    readNode: (read: typeof readNode) => {
+      readNode = read
+    },
+    restart: async () => {
+      await stop()
+      peer = start()
+      return peer
+    },
+    storedPayload: stored.payload,
+    accept: () => hub.publish({ ...stored, proof: undefined }),
+    proveOwn: () =>
+      proveChild(
+        hubKeyPairFromSeed(
+          fakeEpochSecret({ epoch: base + 1, label: 'kumiai/hub-epoch-key/v1', length: 32 }),
+        ),
+      ),
     order,
     settlement,
     notices,
@@ -239,7 +330,7 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
     failDutyClear: () => {
       failDutyClear = true
     },
-    supersede: async () => {
+    supersede: async (isProved = true, logged?: Uint8Array) => {
       const transition = original.transition
       if (transition == null) throw new Error('Missing transition')
       const rotation = decodeHubStatement(decodeSignedHubStatement(transition.rotation).statement)
@@ -251,7 +342,7 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
       const request = {
         topicID: rotation.commitTopic,
         senderDID: 'alice',
-        payload: new Uint8Array([71]),
+        payload: logged ?? new Uint8Array([71]),
         retain: 'log' as const,
         expectedHead: rotation.expectedHead,
         publishID: 'winning-publication',
@@ -270,35 +361,10 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
           delegation: null,
         },
       }
-      server.acceptScriptedTransition(request, '000000000001')
-      const observer = server.connection('bob').chain
-      if (observer == null) throw new Error('Missing observer chain')
-      const proof = await crypto.signHubProof({
-        audience: chain.audience,
-        requesterDID: 'bob',
-        chainID: rotation.chainID,
-        issuedAt: Math.floor(Date.now() / 1000),
-      })
-      await observer.prove({
-        proof: encodeSignedHubStatement(proof.signed),
-      })
-      const node = deriveNodeID({ chainID: rotation.chainID, publicKey: winner.publicKey })
-      await observer.prove({
-        proof: encodeSignedHubStatement(
-          signHubStatement({
-            secretKey: winner.secretKey,
-            statement: {
-              kind: 'proof',
-              audience: chain.audience,
-              requesterDID: 'bob',
-              chainID: rotation.chainID,
-              node,
-              issuedAt: Math.floor(Date.now() / 1000),
-            },
-          }),
-        ),
-      })
-      return toB64U(node)
+      if (logged == null) server.acceptScriptedTransition(request, '000000000001')
+      else await hub.publish(request)
+      if (!isProved) return
+      return proveChild(winner)
     },
     peer,
     journal,
@@ -331,6 +397,15 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
       refuse = callback
     },
   }
+}
+
+async function expectNextReplayInstalls(f: Awaited<ReturnType<typeof replayFixture>>) {
+  f.readNode((node) => node)
+  expect((await f.peer.replay()).lost).toBeUndefined()
+  expect(f.asked).toEqual([f.original.publishID])
+  exactReplay(f.attempts, f.original)
+  expect(await f.journal.get()).toBeNull()
+  expect(f.epoch()).toBe(f.original.epoch + 1)
 }
 
 function exactReplay(attempts: Array<HubPublishParams>, original: JournalEntry) {
@@ -369,7 +444,8 @@ test('stale replay republishes before walking with a local three-round refresh b
   })
   await f.peer.replay()
   expect(f.attempts).toHaveLength(4)
-  expect(f.order.slice(0, 9)).toEqual([
+  expect(f.order.slice(0, 10)).toEqual([
+    'prove',
     'publish',
     'prove',
     'publish',
@@ -380,7 +456,7 @@ test('stale replay republishes before walking with a local three-round refresh b
     'prove',
     'publish',
   ])
-  expect(f.proofs).toBeGreaterThanOrEqual(4)
+  expect(f.proofs).toBeGreaterThanOrEqual(5)
   exactReplay(f.attempts, f.original)
   expect(await f.journal.get()).toBeNull()
 })
@@ -393,8 +469,9 @@ test('exhausted replay throws the typed refusal and retains the exact journal on
   for (let operation = 0; operation < 2; operation++) {
     await expect(f.peer.replay()).rejects.toBeInstanceOf(StaleEpochError)
     expect(f.attempts).toHaveLength(4 * (operation + 1))
-    expect(f.proofs).toBe(3 * (operation + 1))
-    expect(f.order.slice(10 * operation)).toEqual([
+    expect(f.proofs).toBe(4 * (operation + 1))
+    expect(f.order.slice(11 * operation)).toEqual([
+      'prove',
       'publish',
       'prove',
       'publish',
@@ -420,7 +497,7 @@ test('blocked replay returns its typed host error without refresh or journal cle
   })
   await expect(f.peer.replay()).rejects.toBeInstanceOf(InvalidStatementError)
   expect(f.attempts).toHaveLength(1)
-  expect(f.proofs).toBe(0)
+  expect(f.proofs).toBe(1)
   expect(await f.journal.get()).toEqual(f.original)
 })
 
@@ -434,7 +511,7 @@ test('an exact accepted commit is authenticated by republishing before any walk'
   })
   await f.peer.replay()
   expect(f.attempts).toHaveLength(2)
-  expect(f.order.slice(0, 3)).toEqual(['publish', 'prove', 'publish'])
+  expect(f.order.slice(0, 4)).toEqual(['prove', 'publish', 'prove', 'publish'])
   exactReplay(f.attempts, f.original)
   expect(accepted).toBeDefined()
   expect(await f.journal.get()).toBeNull()
@@ -475,12 +552,24 @@ test.each([false, true])(
       journal: f.original.journal,
     })
     expect(f.attempts).toHaveLength(1)
-    expect(f.proofs).toBe(authenticated ? 1 : 0)
+    expect(f.proofs).toBe(1)
     await f.peer.replay()
     expect(f.attempts).toHaveLength(1)
-    expect(f.proofs).toBe(authenticated ? 1 : 0)
+    expect(f.proofs).toBe(1)
   },
 )
+
+test('an anchored renewal that lost hands back no tokens', async () => {
+  const f = await replayFixture({ kind: 'renew' })
+  f.refuse(async () => {
+    throw new SupersededError()
+  })
+  expect(f.original.bodies).toHaveLength(1)
+  expect(await f.peer.replay()).toEqual({
+    lost: { kind: 'renew', journal: f.original.journal },
+  })
+  expect(await f.journal.get()).toBeNull()
+})
 
 test('superseded replay retains lost journal and bodies when post-clear duty reconciliation fails', async () => {
   const f = await replayFixture()
@@ -503,9 +592,239 @@ test('superseded replay retains lost journal and bodies when post-clear duty rec
   expect(await f.obligations.list()).toEqual([])
   expect(f.settlement).toEqual(['journal', 'duty', 'duty'])
   expect(f.attempts).toHaveLength(1)
-  expect(f.proofs).toBe(0)
+  expect(f.proofs).toBe(1)
   expect((await f.peer.replay()).lost).toBeUndefined()
   expect(f.attempts).toHaveLength(1)
+})
+
+test.each(['admitted', 'refused'] as const)(
+  'a parent whose head did not move asks before publishing (%s)',
+  async (verdict) => {
+    const f = await replayFixture({ isFirst: false })
+    expect(f.original.expectedHead).not.toBeNull()
+    f.refuse(async () => {})
+    if (verdict === 'refused') f.refuseStored()
+    const { lost } = await f.peer.replay()
+    expect(f.asked).toEqual([f.original.publishID])
+    expect(await f.journal.get()).toBeNull()
+    if (verdict === 'admitted') {
+      expect(lost).toBeUndefined()
+      expect(f.attempts).toHaveLength(1)
+      exactReplay(f.attempts, f.original)
+      expect(f.epoch()).toBe(3)
+      return
+    }
+    expect(lost).toEqual({ kind: 'ledger', journal: f.original.journal, refused: true })
+    expect(f.attempts).toEqual([])
+    expect(f.outcomes).toEqual(['refused'])
+    expect(f.settlement).toEqual(['journal'])
+    expect(await f.obligations.list()).toEqual(f.originalDuties)
+    expect(await f.journal.listRefused()).toEqual([{ ...f.original, refused: true }])
+    expect(f.epoch()).toBe(2)
+  },
+)
+
+test('an accepted rotation whose child nobody has proved is settled without asking', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.accept()
+  expect((await f.peer.replay()).lost).toBeUndefined()
+  expect(f.asked).toEqual([])
+  expect(f.attempts).toHaveLength(1)
+  expect(await f.journal.get()).toBeNull()
+  expect(f.epoch()).toBe(2)
+})
+
+test('another rotation at the same parent is lost without asking', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.supersede(false)
+  expect((await f.peer.replay()).lost).toEqual({
+    kind: 'ledger',
+    tokens: f.original.bodies,
+    journal: f.original.journal,
+  })
+  expect(f.asked).toEqual([])
+  expect(f.outcomes).toEqual(['lost'])
+  expect(f.epoch()).toBe(1)
+})
+
+test.each(['its own', 'another'] as const)(
+  'a parent that is no longer live is settled without asking (%s rotation)',
+  async (rotation) => {
+    const f = await replayFixture()
+    f.refuse(async () => {})
+    f.refuseStored()
+    if (rotation === 'another') await f.supersede()
+    else {
+      await f.accept()
+      await f.proveOwn()
+    }
+    const { lost } = await f.peer.replay()
+    expect(lost?.kind).toBe(rotation === 'another' ? 'ledger' : undefined)
+    expect(f.asked).toEqual([])
+    expect(await f.journal.get()).toBeNull()
+    expect(f.epoch()).toBe(rotation === 'another' ? 1 : 2)
+  },
+)
+
+test.each([true, false])(
+  'a missing head is read again after a proof (first commit: %s)',
+  async (isFirst) => {
+    const f = await replayFixture({ isFirst })
+    f.refuse(async () => {})
+    f.readNode((node) => (f.proofs === 0 ? { ...node, head: null } : node))
+    expect((await f.peer.replay()).lost).toBeUndefined()
+    expect(f.order.slice(0, 2)).toEqual(['prove', 'publish'])
+    expect(f.asked).toHaveLength(1)
+    expect(await f.journal.get()).toBeNull()
+  },
+)
+
+test('a known head that stays missing keeps the stored commit', async () => {
+  const f = await replayFixture({ isFirst: false })
+  f.refuse(async () => {})
+  f.readNode((node) => ({ ...node, head: null }))
+  await expect(f.peer.replay()).rejects.toMatchObject({
+    name: 'HubActivationError',
+    category: 'unavailable',
+    message: expect.stringContaining('Installed node head is unknown'),
+    isTemporary: true,
+  })
+  expect(f.proofs).toBe(1)
+  expect(f.asked).toEqual([])
+  expect(f.attempts).toEqual([])
+  expect(await f.journal.get()).toEqual(f.original)
+  expect(await f.obligations.list()).toEqual(f.originalDuties)
+  await expectNextReplayInstalls(f)
+})
+
+test('an unknown parent keeps the stored commit', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.readNode((node) => ({ ...node, state: null, head: null }))
+  await expect(f.peer.replay()).rejects.toMatchObject({
+    name: 'HubActivationError',
+    category: 'unavailable',
+    message: expect.stringContaining('Installed node is unknown'),
+    isTemporary: true,
+  })
+  expect(f.asked).toEqual([])
+  expect(f.attempts).toEqual([])
+  expect(await f.journal.get()).toEqual(f.original)
+  expect(await f.obligations.list()).toEqual(f.originalDuties)
+  await expectNextReplayInstalls(f)
+})
+
+test('the host is asked once while the replay refreshes its proof', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {
+    if (f.attempts.length <= 3) throw new StaleEpochError()
+  })
+  await f.peer.replay()
+  expect(f.attempts).toHaveLength(4)
+  expect(f.asked).toHaveLength(1)
+  expect(await f.journal.get()).toBeNull()
+})
+
+test.each([
+  { isProved: false, isRestarted: false },
+  { isProved: true, isRestarted: false },
+  { isProved: false, isRestarted: true },
+  { isProved: true, isRestarted: true },
+])(
+  'a refused rotation that arrives late is applied (proved: $isProved, restarted: $isRestarted)',
+  async ({ isProved, isRestarted }) => {
+    const f = await replayFixture()
+    f.refuse(async () => {})
+    f.refuseStored()
+    expect((await f.peer.replay()).lost).toMatchObject({ refused: true })
+    expect(await f.journal.listRefused()).toEqual([{ ...f.original, refused: true }])
+    const peer = isRestarted ? await f.restart() : f.peer
+    await peer.resync()
+    await f.accept()
+    if (isProved) await f.proveOwn()
+    await peer.resync()
+    expect(f.epoch()).toBe(2)
+    expect(await f.journal.get()).toBeNull()
+    expect(await f.journal.listRefused()).toEqual([])
+    expect(f.recoveries).toEqual([])
+    expect(f.attempts).toEqual([])
+    expect(f.asked).toEqual([f.original.publishID])
+    expect(f.outcomes).toEqual(['refused', 'installed'])
+    expect(await f.obligations.list()).toEqual(isProved ? [] : f.originalDuties)
+    expect(await peer.commit({ build: () => f.build() })).toEqual({})
+    expect(f.epoch()).toBe(3)
+    expect(f.notices.filter(({ kind }) => kind !== 'controllerAdoptionPending')).toEqual([])
+  },
+)
+
+test('a refused rotation keeps its duty without a notice or a pending adoption', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.peer.replay()
+  expect(await f.peer.reconcileAdoptions()).toEqual({ state: 'ready', pending: 0 })
+  expect(await f.obligations.list()).toEqual(f.originalDuties)
+  expect(f.notices).toEqual([])
+  expect(await f.peer.commit({ build: () => f.build(['next']) })).toEqual({})
+  expect(f.epoch()).toBe(2)
+  expect(f.outcomes).toEqual(['refused', 'installed'])
+  expect((await f.peer.reconcileAdoptions()).pending).toBe(2)
+})
+
+test('another rotation of the same commit does not apply a refused one', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.peer.replay()
+  await f.supersede(true, f.storedPayload)
+  await f.peer.resync()
+  expect(f.epoch()).toBe(1)
+  expect(await f.journal.get()).toBeNull()
+  expect(await f.journal.listRefused()).toHaveLength(1)
+})
+
+test('a stored rotation is lost to a refused one that arrives late', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.peer.replay()
+  f.refuse(async () => {
+    throw new Error('No answer from the hub')
+  })
+  await expect(f.peer.commit({ build: () => f.build(['next']) })).rejects.toThrow('No answer')
+  const next = await f.journal.get()
+  expect(next?.publishID).not.toBe(f.original.publishID)
+  f.admitStored()
+  f.refuse(async () => {
+    if ((await f.journal.listRefused()).length > 0) await f.accept()
+    throw new StaleEpochError()
+  })
+  const { lost } = await f.peer.replay()
+  expect(lost).toEqual({ kind: 'ledger', tokens: next?.bodies, journal: next?.journal })
+  expect(f.epoch()).toBe(2)
+  expect(await f.journal.get()).toBeNull()
+  expect(await f.journal.listRefused()).toEqual([])
+  expect(f.outcomes).toEqual(['refused', 'lost', 'installed', 'lost'])
+  expect(f.recoveries).toEqual([])
+})
+
+test('matching fetch bytes without acceptance evidence leave a refused rotation unapplied', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {
+    throw new StaleEpochError()
+  })
+  await expect(f.peer.replay()).rejects.toBeInstanceOf(StaleEpochError)
+  f.refuseStored()
+  await f.peer.replay()
+  f.echoUnaccepted()
+  await f.peer.resync()
+  expect(f.epoch()).toBe(1)
+  expect(await f.journal.get()).toBeNull()
+  expect(await f.journal.listRefused()).toHaveLength(1)
 })
 
 test('refresh preserves forward-page validation for accepted journal frames', async () => {

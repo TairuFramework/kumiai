@@ -25,7 +25,7 @@ import { createCommitEntryResolvers } from './ledger-entries.js'
 import { createInstalledNodeWatcher } from './node-status.js'
 import type { AnchorRotation } from './peer-anchor-rotation.js'
 import type { AppDelivery } from './peer-app-delivery.js'
-import type { CommitLane } from './peer-commit-lane.js'
+import { type CommitLane, lostCommitOf } from './peer-commit-lane.js'
 import type { PeerLane } from './peer-lane.js'
 import type { OwedIntent } from './peer-owed-intent.js'
 import type { PeerPass } from './peer-pass.js'
@@ -245,6 +245,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     }
     const incoming = createAnchoredCommitWalker({
       source: logSource,
+      localDID,
       identity: group,
       mux,
       mls: port,
@@ -275,6 +276,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
           openEntries: crypto.openEntries,
         })
         await releaseThrownAdvance()
+        const refused = await commitLane.acceptRefused({
+          commit: commitFrame.commit,
+          sequenceID: position,
+          transition: message.transition,
+        })
         const advancing = anchorRotation.advanceHandle({
           port,
           identity: {
@@ -284,6 +290,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           },
           floorPosition: position,
           ratchet: async () => {
+            if (refused != null) return refused.install()
             const applied = await port.processCommit({
               commit: commitFrame.commit,
               ...(message.transition == null
@@ -319,6 +326,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           throw error
         }
         if (result.advanced) appliedByEpoch.set(epochBefore, { sequenceID: position, digest })
+        await refused?.settle()
         return result
       },
       afterAdvance: prepare,
@@ -541,11 +549,8 @@ export function createAnchored(params: AnchoredParams): Anchored {
         monotonicNow() >= state.recoveryRequestKey.expiresAt,
     })
     state.anchoredCommit = createAnchoredCommitLane({
-      onLost: (entry) => {
-        state.lostCommit =
-          entry.kind === 'ledger'
-            ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
-            : { kind: entry.kind, journal: entry.journal }
+      onLost: (entry, outcome) => {
+        state.lostCommit = lostCommitOf(entry, outcome)
       },
       identity: group,
       localDID,

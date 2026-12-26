@@ -2,9 +2,12 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { SignedEvent } from '@kokuin/controller'
 import { decodeHubStatement, decodeSignedHubStatement, deriveNodeID } from '@kumiai/hub-chain'
 import { getHubErrorReason } from '@kumiai/hub-protocol'
+import type { HubPublishTransition } from '@kumiai/hub-tunnel'
+import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
 
+import type { LostOutcome } from './anchored-commit.js'
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import {
   CommitDeadlineError,
@@ -18,6 +21,7 @@ import {
   RecoveryRequiredError,
 } from './commit.js'
 import { encodeCommitFrame } from './commit-frame.js'
+import type { ProcessCommitResult } from './crypto.js'
 import { asLogPosition } from './cursor.js'
 import { asDisposed, asUnknownOutcome, HubActivationError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
@@ -26,6 +30,7 @@ import { type HostBoundary, wrapCommitBuild, wrapPendingCommit } from './host-bo
 import { notifyHost } from './host-notice.js'
 import type { HubMux } from './hub-mux.js'
 import { sealCommitCompanion } from './ledger-entries.js'
+import { checkedFetchResult } from './log-delivery.js'
 import type { AnchorRotation } from './peer-anchor-rotation.js'
 import type { CommitCursorStore } from './peer-commit-cursor.js'
 import type { CommitWalk } from './peer-commit-walk.js'
@@ -34,6 +39,7 @@ import type { LedgerBootstrap } from './peer-ledger-bootstrap.js'
 import type { OwedIntent } from './peer-owed-intent.js'
 import type { PeerState } from './peer-state.js'
 import type { GroupPeerCommitParams, GroupPeerMLSParams, GroupPeerParams } from './peer-types.js'
+import { classifyRecordSuccessor, type RecordSuccessor } from './recovery-journal.js'
 import { openRecoveryRecord as openRecord } from './recovery-record.js'
 
 const COMMIT_ATTEMPT_CEILING = 1000
@@ -80,7 +86,8 @@ export type CommitLaneParams = {
 
 type CommitAttempt = { journalled?: string; accepted: boolean }
 
-export function lostCommitOf(entry: JournalEntry): LostCommit {
+export function lostCommitOf(entry: JournalEntry, outcome: LostOutcome = 'lost'): LostCommit {
+  if (outcome === 'refused') return { kind: entry.kind, journal: entry.journal, refused: true }
   return entry.kind === 'ledger'
     ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
     : { kind: entry.kind, journal: entry.journal }
@@ -94,12 +101,24 @@ export type FrameCommitParams = {
   framedAt: number | null
 }
 
+export type AcceptRefusedParams = {
+  commit: Uint8Array
+  sequenceID: string
+  transition?: HubPublishTransition
+}
+
+export type RefusedAdoption = {
+  install: () => Promise<ProcessCommitResult>
+  settle: () => Promise<void>
+}
+
 export type CommitLane = {
   journal: CommitJournal | undefined
   logSubmissions: Set<Promise<unknown>>
   heldJournalID: () => string | undefined
   logSendsHeld: () => boolean
   frameCommit: (params: FrameCommitParams) => Promise<{ payload: Uint8Array; epoch: number }>
+  acceptRefused: (params: AcceptRefusedParams) => Promise<RefusedAdoption | null>
   replayCommitJournal: () => Promise<boolean>
   commit: (params: GroupPeerCommitParams) => Promise<LaneResult>
   replay: () => Promise<LaneResult>
@@ -155,6 +174,15 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           },
           markAccepted: ({ publishID, sequenceID }) =>
             hostJournal.markAccepted({ publishID, sequenceID }),
+          readmit: ({ publishID }) => hostJournal.readmit({ publishID }),
+          listRefused: async () => {
+            const entries = await hostJournal.listRefused()
+            if (mls == null || entries.length === 0) return []
+            const epoch = await mls.readEpoch()
+            return entries.filter((entry) => entry.epoch === epoch)
+          },
+          acceptRefused: ({ publishID, sequenceID }) =>
+            hostJournal.acceptRefused({ publishID, sequenceID }),
           clear: async (params) => {
             await hostJournal.clear(params)
             if (heldJournalID === params.publishID) heldJournalID = undefined
@@ -193,18 +221,49 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     return { payload, epoch }
   }
 
+  const acceptRefused = async ({
+    commit,
+    sequenceID,
+    transition,
+  }: AcceptRefusedParams): Promise<RefusedAdoption | null> => {
+    if (journal == null || adoptJournalled == null) return null
+    const digest = digestAppliedCommit(commit)
+    const entry = (await journal.listRefused()).find(
+      (refused) =>
+        digestAppliedCommit(refused.commit) === digest &&
+        (refused.transition == null
+          ? transition == null
+          : transition != null && equalBytes(refused.transition.rotation, transition.rotation)),
+    )
+    if (entry == null || state.disposed) return null
+    const overtaken = await journal.get()
+    if (overtaken != null) {
+      await journal.clear({ publishID: overtaken.publishID, outcome: 'lost' })
+      state.lostCommit = lostCommitOf(overtaken)
+    }
+    await journal.acceptRefused({ publishID: entry.publishID, sequenceID })
+    return {
+      install: async () => {
+        await adoptJournalled(entry.journal)
+        return { advanced: true, epochBefore: entry.epoch, epochAfter: entry.epoch + 1 }
+      },
+      settle: () => journal.clear({ publishID: entry.publishID, outcome: 'installed' }),
+    }
+  }
+
   const replayCommitJournal = async (): Promise<boolean> => {
     state.journalReplayed = true
     if (state.anchorRecoveryPending) return false
-    if (mls == null || journal == null || state.commitTopicID == null) return false
+    const topicID = state.commitTopicID
+    if (mls == null || journal == null || topicID == null) return false
     const entry = await journal.get()
     if (state.disposed || entry == null) return false
     if (entry.holdsLogSends === true) await settleLogSubmissions()
     if (state.disposed) return false
-    const loseAttempt = async (): Promise<false> => {
-      await journal.clear({ publishID: entry.publishID, outcome: 'lost' })
+    const loseAttempt = async (outcome: LostOutcome = 'lost'): Promise<false> => {
+      await journal.clear({ publishID: entry.publishID, outcome })
       if (state.disposed) return false
-      state.lostCommit = lostCommitOf(entry)
+      state.lostCommit = lostCommitOf(entry, outcome)
       return false
     }
     const adoptIfLive = async (): Promise<void> => {
@@ -216,8 +275,8 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     if (state.disposed) return false
     if (entry.acceptedAs == null && handleEpoch > entry.epoch) return loseAttempt()
 
-    if (entry.acceptedAs != null) {
-      const accepted = asLogPosition(entry.acceptedAs)
+    const settleAccepted = async (acceptedAs: string): Promise<boolean> => {
+      const accepted = asLogPosition(acceptedAs)
       state.reconciledHead = accepted
       state.commitLogHead = accepted
       appliedByEpoch.set(entry.epoch, {
@@ -279,10 +338,51 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
       return true
     }
 
+    if (entry.acceptedAs != null) return settleAccepted(entry.acceptedAs)
+
     if (handleEpoch !== entry.epoch) {
       throw new JournalEpochError(
         `commit replay: the journalled commit was framed at epoch ${entry.epoch}, and this group is now at ${handleEpoch}. A commit is adopted in onAccepted, and nowhere else.`,
       )
+    }
+
+    const readSuccessor = async (): Promise<RecordSuccessor> => {
+      const page = checkedFetchResult(
+        await mux.fetchTopic({ topicID, after: entry.expectedHead ?? undefined, limit: 1 }),
+      )
+      return classifyRecordSuccessor({
+        commitDigest: digestAppliedCommit(entry.commit),
+        page: { ...page, after: entry.expectedHead },
+      })
+    }
+    let isOpen: boolean
+    if (state.hubIdentity == null) {
+      const successor = await readSuccessor()
+      if (state.disposed) return false
+      if (successor.kind === 'lost') return loseAttempt()
+      if (successor.kind === 'found') {
+        await journal.markAccepted({
+          publishID: entry.publishID,
+          sequenceID: successor.position,
+        })
+        if (state.disposed) return false
+        return settleAccepted(successor.position)
+      }
+      isOpen = successor.kind === 'absent'
+    } else {
+      if (state.anchoredCommit == null)
+        throw new HubActivationError({ phase: 'configuration', cause: 'Missing anchored commits' })
+      isOpen = (await state.anchoredCommit.replayState(entry)) === 'open'
+      if (state.disposed) return false
+    }
+    if (isOpen) {
+      const verdict = await journal.readmit({ publishID: entry.publishID })
+      if (state.disposed) return false
+      if (verdict === 'refused') {
+        if (state.anchoredCommit == null) return loseAttempt('refused')
+        await state.anchoredCommit.rejectHead({ entry, outcome: 'refused' })
+        return false
+      }
     }
 
     const { payload } = await frameCommit({
@@ -299,7 +399,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
       try {
         sequenceID = (
           await mux.publish({
-            topicID: state.commitTopicID,
+            topicID,
             payload,
             retain: 'log',
             expectedHead: entry.expectedHead,
@@ -636,6 +736,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     heldJournalID: () => heldJournalID,
     logSendsHeld,
     frameCommit,
+    acceptRefused,
     replayCommitJournal,
     commit,
     replay,

@@ -452,6 +452,42 @@ describe('a final refusal with a hub anchor', { concurrent: false }, () => {
     expect(s.published).toHaveLength(1)
   })
 
+  test.each([
+    { kind: 'renew', inFlight: [] },
+    { kind: 'ledger', inFlight: ['pending entry'] },
+  ] as const)(
+    'an anchored recovery keeps the entries of a pending commit by its kind: $kind',
+    async ({ kind, inFlight }) => {
+      const f = await refusedPeers()
+      const { s } = f
+      f.offers(1)
+      await f.needAnchorRecovery()
+      await s.alice.journal.put({
+        publishID: 'pending-commit',
+        expectedHead: null,
+        epoch: 1,
+        kind,
+        tokens: [],
+        bodies: ['pending entry'],
+        commit: new Uint8Array([1]),
+        journal: new Uint8Array([2]),
+      })
+      const intents = vi.spyOn(s.alice.recoveryJournal, 'putIntent')
+      await s.restart()
+      await drainUntil({
+        done: () => s.alice.mls.epoch() === 2,
+        description: 'the recovery that ends the need',
+      })
+      expect(intents).toHaveBeenCalled()
+      const kept = new Set(
+        intents.mock.calls.flatMap(
+          ([bytes]) => readOwedIntent(bytes)?.awaitingBootstrap?.entries ?? [],
+        ),
+      )
+      expect([...kept].filter((entry) => entry === 'pending entry')).toEqual(inFlight)
+    },
+  )
+
   test('the needs of the anchored group stay', async () => {
     const f = await recoveryFlowFixture()
     await f.proofs.proveInstalled()

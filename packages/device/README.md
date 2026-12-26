@@ -60,9 +60,15 @@ All commands require an admin and resolve after log acceptance and installation,
 Builders can run again after an epoch change.
 
 `admitCommit` runs with journal insertion before publication. A throw rolls back the journal and rejects the command.
+`admitCommit` can be called again for the same `publishID`, for example after a restart: the device asks again before it publishes a stored commit whose outcome is unknown. The app must accept a repeated call.
+If a repeated call throws, the commit is given up and `commitLost` reports it. An error of the category `unavailable` is the exception: the device keeps the commit and asks again later. An app whose own storage may fail inside the hook should throw such an error.
+A refused commit may be a new attempt for a lost one, because the device commits lost ledger entries again under a new publish ID. `commitLost` then reports the lost commit under its own publish ID and says nothing about the attempt.
+Each notice stands for one lost commit. If one refusal ends two of them, `commitLost` runs once for each, with different publish IDs.
+A commit that the hub already has is installed without asking.
+A refused commit whose publication was already under way can still reach the hub. The device keeps it until another commit of the same epoch is installed. If it does arrive, the device applies it although `commitLost` was reported, and `stateChanged` carries its `publishID` with cause `ownCommit`.
 `admitCommit` receives the only copy of the encoded invite that survives a crash.
 The app must store it durably and send it only after the commit is installed.
-A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice.
+A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice. A stored commit that is asked about again keeps its publish ID.
 `stateChanged` with cause `ownCommit` carries the `publishID` that was installed.
 Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
 Lost ledger entries are reissued, except role changes that a newer one replaced (see "Role changes in a lost commit"). A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
@@ -192,7 +198,7 @@ used through the base scope only. One device at a time may use a storage. The po
 | `joins.cancel`, `joins.expire` | Remove pending joins only. `expire` removes those with `expiresAt <= now` |
 | `presence.putAnnouncement` | Refused unless its `clock` is greater than the stored one, compared as strings |
 | `hubs.setServerDID` | Refused unless the stored DID equals `expected` |
-| `clearMembership(tx, groupID)` | Empties every group store and deletes the group's announcements. Keeps the group record, joins and MLS state |
+| `clearMembership(tx, groupID)` | Empties every group store, including the refused commits, and deletes the group's announcements. Keeps the group record, joins and MLS state |
 | `detachSource(tx, groupID)` | Clears what belongs to the old log. Keeps the owed intent, commit journal, anchor, messages waiting to be sent, and messages waiting to be handled |
 
 `clearMembership` and `detachSource` refuse the base scope. `detachSource` refuses a group whose record has no source.

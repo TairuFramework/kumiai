@@ -19,8 +19,11 @@ export type ReissueLedgerTokensParams = {
   retryBuild?: CommitBuildRetry
 }
 export type LaneResultHandlers = {
-  onLostMembership: (lost: Extract<LostCommit, { kind: 'invite' | 'remove' }>) => Promise<void>
+  onLostMembership: (
+    lost: Exclude<LostCommit, { kind: 'ledger' } | { refused: true }>,
+  ) => Promise<void>
   onLostLedger: (lost: Extract<LostCommit, { kind: 'ledger' }>) => Promise<void>
+  onRefused: (lost: Extract<LostCommit, { refused: true }>) => Promise<void>
   onReenact: (tokens: Array<string>) => Promise<unknown>
   onHousekeepingError?: (error: unknown) => void
 }
@@ -78,11 +81,9 @@ export async function settleLaneResult({
   try {
     const lost = result.lost
     if (lost != null) {
-      if (lost.kind === 'invite' || lost.kind === 'remove') {
-        await handlers.onLostMembership(lost)
-      } else if (lost.kind === 'ledger') {
-        await handlers.onLostLedger(lost)
-      }
+      if (lost.refused === true) await handlers.onRefused(lost)
+      else if (lost.kind === 'ledger') await handlers.onLostLedger(lost)
+      else await handlers.onLostMembership(lost)
     }
     const reenact = result.reenact
     if (reenact != null && reenact.length > 0) {

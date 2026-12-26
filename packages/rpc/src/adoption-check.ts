@@ -197,8 +197,11 @@ export async function checkAdoption({
       ).size !== records.filter((record) => record.audience === audience).length
     )
       protocol('Duplicate adoption publish ID')
-    observeRecords(records.filter((record) => record.audience === audience))
-    return records
+    const refused = new Set((await params.journal.listRefused()).map((entry) => entry.publishID))
+    fresh()
+    const settled = records.filter((record) => !refused.has(record.publishID))
+    observeRecords(settled.filter((record) => record.audience === audience))
+    return settled
   }
   let records = await readRecords()
   if (reportOtherHub) {

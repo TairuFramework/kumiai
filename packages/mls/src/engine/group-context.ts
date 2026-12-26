@@ -6,7 +6,7 @@ import {
   defaultPaddingConfig,
 } from 'ts-mls'
 
-import type { GroupAnchor } from '../anchor.js'
+import { type BindingLimits, bindingLimitsOf, type GroupAnchor } from '../anchor.js'
 import { type TokenLookup, tokenSetOf } from '../capability-tokens.js'
 import type { ResolveControllerChain } from '../credential.js'
 import {
@@ -83,8 +83,7 @@ export type DeviceDenyHolder = ControllerHeadResolutionOptions &
     tokens: () => TokenLookup
     provider: () => ReadonlySet<string>
     judging?: () => JudgingContext
-    leafLifetime?: number
-    trustedGrantLifetime?: number
+    limits: BindingLimits
   }
 
 const DENY_HOLDERS = new WeakMap<EngineContext, DeviceDenyHolder>()
@@ -140,8 +139,9 @@ function authenticationFor(holder: DeviceDenyHolder): NativeContext['authService
     deviceDenySet: () => holder.provider(),
     judging: () => holder.judging?.() ?? { stage: 'full', mode: 'admit' },
     mayKeepDeniedIssuer: () => holder.judging?.().mode === 'retain',
-    leafLifetime: () => holder.leafLifetime,
-    trustedGrantLifetime: () => holder.trustedGrantLifetime,
+    leafLifetime: () => holder.limits.leafLifetime,
+    trustedGrantLifetime: () => holder.limits.trustedGrantLifetime,
+    directGrantsOnly: () => holder.limits.directGrantsOnly,
   })
 }
 
@@ -203,9 +203,7 @@ function createDenyHolder(anchor?: GroupAnchor, options?: GroupOptions): DeviceD
     crypto: options?.crypto,
     tokens: () => ({ held: new Map(), carried: tokenSetOf(options?.capabilityTokens ?? []) }),
     provider: () => EMPTY_DENY,
-    leafLifetime: anchor?.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
-    trustedGrantLifetime:
-      anchor?.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+    limits: bindingLimitsOf(anchor),
   }
 }
 

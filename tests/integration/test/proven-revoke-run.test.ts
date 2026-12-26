@@ -21,7 +21,10 @@ import {
 import * as adapter from '@kumiai/mls-rpc'
 import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { commitTopic, type PendingCommit, rendezvousTopic, type SignedRotation } from '@kumiai/rpc'
-import { testCommitJournalConformance } from '@kumiai/rpc-conformance'
+import {
+  testCommitJournalConformance,
+  testCommitReadmissionConformance,
+} from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -387,6 +390,24 @@ test('a winning duplicate proof returns already revoked after the race', async (
 testCommitJournalConformance({
   label: 'integration host journal',
   createJournal: createMemoryCommitJournal,
+})
+
+testCommitReadmissionConformance({
+  label: 'integration host journal',
+  createHarness: ({ decide }) => ({
+    journal: createMemoryCommitJournal({ readmit: decide }),
+    createEntry: ({ publishID }) => ({
+      publishID,
+      expectedHead: null,
+      epoch: 1,
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'ledger',
+      journal: new Uint8Array([2]),
+    }),
+  }),
+  createUndecidedError: () => new Error('The host could not decide'),
 })
 
 test('non-building outcomes do not serialize or advance', async () => {

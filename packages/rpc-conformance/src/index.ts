@@ -23,11 +23,16 @@ export type {
   ConformanceCommitJournalClearParams,
   ConformanceCommitJournalMarkAcceptedParams,
   ConformanceCommitJournalOutcome,
+  ConformanceCommitKind,
+  ConformanceCommitReadmission,
 } from './commit-journal.js'
 export {
+  type CommitReadmissionConformanceParams,
+  type CommitReadmissionHarness,
   type ConformanceCommitJournal,
   type ConformanceJournalEntry,
   testCommitJournalConformance,
+  testCommitReadmissionConformance,
 } from './commit-journal.js'
 export {
   type ConformanceControllerSignature,

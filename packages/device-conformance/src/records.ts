@@ -1,6 +1,8 @@
-import type { ConformanceCommitJournalOutcome } from '@kumiai/rpc-conformance'
+import type {
+  ConformanceCommitJournalOutcome,
+  ConformanceCommitKind,
+} from '@kumiai/rpc-conformance'
 
-type CommitKind = 'ledger' | 'invite' | 'remove'
 type CommitJournalOutcome = ConformanceCommitJournalOutcome
 
 export type ConformanceLogSource = {
@@ -17,7 +19,7 @@ export type ConformanceHubChange = {
 export type ConformanceCommitReceipt = {
   publishID: string
   outcome: Exclude<CommitJournalOutcome, 'installed'>
-  kind: CommitKind
+  kind: ConformanceCommitKind
   bodies: Array<string>
   journal: Uint8Array
 }

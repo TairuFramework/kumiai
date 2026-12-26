@@ -20,6 +20,7 @@ import {
 } from 'ts-mls'
 
 import {
+  bindingLimitsOf,
   CAPABILITY_TOKENS_EXTENSION_TYPE,
   decodeGroupAnchor,
   GROUP_ANCHOR_EXTENSION_TYPE,
@@ -253,6 +254,7 @@ export async function joinEngineExternal(
     if (!allowed.has(digest)) throw new LeafBindingError('capability-invalid')
   }
 
+  const limits = bindingLimitsOf(anchor)
   for (const item of originalCredentials) {
     await verifyLeafCredential({
       credential: item.credential,
@@ -267,10 +269,9 @@ export async function joinEngineExternal(
         crypto: options?.crypto,
         yield: params.yield,
         judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-        leafLifetime: () =>
-          anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
-        trustedGrantLifetime: () =>
-          anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+        leafLifetime: () => limits.leafLifetime,
+        trustedGrantLifetime: () => limits.trustedGrantLifetime,
+        directGrantsOnly: () => limits.directGrantsOnly,
       },
     })
   }

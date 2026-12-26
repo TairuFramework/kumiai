@@ -136,8 +136,9 @@ test('a commit whose publish times out has an unknown outcome and settles under 
   held.release()
   await vi.waitFor(async () => expect(await commitJournal.get()).toBeNull(), { timeout: 30_000 })
   expect((await group.snapshot()).epoch).toBe(epoch + 1)
-  expect(admitted).toHaveLength(1)
-  expect(installed).toEqual(admitted)
+  const publishIDs = [...new Set(admitted)]
+  expect(publishIDs).toHaveLength(1)
+  expect(installed).toEqual(publishIDs)
   expect(new Set(held.attempts)).toEqual(new Set(admitted))
   expect(commitLost).not.toHaveBeenCalled()
 }, 60_000)

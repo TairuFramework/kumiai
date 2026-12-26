@@ -220,6 +220,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
         credential: makeMLSCredential({ identity, controller: binding }),
         signaturePublicKey: identity.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
@@ -232,6 +233,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
           credential: makeMLSCredential({ identity, controller: binding }),
           signaturePublicKey: identity.writeKey.publicKey,
           deps: {
+            directGrantsOnly: () => false,
             resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
             judging: () => ({ registry: f.group.registry, stage: 'full', mode }),
@@ -244,6 +246,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
         credential: makeMLSCredential({ identity, controller: binding }),
         signaturePublicKey: identity.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ stage: 'structural', mode: 'admit' }),
@@ -302,6 +305,7 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
       credential: makeMLSCredential({ identity, controller: binding }),
       signaturePublicKey: identity.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
@@ -505,6 +509,7 @@ test('after a root settlement the refused Add is accepted', async () => {
       credential: makeMLSCredential({ identity, controller: binding }),
       signaturePublicKey: identity.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({

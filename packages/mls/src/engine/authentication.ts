@@ -43,7 +43,11 @@ import {
 import { resolveToken, type TokenLookup } from '../capability-tokens.js'
 import { foldChain } from '../controller-log.js'
 import type { ControllerHeadRef } from '../credential.js'
-import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from '../credential.js'
+import {
+  type ControllerBinding,
+  type MLSCredentialIdentity,
+  parseMLSCredentialIdentity,
+} from '../credential.js'
 import {
   type ControllerHeadResolutionOptions,
   ControllerHeadUnavailableError,
@@ -124,6 +128,7 @@ export type DIDAuthenticationDependencies = ControllerHeadResolutionOptions &
     judging?: () => JudgingContext
     leafLifetime?: () => number | undefined
     trustedGrantLifetime?: () => number | undefined
+    directGrantsOnly: () => boolean
     mayKeepDeniedIssuer?: (
       params: DIDAuthenticationDependenciesMayKeepDeniedIssuerParams,
     ) => boolean
@@ -312,6 +317,19 @@ function withoutIssuer(denied: ReadonlySet<string>, capability: string): Readonl
   return new Set([...denied].filter((did) => normalizeDID(did) !== issuer))
 }
 
+export type AssertDirectGrantParams = {
+  binding: Pick<ControllerBinding, 'member' | 'capabilityDigest'>
+  tokens: TokenLookup
+}
+
+export function assertDirectGrant({ binding, tokens }: AssertDirectGrantParams): void {
+  if (binding.member != null) return
+  if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+  const capability = resolveToken({ digest: binding.capabilityDigest, lookup: tokens })
+  if (readCapability(capability).payload.capDigest !== undefined)
+    throw new LeafBindingError('chain-depth')
+}
+
 export type CheckHolderEvidenceParams = {
   tokens: TokenLookup
   parsed: MLSCredentialIdentity
@@ -441,6 +459,7 @@ export async function verifyLeafCredential({
     : denied
   const binding = parsed.controller
   if (binding == null) return
+  if (deps.directGrantsOnly()) assertDirectGrant({ binding, tokens })
   const prefix = await resolveControllerHead({
     ...options,
     controllerID: binding.id,

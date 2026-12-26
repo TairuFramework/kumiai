@@ -68,6 +68,7 @@ export async function boundAuthor(params: {
     epochKey: () => Promise<{ secretKey: Uint8Array; publicKey: Uint8Array }>
   }
   lifetime?: { notBefore: bigint; notAfter: bigint }
+  directGrantsOnly?: true
 }) {
   const { identity, binding, groupID } = params
   const peer = await independentPeer({
@@ -104,6 +105,7 @@ export async function boundAuthor(params: {
       controller: binding.id,
       leafLifetime: 86_400,
       trustedGrantLifetime: 2_592_000,
+      ...(params.directGrantsOnly === true ? { directGrantsOnly: true } : {}),
     }),
     buildLedgerHeadExtension(computeHead({ groupID, entryIDs: tokens.map(ledgerEntryDigest) })),
   ]
@@ -298,6 +300,7 @@ export async function boundAuthor(params: {
         await closure(result.newState, capabilityTokens, [...tokens, ...entries]),
       )
       tokens.push(...entries)
+      return { message: encode(mlsMessageEncoder, result.commit) }
     },
     tokens,
     async sealGroupInfo(request: Uint8Array) {
