@@ -56,6 +56,14 @@ Constraints the suite pins:
 `sealEntries`/`openEntries` are not `wrap`/`unwrap`: opening runs inside the apply of the commit
 that carries it, so it must not mutate the handle.
 
+`GroupMLS.recoveryInstallState({ commitDigest, epoch, label })` reads the committed group state.
+It returns `absent` with `isCertain`, `overtaken` when the recovery was installed and the group
+moved on, or `current` with `{ secret, epoch }` exported from the state it judged. It rejects
+when the state is missing or cannot be read. The answer is reliable for the newest 16 recoveries
+of a group state. An older receipt can be removed and read as `absent` with `isCertain: false`;
+its entries may then be sent again. This gives hosts using the ports directly no guarantee
+that an app effect occurs exactly once. Callers that need only the kind erase the returned secret.
+
 ## The app lane: logged events
 
 ### Durable delivery (opt-in)

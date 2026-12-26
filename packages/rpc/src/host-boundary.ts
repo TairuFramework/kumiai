@@ -74,6 +74,7 @@ export const pendingFrameHostMembers = {
 } as const satisfies HostMembers<PendingAppFrames>
 
 export const mlsHostMembers = {
+  recoveryInstallState: 'host',
   hubAnchor: 'host',
   hubController: 'host',
   verifyRecoveryRequest: 'host',

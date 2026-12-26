@@ -4,6 +4,7 @@ export type CommitFault = 'rolled back' | 'applied'
 
 export type UnconfirmedScopes<TScope> = {
   scopes: GroupStateScopes<TScope>
+  faultReached(): boolean
   failCommit(fault: CommitFault, error: Error): void
 }
 
@@ -11,10 +12,13 @@ export function createUnconfirmedScopes<TScope>(
   base: GroupStateScopes<TScope>,
 ): UnconfirmedScopes<TScope> {
   let next: { fault: CommitFault; error: Error } | undefined
+  let reached = false
   const unreported = new Set<TScope>()
   return {
+    faultReached: () => reached,
     failCommit: (fault, error) => {
       next = { fault, error }
+      reached = false
     },
     scopes: {
       ...base,
@@ -35,6 +39,7 @@ export function createUnconfirmedScopes<TScope>(
           const value = await fn(tx)
           const current = next
           next = undefined
+          if (current != null) reached = true
           if (current?.fault === 'rolled back') throw current.error
           if (current != null) {
             unreported.add(tx)

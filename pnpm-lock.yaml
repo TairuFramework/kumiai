@@ -1231,12 +1231,21 @@ importers:
 
   packages/rpc-conformance:
     dependencies:
+      '@kokuin/token':
+        specifier: 'catalog:'
+        version: 0.9.5(@logtape/logtape@2.4.2)
       '@kumiai/hub-chain':
         specifier: workspace:^
         version: link:../hub-chain
+      '@noble/hashes':
+        specifier: 'catalog:'
+        version: 2.5.1
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
+      '@sozai/codec':
+        specifier: 'catalog:'
+        version: 0.5.1
     devDependencies:
       vitest:
         specifier: 'catalog:'

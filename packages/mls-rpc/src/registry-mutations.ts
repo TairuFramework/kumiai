@@ -1,9 +1,11 @@
 import {
   type GroupHandle,
+  readGroupStateSummary,
   restoreGroupState,
   type SerializedGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
+import { equalBytes } from '@sozai/bytes'
 
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { GroupStateVersion, StoredGroupState } from './group-state-store.js'
@@ -279,6 +281,30 @@ export class RegistryMutations<TScope> {
               `A handle callback moved the sender generation of group ${groupID}; use encrypt() to send`,
             )
         }
+        const retainReceipts = async (handle: GroupHandle): Promise<void> => {
+          if (handle === working) return
+          const receipts = handle.recoveryReceipts
+          const held = working.recoveryReceipts
+          if (
+            handle.joinReceipt == null &&
+            receipts.length === held.length &&
+            receipts.every((receipt, index) => {
+              const other = held[index]
+              return other != null && equalBytes(receipt, other)
+            })
+          )
+            return
+          const store = await this.#params.core.scopes.store(scope)
+          const row = await store.get(groupID)
+          if (
+            row == null ||
+            row.deleted ||
+            storedEpoch(row) !== expected.epoch ||
+            row.stateVersion !== expected.stateVersion
+          )
+            throw new GroupHandleConflictError(groupID)
+          handle.retainRecoveryReceipts(readGroupStateSummary(row.serialized).recoveryReceipts)
+        }
         const persistCheckpoint = async (handle: GroupHandle): Promise<void> => {
           assertSenderUnchanged()
           restrictSender(handle)
@@ -294,6 +320,7 @@ export class RegistryMutations<TScope> {
             receiverState = null
             checkpointWritten = true
           }
+          await retainReceipts(handle)
           const serialized = serializeGroupState(handle)
           const version = await this.#params.lifecycle.persist({
             scope,
@@ -336,6 +363,7 @@ export class RegistryMutations<TScope> {
           expected = { epoch: expected.epoch, stateVersion: version }
         }
         const delta = this.#params.snapshots.adoptionDelta(before, updated)
+        await retainReceipts(updated)
         const serialized = serializeGroupState(updated)
         const version = await this.#params.lifecycle.persist({
           scope,

@@ -223,6 +223,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     await Promise.all([alice.peer.replay(), bob.peer.replay()])
     const apply = bob.mls.applyRecovery
     let pendingRecovery: PendingRecovery | undefined
+    const capturesBefore = bob.anchorStore.captures()
     let captured = 0
     const exportSecret = bob.crypto.exportSecret
     bob.crypto.exportSecret = async ({ label }) => {
@@ -255,10 +256,11 @@ describe('recovery ordering', { concurrent: false }, () => {
     if (savedPending == null || pendingRecovery == null) throw new Error('Missing recovery record')
     expect(savedPending.epochAfter).toBe(pendingRecovery.epoch)
     expect(pendingRecovery.epoch).toBe(5)
-    expect(captured).toBe(1)
+    expect(captured).toBe(0)
     await bob.peer.replay()
-    expect(captured).toBe(1)
+    expect(captured).toBe(0)
     expect(bob.peer.anchorEpoch()).toBe(alice.peer.anchorEpoch())
+    expect(bob.anchorStore.captures() - capturesBefore).toBe(1)
     await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
   })
 
@@ -278,6 +280,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       options: { members, recovery },
     })
     await Promise.all([alice.peer.replay(), bob.peer.replay()])
+    const capturesBefore = bob.anchorStore.captures()
     let captured = 0
     const exportSecret = bob.crypto.exportSecret
     bob.crypto.exportSecret = async ({ label }) => {
@@ -287,17 +290,18 @@ describe('recovery ordering', { concurrent: false }, () => {
     const save = bob.anchorStore.save
     let failResolvedSave = true
     bob.anchorStore.save = async (slot) => {
-      if (slot.pending == null && captured > 0 && failResolvedSave) {
+      if (slot.pending == null && slot.anchor.epoch === 5 && failResolvedSave) {
         failResolvedSave = false
         throw new Error('anchor store unavailable')
       }
       await save(slot)
     }
     await expect(bob.peer.recover()).rejects.toThrow('anchor store unavailable')
-    expect(captured).toBe(1)
+    expect(captured).toBe(0)
     await bob.peer.replay()
-    expect(captured).toBe(1)
+    expect(captured).toBe(0)
     expect(bob.peer.anchorEpoch()).toBe(alice.peer.anchorEpoch())
+    expect(bob.anchorStore.captures() - capturesBefore).toBe(1)
     await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
   })
 

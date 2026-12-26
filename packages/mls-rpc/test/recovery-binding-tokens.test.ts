@@ -25,7 +25,7 @@ test.each(['cited', 'uncited', 'tampered'] as const)(
       const recovery = createRecoveryBindingState({ identity: f.identity, host, now: Date.now })
       const { groupInfo } = await exportGroupInfo({ group: f.source })
       const reply = { groupInfo, ledger: f.source.ledgerTokens, signer: f.creator.id }
-      const first = await recovery.join(f.member, reply)
+      const first = await recovery.join({ group: f.member, reply: reply })
       expect(first).not.toBeNull()
       if (first == null || 'renewalRequired' in first) throw new Error('Missing initial recovery')
       first.markBindingUnusable()
@@ -49,13 +49,13 @@ test.each(['cited', 'uncited', 'tampered'] as const)(
       expect(host).toHaveBeenCalledOnce()
       expect(f.member.capabilityTokens).toEqual(held)
       if (kind !== 'cited') {
-        expect(await recovery.join(f.member, reply)).toEqual(
+        expect(await recovery.join({ group: f.member, reply: reply })).toEqual(
           kind === 'uncited' ? { renewalRequired: true } : null,
         )
         expect(f.member.capabilityTokens).toEqual(held)
         return
       }
-      const candidate = await recovery.join(f.member, reply)
+      const candidate = await recovery.join({ group: f.member, reply: reply })
       if (candidate == null || 'renewalRequired' in candidate)
         throw new Error('Missing fresh candidate')
       expect(candidate.group.bindingOfDID(f.identity.id)?.capabilityDigest).toBe(
@@ -88,10 +88,13 @@ test('restoring a member without its current closure refuses the state before re
   })
   expect(await recovery.prepare(f.member)).toBe('ready')
   const { groupInfo } = await exportGroupInfo({ group: f.source })
-  const candidate = await recovery.join(f.member, {
-    groupInfo,
-    ledger: f.source.ledgerTokens,
-    signer: f.creator.id,
+  const candidate = await recovery.join({
+    group: f.member,
+    reply: {
+      groupInfo,
+      ledger: f.source.ledgerTokens,
+      signer: f.creator.id,
+    },
   })
   if (candidate == null || 'renewalRequired' in candidate)
     throw new Error('Missing recovery after rejected restore')
@@ -120,10 +123,39 @@ test('recovery preparation requires renewal and join refuses a removed member', 
   expect(await recovery.prepare(f.member)).toBe('renewal-required')
   const { groupInfo } = await exportGroupInfo({ group: removed.newGroup })
   expect(
-    await recovery.join(f.member, {
-      groupInfo,
-      ledger: removed.newGroup.ledgerTokens,
-      signer: f.creator.id,
+    await recovery.join({
+      group: f.member,
+      reply: {
+        groupInfo,
+        ledger: removed.newGroup.ledgerTokens,
+        signer: f.creator.id,
+      },
     }),
   ).toBeNull()
+})
+
+test('the app is not asked for a binding for a reply that cannot be installed', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(150_000)
+  try {
+    const f = await createDelegatedGroup()
+    const host = vi.fn(async () => null)
+    const recovery = createRecoveryBindingState({ identity: f.identity, host, now: Date.now })
+    await recovery.prepare(f.member)
+    const reply = {
+      groupInfo: (await exportGroupInfo({ group: f.source })).groupInfo,
+      ledger: f.source.ledgerTokens,
+      signer: f.creator.id,
+    }
+    const candidate = await recovery.join({ group: f.member, reply })
+    if (candidate == null || 'renewalRequired' in candidate)
+      throw new Error('Missing initial candidate')
+    candidate.markBindingUnusable()
+    expect(
+      await recovery.join({ group: f.member, reply, lowestEpoch: Number(f.source.epoch) + 2 }),
+    ).toBeNull()
+    expect(host).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })

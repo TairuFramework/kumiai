@@ -13,6 +13,7 @@ export type AnchorSlot = {
     epochAfter: number
     rosterBefore: Array<string>
     admissionsBefore?: Array<string>
+    recovery?: true
     forced: boolean
     advance: string
     cursor?: { from: string | null; to: string }

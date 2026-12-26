@@ -109,11 +109,17 @@ export function createClosedLog(params: ClosedLogParams): ClosedLog {
     assertLive()
     const record = stored == null ? null : openRecord(stored)
     const cleared = record != null && record.publishID === state.pendingRecoveryClear
+    const installState =
+      record == null || cleared || record.abandoned
+        ? null
+        : await recoveryRecord.installState({ port: mls, record })
+    if (installState?.kind === 'current') installState.exported.secret.fill(0)
     const unfinished =
       record != null &&
       !cleared &&
       !record.abandoned &&
-      (await recoveryRecord.isInstalled({ port: mls, record }))
+      installState != null &&
+      installState.kind !== 'absent'
     const complete = await mls.isLedgerComplete()
     assertLive()
     await owed.settleClosed({

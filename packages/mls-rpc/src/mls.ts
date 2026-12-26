@@ -28,15 +28,18 @@ import type {
   GroupMLS,
   OpenedRecoveryVerdict,
   ProcessCommitResult,
+  RecoveryInstallState,
   RecoveryRefusalReason,
   RosterEntry,
 } from '@kumiai/rpc'
 import { PeerErrors } from '@kumiai/rpc'
 import { randomBytes } from '@noble/hashes/utils.js'
+import { toB64U } from '@sozai/codec'
 import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 import { guardedReplace, type HandleAccess } from './access.js'
 import { applyCommit } from './apply-commit.js'
+import { exportSecretForHandle } from './crypto.js'
 import { createDelegatedRotationSigner } from './hub-signing.js'
 import {
   createRecoveryBindingState,
@@ -103,6 +106,7 @@ export type RecoveryPendingPutParams = {
 
 export type RecoveryPending = {
   takeDelegate(requestID: string): HubKeyPair | null | undefined
+  returnDelegate(params: { requestID: string; delegate: HubKeyPair }): boolean
   get(requestID: string): Uint8Array | null
   put(params: RecoveryPendingPutParams): void
   delete(requestID: string): void
@@ -128,6 +132,13 @@ export function createRecoveryPending(options?: {
     }
   }
   return {
+    returnDelegate: ({ requestID, delegate }) => {
+      sweep()
+      const request = requests.get(requestID)
+      if (request == null || !request.requiresDelegate || request.delegate != null) return false
+      request.delegate = delegate
+      return true
+    },
     takeDelegate: (requestID) => {
       sweep()
       const request = requests.get(requestID)
@@ -193,6 +204,17 @@ export function createGroupMLSWithKeySource({
   })
 
   const port: GroupMLS = {
+    recoveryInstallState: ({ commitDigest, epoch, label }) => {
+      const classify = async (handle: GroupHandle): Promise<RecoveryInstallState> => {
+        const receipts = handle.recoveryReceipts.map(toB64U)
+        if (!receipts.includes(commitDigest))
+          return { kind: 'absent', isCertain: receipts.length < 16 }
+        if (receipts[0] !== commitDigest || Number(handle.epoch) !== epoch)
+          return { kind: 'overtaken' }
+        return { kind: 'current', exported: await exportSecretForHandle({ handle, label }) }
+      }
+      return access.readCommitted == null ? access.read(classify) : access.readCommitted(classify)
+    },
     hubAnchor: () => access.read((group) => readHubAnchorKeys(group.anchor)),
     hubController: () =>
       access.read((group) => {
@@ -213,6 +235,7 @@ export function createGroupMLSWithKeySource({
                 groupID: verified.groupID,
                 requestID: verified.requestID,
                 requesterDID: verified.requesterDID,
+                ...(verified.asksEveryone === true ? { asksEveryone: true as const } : {}),
               }
             : null,
         )
@@ -248,6 +271,7 @@ export function createGroupMLSWithKeySource({
       }
     },
     async prepareRecovery(): Promise<'ready' | 'renewal-required'> {
+      await access.readLowestEpoch?.()
       return await access.read((group) => recovery.prepare(group))
     },
     async trustedResponders(): Promise<Array<string> | null> {
@@ -377,7 +401,12 @@ export function createGroupMLSWithKeySource({
       }
     },
     discardRecoveryRequest: (requestID) => pending.delete(requestID),
-    async createRecoveryRequest({ requestID, deadlineMs, purpose }): Promise<Uint8Array> {
+    async createRecoveryRequest({
+      requestID,
+      deadlineMs,
+      purpose,
+      asksEveryone,
+    }): Promise<Uint8Array> {
       const owned: { delegate: HubKeyPair | null } = { delegate: null }
       let ephemeral: Uint8Array | undefined
       try {
@@ -399,6 +428,7 @@ export function createGroupMLSWithKeySource({
             group,
             identity,
             requestID,
+            ...(asksEveryone === true ? { asksEveryone } : {}),
             ...(owned.delegate == null ? {} : { delegateKey: owned.delegate.publicKey }),
           })
         })
@@ -431,7 +461,9 @@ export function createGroupMLSWithKeySource({
       if (held == null) return null
       let delegate = pending.takeDelegate(requestID)
       if (delegate === undefined) return null
+      let returnsDelegate = true
       try {
+        const lowestEpoch = await access.readLowestEpoch?.()
         let reply: RecoveryGroupInfo
         try {
           reply = await access.read((group) =>
@@ -447,14 +479,18 @@ export function createGroupMLSWithKeySource({
           return null
         }
         const candidate = await access.read(async (group) => {
-          const rejoined = await recovery.join(group, reply)
+          const rejoined = await recovery.join({ group, reply, lowestEpoch })
           if (rejoined == null || 'renewalRequired' in rejoined) return rejoined
           return {
             ...rejoined,
             knownRegistry: rejoined.group.registry,
           }
         })
-        if (candidate == null || 'renewalRequired' in candidate) return candidate
+        if (candidate == null) return null
+        if ('renewalRequired' in candidate) {
+          returnsDelegate = false
+          return candidate
+        }
         const rejoined = candidate
         if (
           rejoined.group.anchor.controller != null &&
@@ -479,6 +515,11 @@ export function createGroupMLSWithKeySource({
           delegation: reply.delegated,
           key: delegate,
         })
+        if (pending.get(requestID) !== held) {
+          signer.close()
+          delegate = null
+          return null
+        }
         delegate = null
         let accepted: Promise<void> | undefined
         const result: RecoveryCandidate = {
@@ -509,7 +550,11 @@ export function createGroupMLSWithKeySource({
         }
         return result
       } finally {
-        delegate?.secretKey.fill(0)
+        if (
+          delegate != null &&
+          (!returnsDelegate || !pending.returnDelegate({ requestID, delegate }))
+        )
+          delegate.secretKey.fill(0)
       }
     },
     async isLedgerComplete(): Promise<boolean> {

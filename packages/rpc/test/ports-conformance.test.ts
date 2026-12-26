@@ -451,6 +451,7 @@ test('a refused candidate stays refused when a later fault is armed', async () =
 })
 
 testGroupMLSConformance({
+  lowerEpochRecovery: 'installs',
   overCapHandover: true,
   label: 'createMemoryGroupMLS',
   createBoundRecovery,

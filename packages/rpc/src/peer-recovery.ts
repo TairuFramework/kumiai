@@ -341,6 +341,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
 
       const deadline = monotonicNow() + recoveryDeadlineMs
       let prepared = false
+      let asksEveryone = false
       while (monotonicNow() < deadline) {
         const publication = await lane.runSerial(async () => {
           if (await replayJournal()) await rebuildEpoch()
@@ -399,6 +400,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 purpose: 'rejoin',
                 requestID,
                 deadlineMs: requestKeyLifetimeMs,
+                ...(asksEveryone ? { asksEveryone: true as const } : {}),
               })
             } finally {
               creationSettled = true
@@ -428,6 +430,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 if (outcome.kind === 'timeout') {
                   discardRequest()
                   owner.discard = null
+                  if (refusedReply) asksEveryone = true
                   if (refusedReply && !outcome.atDeadline) return null
                   return failed(outcome.atDeadline ? 'deadline' : 'no-responder')
                 }
@@ -452,11 +455,12 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 }
                 assertLive()
                 refusedReply = pending == null
-              } while (refusedReply && waitsForTrusted)
+              } while (refusedReply && (waitsForTrusted || asksEveryone))
             } finally {
               replies.close()
             }
             if (pending == null || 'renewalRequired' in pending) {
+              if (pending == null) asksEveryone = true
               owner.discard?.()
               owner.discard = null
               return pending == null ? null : failed('renewal-required')
@@ -562,11 +566,12 @@ export function createRecovery(params: RecoveryParams): Recovery {
                   if (advanced) {
                     adoptions++
                     state.stranded = false
-                    state.healRequested = false
+                    if (!state.anchorRecoveryPending) state.healRequested = false
                     state.unresolvedRecoveryPublication = false
                     lane.closeEpisode()
                     state.recoveryGeneration++
                     clearRecoveryRetry()
+                    if (state.anchorRecoveryPending) retryRecovery()
                     lane.emitRecovery({ ...base, phase: 'succeeded' })
                   }
                   if (advanced) return { advanced: true }
@@ -579,7 +584,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                   }
                   if (state.recoveryFreshRequested) {
                     clearRecoveryRetry()
-                    state.healRequested = false
+                    if (!state.anchorRecoveryPending) state.healRequested = false
                     return ++refusals >= 3 ? failed('unconfirmed', { advisory: [] }) : null
                   }
                   return failed('unconfirmed', { advisory: [] })
@@ -865,7 +870,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 publishID: deferred.publishID,
                 outcome: 'recovered',
               })
-            state.healRequested = false
+            if (!state.anchorRecoveryPending) state.healRequested = false
             await rebuildEpoch()
             assertLive()
             state.pendingRecoveryClear = record.publishID
@@ -911,6 +916,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
           state.bootstrapHealRequested = false
           state.recoveryGeneration += 1
           clearRecoveryRetry()
+          if (state.anchorRecoveryPending) retryRecovery()
           recoveryBackoff = 1000
           lane.closeEpisode()
           requestAppPull()

@@ -151,6 +151,7 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
   const recoveryWaiters = new Map<string, ReplyWaiter>()
   const pendingReplies = new Map<string, ReturnType<typeof setTimeout>>()
   const answeredRequests = new Map<string, Set<string>>()
+  const publishedReplies = new Set<string>()
   const confirmationWaiters = new Map<string, ConfirmationWaiter>()
   const commitOutcomes = createRecoveryCache<RecoveryCommitOutcome>((outcome) => {
     if (outcome.kind === 'applied') outcome.key.fill(0)
@@ -300,6 +301,12 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     requestID,
     request,
   }: SealAnswerParams): Promise<Uint8Array | undefined> => {
+    if (publishedReplies.has(requestID)) return undefined
+    if (answeredRequests.has(requestID)) {
+      const verified = await port.verifyRecoveryRequest(request)
+      if (verified?.requestID !== requestID) return undefined
+      if (verified.asksEveryone === true) return port.sealGroupInfo(request)
+    }
     if ((await readTrustedResponders(port)) == null)
       return answeredRequests.has(requestID) ? undefined : await port.sealGroupInfo(request)
     return await whenCurrent(async () => {
@@ -312,13 +319,13 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
 
   const handleRecoveryRequest = (request: { requestID: string; request: Uint8Array }): void => {
     const { requestID } = request
+    if (publishedReplies.has(requestID)) return
     if (mls == null || state.rendezvousTopicID == null || state.pendingRecovery != null) return
     if (isLogClosed()) return
     if (pendingReplies.has(requestID)) return
     const port = mls
     const topicID = state.rendezvousTopicID
     const timer = setTimeout(() => {
-      pendingReplies.delete(requestID)
       void (async () => {
         try {
           if (state.pendingRecovery != null || isLogClosed()) return
@@ -332,8 +339,15 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
               payload: encodeRecoveryReply({ requestID, groupInfo }),
             }),
           })
+          publishedReplies.add(requestID)
+          while (publishedReplies.size > ANSWERED_REQUESTS_MAX) {
+            const oldest = publishedReplies.values().next().value
+            if (oldest != null) publishedReplies.delete(oldest)
+          }
         } catch (error) {
           reportOversizedReply('recovery', error)
+        } finally {
+          pendingReplies.delete(requestID)
         }
       })()
     }, getReplyDelayMs())
@@ -506,6 +520,7 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
       pendingLedgerReplies.clear()
       ledgerWaiters.clear()
       answeredRequests.clear()
+      publishedReplies.clear()
     },
   }
 }

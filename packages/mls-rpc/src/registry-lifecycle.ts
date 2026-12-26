@@ -1,5 +1,6 @@
 import {
   MLSErrors,
+  readGroupStateSummary,
   restoreGroupState,
   restoreGroupStateForDeletion,
   serializeGroupState,
@@ -252,7 +253,6 @@ export class RegistryLifecycle<TScope> {
     const { groupID, handle, scope, replace } = params
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     restrictSender(handle)
-    const serialized = serializeGroupState(handle)
     const { row, restored } = await this.loadRow({
       scope,
       groupID,
@@ -262,6 +262,9 @@ export class RegistryLifecycle<TScope> {
     if (row != null && !row.deleted && replace !== true) {
       throw new Error(`GroupHandleRegistry.seed: handle already stored for group ${groupID}`)
     }
+    if (row != null && !row.deleted)
+      handle.retainRecoveryReceipts(readGroupStateSummary(row.serialized).recoveryReceipts)
+    const serialized = serializeGroupState(handle)
     if (row != null && !row.deleted && storedEpoch(row) >= serialized.epoch) {
       throw new GroupHandleConflictError(groupID)
     }

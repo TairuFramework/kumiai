@@ -1,9 +1,8 @@
-import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 
 import type { AppliedCommit } from './classify.js'
 import { isHeadMismatch } from './commit.js'
-import type { GroupMLS } from './crypto.js'
+import type { GroupMLS, RecoveryInstallState } from './crypto.js'
 import { asLogPosition, type LogPosition } from './cursor.js'
 import { PeerErrors } from './error-registry.js'
 import type { HubMux } from './hub-mux.js'
@@ -25,6 +24,7 @@ import {
   openRecoveryRecord as openRecord,
   RecoveryRecordError,
 } from './recovery-record.js'
+import { APP_TOPIC_LABEL } from './topic.js'
 
 export type RecoveryRecordParams = {
   state: PeerState
@@ -58,7 +58,7 @@ export type SettlePendingAnchorParams = {
 
 export type RecoveryRecord = {
   settlePendingAnchor: (params: SettlePendingAnchorParams) => Promise<void>
-  isInstalled: (params: InstalledRecordParams) => Promise<boolean>
+  installState: (params: InstalledRecordParams) => Promise<RecoveryInstallState>
   finishInstalled: (params: InstalledRecordParams) => Promise<void>
   markRecoveryPublished: (
     candidate: RecoveryCandidate,
@@ -154,23 +154,14 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
   const positionOf = ({ record, position }: InstalledRecordParams): LogPosition | null =>
     position ?? (record.position == null ? null : asLogPosition(record.position))
 
-  const isInstalled = async (params: InstalledRecordParams): Promise<boolean> => {
+  const installState = async (params: InstalledRecordParams): Promise<RecoveryInstallState> => {
     const { port, record } = params
-    const position = positionOf(params)
-    if (position == null || record.fingerprint == null) return false
-    const derived = await port.confirmationKey({
-      position,
+    if (positionOf(params) == null) return { kind: 'absent', isCertain: true }
+    return port.recoveryInstallState({
       commitDigest: toB64U(record.identity),
+      epoch: record.attempt.epoch,
+      label: APP_TOPIC_LABEL,
     })
-    if (derived == null) return false
-    try {
-      return (
-        derived.epoch === record.attempt.epoch &&
-        equalBytes(recoveryAdoptionFingerprint(derived.key), record.fingerprint)
-      )
-    } finally {
-      derived.key.fill(0)
-    }
   }
 
   const finishInstalled = async (params: InstalledRecordParams): Promise<void> => {
@@ -191,7 +182,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
       ratchet: async () => {
         state.stranded = false
         state.commitsUnproven = false
-        state.healRequested = false
+        if (!state.anchorRecoveryPending) state.healRequested = false
       },
       identity: {
         epochAfter: record.attempt.epoch,
@@ -228,11 +219,25 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
     assertLive()
     if (record?.position == null) return
     const advance = toB64U(record.identity)
-    const adopted = !record.abandoned && (await isInstalled({ port, record }))
+    const answer = await installState({ port, record })
     assertLive()
-    if (adopted) {
-      await anchorRotation.captureAnchor(advance)
-      return
+    if (record.abandoned) {
+      if (answer.kind === 'current') answer.exported.secret.fill(0)
+      if (answer.kind === 'absent' && !answer.isCertain) return
+    } else {
+      if (answer.kind === 'current') {
+        await anchorRotation.captureAnchor({ advance, exported: answer.exported })
+        return
+      }
+      if (answer.kind === 'overtaken') {
+        await anchorRotation.requireOvertakenRecovery({
+          advance,
+          epochAfter: record.attempt.epoch,
+          rosterBefore: pending.rosterBefore,
+        })
+        return
+      }
+      if (!answer.isCertain) return
     }
     if (pending.advance !== advance || (await port.readEpoch()) !== pending.epochBefore) return
     assertLive()
@@ -278,10 +283,16 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
           state.recoveryResumed = true
           state.unresolvedRecoveryPublication = false
           state.stranded = false
-          state.healRequested = false
+          if (!state.anchorRecoveryPending) state.healRequested = false
           state.recoveryGeneration++
           clearRecoveryRetry()
         }
+        if (
+          !advanced &&
+          (!state.recoveryFreshRequested || state.anchorRecoveryPending) &&
+          (await recoveryJournal.get()) == null
+        )
+          state.unresolvedRecoveryPublication = false
         return advanced
       } catch (error) {
         if (!(error instanceof RecoveryRecordError) && !(error instanceof RecoveryConsistencyError))
@@ -383,9 +394,18 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
       }
       if (successor.kind !== 'found') return false
       const position = asLogPosition(successor.position)
-      const adopted = await isInstalled({ port, record, position })
+      const answer = await installState({ port, record, position })
+      if (answer.kind === 'current') answer.exported.secret.fill(0)
       assertLive()
-      if (!adopted) {
+      if (answer.kind === 'absent') {
+        if (!answer.isCertain)
+          await anchorRotation.requireOvertakenRecovery({
+            advance: toB64U(record.identity),
+            epochAfter: record.attempt.epoch,
+            rosterBefore:
+              state.anchorPending?.rosterBefore ??
+              (await port.rosterEntries()).map((entry) => entry.did),
+          })
         await owed.retainUnadoptedIntent(record, recoveryJournal)
         await recoveryJournal.markAbandoned({ publishID: record.publishID, position })
         abandoned.set(position, record.identity)
@@ -446,7 +466,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
 
   return {
     settlePendingAnchor,
-    isInstalled,
+    installState,
     finishInstalled,
     markRecoveryPublished,
     recoveryPublish,

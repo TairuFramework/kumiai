@@ -8,6 +8,7 @@ export type ConformanceAnchorSlot = {
     epochAfter: number
     admissionsBefore?: Array<string>
     rosterBefore: Array<string>
+    recovery?: true
     forced: boolean
     advance: string
     cursor?: { from: string | null; to: string }
@@ -35,6 +36,7 @@ export function testAnchorStoreConformance(params: AnchorStoreConformanceParams)
         epochAfter: 4,
         rosterBefore: ['alice'],
         admissionsBefore: ['grant'],
+        recovery: true as const,
         forced: true,
         advance: 'digest',
         cursor: { from: null, to: '000000000041' },

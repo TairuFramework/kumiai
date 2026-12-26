@@ -660,3 +660,31 @@ test('recovery adoption waits for an in-flight walker advance', async () => {
   expect(f.applied).toEqual([winner])
   expect(f.mls.snapshot()).toEqual(installed)
 })
+
+test.each([false, true])(
+  'an install found at a later epoch is closed: restart %s',
+  async (restart) => {
+    const f = await recoveryFlowFixture()
+    f.hooks.prepare = async () => {
+      throw new Error('stopped after install')
+    }
+    await expect(f.flow.attempt(f.candidate)).rejects.toThrow('stopped after install')
+    f.hooks.prepare = async () => {}
+    const current = restart ? f.reopen() : f
+    current.params.isAnchorRecoveryNeeded = () => true
+    vi.spyOn(current.mls, 'recoveryInstallState').mockResolvedValue({ kind: 'overtaken' })
+    const position = await current.proofs.position()
+    vi.spyOn(current.proofs, 'position').mockResolvedValue({
+      ...position,
+      epoch: position.epoch + 1,
+    })
+    const replaced = vi.spyOn(current.walker, 'replaceAfterRecovery').mockResolvedValue(undefined)
+    const before = f.order.length
+    expect(await current.flow.resume()).toBe(false)
+    expect(replaced).toHaveBeenCalledWith({ ...position, epoch: position.epoch + 1 })
+    expect(f.journal.record()).toBeNull()
+    expect(await f.journal.abandoned()).toEqual([])
+    expect(f.order.slice(before)).not.toContain('prove')
+    expect(f.freshRequests).toHaveLength(1)
+  },
+)

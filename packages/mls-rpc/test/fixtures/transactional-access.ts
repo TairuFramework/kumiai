@@ -167,6 +167,7 @@ export async function createTransactionalAccess({
         const working = await restore(row)
         let saved = false
         const result = await fn(working, async (current) => {
+          if (current !== working) current.retainRecoveryReceipts(working.recoveryReceipts)
           await store.save({
             expected: row.revision,
             state: serializeGroupState(current).mlsState,
@@ -193,7 +194,9 @@ export async function createTransactionalAccess({
       locked(async () => {
         await store.settled()
         const row = store.snapshot()
-        await guard(await restore(row))
+        const held = await restore(row)
+        await guard(held)
+        next.retainRecoveryReceipts(held.recoveryReceipts)
         await store.save({
           expected: row.revision,
           state: serializeGroupState(next).mlsState,

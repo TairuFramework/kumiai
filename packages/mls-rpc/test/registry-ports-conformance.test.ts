@@ -267,6 +267,7 @@ async function boundAccess(member: RealMember) {
 }
 
 testGroupMLSConformance({
+  lowerEpochRecovery: 'refused',
   overCapHandover: true,
   label: 'createGroupMLS over registry HandleAccess',
   createBoundAdmission: (binding) => createRealBoundAdmission(boundAccess, binding),

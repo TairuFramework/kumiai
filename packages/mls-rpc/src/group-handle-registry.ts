@@ -1,4 +1,4 @@
-import type { GroupHandle, SendAdmission } from '@kumiai/mls'
+import { type GroupHandle, restoreGroupState, type SendAdmission } from '@kumiai/mls'
 import { getLogger } from '@sozai/log'
 
 import type { DecryptFailure } from './encryptor.js'
@@ -25,6 +25,7 @@ import {
   type ReceiveFn,
   type RegistryHandleEvents,
   type ReplaceHandleParams,
+  restrictSender,
   type SeedParams,
   type StateMismatch,
   scheduleTimer,
@@ -320,6 +321,29 @@ export class GroupHandleRegistry<TScope> {
         this.#durableOpen.throwIfUncertainOpen(groupID)
         return fn(handle)
       })
+  }
+
+  isTransactionBound(scope: TScope): boolean {
+    return this.#core.scopes.isTransactionBound(scope)
+  }
+
+  async readCommitted<TValue>({
+    groupID,
+    fn,
+  }: {
+    groupID: string
+    fn: (handle: GroupHandle) => TValue | Promise<TValue>
+  }): Promise<TValue> {
+    const store = await this.#core.scopes.store(this.#core.scopes.base)
+    const row = await store.get(groupID)
+    if (row == null || row.deleted) throw new MissingGroupMLSStateError(groupID)
+    const handle = await restoreGroupState({
+      serialized: row.serialized,
+      crypto: this.#core.crypto,
+      resolveControllerChain: this.#core.resolverFor(this.#core.scopes.base),
+    })
+    restrictSender(handle)
+    return fn(handle)
   }
 
   async isPersistedEpoch(params: IsPersistedEpochParams<TScope>): Promise<boolean> {

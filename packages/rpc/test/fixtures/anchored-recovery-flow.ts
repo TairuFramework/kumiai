@@ -398,6 +398,7 @@ export async function recoveryFlowFixture(
       signal: controller.signal,
     })
     const params = {
+      isAnchorRecoveryNeeded: () => false,
       mls,
       journal,
       proofs,

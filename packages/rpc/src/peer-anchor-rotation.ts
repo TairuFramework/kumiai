@@ -5,7 +5,7 @@ import type { AnchorSlot } from './anchor.js'
 import type { AnchorSlotQueue } from './anchor-slot.js'
 import type { AppLane } from './app-lane.js'
 import { RecoveryRequiredError } from './commit.js'
-import type { GroupMLS, RosterEntry } from './crypto.js'
+import type { ExportSecretResult, GroupMLS, RosterEntry } from './crypto.js'
 import type { LogPosition } from './cursor.js'
 import type { HubMux } from './hub-mux.js'
 import type { CommitCursorStore } from './peer-commit-cursor.js'
@@ -75,7 +75,12 @@ export type ResolveRefusedParams = {
 
 export type AnchorRotation = {
   finishSealBarrier: () => void
-  captureAnchor: (advance?: string) => Promise<void>
+  captureAnchor: (params?: { advance?: string; exported?: ExportSecretResult }) => Promise<void>
+  requireOvertakenRecovery: (params: {
+    advance: string
+    epochAfter: number
+    rosterBefore: Array<string>
+  }) => Promise<void>
   resolveAnchorRotation: (params: ResolveAnchorRotationParams) => Promise<void>
   releaseUnlanded: (params: ReleaseUnlandedParams) => Promise<void>
   resolveRefused: (params: ResolveRefusedParams) => Promise<void>
@@ -102,8 +107,13 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     state.releaseSealBarrier = undefined
   }
 
-  const captureAnchor = async (advance?: string): Promise<void> => {
-    const { secret, epoch } = await crypto.exportSecret({ label: APP_TOPIC_LABEL })
+  const captureAnchor = async (params?: {
+    advance?: string
+    exported?: ExportSecretResult
+  }): Promise<void> => {
+    const advance = params?.advance
+    const { secret, epoch } =
+      params?.exported ?? (await crypto.exportSecret({ label: APP_TOPIC_LABEL }))
     if (state.disposed) return
     if (state.hubIdentity == null)
       for (const name of Object.keys(protocols)) {
@@ -141,10 +151,78 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     state.sealError = new Error('app anchor requires confirmed recovery')
   }
 
+  const requireOvertakenRecovery: AnchorRotation['requireOvertakenRecovery'] = async ({
+    advance,
+    epochAfter,
+    rosterBefore,
+  }) => {
+    const pending = state.anchorPending
+    const record: PendingAnchorRotation = {
+      epochBefore: epochAfter,
+      epochAfter,
+      forced: true,
+      recovery: true,
+      advance,
+      rosterBefore,
+    }
+    if (
+      pending?.advance !== advance ||
+      pending.recovery !== true ||
+      pending.epochBefore !== epochAfter ||
+      pending.epochAfter !== epochAfter
+    ) {
+      const captured = state.anchor
+      await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured, pending: record }) })
+      assertLive()
+    }
+    state.anchorPending = record
+    if (state.sealBarrier == null)
+      state.sealBarrier = new Promise<void>((resolve) => {
+        state.releaseSealBarrier = resolve
+      })
+    requireAnchorRecovery()
+  }
+
   const resolveAnchorRotation = async (params: ResolveAnchorRotationParams): Promise<void> => {
     const { port, knownUnlanded = false, initial = false, landed = false } = params
     if (state.anchorPending == null) return
     const record = params.record ?? state.anchorPending
+    if (record.recovery === true) {
+      const answer = await port.recoveryInstallState({
+        commitDigest: record.advance,
+        epoch: record.epochAfter,
+        label: APP_TOPIC_LABEL,
+      })
+      assertLive()
+      if (answer.kind === 'current') {
+        if (record.advance === state.capturedAdvance) {
+          answer.exported.secret.fill(0)
+          await keepAnchor()
+        } else await captureAnchor({ advance: record.advance, exported: answer.exported })
+        return
+      }
+      if (answer.kind === 'overtaken' || landed) {
+        await requireOvertakenRecovery(record)
+        return
+      }
+      if (!answer.isCertain && initial) {
+        requireAnchorRecovery()
+        return
+      }
+      const epoch = await port.readEpoch()
+      assertLive()
+      if (epoch !== record.epochBefore) {
+        requireAnchorRecovery()
+        return
+      }
+      if (!knownUnlanded && !initial) return
+      if (record.epochAfter === record.epochBefore && !knownUnlanded) {
+        requireAnchorRecovery()
+        return
+      }
+      await keepAnchor()
+      return
+    }
     const epoch = await port.readEpoch()
     assertLive()
     const sameNumber = record.epochAfter === record.epochBefore
@@ -172,7 +250,7 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
       admitted ||
       detectRosterChange({ before: record.rosterBefore, after: roster })
     ) {
-      await captureAnchor(record.advance)
+      await captureAnchor({ advance: record.advance })
     } else {
       await keepAnchor()
     }
@@ -198,6 +276,22 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
   const resolveRefused = async ({ port, advance }: ResolveRefusedParams): Promise<void> => {
     const record = state.anchorPending
     if (state.anchorRecoveryPending || record?.advance !== advance) return
+    if (record.recovery === true) {
+      const answer = await port.recoveryInstallState({
+        commitDigest: record.advance,
+        epoch: record.epochAfter,
+        label: APP_TOPIC_LABEL,
+      })
+      assertLive()
+      if (answer.kind === 'current') {
+        await captureAnchor({ advance, exported: answer.exported })
+        return
+      }
+      if (answer.kind === 'overtaken') {
+        await requireOvertakenRecovery(record)
+        return
+      }
+    }
     const epoch = await port.readEpoch()
     assertLive()
     if (epoch !== record.epochBefore) {
@@ -258,6 +352,7 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
             admissionsBefore: admissionsOf(entriesBefore),
             forced: identity.forced,
             advance: identity.advance,
+            ...(identity.recovery === true ? { recovery: true as const } : {}),
             ...(floorPosition != null && identity.recovery !== true
               ? { cursor: { from: commitCursor.readPosition(), to: floorPosition } }
               : {}),
@@ -312,6 +407,7 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
   return {
     finishSealBarrier,
     captureAnchor,
+    requireOvertakenRecovery,
     resolveAnchorRotation,
     releaseUnlanded,
     resolveRefused,

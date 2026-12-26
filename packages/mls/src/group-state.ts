@@ -43,6 +43,7 @@ export type SerializedGroupState = {
 }
 
 export type GroupStateSummary = {
+  recoveryReceipts: Array<Uint8Array>
   groupID: Uint8Array
   epoch: bigint
   treeHash: Uint8Array
@@ -51,7 +52,10 @@ export type GroupStateSummary = {
 export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
   const state = decodeState(serialized.mlsState)
   checkSerializedEpoch(serialized, state)
-  return stateSummary(state.state)
+  return {
+    ...stateSummary(state.state),
+    recoveryReceipts: state.recoveryReceipts.map((receipt) => receipt.slice()),
+  }
 }
 
 export type DeserializedGroupState = {

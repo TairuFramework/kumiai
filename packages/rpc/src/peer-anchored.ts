@@ -512,6 +512,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           }),
         )
       },
+      isAnchorRecoveryNeeded: () => state.anchorRecoveryPending,
       retainUnadoptedIntent: (record) => owed.retainUnadoptedIntent(record, recoveryJournal),
       releaseAnchor: (record) =>
         anchorRotation.resolveRefused({ port, advance: toB64U(record.identity) }),
@@ -528,7 +529,6 @@ export function createAnchored(params: AnchoredParams): Anchored {
           },
         })
         state.stranded = false
-        state.anchorRecoveryPending = false
       },
       prepare,
       checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),

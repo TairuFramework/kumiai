@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import { sha256 } from '@noble/hashes/sha2.js'
 import type { Now } from '@sozai/runtime'
 
 import { advanceTokenSet, citedTokenDigests, tokenSetOf } from './capability-tokens.js'
@@ -69,6 +70,7 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     crypto: options?.crypto,
     yield: params.yield,
     state,
+    recoveryReceipts: [],
     capabilityTokens: tokenSetOf(capabilityTokens),
     credential,
     context,
@@ -210,6 +212,8 @@ export async function joinGroupExternal(
     crypto: options?.crypto,
     yield: params.yield,
     state: newState,
+    recoveryReceipts: [sha256(commitMessage)],
+    joinReceipt: sha256(commitMessage),
     capabilityTokens: tokenSetOf([...capabilityTokens, ...(options?.capabilityTokens ?? [])]),
     credential,
     context,
@@ -226,6 +230,7 @@ export async function joinGroupExternal(
     crypto: options?.crypto,
     yield: params.yield,
     state: sourceState,
+    recoveryReceipts: [],
     capabilityTokens: tokenSetOf(capabilityTokens),
     credential,
     context: await resolveMLSContext(options, anchor),
