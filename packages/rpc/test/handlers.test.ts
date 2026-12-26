@@ -42,7 +42,12 @@ describe('adaptBusHandlers', () => {
     })
     const { compute } = requestHandlers
     if (compute === undefined) throw new Error('compute handler missing')
-    await expect(Promise.resolve(compute({ prm: 'not-a-number', context: {} }))).rejects.toThrow()
+    const failure = await Promise.resolve(compute({ prm: 'not-a-number', context: {} })).catch(
+      (error: unknown) => error,
+    )
+    expect(failure).toEqual(new Error('Invalid input'))
+    expect(failure).not.toHaveProperty('cause')
+    expect(failure).not.toHaveProperty('value')
   })
 
   test('accepts a request whose param passes validation', async () => {
@@ -59,11 +64,7 @@ describe('adaptBusHandlers', () => {
 
   test('drops an event whose data fails validation and never calls the handler', async () => {
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {})
-    onTestFinished(() => {
-      const calls = diagnostic.mock.calls
-      diagnostic.mockRestore()
-      expect(calls.length).toBeGreaterThan(0)
-    })
+    onTestFinished(() => diagnostic.mockRestore())
     const handler = vi.fn()
     const { events } = adaptBusHandlers({
       protocol: protocol as never,
@@ -71,6 +72,9 @@ describe('adaptBusHandlers', () => {
     })
     await events.emit('notify', { data: { id: 123 }, senderDID: 'did:x' })
     expect(handler).not.toHaveBeenCalled()
+    expect(diagnostic.mock.calls).toEqual([
+      [expect.stringMatching(/Dropped invalid event "notify"$/)],
+    ])
   })
 
   test('delivers a valid event to the handler with the authenticated sender', async () => {
@@ -103,6 +107,28 @@ describe('adaptBusHandlers', () => {
     if (compute === undefined) throw new Error('compute handler missing')
     await Promise.resolve(compute({ prm: 1, context: { signal: controller.signal } }))
     expect(seen).toBe(controller.signal)
+  })
+
+  test('refuses a value whose schema cannot be compiled, with a report of its procedure', async () => {
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onTestFinished(() => diagnostic.mockRestore())
+    const handler = vi.fn()
+    const { requestHandlers } = adaptBusHandlers({
+      protocol: {
+        compute: {
+          type: 'request',
+          param: { type: 'object', properties: { id: { $ref: '#/definitions/missing' } } },
+        },
+      },
+      handlers: { compute: handler },
+    })
+    await expect(async () => requestHandlers.compute?.({ prm: {}, context: {} })).rejects.toThrow(
+      'Invalid input',
+    )
+    expect(handler).not.toHaveBeenCalled()
+    expect(diagnostic).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('Could not check the param of the request "compute"'),
+    )
   })
 
   test('events is an EventEmitter', () => {

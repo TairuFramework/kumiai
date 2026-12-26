@@ -5,6 +5,7 @@ import { createRuntime, type Runtime } from '@sozai/runtime'
 import { buildEventMessage } from './event-frame.js'
 import { sendWhile } from './send-condition.js'
 import type { BroadcastMessage } from './transport.js'
+import { type AcceptReply, isAcceptedReply } from './utils.js'
 
 export type RequestData = { kind: 'req'; rid: string; prm: unknown; gather?: boolean }
 export type ReplyData = { kind: 'res'; rid: string; ok?: unknown; err?: string }
@@ -26,8 +27,16 @@ export type BroadcastClientParams = {
 
 const DEFAULT_TIMEOUT_MS = 5000
 
+type ReceivedReply = { kind: 'res'; rid: string; ok?: unknown; err?: string | null }
+
+function isReply(value: unknown): value is ReceivedReply {
+  if (typeof value !== 'object' || value == null) return false
+  const { kind, rid, err } = value as Record<string, unknown>
+  return kind === 'res' && typeof rid === 'string' && (err == null || typeof err === 'string')
+}
+
 type PendingEntry = {
-  collect: (reply: ReplyData, senderDID: string) => void
+  collect: (reply: ReceivedReply, senderDID: string) => void
   onDispose: () => void
 }
 
@@ -46,11 +55,13 @@ export type BroadcastClientRequestParams = {
   prc: string
   prm?: unknown
   signal?: AbortSignal
+  acceptReply?: AcceptReply
 } & RequestOptions
 
 export type BroadcastClientGatherParams = {
   prc: string
   prm?: unknown
+  acceptReply?: AcceptReply
 } & GatherOptions
 
 export class BroadcastClient extends Disposer {
@@ -82,15 +93,15 @@ export class BroadcastClient extends Disposer {
       if (payload?.typ !== 'ctrl') {
         continue
       }
-      const data = payload.data as Partial<ReplyData> | undefined
-      if (data?.kind !== 'res' || typeof data.rid !== 'string') {
+      const { data } = payload
+      if (!isReply(data)) {
         continue
       }
       const senderDID = (msg as { senderDID?: unknown }).senderDID
       if (typeof senderDID !== 'string' || senderDID === '') {
         continue
       }
-      this.#pending.get(data.rid)?.collect(data as ReplyData, senderDID)
+      this.#pending.get(data.rid)?.collect(data, senderDID)
     }
   }
 
@@ -149,6 +160,7 @@ export class BroadcastClient extends Disposer {
             }
             return
           }
+          if (!isAcceptedReply(options.acceptReply, reply.ok)) return
           cleanup()
           resolve(reply.ok)
         },
@@ -197,6 +209,7 @@ export class BroadcastClient extends Disposer {
           if (settled || reply.err != null || seen.has(senderDID)) {
             return
           }
+          if (!isAcceptedReply(options.acceptReply, reply.ok)) return
           seen.add(senderDID)
           const gathered = { senderDID, value: reply.ok }
           replies.push(gathered)
