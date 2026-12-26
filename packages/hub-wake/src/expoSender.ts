@@ -8,7 +8,20 @@ export type ExpoSenderParams = {
   placeholderTitle?: string
 }
 
-type ExpoTicket = { status?: string; details?: { error?: string } }
+type ExpoTicket = { status: string; details?: { error?: unknown } | null }
+
+function isExpoTicket(value: unknown): value is ExpoTicket {
+  if (typeof value !== 'object' || value === null) return false
+  const { status, details } = value as Record<string, unknown>
+  return typeof status === 'string' && (details == null || typeof details === 'object')
+}
+
+function readTicket(payload: unknown): ExpoTicket | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined
+  const { data } = payload as Record<string, unknown>
+  const ticket: unknown = Array.isArray(data) ? data[0] : undefined
+  return isExpoTicket(ticket) ? ticket : undefined
+}
 
 const EXPO_ENDPOINT = 'https://exp.host/--/api/v2/push/send'
 
@@ -37,8 +50,8 @@ export function createExpoSender(params: ExpoSenderParams = {}): WakeSender {
           }),
         })
         if (!response.ok) return 'retry'
-        const payload = (await response.json()) as { data?: Array<ExpoTicket> } | null
-        const ticket = payload?.data?.[0]
+        const payload: unknown = await response.json()
+        const ticket = readTicket(payload)
         if (ticket?.status === 'ok') return 'delivered'
         if (ticket?.details?.error === 'DeviceNotRegistered') return 'gone'
         return 'retry'

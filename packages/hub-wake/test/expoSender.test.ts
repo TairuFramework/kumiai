@@ -130,6 +130,23 @@ describe('createExpoSender', () => {
     await expect(sender.send({ registration, body })).resolves.toBe('retry')
   })
 
+  test.each([
+    ['a ticket without a status', { data: [{ details: { error: 'DeviceNotRegistered' } }] }],
+    ['a list of tickets that is text', { data: 'DeviceNotRegistered' }],
+    ['an empty list of tickets', { data: [] }],
+  ])('%s keeps the registration', async (_label, payload) => {
+    const { calls, fetchImpl } = jsonFetch(payload)
+    const sender = createExpoSender({ runtime: createRuntime({ fetch: fetchImpl }) })
+    await expect(sender.send({ registration, body })).resolves.toBe('retry')
+    expect(calls).toHaveLength(1)
+  })
+
+  test('a ticket with null details is read by its status', async () => {
+    const { fetchImpl } = jsonFetch({ data: [{ status: 'ok', details: null }] })
+    const sender = createExpoSender({ runtime: createRuntime({ fetch: fetchImpl }) })
+    await expect(sender.send({ registration, body })).resolves.toBe('delivered')
+  })
+
   test('a thrown network error is retry, not gone and not an exception', async () => {
     const sender = createExpoSender({
       runtime: createRuntime({
