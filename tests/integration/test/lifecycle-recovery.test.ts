@@ -449,6 +449,8 @@ test('a responder floor refusal discards the candidate, requires renewal and inv
     identity: s.bob,
     access: s.access,
     mls: s.mls,
+    timeoutMs: 1000,
+    deadlineMs: 10_000,
     onRecovery: (event) => {
       events.push(event)
     },
