@@ -10,6 +10,7 @@ import type {
   GroupHandle,
   RemoveMemberParams,
 } from '@kumiai/mls'
+import type { RecoveryBinding } from '@kumiai/mls-rpc'
 import type {
   AppDeliveryStalled,
   ControllerSigner,
@@ -52,6 +53,7 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
     dialURL: string
     signal: AbortSignal
   }) => ReturnType<AuthenticatedHubParams['createTransport']>
+  controllers?: { renew?: RecoveryBinding }
   controllerSigner?: ControllerSigner
   identity: MultiKeyIdentity
   storage: DeviceStorage<TScope>
@@ -89,6 +91,11 @@ export type PrepareJoinParams = {
     capabilityTokens?: Array<string>
     controllerLog?: ControllerLog
   }
+}
+export type RenewBindingParams = {
+  binding: ControllerBinding
+  capabilityTokens?: Array<string>
+  controllerLog?: ControllerLog
 }
 export type InviteParams = {
   controllerLog?: ControllerLog
@@ -166,6 +173,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   remove(memberDID: string, params?: RemoveParams): Promise<void>
   commitLedger(params: DeviceLedgerCommitParams): Promise<void>
   commit(params: DeviceCommitParams): Promise<void>
+  renewBinding(params: RenewBindingParams): Promise<void>
   tunnel<Tunnel extends ProtocolDefinition>(
     params: OpenTunnelRequest,
   ): Promise<ClientTransportOf<Tunnel>>

@@ -122,6 +122,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       entrySlot,
       runtime: device.runtime,
       onControllerChains: access.controllerChains,
+      recoveryBinding: device.controllers?.renew,
     }),
     appOutbox:
       params.onUnproven == null ? ports.appOutbox : watchOutbox(ports.appOutbox, params.onUnproven),

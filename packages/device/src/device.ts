@@ -23,7 +23,7 @@ import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
-import { createHostCalls, trackHooks } from './host-calls.js'
+import { createHostCalls, trackControllers, trackHooks } from './host-calls.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
 import { createHubMover } from './hub-move.js'
@@ -47,7 +47,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   input: CreateDeviceParams<TScope, Protocols>,
 ): Promise<Device<Protocols>> {
   const hookCalls = createHostCalls()
-  const params = { ...input, hooks: trackHooks({ calls: hookCalls, hooks: input.hooks }) }
+  const params = {
+    ...input,
+    hooks: trackHooks({ calls: hookCalls, hooks: input.hooks }),
+    controllers: trackControllers({ calls: hookCalls, controllers: input.controllers }),
+  }
   for (const name of Object.keys(params.protocols)) {
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
       throw DeviceErrors.create('PROTOCOL_RESERVED', { message: `Reserved protocol: ${name}` })
@@ -362,6 +366,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     const runtime = runtimes.get(groupID)
     runtime?.tunnels?.epochChanged(changes)
     runtime?.recovery?.epochChanged()
+    commits.get(groupID)?.changed()
     load.epochChanged(groupID)
     if (runtime?.recovery?.state().recovery === 'stranded') runtime.reconcile()
   })

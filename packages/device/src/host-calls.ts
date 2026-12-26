@@ -1,3 +1,5 @@
+import type { RecoveryBinding } from '@kumiai/mls-rpc'
+
 import type { DeviceHooks } from './device-types.js'
 
 export type HostCalls = {
@@ -33,4 +35,17 @@ export function trackHooks<TScope>({
     commitLost: (tx, commit) => calls.run(() => hooks?.commitLost?.(tx, commit)),
     forgotten: (tx, groupID) => calls.run(() => hooks?.forgotten?.(tx, groupID)),
   }
+}
+
+export function trackControllers({
+  calls,
+  controllers,
+}: {
+  calls: HostCalls
+  controllers?: { renew?: RecoveryBinding }
+}): { renew?: RecoveryBinding } | undefined {
+  const renew = controllers?.renew
+  return controllers == null
+    ? undefined
+    : { renew: renew == null ? undefined : (request) => calls.run(() => renew(request)) }
 }

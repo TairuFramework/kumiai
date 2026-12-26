@@ -66,11 +66,15 @@ export async function controllerFixture() {
     member,
     kind,
     manager = first,
+    expires,
   }: {
     member: TeamMember
     kind: BindingKind
     manager?: typeof first
+    expires?: number
   }): Promise<{ binding: ControllerBinding; capabilityTokens: Array<string> }> => {
+    const issuedAt = Date.now()
+    const now = () => issuedAt
     const base = { id: controllerID, head: chainHead }
     if (kind === 'membership') {
       const pin =
@@ -80,16 +84,16 @@ export async function controllerFixture() {
             ? second
             : await addManager(member)
       return {
-        binding: { ...base, member: { add: pin.add, g: 0 }, iat: Math.floor(Date.now() / 1000) },
+        binding: { ...base, member: { add: pin.add, g: 0 }, iat: Math.floor(issuedAt / 1000) },
         capabilityTokens: [],
       }
     }
-    const exp = Math.floor(Date.now() / 1000) + 3600
+    const exp = expires ?? Math.floor(issuedAt / 1000) + 3600
     const parent =
       kind === 'delegated'
         ? await mintTrustedGrant({
             signer: await signer(),
-            now: Date.now,
+            now,
             controllerID,
             audience: intermediary.identity.id,
             leafKey: intermediary.identity.writeKey.publicKey,
@@ -104,7 +108,7 @@ export async function controllerFixture() {
           : manager.member.identity
     const token = await mintLeafCapability({
       signer: grantSigner,
-      now: Date.now,
+      now,
       controllerID,
       audience: member.identity.id,
       leafKey: member.identity.writeKey.publicKey,
@@ -117,7 +121,7 @@ export async function controllerFixture() {
         ? undefined
         : await mintTrustedGrant({
             signer: await signer(),
-            now: Date.now,
+            now,
             controllerID,
             audience: member.identity.id,
             leafKey: member.identity.writeKey.publicKey,
@@ -141,11 +145,21 @@ export async function controllerFixture() {
 
 export async function createControllerTeam({
   kinds = ['controller', 'management', 'membership'],
+  managers = false,
+  directGrantsOnly,
 }: {
   kinds?: Array<BindingKind>
+  managers?: boolean
+  directGrantsOnly?: boolean
 } = {}) {
   const f = await controllerFixture()
-  const members = await Promise.all(kinds.map(() => f.addMember()))
+  const members = await Promise.all(
+    kinds.map((_, index) =>
+      managers && index < 2
+        ? Promise.resolve(index === 0 ? f.first.member : f.second.member)
+        : f.addMember(),
+    ),
+  )
   const bindings = []
   for (const [index, member] of members.entries()) {
     const kind = kinds[index]
@@ -161,7 +175,7 @@ export async function createControllerTeam({
   const creatorGroup = await creatorDevice.createGroup({
     hub: teamURL,
     anchored: false,
-    controller: { ...binding, log: f.log },
+    controller: { ...binding, log: f.log, directGrantsOnly },
   })
   const groups = [creatorGroup]
   await active(creatorGroup)

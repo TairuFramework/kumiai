@@ -36,7 +36,9 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
   reconcile(): void
-  commit<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
+  commit<TValue>(
+    fn: (peer: GroupPeer<Protocols>, signal: AbortSignal) => Promise<TValue>,
+  ): Promise<TValue>
   stop(error?: unknown, options?: StopRuntimeOptions): Promise<void>
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
@@ -111,7 +113,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
     return peer
   }
   const call = async <TValue>(
-    fn: (peer: GroupPeer<Protocols>) => Promise<TValue>,
+    fn: (peer: GroupPeer<Protocols>, signal: AbortSignal) => Promise<TValue>,
     prepare?: () => Promise<void>,
   ): Promise<TValue> => {
     if (stopping != null) throw refusal
@@ -124,7 +126,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       } catch (error) {
         throw work.signal.aborted ? refusal : error
       }
-      return await raceSignal(fn(current), work.signal)
+      return await raceSignal(fn(current, work.signal), work.signal)
     })
   }
   const runtime: GroupRuntime<Protocols> = {
