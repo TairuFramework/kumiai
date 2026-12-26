@@ -38,6 +38,7 @@ test('signed invites authenticate all body bytes, recipient and embedded inviter
   const recipient = await identity()
   const body = {
     groupID: 'group',
+    controller: 'did:kokuin:controller',
     anchored: false,
     hubURL: 'https://hub.example/',
     hubServerDID: inviter.id,
@@ -79,6 +80,7 @@ test('all signed fields, lengths, versions and trailing bytes are checked', asyn
   const recipient = await identity()
   const body = {
     groupID: 'group',
+    controller: 'did:kokuin:controller',
     anchored: false,
     hubURL: 'https://hub.example/',
     hubServerDID: inviter.id,
@@ -119,6 +121,7 @@ test('all signed fields, lengths, versions and trailing bytes are checked', asyn
   const text = new TextDecoder().decode(encoded.subarray(bodyOffset))
   const substitutions = [
     ['"groupID":"group"', '"groupID":"other"'],
+    ['did:kokuin:controller', 'did:kokuin:other'],
     ['"anchored":false', '"anchored":true'],
     ['https://hub.example/', 'https://else.example/'],
     ['"hubStoreID":"store"', '"hubStoreID":"other"'],
@@ -144,6 +147,7 @@ test('invite tokens require their domain and the write signing purpose', async (
   const recipient = await identity()
   const body = {
     groupID: 'group',
+    controller: 'did:kokuin:controller',
     anchored: false,
     hubURL: 'https://hub.example/',
     hubServerDID: inviter.id,
@@ -206,6 +210,7 @@ test('a new verifier process reads a second invite with its embedded document', 
   const recipient = await identity()
   const body = {
     groupID: 'group',
+    controller: 'did:kokuin:controller',
     anchored: false,
     hubURL: 'https://hub.example/',
     hubServerDID: inviter.id,

@@ -5,9 +5,12 @@ import type { AuthenticatedHubParams, HubLikeEvent } from '@kumiai/hub-client'
 import type {
   CommitInviteResult,
   CommitLedgerEntriesResult,
+  ControllerBinding,
+  CreateGroupParams,
   GroupHandle,
   RemoveMemberParams,
 } from '@kumiai/mls'
+import type { RecoveryBinding } from '@kumiai/mls-rpc'
 import type {
   AppDeliveryStalled,
   ControllerSigner,
@@ -27,6 +30,8 @@ import type { PresenceProfile } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 import type { DeviceStorage } from './storage.js'
 import type { OpenTunnelRequest, TunnelDefinitions } from './tunnel-types.js'
+
+type ControllerLog = NonNullable<CreateGroupParams['controllerLog']>
 
 export type DeviceProtocols = Record<string, GroupProtocolDefinition>
 export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
@@ -48,6 +53,7 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
     dialURL: string
     signal: AbortSignal
   }) => ReturnType<AuthenticatedHubParams['createTransport']>
+  controllers?: { renew?: RecoveryBinding }
   controllerSigner?: ControllerSigner
   identity: MultiKeyIdentity
   storage: DeviceStorage<TScope>
@@ -59,23 +65,47 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   hooks?: DeviceHooks<TScope>
   logger?: Logger
 }
+export type DeviceGroupController = {
+  binding: ControllerBinding
+  log: ControllerLog
+  capabilityTokens?: Array<string>
+  leafLifetime?: number
+  trustedGrantLifetime?: number
+  directGrantsOnly?: boolean
+}
 export type CreateDeviceGroupParams = (
-  | { hub: string; anchored?: boolean; creatorManaged?: never }
-  | { hub: string; anchored: false; creatorManaged: true }
-  | { hub?: never; anchored?: false; creatorManaged?: true }
+  | { hub: string; anchored?: boolean; creatorManaged?: never; controller?: never }
+  | { hub: string; anchored: false; creatorManaged?: true; controller?: never }
+  | { hub?: never; anchored?: false; creatorManaged?: true; controller?: never }
+  | { hub?: string; anchored: false; creatorManaged?: never; controller: DeviceGroupController }
+  | { hub?: never; anchored?: false; creatorManaged?: never; controller: DeviceGroupController }
 ) & {
   groupID?: string
   ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
   appData?: Uint8Array
 }
 export type DeviceControllerChains = NonNullable<PendingCommit['controllerChains']>
+export type PrepareJoinParams = {
+  controller?: {
+    binding: ControllerBinding
+    capabilityTokens?: Array<string>
+    controllerLog?: ControllerLog
+  }
+}
+export type RenewBindingParams = {
+  binding: ControllerBinding
+  capabilityTokens?: Array<string>
+  controllerLog?: ControllerLog
+}
 export type InviteParams = {
+  controllerLog?: ControllerLog
   controllerChains?: DeviceControllerChains
   permission?: 'admin' | 'member'
   ledgerEntries?: Array<string>
   appData?: Uint8Array
 }
 export type InviteDetails = {
+  controller?: string
   groupID: string
   inviter: string
   anchored: boolean
@@ -143,6 +173,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   remove(memberDID: string, params?: RemoveParams): Promise<void>
   commitLedger(params: DeviceLedgerCommitParams): Promise<void>
   commit(params: DeviceCommitParams): Promise<void>
+  renewBinding(params: RenewBindingParams): Promise<void>
   tunnel<Tunnel extends ProtocolDefinition>(
     params: OpenTunnelRequest,
   ): Promise<ClientTransportOf<Tunnel>>
@@ -191,7 +222,7 @@ export type Device<Protocols extends DeviceProtocols> = {
   group(groupID: string): DeviceGroup<Protocols> | undefined
   failedGroups(): Array<{ groupID: string; error: unknown }>
   createGroup(params?: CreateDeviceGroupParams): Promise<DeviceGroup<Protocols>>
-  prepareJoin(): Promise<{ requestID: string; request: Uint8Array }>
+  prepareJoin(params?: PrepareJoinParams): Promise<{ requestID: string; request: Uint8Array }>
   cancelJoin(requestID: string): Promise<void>
   readInvite(invite: Uint8Array): Promise<InviteDetails>
   join(invite: Uint8Array): Promise<DeviceGroup<Protocols>>

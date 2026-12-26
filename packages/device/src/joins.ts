@@ -3,6 +3,7 @@ import { normalizeDID } from '@kokuin/token'
 import {
   createKeyPackageBundle,
   encodeGroupAnchor,
+  LeafBindingError,
   processWelcome,
   readGroupStateSummary,
   readHubAnchorKeys,
@@ -14,7 +15,12 @@ import { fromUTF, toB64U } from '@sozai/codec'
 
 import { createCommitReceipt } from './commit-journal.js'
 import { refuseAnchored } from './creator-managed.js'
-import type { CreateDeviceParams, DeviceProtocols, InviteDetails } from './device-types.js'
+import type {
+  CreateDeviceParams,
+  DeviceProtocols,
+  InviteDetails,
+  PrepareJoinParams,
+} from './device-types.js'
 import {
   decodePendingBundle,
   encodePendingBundle,
@@ -50,11 +56,31 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
   const verify = (bytes: Uint8Array) =>
     verifyInvite({ bytes, recipient: device.identity.id, crypto: device.crypto })
   return {
-    prepare: async () => {
+    prepare: async (input: PrepareJoinParams = {}) => {
+      const controller = input.controller
+      if (controller != null && storage.resolveControllerChain == null)
+        throw DeviceErrors.create('CONTROLLER_CHAINS_MISSING', {
+          message: 'Controller key packages require storage.resolveControllerChain',
+        })
       const bundle = await createKeyPackageBundle({
         identity: device.identity,
         now: device.runtime.now,
         crypto: device.crypto,
+        controller: controller?.binding,
+        capabilityTokens: controller?.capabilityTokens ?? [],
+        controllerLog: controller?.controllerLog,
+        resolveControllerChain: storage.resolveControllerChain?.(storage.base),
+      }).catch((cause: unknown) => {
+        if (
+          cause instanceof LeafBindingError &&
+          cause.detail === 'member-unavailable' &&
+          controller?.controllerLog == null
+        )
+          throw DeviceErrors.create('CONTROLLER_LOG_MISSING', {
+            message: 'This controller binding requires a controller log',
+            cause,
+          })
+        throw cause
       })
       const request = encodeRequest(bundle.publicPackage)
       const requestID = toB64U(device.runtime.getRandomValues(new Uint8Array(24)))
@@ -75,6 +101,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
       const { body } = await verify(bytes)
       return {
         groupID: body.groupID,
+        ...(body.controller === undefined ? {} : { controller: body.controller }),
         inviter: body.inviter,
         anchored: body.anchored,
         hubURL: (device.addresses ?? createHubAddresses()).canonical(body.hubURL),
@@ -127,12 +154,21 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
       signal?.throwIfAborted()
       const summary = readGroupStateSummary(serializeGroupState(group))
       const anchored = readHubAnchorKeys(group.anchor) != null
+      const controller = group.anchor.controller
+      const inviterController = group.bindingOfDID(body.inviter)?.controller
+      const inviterAllowed =
+        controller == null
+          ? group.roster.roles.get(normalizeDID(body.inviter)) === 'admin'
+          : inviterController != null &&
+            normalizeDID(inviterController) === normalizeDID(controller)
       if (
         !equalBytes(summary.groupID, fromUTF(body.groupID)) ||
         group.groupID !== body.groupID ||
         anchored !== body.anchored ||
         group.findMemberLeafIndex(body.inviter) == null ||
-        group.roster.roles.get(normalizeDID(body.inviter)) !== 'admin'
+        !inviterAllowed ||
+        (body.controller != null &&
+          (controller == null || normalizeDID(body.controller) !== normalizeDID(controller)))
       )
         throw DeviceErrors.create('WELCOME_MISMATCH', { message: 'Welcome differs from invite' })
       if (anchored && group.anchor.creatorManaged === true) refuseAnchored()
@@ -191,10 +227,11 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
               throw new HubStoreMismatchError(body.groupID)
             const ports = await storage.group(tx, body.groupID)
             const entry = await ports.commitJournal.get()
-            const receipts = [...current.receipts]
+            const receipts = current.receipts.filter((receipt) => receipt.kind !== 'renew')
             if (
               entry != null &&
               entry.refused !== true &&
+              entry.kind !== 'renew' &&
               !receipts.some((receipt) => receipt.publishID === entry.publishID)
             ) {
               const receipt = createCommitReceipt({

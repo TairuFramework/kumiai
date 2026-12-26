@@ -62,6 +62,9 @@ export const DeviceErrors = defineErrors('KM', {
   HUB_RECEIVE_ENDED: 'outcomeUnknown',
 
   CONTROLLER_SIGNER_MISSING: 'invalid',
+  CONTROLLER_CHAINS_MISSING: 'invalid',
+  CONTROLLER_LOG_MISSING: 'invalid',
+  RENEWAL_LOG_REFUSED: 'unsupported',
   COMMIT_DENIED: 'denied',
   COMMIT_CANDIDATE_MISMATCH: 'invalid',
   COMMIT_ADMIN_REMOVAL: 'invalid',
