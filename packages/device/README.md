@@ -493,9 +493,12 @@ A failed forget keeps the old membership and settles its renewal after restartin
 `controllers.renew` is the optional recovery binding callback. It receives the group ID, controller ID, current binding,
 and the recorded controller head and generation. Return `{ binding, capabilityTokens }`, or `null` to leave recovery at `health().recovery === 'renewalRequired'`.
 The callback must answer promptly. While it runs, commands of this group wait and `catchUp` is refused on the whole device.
+The group cannot learn of its removal by another member until the callback answers, so that removal does not end the wait.
 Return `null` when no answer is available, then call `renewBinding` later or return a binding on a later `recover()`.
 Stopping the group ends the wait and ignores a late answer or rejection. The callback runs as tracked app code;
 it must not call device or group commands. Groups without a controller never call it.
+After the group restarts, the callback can be called again while an earlier call is still open, and the earlier answer is ignored.
+Share one request per group and controller when asking a user or a management device.
 Recovery authorisation is still decided by MLS and its RPC adapter. There are no app callbacks to authorise requesters or recovery candidates.
 
 After a recovery, `kumiai.device` entries with operation `log`, and `clock` entries without an attestation, that only the old state had

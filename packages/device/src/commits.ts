@@ -591,6 +591,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             }))
           )
             throw new GroupRecordConflictError(groupID)
+          if (record.kind === 'renew' && !missing)
+            storage.onCommit(tx, () =>
+              claims.observe({ record: receipt.journal, evidence: { state: 'installed' } }),
+            )
         })
         claims.wake()
         lost ||= record.kind !== 'renew' && missing && caller?.(receipt.journal) === true
@@ -779,19 +783,23 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     } catch {}
     const outcome = claims.decide(claim, stored)
     if (outcome.state === 'lost' && claim.records.at(-1)?.ended) {
-      const installed = await registry.registry.readHandle({
-        groupID,
-        fn: (handle) =>
-          claim.records.some((attempt) => {
-            if (!attempt.ended) return false
-            const renewal = decodeCommitRecord(attempt.record).renewal
-            return (
-              renewal != null &&
-              isSameBinding(handle.bindingOfDID(device.identity.id), renewal.binding)
-            )
-          }),
-      })
-      if (installed) return { state: 'installed' as const }
+      try {
+        const installed = await registry.registry.readHandle({
+          groupID,
+          fn: (handle) =>
+            claim.records.some((attempt) => {
+              if (!attempt.ended) return false
+              const renewal = decodeCommitRecord(attempt.record).renewal
+              return (
+                renewal != null &&
+                isSameBinding(handle.bindingOfDID(device.identity.id), renewal.binding)
+              )
+            }),
+        })
+        if (installed) return { state: 'installed' as const }
+      } catch {
+        return { state: 'wait' as const, reconcile: true }
+      }
     }
     return outcome
   }

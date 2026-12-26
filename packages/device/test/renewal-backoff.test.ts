@@ -1,16 +1,73 @@
 import { HubClientErrors } from '@kumiai/hub-client'
 import { HubErrors } from '@kumiai/hub-protocol'
-import { serializeGroupState } from '@kumiai/mls'
+import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import { type JournalEntry, PeerErrors, type PendingCommit } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
-import { encodeCommitRecord } from '../src/commit-record.js'
+import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
 import { createGroupRuntime } from '../src/group-runtime.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 import { createControllerTeam } from './fixtures/controller-team.js'
 import { renewalFixture } from './fixtures/renewal.js'
 
 const pause = (delay: number) => new Promise<void>((resolve) => setTimeout(resolve, delay))
+
+test('a failed ended-binding read waits for the renewal delay before reading again', async () => {
+  const f = await renewalFixture()
+  const readHandle = f.registry.registry.readHandle.bind(f.registry.registry)
+  let failing = true
+  let reads = 0
+  f.peer.commit = async ({ build }) => {
+    const built = await build()
+    await f.put(built)
+    await f.registry.replaceRecovery({
+      groupID: f.group.groupID,
+      handle: await restoreGroupState({
+        serialized: decodeCommitRecord(built.journal).candidate,
+        resolveControllerChain: f.storage.resolveControllerChain?.(f.storage.base),
+      }),
+    })
+    await f.commits.journal.clear({ publishID: 'attempt-1', outcome: 'recovered' })
+    await f.member.write(f.group.groupID, { receipts: [] })
+    vi.spyOn(f.registry.registry, 'readHandle').mockImplementation(async (params) => {
+      reads++
+      if (failing) throw new Error('storage read failed')
+      return readHandle(params)
+    })
+    return {}
+  }
+  vi.useFakeTimers()
+  let done = false
+  const checked = f.commits.renew({ peer: f.peer, params: f.params, signal: f.signal.signal }).then(
+    () => {
+      done = true
+      return 'installed'
+    },
+    (error: unknown) => {
+      done = true
+      return error
+    },
+  )
+  try {
+    await f.commits.drained()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads).toBe(1)
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(249)
+    expect(reads).toBe(1)
+    failing = false
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await checked).toBe('installed')
+    expect(reads).toBe(2)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    failing = false
+    f.signal.abort(new Error('test ended'))
+    await checked
+    await f.commits.drained()
+    vi.useRealTimers()
+  }
+})
 
 test.each(['HUB_UNREACHABLE', 'RATE_LIMITED'] as const)(
   'a renewal backs off failed hub reads: %s',

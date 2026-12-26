@@ -1001,3 +1001,63 @@ test.each([true, false])(
     expect(f.lost).toHaveBeenCalledTimes(matching ? 0 : 1)
   },
 )
+
+test.each([true, false])(
+  'recovery records an exact installation before a queued renewal: matching=%s',
+  async (matching) => {
+    const f = await renewalFixture()
+    const params = await f.bindingFor({ member: f.member, kind: 'membership' })
+    const commit = f.peer.commit
+    let built: PendingCommit | undefined
+    f.peer.commit = async ({ build }) => {
+      built = await build()
+      await f.put(built)
+      throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
+    }
+    const first = f.commits.renew({ peer: f.peer, params: f.params, signal: f.signal.signal })
+    const checked = first.then(
+      () => 'installed',
+      (error: unknown) => error,
+    )
+    await waitFor(() => expect(f.reconcile).toHaveBeenCalled())
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const peer = {
+      ...f.peer,
+      commit,
+      recover: async () => {
+        entered.resolve()
+        await release.promise
+        if (built == null) throw new Error('Missing attempt')
+        await f.commits.journal.clear({ publishID: 'attempt-1', outcome: 'refused' })
+        if (matching)
+          await f.registry.replaceRecovery({
+            groupID: f.group.groupID,
+            handle: await restoreGroupState({
+              serialized: decodeCommitRecord(built.journal).candidate,
+              resolveControllerChain: f.storage.resolveControllerChain?.(f.storage.base),
+            }),
+          })
+        const ports = await f.storage.group(f.storage.base, f.group.groupID)
+        await ports.commitJournal.forgetRefused()
+        return { advanced: true, reenact: [] }
+      },
+    }
+    const recovery = f.commits.recover(peer, () => true)
+    await entered.promise
+    const second = f.commits.renew({ peer, params, signal: f.signal.signal })
+    release.resolve()
+    await recovery
+    await second
+    expect(await checked).toEqual(
+      matching ? 'installed' : expect.objectContaining({ name: 'CommitLostError' }),
+    )
+    expect(f.lost).toHaveBeenCalledTimes(matching ? 0 : 1)
+    expect(
+      await f.registry.registry.readHandle({
+        groupID: f.group.groupID,
+        fn: (handle) => handle.bindingOfDID(f.member.identity.id)?.member,
+      }),
+    ).toEqual(params.binding.member)
+  },
+)
