@@ -36,7 +36,7 @@ type LeafCapabilityPayload = CapabilityPayload & {
   capDigest?: string
 }
 
-function isMemberClaim(value: unknown): value is { add: string; g: number } {
+export function isMemberClaim(value: unknown): value is { add: string; g: number } {
   if (!isRecord(value) || Object.keys(value).length !== 2) return false
   const { add, g } = value
   return (
@@ -88,7 +88,7 @@ export function readCapability(raw: string): SignedToken<LeafCapabilityPayload> 
     typeof exp !== 'number' ||
     (nbf !== undefined && typeof nbf !== 'number') ||
     (capDigest !== undefined && typeof capDigest !== 'string') ||
-    (mbr !== undefined && !isMemberClaim(mbr))
+    (capDigest === undefined && mbr !== undefined && !isMemberClaim(mbr))
   ) {
     throw new LeafBindingError('capability-invalid')
   }
