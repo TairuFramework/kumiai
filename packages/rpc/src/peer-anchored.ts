@@ -501,6 +501,9 @@ export function createAnchored(params: AnchoredParams): Anchored {
           }),
         )
       },
+      retainUnadoptedIntent: (record) => owed.retainUnadoptedIntent(record, recoveryJournal),
+      releaseAnchor: (record) =>
+        anchorRotation.resolveRefused({ port, advance: toB64U(record.identity) }),
       adopt: async ({ pending, position }) => {
         await anchorRotation.advanceHandle({
           port,
@@ -526,6 +529,10 @@ export function createAnchored(params: AnchoredParams): Anchored {
         if (active.isPublishing()) pullOwedApp()
       },
       requestFresh: async () => recovery.queueFresh(),
+      retryLater: () => {
+        state.unresolvedRecoveryPublication = false
+        recovery.retryAfterRefusal()
+      },
       requestKeyExpired: (record) =>
         state.recoveryRequestKey?.requestID === record.attempt.requestID &&
         monotonicNow() >= state.recoveryRequestKey.expiresAt,
