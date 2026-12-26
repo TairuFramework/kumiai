@@ -22,7 +22,9 @@ type ReplyParams = { from: string; prc?: string; ok?: unknown; err?: unknown }
 
 function setup() {
   const bus = createMemoryBus()
+  const debug = vi.fn()
   const client = new BroadcastClient({
+    logger: { debug },
     transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     runtime: createRuntime({ getRandomID: () => REQUEST_ID }),
   })
@@ -40,7 +42,7 @@ function setup() {
       senderDID: from,
     })
   }
-  return { bus, client, reply }
+  return { bus, client, debug, reply }
 }
 
 describe('a request with acceptReply', () => {
@@ -50,6 +52,15 @@ describe('a request with acceptReply', () => {
     await reply({ from: 'did:key:bob', ok: wrongHead })
     await reply({ from: 'did:key:carol', ok: head })
     await expect(result).resolves.toEqual(head)
+  })
+
+  test('writes one debug line with the procedure for a refused reply', async () => {
+    const { client, debug, reply } = setup()
+    const result = client.request({ prc: PROCEDURE, acceptReply: isHead })
+    await reply({ from: 'did:key:bob', ok: wrongHead })
+    await reply({ from: 'did:key:carol', ok: head })
+    await result
+    expect(debug.mock.calls).toEqual([['Broadcast reply refused', { procedure: PROCEDURE }]])
   })
 
   test('accepts a later correct reply of the same member', async () => {
@@ -85,6 +96,15 @@ describe('a request with acceptReply', () => {
 })
 
 describe('a gather with acceptReply', () => {
+  test('writes one debug line with the procedure for a refused reply', async () => {
+    const { client, debug, reply } = setup()
+    const result = client.gather({ prc: PROCEDURE, acceptReply: isHead, quorum: 1 })
+    await reply({ from: 'did:key:bob', ok: wrongHead })
+    await reply({ from: 'did:key:carol', ok: head })
+    await expect(result).resolves.toHaveLength(1)
+    expect(debug.mock.calls).toEqual([['Broadcast reply refused', { procedure: PROCEDURE }]])
+  })
+
   test('refused replies do not count towards the quorum and are not passed on', async () => {
     const { client, reply } = setup()
     const onReply = vi.fn()

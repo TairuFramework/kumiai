@@ -8,6 +8,7 @@ export type {
 export {
   BroadcastClient,
   type BroadcastClientParams,
+  type BroadcastLogger,
   type GatheredReply,
   type GatherOptions,
   type ReplyData,

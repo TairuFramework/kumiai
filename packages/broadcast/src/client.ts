@@ -19,8 +19,13 @@ export type GatherOptions<T = unknown> = {
 }
 export type GatheredReply<T = unknown> = { senderDID: string; value: T }
 
+export type BroadcastLogger = {
+  debug(message: string, properties: Record<string, unknown>): void
+}
+
 export type BroadcastClientParams = {
   transport: TransportType<BroadcastMessage, BroadcastMessage>
+  logger?: BroadcastLogger
   runtime?: Runtime
   waitForReplies?: () => Promise<void> | undefined
 }
@@ -39,6 +44,8 @@ type PendingEntry = {
   collect: (reply: ReceivedReply, senderDID: string) => void
   onDispose: () => void
 }
+
+type AcceptsParams = { prc: string; reply: ReceivedReply; acceptReply: AcceptReply | undefined }
 
 type SendParams = {
   prc: string
@@ -66,6 +73,7 @@ export type BroadcastClientGatherParams = {
 
 export class BroadcastClient extends Disposer {
   #transport: TransportType<BroadcastMessage, BroadcastMessage>
+  #logger: BroadcastLogger | undefined
   #getRandomID: () => string
   #pending: Map<string, PendingEntry> = new Map()
   #waitForReplies: () => Promise<void> | undefined
@@ -82,6 +90,7 @@ export class BroadcastClient extends Disposer {
       },
     })
     this.#transport = params.transport
+    this.#logger = params.logger
     this.#getRandomID = (params.runtime ?? createRuntime()).getRandomID
     this.#waitForReplies = params.waitForReplies ?? (() => undefined)
     void this.#read().catch(() => {})
@@ -103,6 +112,14 @@ export class BroadcastClient extends Disposer {
       }
       this.#pending.get(data.rid)?.collect(data, senderDID)
     }
+  }
+
+  #accepts({ prc, reply, acceptReply }: AcceptsParams): boolean {
+    if (isAcceptedReply(acceptReply, reply.ok)) return true
+    try {
+      this.#logger?.debug('Broadcast reply refused', { procedure: prc })
+    } catch {}
+    return false
   }
 
   #isPending(rid: string, entry: PendingEntry): boolean {
@@ -160,7 +177,7 @@ export class BroadcastClient extends Disposer {
             }
             return
           }
-          if (!isAcceptedReply(options.acceptReply, reply.ok)) return
+          if (!this.#accepts({ prc, reply, acceptReply: options.acceptReply })) return
           cleanup()
           resolve(reply.ok)
         },
@@ -209,7 +226,7 @@ export class BroadcastClient extends Disposer {
           if (settled || reply.err != null || seen.has(senderDID)) {
             return
           }
-          if (!isAcceptedReply(options.acceptReply, reply.ok)) return
+          if (!this.#accepts({ prc, reply, acceptReply: options.acceptReply })) return
           seen.add(senderDID)
           const gathered = { senderDID, value: reply.ok }
           replies.push(gathered)

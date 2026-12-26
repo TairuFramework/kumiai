@@ -9,6 +9,7 @@ import {
   type SuppressConfig,
 } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { getLogger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import type { Anchor } from './anchor.js'
@@ -32,6 +33,8 @@ import { createOpenOncePath, DeliveryHold } from './open-once.js'
 import type { GroupPeerParams, InternalSurface } from './peer-types.js'
 import { retentionOf } from './protocol.js'
 import { inboxTopic, protocolTopic } from './topic.js'
+
+const logger = getLogger(['kumiai', 'rpc'])
 
 type ProtocolRuntime = {
   client: BroadcastClient
@@ -268,6 +271,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         )
         const client = new BroadcastClient({
           transport: segmentBoundTransport({ name, topicID, inbound }),
+          logger,
           waitForReplies: () => mux.waitForSubscription(topicID),
           ...(params.runtime != null ? { runtime: params.runtime } : {}),
         })
