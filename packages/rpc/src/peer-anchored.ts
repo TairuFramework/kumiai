@@ -470,9 +470,6 @@ export function createAnchored(params: AnchoredParams): Anchored {
         if (verified == null || record.position == null)
           throw new Error('Invalid recovery confirmation request')
         const position = record.position
-        const requestKey = state.recoveryRequestKey
-        const deadline =
-          requestKey?.requestID === record.attempt.requestID ? requestKey.deadline : undefined
         const outcome = await waitForRecoveryConfirmation({
           monotonicNow,
           port,
@@ -482,7 +479,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           position: record.position,
           commitDigest: toB64U(record.identity),
           key,
-          deadline: deadline ?? monotonicNow() + recoveryDeadlineMs,
+          deadline: monotonicNow() + recoveryDeadlineMs,
           timeoutMs: recoveryTimeoutMs,
           waiters: handshakes.confirmationWaiters,
           send: () =>

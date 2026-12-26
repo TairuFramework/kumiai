@@ -242,11 +242,7 @@ export function createAnchoredRecoveryFlow(
         if (outcome.kind === 'error') throw outcome.error
         if (outcome.kind === 'disposed') throw new Error('Recovery confirmation disposed')
         if (outcome.kind === 'unconfirmed') {
-          if (
-            outcome.interrupted ||
-            params.requestKeyExpired(record) ||
-            (await candidateDead(record))
-          )
+          if (params.requestKeyExpired(record) || (await candidateDead(record)))
             return abandon(record, 'now')
           return false
         }

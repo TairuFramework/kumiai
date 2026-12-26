@@ -79,7 +79,7 @@ export type ConfirmationOutcome =
   | { kind: 'confirmed'; position: string; epoch: number }
   | { kind: 'superseded' }
   | { kind: 'refused'; refusal: RecoveryRefusalReason; responder: string }
-  | { kind: 'unconfirmed'; advisory: Array<OpenedRecoveryVerdict>; interrupted?: true }
+  | { kind: 'unconfirmed'; advisory: Array<OpenedRecoveryVerdict> }
   | { kind: 'log-closed' }
   | { kind: 'disposed' }
   | { kind: 'error'; error: unknown }
@@ -148,14 +148,7 @@ export function waitForRecoveryConfirmation(
     }
     const finishWithBest = (): void => {
       if (finished) return
-      if (outstanding > 0) pending.onDiscarded()
-      finish(
-        best ?? {
-          kind: 'unconfirmed',
-          advisory: [...advisory.values()],
-          ...(outstanding > 0 ? { interrupted: true as const } : {}),
-        },
-      )
+      finish(best ?? { kind: 'unconfirmed', advisory: [...advisory.values()] })
     }
     const stopIfExpired = (): boolean => {
       if (monotonicNow() >= deadline + timeoutMs) finishWithBest()

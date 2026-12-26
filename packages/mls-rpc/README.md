@@ -364,9 +364,10 @@ Each callback receives copies. Callback errors are logged and make the verdict a
 `openCandidate` and `isSignerAllowed` must settle. Verdicts are judged in receive order, so a hanging callback holds up
 later verdicts in the same attempt. At the recovery deadline the peer stops accepting verdicts and asking again. Verdicts
 received before it share one extra `timeoutMs` period to finish opening and judgement, in receive order. A confirmation
-within that period succeeds. Otherwise the peer uses the best result already judged, discards a candidate with work still
-pending and releases its waiter, timers and confirmation key. An interrupted attempt requires a fresh candidate. Host
-callback promises themselves cannot be cancelled.
+within that period succeeds. Otherwise the peer uses the best result already judged and releases its waiter, timers and
+confirmation key. An unconfirmed candidate is retained and asked about again while its request key lives. A callback
+answering after the wait may inform the next wait for the same commit, but cannot change the finished result. Host callback
+promises themselves cannot be cancelled.
 
 `assertCurrent(tx, signers)` runs in the installing transaction with the signers whose confirmations counted. It can run
 more than once and must use only that transaction. An empty list refuses the candidate. Throw

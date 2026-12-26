@@ -711,18 +711,6 @@ test('an uncertain absence after restart preserves the need for an anchor recove
   expect(f.reopen().params.isAnchorRecoveryNeeded()).toBe(true)
 })
 
-test('an interrupted confirmation abandons its discarded candidate before another request', async () => {
-  const f = await recoveryFlowFixture()
-  f.params.confirm = async () => ({ kind: 'unconfirmed', advisory: [], interrupted: true })
-  const discard = vi.spyOn(f.candidate.pending, 'onDiscarded')
-  expect(await f.flow.attempt(f.candidate)).toBe(false)
-  expect(f.journal.record()?.abandoned).toBe(true)
-  expect(discard).toHaveBeenCalledTimes(1)
-  expect(f.freshRequests).toHaveLength(1)
-  expect(f.order.indexOf('markAbandoned')).toBeLessThan(f.order.indexOf('requestFresh'))
-  expect(f.adopted).not.toHaveBeenCalled()
-})
-
 test.each([false, true])(
   'an uncertain install keeps its journal until the anchor requirement is stored: applied %s',
   async (applied) => {

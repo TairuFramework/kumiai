@@ -292,7 +292,7 @@ export class RegistryLifecycle<TScope> {
           intent = {
             adoption: { revoked: [], beacons: [] },
             scope,
-            handle,
+            handle: seeded,
             epoch: serialized.epoch,
             version: nextVersion,
             deleted: false,

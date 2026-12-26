@@ -256,12 +256,12 @@ test.each([false, true])(
       expect(result).toEqual(
         refused
           ? { kind: 'refused', refusal: 'policy', responder: 'alice' }
-          : { kind: 'unconfirmed', advisory: [], interrupted: true },
+          : { kind: 'unconfirmed', advisory: [] },
       )
       expect(waiters.size).toBe(0)
       expect(key).toEqual(new Uint8Array(32))
       expect(vi.getTimerCount()).toBe(0)
-      expect(pending.onDiscarded).toHaveBeenCalledTimes(1)
+      expect(pending.onDiscarded).not.toHaveBeenCalled()
       expect(pending.judgeVerdict).toHaveBeenCalledTimes(refused ? 2 : 1)
       gate.resolve('authoritative')
       await vi.advanceTimersByTimeAsync(0)
@@ -391,15 +391,15 @@ describe('confirmation deadline drain', () => {
   })
 
   test.each(['opening', 'judging'] as const)(
-    'a confirmation taking longer than the extra period is interrupted: %s',
+    'a confirmation taking longer than the extra period stays unconfirmed: %s',
     async (phase) => {
       const f = await fixture(phase)
       f.waiter.receive(new Uint8Array([1]))
       await vi.advanceTimersByTimeAsync(1099)
       expect(f.result).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
-      expect(await f.outcome).toEqual({ kind: 'unconfirmed', advisory: [], interrupted: true })
-      expect(f.discard).toHaveBeenCalledTimes(1)
+      expect(await f.outcome).toEqual({ kind: 'unconfirmed', advisory: [] })
+      expect(f.discard).not.toHaveBeenCalled()
       expect(f.waiters.size).toBe(0)
       expect(f.key).toEqual(new Uint8Array(32))
       expect(vi.getTimerCount()).toBe(0)
@@ -425,7 +425,7 @@ describe('confirmation deadline drain', () => {
     await vi.advanceTimersByTimeAsync(50)
     expect(f.result).toHaveBeenCalledWith({ kind: 'superseded' })
     expect(await f.outcome).toEqual({ kind: 'superseded' })
-    expect(f.discard).toHaveBeenCalledTimes(1)
+    expect(f.discard).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
     f.gates[1]?.resolve()
     await vi.advanceTimersByTimeAsync(0)
@@ -467,8 +467,8 @@ describe('confirmation deadline drain', () => {
       vi.setSystemTime(Date.now() + 1100)
       f.gates[1]?.resolve()
       await vi.advanceTimersByTimeAsync(0)
-      expect(await f.outcome).toEqual({ kind: 'unconfirmed', advisory: [], interrupted: true })
-      expect(f.discard).toHaveBeenCalledTimes(1)
+      expect(await f.outcome).toEqual({ kind: 'unconfirmed', advisory: [] })
+      expect(f.discard).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
     },
   )

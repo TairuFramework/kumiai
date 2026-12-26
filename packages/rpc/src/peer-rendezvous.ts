@@ -302,22 +302,16 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     request,
   }: SealAnswerParams): Promise<Uint8Array | undefined> => {
     if (publishedReplies.has(requestID)) return undefined
-    let asksEveryone = false
-    if (answeredRequests.has(requestID)) {
-      const verified = await port.verifyRecoveryRequest(request)
-      if (verified?.requestID !== requestID) return undefined
-      asksEveryone = verified.asksEveryone === true
-    }
-    if ((await readTrustedResponders(port)) == null)
-      return answeredRequests.has(requestID) && !asksEveryone
-        ? undefined
-        : await port.sealGroupInfo(request)
-    return await whenCurrent(async () => {
-      const trusted = await port.trustedResponders?.()
+    const seal = async (trusted: Array<string> | null): Promise<Uint8Array | undefined> => {
       const answeredBy = answeredRequests.get(requestID)
-      if (!asksEveryone && trusted?.some((did) => answeredBy?.has(did))) return undefined
+      if (answeredBy != null && (trusted == null || trusted.some((did) => answeredBy.has(did)))) {
+        const verified = await port.verifyRecoveryRequest(request)
+        if (verified?.requestID !== requestID || verified.asksEveryone !== true) return undefined
+      }
       return await port.sealGroupInfo(request)
-    })
+    }
+    if ((await readTrustedResponders(port)) == null) return await seal(null)
+    return await whenCurrent(async () => seal((await port.trustedResponders?.()) ?? null))
   }
 
   const handleRecoveryRequest = (request: { requestID: string; request: Uint8Array }): void => {

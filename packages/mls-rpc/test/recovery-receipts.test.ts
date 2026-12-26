@@ -456,3 +456,61 @@ test.each([false, true])(
     expect((await s.stored()).recoveryReceipts).toEqual(recovery ? [next.joinReceipt] : [])
   },
 )
+
+test.each([false, true])(
+  'seed receipts survive later changes and rollback: clone %s',
+  async (clone) => {
+    for (const outcome of ['committed', 'rollback', 'applied', 'rolled back'] as const) {
+      const s = await setup()
+      const installed = await s.candidate()
+      await s.install(installed)
+      const next = await restoreGroupState({
+        serialized: serializeGroupState(await s.candidate(installed)),
+        resolveControllerChain: fixtureResolveControllerChain,
+      })
+      next.retainRecoveryReceipts([])
+      const before = serializeGroupState(next)
+      const unconfirmed = createUnconfirmedScopes(s.scopes)
+      const registry = new GroupHandleRegistry({
+        scopes: unconfirmed.scopes,
+        runtime: createRuntime(),
+      })
+      registries.push(registry)
+      if (outcome === 'applied' || outcome === 'rolled back')
+        unconfirmed.failCommit(outcome, rollback)
+      const transaction = unconfirmed.scopes.withTransaction(s.scopes.base, async (scope) => {
+        await registry.seed({ groupID: s.groupID, handle: next, scope, replace: true })
+        for (let index = 0; index < 2; index++) {
+          await registry.withHandleReplacing({
+            groupID: s.groupID,
+            scope,
+            fn: async (handle) => {
+              expect(handle.recoveryReceipts).toEqual([installed.joinReceipt])
+              return { updated: clone ? handle.clone() : handle, result: undefined }
+            },
+          })
+        }
+        const row = await (await s.scopes.store(scope)).get(s.groupID)
+        if (row == null || row.deleted) throw new Error('Missing row')
+        expect(readGroupStateSummary(row.serialized).recoveryReceipts).toEqual([
+          installed.joinReceipt,
+        ])
+        if (outcome === 'rollback') throw rollback
+      })
+      if (outcome === 'committed') {
+        await transaction
+        expect(next.recoveryReceipts).toEqual([installed.joinReceipt])
+      } else {
+        await expect(transaction).rejects.toBe(rollback)
+        expect(serializeGroupState(next)).toEqual(before)
+      }
+      if (outcome === 'applied' || outcome === 'rolled back')
+        expect(unconfirmed.faultReached()).toBe(true)
+      const stored = await s.stored()
+      expect(stored.recoveryReceipts).toEqual([installed.joinReceipt])
+      expect(stored.epoch).toBe(
+        outcome === 'committed' || outcome === 'applied' ? next.epoch : installed.epoch,
+      )
+    }
+  },
+)

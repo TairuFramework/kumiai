@@ -238,46 +238,6 @@ test('an outdated first helper with a hub anchor leaves the delegation available
   expect(s.delegateKeys.every((key) => key.every((byte) => byte === 0))).toBe(true)
 })
 
-test('an interrupted judgement releases its candidate and the next recovery uses a fresh one', async () => {
-  const s = await fixture(true)
-  const gate = Promise.withResolvers<'authoritative'>()
-  const apply = s.requester.mls.applyRecovery.bind(s.requester.mls)
-  const discarded = vi.fn()
-  const accepted = vi.fn()
-  let hanging = true
-  s.requester.mls.applyRecovery = async (params) => {
-    const pending = await apply(params)
-    if (!hanging || pending == null || 'renewalRequired' in pending) return pending
-    const discard = pending.onDiscarded
-    const accept = pending.onAccepted
-    return {
-      ...pending,
-      judgeVerdict: async () => gate.promise,
-      onDiscarded: () => {
-        discarded()
-        discard()
-      },
-      onAccepted: async () => {
-        accepted()
-        await accept()
-      },
-    }
-  }
-  const first = s.requester.peer.recover()
-  await vi.advanceTimersByTimeAsync(10_101)
-  expect(await first).toHaveProperty('advanced', false)
-  expect(discarded).toHaveBeenCalled()
-  expect(accepted).not.toHaveBeenCalled()
-  expect(s.requester.recoveryJournal.record()?.abandoned).toBe(true)
-  hanging = false
-  gate.resolve('authoritative')
-  await vi.advanceTimersByTimeAsync(0)
-  expect(accepted).not.toHaveBeenCalled()
-  const next = s.requester.peer.recover()
-  await vi.advanceTimersByTimeAsync(500)
-  expect(await next).toHaveProperty('advanced', true)
-})
-
 test('a failed reply publication can be retried for the same request', async () => {
   const s = await fixture(true)
   const publish = s.hub.publish.bind(s.hub)
@@ -361,7 +321,7 @@ test.each([false, true])(
     expect(opening).toHaveBeenCalled()
     expect(result).not.toHaveBeenCalled()
     gate.resolve()
-    await vi.advanceTimersByTimeAsync(100)
+    await vi.advanceTimersByTimeAsync(1100)
     expect(await attempt).toMatchObject({ advanced: true })
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ purpose: 'rejoin', deadlineMs: 121_000 }),
@@ -375,41 +335,6 @@ test.each([false, true])(
         decodeHandshakeFrame(message.payload).kind === HANDSHAKE_KIND.commit,
     )
     expect(anchored ? s.published : commits).toHaveLength(1)
-  },
-)
-
-test.each([false, true])(
-  'an interrupted wait after the deadline ends the retry loop before a fresh request: anchored %s',
-  async (anchored) => {
-    const s = await delegatedPeers({ anchored, withChain: anchored })
-    if (anchored) {
-      s.lookups.push(({ nodes }) =>
-        chainInfo(
-          (nodes ?? []).map((nodeID) => ({
-            nodeID,
-            state: 'live',
-            head: null,
-            adoptedChild: null,
-          })),
-        ),
-      )
-      s.publications.push('001')
-    }
-    s.verdicts.push('confirmed')
-    const gate = Promise.withResolvers<void>()
-    const open = s.alice.mls.openRecoveryVerdict.bind(s.alice.mls)
-    vi.spyOn(s.alice.mls, 'openRecoveryVerdict').mockImplementation(async (params) => {
-      await gate.promise
-      return open(params)
-    })
-    const attempt = s.alice.peer.recover()
-    await vi.advanceTimersByTimeAsync(800)
-    expect(await attempt).toMatchObject({ advanced: false })
-    expect(s.requests).toHaveLength(1)
-    expect(s.alice.recoveryJournal.record()?.abandoned).toBe(true)
-    gate.resolve()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(s.alice.mls.epoch()).toBe(1)
   },
 )
 
@@ -447,34 +372,6 @@ test('a confirmation after the deadline leaves the remaining extra period for le
   await vi.advanceTimersByTimeAsync(40)
   expect(await attempt).toMatchObject({ advanced: true })
   expect(complete).toBe(true)
-})
-
-test('anchored confirmation keeps the attempt deadline after a slow publication', async () => {
-  const s = await delegatedPeers({ recovery: { timeoutMs: 1000, deadlineMs: 120_000 } })
-  s.lookups.push(({ nodes }) =>
-    chainInfo(
-      (nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head: null, adoptedChild: null })),
-    ),
-  )
-  s.publications.push('001')
-  s.verdicts.push('confirmed')
-  s.beforePublish(() => vi.setSystemTime(Date.now() + 500))
-  const gate = Promise.withResolvers<void>()
-  const open = s.alice.mls.openRecoveryVerdict.bind(s.alice.mls)
-  vi.spyOn(s.alice.mls, 'openRecoveryVerdict').mockImplementation(async (params) => {
-    await gate.promise
-    return open(params)
-  })
-  const result = vi.fn()
-  const attempt = s.alice.peer.recover()
-  void attempt.then(result, () => {})
-  await vi.advanceTimersByTimeAsync(120_501)
-  expect(result).toHaveBeenCalledWith(expect.objectContaining({ advanced: false }))
-  expect(await attempt).toMatchObject({ advanced: false })
-  expect(s.requests).toHaveLength(1)
-  expect(s.alice.recoveryJournal.record()?.abandoned).toBe(true)
-  gate.resolve()
-  await vi.advanceTimersByTimeAsync(0)
 })
 
 test('an anchored retry before key expiry opens a new confirmation window for the same commit', async () => {
@@ -523,3 +420,164 @@ test('an early confirmation keeps the original ledger bootstrap deadline', async
   expect(await attempt).toMatchObject({ advanced: false })
   expect(complete).toBe(false)
 })
+
+test.each(
+  [false, true].flatMap((anchored) =>
+    (['silent', 'hanging', 'failed abandonment', 'slow'] as const).map((mode) => ({
+      anchored,
+      mode,
+    })),
+  ),
+)('automatic retries retain one commit: $mode, anchored $anchored', async ({ anchored, mode }) => {
+  const s = await delegatedPeers({ anchored, withChain: anchored })
+  if (anchored) {
+    for (let index = 0; index < 20; index++) {
+      s.lookups.push(({ nodes }) =>
+        chainInfo(
+          (nodes ?? []).map((nodeID) => ({
+            nodeID,
+            state: 'live',
+            head: null,
+            adoptedChild: null,
+          })),
+        ),
+      )
+      s.publications.push(String(index + 1).padStart(3, '0'))
+    }
+  }
+  const gate = Promise.withResolvers<'authoritative'>()
+  const apply = s.alice.mls.applyRecovery.bind(s.alice.mls)
+  const discarded = vi.fn()
+  vi.spyOn(s.alice.mls, 'applyRecovery').mockImplementation(async (params) => {
+    const pending = await apply(params)
+    if (pending == null || 'renewalRequired' in pending) return pending
+    const discard = pending.onDiscarded
+    pending.onDiscarded = () => {
+      discarded()
+      discard()
+    }
+    pending.judgeVerdict = () => gate.promise
+    return pending
+  })
+  const abandon = vi.spyOn(s.alice.recoveryJournal, 'markAbandoned')
+  if (mode === 'failed abandonment')
+    abandon.mockRejectedValueOnce(new Error('Abandonment unavailable'))
+  const publish = vi.mocked(s.hub.publish).getMockImplementation()
+  if (publish == null) throw new Error('Missing publication fixture')
+  let confirmations = 0
+  vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
+    const kind = decodeHandshakeFrame(params.payload).kind
+    const result = await publish(params)
+    if (kind === HANDSHAKE_KIND.recoveryConfirmRequest) {
+      confirmations++
+      const reply = s.hub.published.find(
+        (message) => decodeHandshakeFrame(message.payload).kind === HANDSHAKE_KIND.recoveryVerdict,
+      )
+      if (reply != null) await publish(reply)
+    }
+    return result
+  })
+  if (mode !== 'silent') s.verdicts.push('confirmed')
+  const first = s.alice.peer.recover()
+  void first.catch(() => {})
+  await vi.advanceTimersByTimeAsync(800)
+  expect(await first).toHaveProperty('advanced', false)
+  if (mode === 'slow') gate.resolve('authoritative')
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(confirmations).toBeGreaterThan(mode === 'slow' ? 1 : 10)
+  const commits = s.hub.published.filter(
+    (message) =>
+      message.senderDID === 'alice' &&
+      decodeHandshakeFrame(message.payload).kind === HANDSHAKE_KIND.commit,
+  )
+  expect(anchored ? s.published : commits).toHaveLength(1)
+  expect(abandon).not.toHaveBeenCalled()
+  if (mode !== 'slow') expect(discarded).not.toHaveBeenCalled()
+  expect(s.alice.mls.epoch()).toBe(mode === 'slow' ? 2 : 1)
+  expect(await first).toHaveProperty('advanced', false)
+  await s.alice.peer.dispose()
+})
+
+test('anchored confirmation gets a full window after slow publication', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(({ nodes }) =>
+    chainInfo(
+      (nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head: null, adoptedChild: null })),
+    ),
+  )
+  s.publications.push('001')
+  s.verdicts.push('confirmed')
+  s.beforePublish(() => vi.setSystemTime(Date.now() + 700))
+  const open = s.alice.mls.openRecoveryVerdict.bind(s.alice.mls)
+  vi.spyOn(s.alice.mls, 'openRecoveryVerdict').mockImplementation(async (params) => {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    return open(params)
+  })
+  const attempt = s.alice.peer.recover()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(await attempt).toHaveProperty('advanced', true)
+  expect(s.requests).toHaveLength(1)
+  expect(s.published).toHaveLength(1)
+})
+
+test.each([false, true])(
+  'asksEveryone survives a reply arriving during the freshness check: trusted %s',
+  async (trusted) => {
+    const s = await fixture(true)
+    await s.outdated.peer.dispose()
+    const helper = s.usable
+    if (helper == null) throw new Error('Missing helper')
+    const requestID = 'answer-during-check'
+    const request = await s.requester.mls.createRecoveryRequest({
+      purpose: 'rejoin',
+      requestID,
+      asksEveryone: true,
+    })
+    const answer = async () => {
+      await s.hub.publish({
+        senderDID: 'alice',
+        topicID: rendezvousTopic(s.recoverySecret),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryReply,
+          payload: encodeRecoveryReply({ requestID, groupInfo: new Uint8Array([0]) }),
+        }),
+      })
+    }
+    const checked = vi.fn()
+    if (trusted) {
+      vi.spyOn(helper.mls, 'trustedResponders').mockResolvedValue(['alice', 'bob', 'carol'])
+      const complete = helper.mls.isLedgerComplete.bind(helper.mls)
+      vi.spyOn(helper.mls, 'isLedgerComplete').mockImplementationOnce(async () => {
+        checked()
+        await answer()
+        return complete()
+      })
+    } else {
+      vi.spyOn(helper.mls, 'trustedResponders').mockImplementation(async () => {
+        checked()
+        await answer()
+        return null
+      })
+    }
+    await s.hub.publish({
+      senderDID: 'bob',
+      topicID: rendezvousTopic(s.recoverySecret),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.recoveryRequest,
+        payload: encodeRecoveryRequest({ requestID, request }),
+      }),
+    })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(checked).toHaveBeenCalled()
+    expect(
+      s.hub.published.filter((message) => {
+        const frame = decodeHandshakeFrame(message.payload)
+        return (
+          message.senderDID === 'carol' &&
+          frame.kind === HANDSHAKE_KIND.recoveryReply &&
+          decodeRecoveryReply(frame.payload)?.requestID === requestID
+        )
+      }),
+    ).toHaveLength(1)
+  },
+)

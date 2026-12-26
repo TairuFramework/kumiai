@@ -551,7 +551,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               const flow = state.recoveryFlow
               return {
                 completeAnchored: async () => {
-                  state.recoveryRequestKey = { requestID, expiresAt: requestKeyExpiresAt, deadline }
+                  state.recoveryRequestKey = { requestID, expiresAt: requestKeyExpiresAt }
                   state.recoveryFreshRequested = false
                   state.recoveryConfirmation = undefined
                   state.recoveryFlowRunning = true
@@ -561,8 +561,6 @@ export function createRecovery(params: RecoveryParams): Recovery {
                     owner.discard = null
                   } finally {
                     state.recoveryFlowRunning = false
-                    if (state.recoveryRequestKey?.requestID === requestID)
-                      delete state.recoveryRequestKey.deadline
                     if (flow.owns(record.publishID)) owner.discard = null
                   }
                   if (advanced) {
@@ -756,7 +754,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
           if (
             confirmation.kind === 'unconfirmed' &&
             record.position != null &&
-            (confirmation.interrupted === true || monotonicNow() >= publication.requestKeyExpiresAt)
+            monotonicNow() >= publication.requestKeyExpiresAt
           ) {
             await lane.runSerial(async () => {
               if (isLogClosed()) return
