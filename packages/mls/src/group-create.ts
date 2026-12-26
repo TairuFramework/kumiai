@@ -23,6 +23,7 @@ import { assertBindingAuthorTime } from './group-credential.js'
 import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import { buildLedgerHeadExtension, extendHead, genesisHead } from './head.js'
 import type { MLSIdentity } from './identity.js'
+import { isRecord } from './is-record.js'
 import { ledgerEntryDigest, signLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE, registryForLog } from './registry.js'
 import type { GroupOptions, YieldOptions } from './types.js'
@@ -116,10 +117,10 @@ export async function createGroup({
       ) {
         throw new Error('Lifecycle lifetime options must match the supplied anchor')
       }
-      const original = JSON.parse(new TextDecoder().decode(suppliedAnchorData)) as GroupAnchor
+      const original: unknown = JSON.parse(new TextDecoder().decode(suppliedAnchorData))
       extensions[extensions.indexOf(suppliedAnchorExtension)] = buildGroupAnchorExtension({
         ...suppliedAnchor,
-        app: original.app,
+        app: isRecord(original) ? original.app : undefined,
         controller: options.controller.id,
         leafLifetime,
         trustedGrantLifetime,

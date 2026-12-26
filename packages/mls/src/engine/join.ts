@@ -35,7 +35,7 @@ import type { JoinGroupExternalParams } from '../group-welcome.js'
 import { leafKeyPair } from '../identity.js'
 import { verifyLedgerEntry } from '../ledger.js'
 import { type PrepareLifecycleGateParams, prepareLifecycleGate } from '../lifecycle.js'
-import { DEVICE_ENTRY_TYPE, type DeviceValue, isDeviceValue } from '../registry.js'
+import { DEVICE_ENTRY_TYPE, isDeviceValue } from '../registry.js'
 import type { GroupOptions, Invite, KeyPackageBundle, YieldOptions } from '../types.js'
 import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
@@ -231,7 +231,7 @@ export async function joinEngineExternal(
     if (binding?.holderGrantDigest != null) cited.add(binding.holderGrantDigest)
   }
   for (const token of params.ledgerEntries ?? []) {
-    const verified = await verifyLedgerEntry<DeviceValue>({
+    const verified = await verifyLedgerEntry({
       token,
       crypto: options?.crypto,
       yield: params.yield,
