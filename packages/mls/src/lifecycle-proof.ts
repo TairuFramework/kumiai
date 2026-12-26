@@ -176,7 +176,12 @@ export async function authenticateLifecycleProof({
         ingested.before?.states.at(-1)?.digest === ingested.after.states.at(-1)?.digest
       )
         throw new RevokeProofError('effects-mismatch')
-      const delta = effectDelta({ before: ingested.before?.head, after: ingested.after.head })
+      const delta = effectDelta({
+        before: ingested.before?.head,
+        after: ingested.after.head,
+        states: ingested.after.states,
+        removedMembers: previous?.removedMembers,
+      })
       if (delta.generation) throw new RevokeProofError('needs-reset')
       if (delta.denied.length > 0 || delta.removed.length > 0)
         throw new RevokeProofError('effects-mismatch')
@@ -202,13 +207,23 @@ export async function authenticateLifecycleProof({
     ...options,
   })
   if (ingested.after.head.saturated) throw new RevokeProofError('too-large')
-  const delta = effectDelta({ before: ingested.before?.head, after: ingested.after.head })
+  const delta = effectDelta({
+    before: ingested.before?.head,
+    after: ingested.after.head,
+    states: ingested.after.states,
+    removedMembers: previous?.removedMembers,
+  })
   if (value.op === 'reset') {
     if (!delta.generation || ingested.after.head.gen <= floor)
       throw new RevokeProofError('generation-floor')
   } else if (delta.generation) throw new RevokeProofError('needs-reset')
   const proofLog = await lifecycleProofLog({ controller, ingested, proof, options })
-  const context = await effectProofContext({ controller, log: proofLog, options })
+  const context = await effectProofContext({
+    controller,
+    log: proofLog,
+    removedMembers: previous?.removedMembers,
+    options,
+  })
   const expected = await context.claimsFor(previous?.recordedLog, floor)
   if (value.effects == null || (value.effects.length === 0 && value.op !== 'reset'))
     throw new RevokeProofError('no-rev')

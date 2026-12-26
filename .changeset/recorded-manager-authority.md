@@ -24,3 +24,5 @@ Controller groups retain recorded management removals until a distinct effective
 Export `isRemovedManager` and historical `managerEntries`, and filter lapse removal by optional DIDs while keeping the caller. Coordinate the shared minor version band across the published packages.
 
 A stored group that still holds the leaf of a removed management device cannot be opened by this version.
+
+Require `revokeWithProof` naming the DID and add for newly seen removals, including unseen adds, already denied managers and intermediate settlements. Previously accepted effect-bearing `log` entries are dropped on ledger replay. Already recorded removals permit later logs. Retained `removalEvidence` proves removals omitted by settlement; seeds still learn no removal from settlement tombstones alone.

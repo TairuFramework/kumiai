@@ -150,9 +150,18 @@ export async function ingestControllerLog({
 export type EffectDeltaParams = {
   before: KeyState | undefined
   after: KeyState
+  states?: ReadonlyArray<KeyState>
+  removedMembers?: ReadonlyMap<string, { did: string }>
+  provenRemovals?: ReadonlyArray<{ did: string; add: string }>
 }
 
-export function effectDelta({ before, after }: EffectDeltaParams): {
+export function effectDelta({
+  before,
+  after,
+  states = [],
+  removedMembers,
+  provenRemovals = [],
+}: EffectDeltaParams): {
   denied: Array<string>
   removed: Array<{ did: string; add: string }>
   generation: boolean
@@ -163,28 +172,56 @@ export function effectDelta({ before, after }: EffectDeltaParams): {
     )
   }
   const prior = denials(before)
-  const denied = [...denials(after)].filter((did) => !prior.has(did)).sort()
-  const removed: Array<{ did: string; add: string }> = []
+  const finalDenials = denials(after)
+  const denied = new Set([...finalDenials].filter((did) => !prior.has(did)))
+  const removed = new Map<string, { did: string; add: string }>()
+  const knownRemoved = (add: string, did: string) =>
+    before?.members.get(add)?.removed === true ||
+    before?.tombstones?.has(add) === true ||
+    normalizeDID(removedMembers?.get(add)?.did ?? '') === normalizeDID(did)
+  const record = (add: string, did: string) => {
+    const held = after.members.get(add)
+    if (
+      !knownRemoved(add, did) &&
+      !(held?.effective && normalizeDID(held.did) === normalizeDID(did))
+    )
+      removed.set(add, { did: normalizeDID(did), add })
+  }
+  for (const { add, did } of provenRemovals) record(add, did)
   for (const [add, member] of before?.members ?? []) {
     if (!member.effective) continue
     const held = after.members.get(add)
-    if (held?.effective && normalizeDID(held.did) === normalizeDID(member.did)) continue
-    removed.push({ did: normalizeDID(member.did), add })
+    if (
+      held != null &&
+      normalizeDID(held.did) === normalizeDID(member.did) &&
+      (held.effective || (!held.removed && finalDenials.has(normalizeDID(member.did))))
+    )
+      continue
+    record(add, member.did)
   }
-  const knownRemoved = (add: string) =>
-    before?.members.get(add)?.removed === true || before?.tombstones?.has(add) === true
-  const targets = new Set(removed.map(({ add }) => add))
-  for (const [add, member] of after.members) {
-    if (!member.removed || knownRemoved(add) || targets.has(add)) continue
-    removed.push({ did: normalizeDID(member.did), add })
-    targets.add(add)
+  let previous = before
+  for (const state of [
+    ...states.slice(
+      before == null ? 0 : states.findIndex(({ digest }) => digest === before.epoch) + 1,
+    ),
+    after,
+  ]) {
+    if (state.gen !== after.gen) continue
+    if (before != null) for (const did of denials(state)) if (!prior.has(did)) denied.add(did)
+    if (previous?.gen === state.gen)
+      for (const [add, member] of previous.members) {
+        if (!member.removed && !state.members.has(add) && !after.members.has(add))
+          record(add, member.did)
+      }
+    for (const [add, member] of state.members) if (member.removed) record(add, member.did)
+    if (before != null) for (const [add, member] of state.tombstones ?? []) record(add, member.did)
+    previous = state
   }
-  if (before != null)
-    for (const [add, member] of after.tombstones ?? []) {
-      if (knownRemoved(add) || targets.has(add)) continue
-      removed.push({ did: normalizeDID(member.did), add })
-      targets.add(add)
-    }
-  removed.sort((a, b) => a.did.localeCompare(b.did) || a.add.localeCompare(b.add))
-  return { denied, removed, generation: after.gen !== (before?.gen ?? 0) }
+  return {
+    denied: [...denied].sort(),
+    removed: [...removed.values()].sort(
+      (a, b) => a.did.localeCompare(b.did) || a.add.localeCompare(b.add),
+    ),
+    generation: after.gen !== (before?.gen ?? 0),
+  }
 }
