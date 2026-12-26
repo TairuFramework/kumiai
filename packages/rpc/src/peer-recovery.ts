@@ -5,7 +5,7 @@ import { hasCategory } from '@sozai/error'
 
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import { isHeadMismatch } from './commit.js'
-import type { AppliedRecovery, GroupMLS } from './crypto.js'
+import { type AppliedRecovery, type GroupMLS, isRecoveryCandidateRefused } from './crypto.js'
 import { asLogPosition } from './cursor.js'
 import { asDisposed, asUnknownOutcome, PeerDisposedError } from './errors.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
@@ -98,6 +98,7 @@ export type Recovery = {
   ) => void
   clearRecoveryRetry: () => void
   retryRecovery: () => void
+  retryAfterRefusal: () => void
   queueFresh: () => void
   recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
   healIfRequested: () => Promise<void>
@@ -153,7 +154,8 @@ export function createRecovery(params: RecoveryParams): Recovery {
   }
   let refusalHeld = false
   let freshSpent = false
-  let expiredRecoveryPublication: string | null = null
+  let replaceablePublication: { publishID: string; refused: boolean } | null = null
+  let attemptRefused = false
   let recoveryRetryTimer: ReturnType<typeof setTimeout> | undefined
   const recoveryBlock = () => state.recordBlock ?? state.consistencyBlock ?? state.intentBlock
   const reportBlock = (
@@ -236,6 +238,10 @@ export function createRecovery(params: RecoveryParams): Recovery {
     }, recoveryBackoff)
     recoveryBackoff = Math.min(recoveryBackoff * 2, 60_000)
   }
+  const retryAfterRefusal = (): void => {
+    if (state.activeRecovery == null) retryRecovery()
+    else attemptRefused = true
+  }
   const queueFresh = (): void => {
     queuedFresh = {
       epoch: crypto.epoch(),
@@ -313,6 +319,10 @@ export function createRecovery(params: RecoveryParams): Recovery {
         if (await replayJournal()) await rebuildEpoch()
         if (isLogClosed()) return 'log-closed'
         if (state.recoveryResumed) return 'advanced'
+        if (attemptRefused) {
+          if (!state.anchorRecoveryPending) state.healRequested = false
+          return 'waiting'
+        }
         if (state.recoveryFreshRequested) return 'waiting'
         assertLive()
         if (recoveryBlock() != null) throw recoveryBlock()
@@ -353,7 +363,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               (!previous.abandoned ||
                 (!anchored &&
                   previous.attempt.freshIn === state.recoverySession &&
-                  previous.publishID !== expiredRecoveryPublication))
+                  previous.publishID !== replaceablePublication?.publishID))
             ) {
               return failed('unconfirmed', { advisory: [] })
             }
@@ -504,14 +514,20 @@ export function createRecovery(params: RecoveryParams): Recovery {
                 notAfter: delegation.notAfter,
               }
             }
+            const replacesRefused =
+              previous != null &&
+              replaceablePublication?.refused === true &&
+              previous.publishID === replaceablePublication.publishID
+            const spendsFresh = !anchored && previous?.abandoned === true && !replacesRefused
             const attempt: RecoveryAttempt = {
               expectedHead,
               commit: pending.commit,
               epoch: pending.epoch,
               requestID,
               request,
-              freshIn:
-                !anchored && (freshSpent || previous?.abandoned)
+              freshIn: replacesRefused
+                ? previous.attempt.freshIn
+                : spendsFresh || (!anchored && freshSpent)
                   ? (state.recoverySession ?? null)
                   : null,
               delegated,
@@ -575,7 +591,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               content: record.content,
             })
             assertLive()
-            if (!anchored && previous?.abandoned) freshSpent = true
+            if (spendsFresh) freshSpent = true
             candidate = {
               record,
               pending,
@@ -586,7 +602,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               requestKeyExpiresAt,
               discard: owner.discard,
             }
-            expiredRecoveryPublication = null
+            replaceablePublication = null
             state.pendingRecovery = candidate
             owner.discard = null
           }
@@ -747,7 +763,9 @@ export function createRecovery(params: RecoveryParams): Recovery {
               }
               abandoned.set(sequenceID, record.identity)
               record.abandoned = true
-              expiredRecoveryPublication = anchored ? null : record.publishID
+              replaceablePublication = anchored
+                ? null
+                : { publishID: record.publishID, refused: false }
               publication.discard()
               state.pendingRecovery = null
             })
@@ -774,7 +792,32 @@ export function createRecovery(params: RecoveryParams): Recovery {
 
           const rejoinedAtEpoch = (await port.readCommitHeader(pending.commit))?.epoch
           assertLive()
-          state.retryRecoveryAdoption = async () => {
+          const advance = digestAppliedCommit(pending.commit)
+          const cleanUpRefused = async (): Promise<void> => {
+            assertLive()
+            await anchorRotation.resolveRefused({ port, advance })
+            assertLive()
+            await owed.retainUnadoptedIntent(record, recoveryJournal)
+            assertLive()
+            const stored = await recoveryJournal.get()
+            assertLive()
+            if (stored?.publishID === record.publishID && !stored.abandoned)
+              await recoveryJournal.markAbandoned({
+                publishID: record.publishID,
+                position: sequenceID,
+              })
+            assertLive()
+            abandoned.set(sequenceID, record.identity)
+            record.abandoned = true
+            state.pendingRecovery = null
+            state.openRecoveryRecord = null
+            state.unresolvedRecoveryPublication = false
+            publication.discard()
+            replaceablePublication = { publishID: record.publishID, refused: true }
+            state.retryRecoveryAdoption = null
+            retryAfterRefusal()
+          }
+          const install = async (): Promise<void> => {
             await owed.updateIntent(recoveryJournal, (current) =>
               mergeOwedIntent({
                 current,
@@ -785,15 +828,22 @@ export function createRecovery(params: RecoveryParams): Recovery {
               port,
               ratchet: async () => {
                 let accepted = false
+                let refused = false
                 try {
                   await pending.onAccepted()
                   accepted = true
+                } catch (error) {
+                  if (isRecoveryCandidateRefused(error)) {
+                    refused = true
+                    state.retryRecoveryAdoption = cleanUpRefused
+                  }
+                  throw error
                 } finally {
-                  if (accepted || (await port.readEpoch()) !== epochBeforeRejoin) {
+                  if (accepted || (!refused && (await port.readEpoch()) !== epochBeforeRejoin)) {
                     if (rejoinedAtEpoch != null) {
                       appliedByEpoch.set(rejoinedAtEpoch, {
                         sequenceID,
-                        digest: digestAppliedCommit(pending.commit),
+                        digest: advance,
                       })
                     }
                     state.stranded = false
@@ -804,7 +854,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               identity: {
                 epochAfter: pending.epoch,
                 forced: true,
-                advance: digestAppliedCommit(pending.commit),
+                advance,
                 recovery: true,
               },
               floorPosition: asLogPosition(sequenceID),
@@ -833,7 +883,17 @@ export function createRecovery(params: RecoveryParams): Recovery {
             state.retryRecoveryAdoption = null
             adoptions++
           }
+          state.retryRecoveryAdoption = async () => {
+            try {
+              await install()
+            } catch (error) {
+              if (state.retryRecoveryAdoption !== cleanUpRefused) throw error
+              await cleanUpRefused()
+            }
+          }
           await state.retryRecoveryAdoption()
+          if (record.abandoned)
+            return isLogClosed() ? endClosed() : failed('unconfirmed', { advisory: [] })
           hasOnlyBootstrapLeft = true
 
           if (!(await ledgerBootstrap.ensureLedger(deadline))) {
@@ -896,6 +956,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
       return Promise.resolve({ advanced: false })
     if (state.activeRecovery != null) return state.activeRecovery
     const generation = state.recoveryGeneration
+    attemptRefused = false
     let attempt: Promise<{ advanced: boolean }> | undefined
     attempt = (async (): Promise<{ advanced: boolean }> => {
       await ready()
@@ -995,6 +1056,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     blockRecovery,
     clearRecoveryRetry,
     retryRecovery,
+    retryAfterRefusal,
     queueFresh,
     recover,
     healIfRequested,

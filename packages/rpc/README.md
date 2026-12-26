@@ -272,6 +272,13 @@ replacement is published. A candidate whose local adoption has started is retain
 replacement. For groups without a hub anchor, superseded and refused confirmations retain the
 one-fresh-publication session limit.
 
+A candidate that the host refuses for good, with `RECOVERY_CANDIDATE_REFUSED` from `onAccepted`, is
+never offered again. Its publication is durably abandoned, all entries and earlier recovery needs
+stay, and the pending commit in the commit journal is not touched. The attempt ends with `failed`
+(`unconfirmed`), and a new attempt starts after the normal retry delay. A refusal does not count
+against the one-fresh-publication limit. If a write of this cleanup fails, the current operation
+fails with that error and the next one continues the cleanup, also after a restart.
+
 Automatic healing and calls to `recover()` share one in-flight attempt. Joiners get its result or
 error. They do not start another attempt. Owed `reenact` entries stay owed until the applied MLS
 ledger holds them. `recover()`, `commit()` and `replay()` hand each out at most once per peer

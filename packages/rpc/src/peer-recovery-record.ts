@@ -51,7 +51,15 @@ export type InstalledRecordParams = {
   position?: LogPosition
 }
 
+export type SettlePendingAnchorParams = {
+  port: GroupMLS
+  recoveryJournal: RecoveryJournal
+}
+
+export type PendingAnchorOutcome = 'unrelated' | 'installed' | 'abandoned'
+
 export type RecoveryRecord = {
+  settlePendingAnchor: (params: SettlePendingAnchorParams) => Promise<PendingAnchorOutcome>
   isInstalled: (params: InstalledRecordParams) => Promise<boolean>
   finishInstalled: (params: InstalledRecordParams) => Promise<void>
   markRecoveryPublished: (
@@ -197,6 +205,50 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
     })
     assertLive()
     await commitCursor.saveCommitCursor(position)
+  }
+
+  const readRecord = async (
+    recoveryJournal: RecoveryJournal,
+  ): Promise<OpenRecoveryRecord | null> => {
+    const stored = await recoveryJournal.get()
+    if (stored == null) return null
+    try {
+      return openRecord(stored)
+    } catch (error) {
+      if (!(error instanceof RecoveryRecordError)) throw error
+      return null
+    }
+  }
+
+  const settlePendingAnchor = async ({
+    port,
+    recoveryJournal,
+  }: SettlePendingAnchorParams): Promise<PendingAnchorOutcome> => {
+    const pending = state.anchorPending
+    if (pending == null) return 'unrelated'
+    const record = await readRecord(recoveryJournal)
+    assertLive()
+    if (record?.position == null) return 'unrelated'
+    const advance = toB64U(record.identity)
+    const adopted = !record.abandoned && (await isInstalled({ port, record }))
+    assertLive()
+    if (adopted) {
+      await anchorRotation.captureAnchor(advance)
+      return 'installed'
+    }
+    if (pending.advance !== advance || (await port.readEpoch()) !== pending.epochBefore)
+      return 'unrelated'
+    assertLive()
+    await anchorRotation.resolveRefused({ port, advance })
+    if (record.abandoned || state.intentBlock != null) return 'abandoned'
+    await owed.retainUnadoptedIntent(record, recoveryJournal)
+    assertLive()
+    await recoveryJournal.markAbandoned({
+      publishID: record.publishID,
+      position: record.position,
+    })
+    abandoned.set(record.position, record.identity)
+    return 'abandoned'
   }
 
   type ReconcileRecoveryRecordParams = {
@@ -405,6 +457,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
   }
 
   return {
+    settlePendingAnchor,
     isInstalled,
     finishInstalled,
     markRecoveryPublished,

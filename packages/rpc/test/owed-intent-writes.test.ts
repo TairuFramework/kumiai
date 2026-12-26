@@ -4,8 +4,31 @@ import { expect, test, vi } from 'vitest'
 import { createOwedIntent } from '../src/peer-owed-intent.js'
 import { createPeerState } from '../src/peer-state.js'
 import { mergeOwedIntent, type OwedEntriesIntent } from '../src/recovery-journal.js'
-import { decodeOwedIntent, encodeOwedIntent } from '../src/recovery-record.js'
+import {
+  decodeOwedIntent,
+  encodeOwedIntent,
+  type OpenRecoveryRecord,
+  RecoveryRecordError,
+} from '../src/recovery-record.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
+
+const refused = (publishID: string): OpenRecoveryRecord => ({
+  publishID,
+  identity: new Uint8Array(32),
+  content: new Uint8Array(),
+  position: '000000000001',
+  fingerprint: null,
+  abandoned: false,
+  attempt: {
+    expectedHead: null,
+    commit: new Uint8Array(),
+    epoch: 2,
+    requestID: 'request',
+    request: new Uint8Array(),
+    freshIn: null,
+    delegated: null,
+  },
+})
 
 function fixture() {
   const memory = createMemoryRecoveryJournal()
@@ -13,8 +36,9 @@ function fixture() {
   const getIntent = vi.fn(memory.getIntent)
   const recoveryJournal = { ...memory, putIntent, getIntent }
   const mls = createMemoryGroupMLS({ epoch: 1 })
+  const state = createPeerState({ epoch: 1 })
   const intent = createOwedIntent({
-    state: createPeerState({ epoch: 1 }),
+    state,
     host: { mls, recoveryJournal },
     reportedBlocks: new Map(),
     assertLive: () => {},
@@ -33,7 +57,26 @@ function fixture() {
     const bytes = await memory.getIntent()
     return bytes == null ? null : decodeOwedIntent(bytes)
   }
-  return { memory, mls, putIntent, getIntent, intent, merge, stored }
+  const retain = (publishID: string): Promise<void> =>
+    intent.retainUnadoptedIntent(refused(publishID), recoveryJournal)
+  const expectRetained = async (entries: Array<string>): Promise<void> => {
+    expect(await stored()).toEqual({ owed: [], inFlight: entries, awaitingBootstrap: null })
+    expect(state.awaitingBootstrap).toBeNull()
+    expect(state.inFlightEntries).toEqual(entries)
+    expect(intent.isUncertain()).toBe(false)
+  }
+  return {
+    memory,
+    mls,
+    state,
+    putIntent,
+    getIntent,
+    intent,
+    merge,
+    stored,
+    retain,
+    expectRetained,
+  }
 }
 
 test('an identical intent is written once and a changed intent is written again', async () => {
@@ -79,6 +122,55 @@ test('an update after a failed write compares against the reloaded intent', asyn
   expect(f.putIntent).toHaveBeenCalledTimes(2)
   expect((await f.stored())?.awaitingBootstrap?.entries).toEqual(['a', 'b'])
   expect(f.intent.isUncertain()).toBe(false)
+})
+
+test('retained entries are the same in memory and in the journal', async () => {
+  const f = fixture()
+  await f.merge(['a'])
+  await f.retain('another publication')
+  expect((await f.stored())?.awaitingBootstrap?.entries).toEqual(['a'])
+  await f.retain('publish')
+  await f.expectRetained(['a'])
+  await f.retain('publish')
+  expect(f.putIntent).toHaveBeenCalledTimes(2)
+})
+
+test('entries of an unacknowledged write are retained', async () => {
+  const f = fixture()
+  f.putIntent.mockImplementationOnce(async (content) => {
+    await f.memory.putIntent(content)
+    throw new Error('connection lost')
+  })
+  await expect(f.merge(['a'])).rejects.toThrow('connection lost')
+  await f.retain('publish')
+  await f.expectRetained(['a'])
+})
+
+test.each([false, true])('a failed retention is repeated, applied=%s', async (applied) => {
+  const f = fixture()
+  await f.merge(['a'])
+  f.putIntent.mockImplementationOnce(async (content) => {
+    if (applied) await f.memory.putIntent(content)
+    throw new Error('connection lost')
+  })
+  await expect(f.retain('publish')).rejects.toThrow('connection lost')
+  f.getIntent.mockRejectedValueOnce(new Error('read failed'))
+  await expect(f.retain('publish')).rejects.toThrow('read failed')
+  await f.retain('publish')
+  await f.expectRetained(['a'])
+})
+
+test('an uncertain intent that cannot be read back is not overwritten', async () => {
+  const f = fixture()
+  await f.merge(['a'])
+  const malformed = new Uint8Array([1, 2, 3])
+  f.putIntent.mockImplementationOnce(async () => {
+    await f.memory.putIntent(malformed)
+    throw new Error('connection lost')
+  })
+  await expect(f.merge(['b'])).rejects.toThrow('connection lost')
+  await expect(f.retain('publish')).rejects.toBeInstanceOf(RecoveryRecordError)
+  expect(await f.memory.getIntent()).toEqual(malformed)
 })
 
 type Fixture = ReturnType<typeof fixture>
