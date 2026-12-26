@@ -52,37 +52,40 @@ test('a refused connection after the slot write leaves the commit outcome unknow
   }
 })
 
-test('a stored commit whose reply is wrong has an unknown outcome and is installed by a replay', async () => {
-  const s = setup(67)
-  const failure = wrongReply()
-  const store = s.hub.publish.bind(s.hub)
-  s.publish.mockRestore()
-  const stored: Array<string> = []
-  const publish = vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
-    const result = await store(params)
-    stored.push(result.sequenceID)
-    if (stored.length <= 2) throw failure
-    return result
-  })
-  try {
-    await expect(s.commit()).rejects.toMatchObject({
-      name: 'CodedError',
-      category: 'outcomeUnknown',
-      reason: 'COMMIT_OUTCOME_UNKNOWN',
-      cause: failure,
+test.each([
+  ['the commit', 1],
+  ['a replay', 2],
+] as const)(
+  'a commit stored by %s with a wrong reply is found by the next replay',
+  async (_name, storedBy) => {
+    const s = setup(67)
+    const failure = wrongReply()
+    const store = s.hub.publish.bind(s.hub)
+    s.publish.mockRestore()
+    const publish = vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
+      if (publish.mock.calls.length === storedBy) await store(params)
+      throw failure
     })
-    expect(await s.journal.get()).not.toBeNull()
-    await expect(s.alice.peer.replay()).rejects.toBe(failure)
-    expect(s.alice.mls.epoch()).toBe(1)
-    await s.alice.peer.replay()
-    expect(s.alice.mls.epoch()).toBe(2)
-    expect(await s.journal.get()).toBeNull()
-    expect(new Set(stored).size).toBe(1)
-    expect(new Set(publish.mock.calls.map(([params]) => params.publishID)).size).toBe(1)
-  } finally {
-    await s.alice.peer.dispose()
-  }
-})
+    try {
+      await expect(s.commit()).rejects.toMatchObject({
+        name: 'CodedError',
+        category: 'outcomeUnknown',
+        reason: 'COMMIT_OUTCOME_UNKNOWN',
+        cause: failure,
+      })
+      expect(await s.journal.get()).not.toBeNull()
+      if (storedBy === 2) await expect(s.alice.peer.replay()).rejects.toBe(failure)
+      expect(s.alice.mls.epoch()).toBe(1)
+      await s.alice.peer.replay()
+      expect(s.alice.mls.epoch()).toBe(2)
+      expect(await s.journal.get()).toBeNull()
+      expect(publish).toHaveBeenCalledTimes(storedBy)
+      expect(new Set(publish.mock.calls.map(([params]) => params.publishID)).size).toBe(1)
+    } finally {
+      await s.alice.peer.dispose()
+    }
+  },
+)
 
 test('a wrong reply before a commit is journalled is reported as it is', async () => {
   const s = setup(68)
