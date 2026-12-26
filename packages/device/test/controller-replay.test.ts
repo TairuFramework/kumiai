@@ -9,6 +9,7 @@ import type { DeviceCommitNotice } from '../src/commit-journal.js'
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
+import { buildRequiredCommit } from './fixtures/commit.js'
 import { createControllerTeam } from './fixtures/controller-team.js'
 import { active, groupOf, waitFor } from './fixtures/team.js'
 
@@ -34,7 +35,7 @@ test('a log entry in a stored ledger receipt is sent again', async () => {
     catchUpCommits: async () => 'current' as const,
     releaseReenact: async () => {},
     commit: async ({ build }: GroupPeerCommitParams) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       const { commit, tokens, bodies, kind, journal } = built
       const publishID = first ? 'losing' : 'reenacted'
       written.push(bodies)

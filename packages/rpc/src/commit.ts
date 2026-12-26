@@ -9,6 +9,7 @@ import { PeerErrors } from './error-registry.js'
 export type CommitKind = 'ledger' | 'invite' | 'remove' | 'renew'
 
 export type PendingCommit = {
+  replay?: boolean
   controllerChains?: Array<Array<SignedEvent>>
   commit: Uint8Array
   tokens: Array<string>
@@ -22,6 +23,7 @@ export type PendingCommit = {
 }
 
 export type JournalEntry = {
+  replay?: boolean
   controllerChains?: Array<Array<SignedEvent>>
   publishID: string
   expectedHead: string | null

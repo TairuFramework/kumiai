@@ -378,3 +378,63 @@ test('a storage failure during a second admission is no refusal', async () => {
   failing = false
   expect(await journal.get()).toEqual(f.entry)
 })
+
+test.each(['ledger', 'invite', 'remove', 'renew'] as const)(
+  'replay false survives the record and restart receipt for %s without losing original bodies',
+  async (kind) => {
+    const { storage, groupID, entry } = await fixture()
+    const record = {
+      ...decodeCommitRecord(entry.journal),
+      kind,
+      replay: false,
+      ...(kind === 'renew'
+        ? {
+            renewal: {
+              binding: { id: 'controller', head: { sequence: 0, digest: 'head' } },
+              capabilityTokens: [],
+            },
+          }
+        : {}),
+    }
+    const blob = encodeCommitRecord(record)
+    expect(decodeCommitRecord(blob)).toEqual(record)
+    const journal = createDeviceCommitJournal({ storage, groupID })
+    await journal.put({ ...entry, kind, replay: false, journal: blob, bodies: ['original'] })
+    const restarted = createDeviceCommitJournal({ storage, groupID })
+    expect(await restarted.get()).toMatchObject({ replay: false, bodies: ['original'] })
+    await restarted.clear({ publishID: entry.publishID, outcome: 'lost' })
+    const stored = await (await storage.device(storage.base)).groups.get(groupID)
+    expect(stored?.receipts).toMatchObject([{ bodies: [], journal: blob }])
+  },
+)
+
+test('removal and reset requests survive restart and admission receives detached metadata', async () => {
+  const { storage, groupID, entry } = await fixture()
+  const record = {
+    ...decodeCommitRecord(entry.journal),
+    replay: false,
+    removal: {
+      deny: ['offline'],
+      remove: [{ did: 'manager', add: 'add' }],
+      alsoRemove: ['dependent'],
+    },
+    reset: { generation: 2, head: { sequence: 3, digest: 'reset-head' } },
+  }
+  const blob = encodeCommitRecord(record)
+  expect(decodeCommitRecord(blob)).toEqual(record)
+  const journal = createDeviceCommitJournal({
+    storage,
+    groupID,
+    hooks: {
+      admitCommit: async (_tx, notice) => {
+        expect(notice).toMatchObject({ removal: record.removal, reset: record.reset })
+        notice.removal?.deny.push('changed')
+        if (notice.reset != null) notice.reset.head.digest = 'changed'
+      },
+    },
+  })
+  await journal.put({ ...entry, replay: false, journal: blob })
+  await journal.clear({ publishID: entry.publishID, outcome: 'lost' })
+  const receipt = (await (await storage.device(storage.base)).groups.get(groupID))?.receipts[0]
+  expect(receipt == null ? null : decodeCommitRecord(receipt.journal)).toEqual(record)
+})

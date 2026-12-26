@@ -55,7 +55,11 @@ A handler must not await `group.forget()` for its own group, because forgetting 
 `group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
 Removing an admin also demotes them in the same commit, because other members refuse it otherwise. A custom build must add that role entry itself.
 `group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
-Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind.
+Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind, or `null` when the wanted state is already reached.
+A null build stores no commit and publishes nothing; earlier receipts still settle. A retry that returns null also resolves.
+`replay: false` keeps entries in the original commit but prevents sending them alone after loss, including after a restart.
+The opaque record retains those entries for outcome checks. The default allows ordinary ledger settlement.
+After installation and journal clearance, a custom entry is an ordinary ledger entry during recovery; its replay preference is not retained.
 In groups without a controller, these commands require an admin. In controller groups, every bound member may commit; the app decides which changes to admit in `admitCommit`. Commands resolve after log acceptance and installation, including on the local log.
 Builders can run again after an epoch change.
 
@@ -499,12 +503,24 @@ Stopping the group ends the wait and ignores a late answer or rejection. The cal
 it must not call device or group commands. Groups without a controller never call it.
 After the group restarts, the callback can be called again while an earlier call is still open, and the earlier answer is ignored.
 Share one request per group and controller when asking a user or a management device.
-Recovery authorisation is still decided by MLS and its RPC adapter. There are no app callbacks to authorise requesters or recovery candidates.
+`controllers.authorizeRequester({ group, requesterDID })` can refuse recovery disclosure.
+`controllers.openCandidate({ group })` returns an authority with `isSignerAllowed(signer)` and `assertCurrent(tx, signers)`, or null.
+Snapshots and signers are copied. The transaction callback uses the device storage scope and runs on each installation attempt.
+These callbacks can restrict MLS decisions. They share renewal's tracking and stop behaviour; stopping never waits for a missing answer.
+A database denial after requester authorisation may be missed by that reply. A recorded removed management device gets
+`LeafBindingError` with detail `member-removed`, rather than a request for a new binding.
 
-After a recovery, `kumiai.device` entries with operation `log`, and `clock` entries without an attestation, that only the old state had
+`group.dependentsOf(add)` returns copied DIDs and leaf keys whose authority rests on that membership. The result reserves no consent.
+`group.publishLog({ log })` publishes new controller knowledge and succeeds without a commit for known content.
+It refuses changes that require removal or reset. `group.removeLapsed({ dids? })` removes only lapsed devices in the optional selection,
+excluding the caller. Lapse is judged against attested group time. Both writes use admission and `replay: false`.
+These methods require a controller; ordinary groups receive `GROUP_OPERATION_UNSUPPORTED`.
+Removal and reset notices can carry copied requested targets or generation/head metadata alongside the actual `removed` leaf delta.
+
+After a recovery, `kumiai.device` entries with operation `log`, `revoke` or `reset`, and `clock` entries without an attestation, that only the old state had
 are neither committed again nor reported, whatever commit they came from. Their signed entry and author disappear from the ledger history;
 effects the group already knew remain. Supplying the same log again does not restore its entry: known content writes nothing.
-Attested clock entries and log entries held in stored ledger receipts retain their usual settlement behaviour.
+Attested clock entries and log entries held in stored replayable ledger receipts retain their usual settlement behaviour.
 
 | Error reason | Meaning |
 | --- | --- |

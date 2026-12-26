@@ -212,7 +212,7 @@ export type GroupPeerDropAppFrameParams = {
 
 export type GroupPeerCommitParams = {
   controllerChains?: Array<Array<SignedEvent>>
-  build: () => Promise<PendingCommit>
+  build: () => Promise<PendingCommit | null>
   holdLogSends?: true
 }
 

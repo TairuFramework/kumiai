@@ -6,6 +6,7 @@ import { type Mock, vi } from 'vitest'
 import type { DeviceCommitNotice } from '../../src/commit-journal.js'
 import { createDeviceGroupCommits } from '../../src/commits.js'
 import { createDeviceGroupRegistry } from '../../src/group-registry.js'
+import { buildRequiredCommit } from './commit.js'
 import { controllerFixture } from './controller-team.js'
 import { cleanup } from './team.js'
 
@@ -94,7 +95,7 @@ export async function renewalFixture() {
     catchUpCommits: async () => 'current' as const,
     replay: async () => ({}),
     commit: async ({ build }: GroupPeerCommitParams) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       await accept(built, await put(built))
       return {}
     },

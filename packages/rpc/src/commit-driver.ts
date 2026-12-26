@@ -15,7 +15,7 @@ export type ReissueLedgerTokensParams = {
   tokens: Array<string>
   readLedger: () => Promise<Array<string>>
   tokenID: (token: string) => string
-  build: (tokens: Array<string>) => () => Promise<PendingCommit>
+  build: (tokens: Array<string>) => () => Promise<PendingCommit | null>
   retryBuild?: CommitBuildRetry
 }
 export type LaneResultHandlers = {
@@ -30,7 +30,7 @@ export type LaneResultHandlers = {
 export type SettleLaneResultParams = { result: LaneResult; handlers: LaneResultHandlers }
 export type CommitThroughPeerParams = {
   peer: CommitDriverPeer
-  build: () => Promise<PendingCommit>
+  build: () => Promise<PendingCommit | null>
   handlers: LaneResultHandlers
   retryBuild?: CommitBuildRetry
 }
@@ -45,7 +45,7 @@ export type RecoverThroughPeerParams = { peer: RecoveryDriverPeer; handlers: Lan
 
 type CommitRebuildingParams = {
   peer: CommitDriverPeer
-  build: () => Promise<PendingCommit>
+  build: () => Promise<PendingCommit | null>
   retryBuild?: CommitBuildRetry
 }
 

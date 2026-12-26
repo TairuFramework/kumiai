@@ -36,6 +36,8 @@ export function createRemovalNotes({
           typeof value === 'object' &&
           'op' in value &&
           (value.op === 'log' ||
+            value.op === 'revoke' ||
+            value.op === 'reset' ||
             (value.op === 'clock' && (!('attest' in value) || value.attest !== true)))
         if ((creatorManaged && entry?.type === REMOVAL_ENTRY_TYPE) || controllerNote)
           withheld.add(token)

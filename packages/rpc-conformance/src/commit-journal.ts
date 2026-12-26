@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 export type ConformanceCommitKind = 'ledger' | 'invite' | 'remove' | 'renew'
 
 export type ConformanceJournalEntry = {
+  replay?: boolean
   publishID: string
   expectedHead: string | null
   epoch: number
@@ -71,6 +72,29 @@ export type CommitJournalConformanceParams = {
 
 export function testCommitJournalConformance(params: CommitJournalConformanceParams): void {
   describe(`CommitJournal conformance — ${params.label}`, () => {
+    test.each([undefined, true, false])(
+      'preserves replay through acceptance and refusal: %s',
+      async (replay) => {
+        const journal = params.createJournal()
+        const entry: ConformanceJournalEntry = {
+          ...(replay === undefined ? {} : { replay }),
+          publishID: 'replay',
+          expectedHead: null,
+          epoch: 0,
+          commit: new Uint8Array([1]),
+          tokens: ['token'],
+          bodies: ['body'],
+          kind: 'ledger',
+          journal: new Uint8Array([2]),
+        }
+        await journal.put(entry)
+        expect(await journal.get()).toEqual(entry)
+        await journal.clear({ publishID: entry.publishID, outcome: 'refused' })
+        expect(await journal.listRefused()).toEqual([{ ...entry, refused: true }])
+        await journal.acceptRefused({ publishID: entry.publishID, sequenceID: 'accepted' })
+        expect(await journal.get()).toEqual({ ...entry, refused: true, acceptedAs: 'accepted' })
+      },
+    )
     test.each([true, false])(
       'stores isolated transition bytes, including after markAccepted (optional bytes: %s)',
       async (withOptionalBytes) => {

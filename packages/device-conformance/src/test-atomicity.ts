@@ -43,6 +43,7 @@ export function testAtomicity<TScope>(
       serverDID: 'did:key:hub',
     })
     const entry = {
+      replay: false,
       publishID: 'commit',
       expectedHead: null,
       epoch: 1,

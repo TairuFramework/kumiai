@@ -14,7 +14,12 @@ import {
   restoreGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
-import { createGroupCrypto, type RecoveryBinding, simpleHandleAccess } from '@kumiai/mls-rpc'
+import {
+  createGroupCrypto,
+  type RecoveryBinding,
+  type RecoveryPolicy,
+  simpleHandleAccess,
+} from '@kumiai/mls-rpc'
 import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import {
   decodeCommitFrame,
@@ -204,7 +209,7 @@ async function readStored(storage: MemoryStorage, groupID: string) {
 }
 
 export type OpenMemberParams = {
-  controllers?: { renew?: RecoveryBinding }
+  controllers?: RecoveryPolicy<MemoryScope> & { renew?: RecoveryBinding }
   storage?: DeviceStorage<MemoryScope>
   hooks?: DeviceHooks<MemoryScope>
   onNote?: () => Promise<void>

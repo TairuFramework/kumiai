@@ -107,6 +107,14 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       throw DeviceErrors.create('PRESENCE_UNAVAILABLE', { message: 'Presence unavailable' })
     },
   }
+  const controlled = await access.read((handle) => handle.anchor.controller != null)
+  const controllers = controlled
+    ? trackControllers({
+        controllers: device.controllers,
+        calls: params.controllerCalls ?? createHostCalls(),
+        signal: params.signal,
+      })
+    : undefined
   const peer = createGroupPeer({
     ...source,
     crypto,
@@ -124,11 +132,8 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       entrySlot,
       runtime: device.runtime,
       onControllerChains: access.controllerChains,
-      recoveryBinding: trackControllers({
-        controllers: device.controllers,
-        calls: params.controllerCalls ?? createHostCalls(),
-        signal: params.signal,
-      })?.renew,
+      recoveryBinding: controllers?.renew,
+      recoveryPolicy: controllers,
     }),
     appOutbox:
       params.onUnproven == null ? ports.appOutbox : watchOutbox(ports.appOutbox, params.onUnproven),

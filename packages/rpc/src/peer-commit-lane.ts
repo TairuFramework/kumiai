@@ -89,7 +89,7 @@ type CommitAttempt = { journalled?: string; accepted: boolean }
 export function lostCommitOf(entry: JournalEntry, outcome: LostOutcome = 'lost'): LostCommit {
   if (outcome === 'refused') return { kind: entry.kind, journal: entry.journal, refused: true }
   return entry.kind === 'ledger'
-    ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
+    ? { kind: 'ledger', tokens: entry.replay === false ? [] : entry.bodies, journal: entry.journal }
     : { kind: entry.kind, journal: entry.journal }
 }
 
@@ -483,7 +483,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
   }
 
   const commitHeld = async (
-    buildInput: () => Promise<PendingCommit>,
+    buildInput: () => Promise<PendingCommit | null>,
     options?: { holdLogSends?: true; controllerChains?: Array<Array<SignedEvent>> },
   ): Promise<LaneResult> => {
     const build = wrapCommitBuild(boundary, buildInput)
@@ -551,7 +551,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
         assertLive()
         const builtEpoch = await mls.readEpoch()
         assertLive()
-        let built: PendingCommit
+        let built: PendingCommit | null
         try {
           built = await build()
         } catch (error) {
@@ -563,6 +563,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
             })
           continue
         }
+        if (built == null) return await takeLost()
         const pending = wrapPendingCommit(boundary, built)
         let markedAccepted = false
         let discarded = false
@@ -624,6 +625,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
             bodies: pending.bodies,
             tokens: pending.tokens,
             kind: pending.kind,
+            replay: pending.replay,
             journal: pending.journal,
             ...(options?.holdLogSends === true ? { holdsLogSends: true } : {}),
           })

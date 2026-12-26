@@ -1,5 +1,6 @@
 import { attestTreeTime } from '@kumiai/mls'
-import type { RecoveryBindingResult } from '@kumiai/mls-rpc'
+import type { CandidateAuthority, RecoveryBindingResult, RecoverySigner } from '@kumiai/mls-rpc'
+import type { MemoryScope } from '@kumiai/mls-rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import * as runtimeModule from '../src/group-runtime.js'
@@ -103,15 +104,22 @@ test.each([true, false])(
   },
 )
 
-test('groups without a controller never call the renewal callback', async () => {
+test('groups without a controller never call controller callbacks', async () => {
   const f = await createTeam({ creatorManaged: false })
   await f.creator.device.dispose()
   const renew = vi.fn(async () => null)
-  const device = await f.creator.open({ controllers: { renew } })
+  const authorizeRequester = vi.fn(async () => true)
+  const openCandidate = vi.fn(async () => ({
+    isSignerAllowed: async () => true,
+    assertCurrent: async () => {},
+  }))
+  const device = await f.creator.open({ controllers: { renew, authorizeRequester, openCandidate } })
   const group = groupOf(device, f.groupID)
   await active(group)
   expect(await group.recover()).toMatchObject({ advanced: true })
   expect(renew).not.toHaveBeenCalled()
+  expect(authorizeRequester).not.toHaveBeenCalled()
+  expect(openCandidate).not.toHaveBeenCalled()
 })
 
 test.each(['answer', 'rejection'] as const)(
@@ -314,4 +322,71 @@ test('removal by another member waits for the recovery callback to answer', asyn
     release.resolve(f.binding)
     await recovery
   }
+})
+
+test('device recovery forwards requester and candidate policy with the storage transaction', async () => {
+  const f = await createControllerTeam({ kinds: ['controller', 'management'] })
+  const requester = f.members[0]
+  const responder = f.members[1]
+  if (requester == null || responder == null) throw new Error('Missing members')
+  await Promise.all(f.devices.map((device) => device.dispose()))
+  const authorizeRequester = vi.fn(async () => true)
+  const isSignerAllowed = vi.fn(async () => true)
+  const assertCurrent = vi.fn(async (tx: MemoryScope, signers: Array<RecoverySigner>) => {
+    expect(requester.base.isTransactionBound(tx)).toBe(true)
+    expect(signers).toHaveLength(1)
+    expect(signers[0]?.did).toBe(responder.did)
+    await (await requester.base.device(tx)).hubs.setServerDID({
+      hubURL: 'policy-effect',
+      expected: null,
+      serverDID: 'installed',
+    })
+  })
+  const openCandidate = vi.fn(async () => ({ isSignerAllowed, assertCurrent }))
+  const helping = await responder.open({ controllers: { authorizeRequester } })
+  const device = await requester.open({ controllers: { openCandidate } })
+  const group = groupOf(device, f.groupID)
+  await active(groupOf(helping, f.groupID))
+  await active(group)
+  expect(await group.recover()).toMatchObject({ advanced: true })
+  expect(authorizeRequester).toHaveBeenCalled()
+  expect(openCandidate).toHaveBeenCalled()
+  expect(isSignerAllowed).toHaveBeenCalled()
+  expect(assertCurrent).toHaveBeenCalled()
+  expect(
+    await (await requester.base.device(requester.base.base)).hubs.getServerDID('policy-effect'),
+  ).toBe('installed')
+})
+
+test('dispose ends a candidate policy wait and ignores its late authority', async () => {
+  const f = await createControllerTeam({ kinds: ['controller', 'management'] })
+  const own = f.members[0]
+  const prior = f.devices[0]
+  if (own == null || prior == null) throw new Error('Missing requester')
+  await prior.dispose()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<CandidateAuthority<MemoryScope>>()
+  const device = await own.open({
+    controllers: {
+      openCandidate: async () => {
+        entered.resolve()
+        return release.promise
+      },
+    },
+  })
+  const group = groupOf(device, f.groupID)
+  await active(group)
+  const recovery = group.recover().catch(() => {})
+  await entered.promise
+  await expect(group.catchUp()).rejects.toMatchObject({ reason: 'GROUP_COMMANDS_PENDING' })
+  await device.dispose()
+  await recovery
+  const before = await own.stored(f.groupID)
+  const isSignerAllowed = vi.fn(async () => true)
+  const assertCurrent = vi.fn(async () => {})
+  release.resolve({ isSignerAllowed, assertCurrent })
+  await Promise.resolve()
+  expect(await own.stored(f.groupID)).toEqual(before)
+  expect(isSignerAllowed).not.toHaveBeenCalled()
+  expect(assertCurrent).not.toHaveBeenCalled()
 })

@@ -11,6 +11,7 @@ import {
   type DeviceRegistry,
   type GroupHandle,
   isGroupCreator,
+  isRemovedManager,
   joinGroupExternal,
   LeafBindingError,
   MLSErrors,
@@ -219,8 +220,18 @@ export function createRecoveryBindingState({
     async prepare(group: GroupHandle): Promise<'ready' | 'renewal-required'> {
       asked = false
       prepared = true
-      binding = held(group)
+      binding = undefined
       if (group.anchor.controller == null) return 'ready'
+      if (
+        await isRemovedManager({
+          registry: group.registry,
+          controller: group.anchor.controller,
+          did: identity.id,
+          crypto: group.crypto,
+        })
+      )
+        throw new LeafBindingError('member-removed')
+      binding = held(group)
       if (binding != null && (await assess({ group, candidate: binding })) === 'usable')
         return 'ready'
       binding = await request({ own: group, recorded: group })

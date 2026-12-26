@@ -41,12 +41,17 @@ import {
   encodeCommitRecord,
   isSameBinding,
 } from './commit-record.js'
+import { createControllerLifecycle } from './controller-lifecycle.js'
 import type {
   CreateDeviceParams,
   DeviceCommitParams,
   DeviceLedgerCommitParams,
   DeviceProtocols,
+  DeviceRemovalRequest,
+  DeviceResetRequest,
   InviteParams,
+  PublishLogParams,
+  RemoveLapsedParams,
   RemoveParams,
   RenewBindingParams,
 } from './device-types.js'
@@ -83,6 +88,9 @@ export type ReplayPeer = Pick<GroupPeer<DeviceProtocols>, 'replay'> & Settlement
 
 export type DeviceGroupCommits = {
   journal: CommitJournal
+  dependentsOf(add: string): Promise<Array<{ did: string; leafKey: Uint8Array }>>
+  publishLog(peer: SettlementPeer, params: PublishLogParams): Promise<void>
+  removeLapsed(peer: SettlementPeer, params?: RemoveLapsedParams): Promise<void>
   drained(): Promise<void>
   changed(): void
   hold(error: Error): () => void
@@ -156,14 +164,15 @@ type RetainReenactParams = {
   membership?: number
 }
 class ReceiptSettledError extends Error {}
+type InternalCommitResult = (
+  | NonNullable<Awaited<ReturnType<DeviceCommitParams['build']>>>
+  | { kind: 'renew'; result: DeviceWriteResult; renewal: DeviceRenewal; replay?: false }
+) & { removal?: DeviceRemovalRequest; reset?: DeviceResetRequest }
 type InternalCommitParams = Omit<DeviceCommitParams, 'build'> & {
   claim?: RenewalClaim
   build: (
     params: Parameters<DeviceCommitParams['build']>[0],
-  ) => Promise<
-    | Awaited<ReturnType<DeviceCommitParams['build']>>
-    | { kind: 'renew'; result: DeviceWriteResult; renewal: DeviceRenewal }
-  >
+  ) => Promise<InternalCommitResult | null>
 }
 
 type LedgerLoss = Pick<CommitReceipt, 'publishID' | 'bodies'>
@@ -256,7 +265,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const pending = async (
     input: InternalCommitParams,
     roles: CommandRoles,
-  ): Promise<PendingCommit> =>
+  ): Promise<PendingCommit | null> =>
     registry.access(groupID).read(async (live) => {
       const assertActive = () => {
         if (input.claim?.active === false)
@@ -279,6 +288,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       assertActive()
       const built = await input.build({ group: live.clone(), snapshot: structuredClone(before) })
       assertActive()
+      if (built == null) return null
+      const replay = built.kind === 'renew' ? false : built.replay
       const next = built.result.newGroup
       if (
         next.groupID !== groupID ||
@@ -304,6 +315,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       roles.known = { ...knownRolesOf({ ledger: next.ledger, tokens: bodies }), ...roles.known }
       const blob = encodeCommitRecord({
         kind: built.kind,
+        replay,
+        ...(replay === false ? { bodies } : {}),
+        removal: built.removal,
+        reset: built.reset,
         knownRoles: roles.known,
         ...(built.kind === 'renew'
           ? {
@@ -326,6 +341,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         child: next,
         pending: {
           kind: built.kind,
+          replay,
           controllerChains,
           commit: built.result.commitMessage,
           bodies,
@@ -351,7 +367,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       known,
       crypto: device.crypto,
     })
-  const reissue = async ({ known, onRefused, ...input }: ReissueParams): Promise<PendingCommit> => {
+  const reissue = async ({
+    known,
+    onRefused,
+    ...input
+  }: ReissueParams): Promise<PendingCommit | null> => {
     const build: DeviceCommitParams['build'] = async ({ group }) => {
       const tokens = await unsettledTokens({ group, tokens: input.tokens, known })
       if (tokens.length === 0) refuseReplaced()
@@ -455,7 +475,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         isSameBinding(handle.bindingOfDID(device.identity.id), record.renewal.binding)
       )
     const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
-    const tokens = [...receipt.bodies, ...(record.droppedTokens ?? [])]
+    const tokens = [
+      ...(record.replay === false ? (record.bodies ?? []) : receipt.bodies),
+      ...(record.droppedTokens ?? []),
+    ]
     return (
       (tokens.length > 0 || record.added.length > 0 || record.removed.length > 0) &&
       withoutHeld({ ledger: handle.ledger, tokens }).length === 0 &&
@@ -491,6 +514,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         if (
           peer != null &&
           record.kind === 'ledger' &&
+          record.replay !== false &&
           receipt.outcome !== 'refused' &&
           receipt.bodies.length > 0
         ) {
@@ -569,6 +593,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 groupID,
                 publishID: receipt.publishID,
                 kind: record.kind,
+                ...(record.removal == null ? {} : { removal: structuredClone(record.removal) }),
+                ...(record.reset == null ? {} : { reset: structuredClone(record.reset) }),
                 ...(record.renewal == null
                   ? {}
                   : {
@@ -679,7 +705,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           await commitThroughPeer({
             peer,
             build: async () => {
-              let built: PendingCommit
+              let built: PendingCommit | null
               try {
                 built = await pending(input, roles)
               } catch (error) {
@@ -697,6 +723,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 )
                   throw await createLost(error)
                 throw error
+              }
+              if (built == null) {
+                installed = true
+                return null
               }
               callerRecords.add(toB64U(built.journal))
               for (const body of built.bodies) attempted.add(body)
@@ -982,7 +1012,13 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       claims.drop(claim)
     }
   }
+  const lifecycle = createControllerLifecycle({
+    identity: device.identity,
+    access: registry.access(groupID),
+    commit: (peer, input) => commit({ peer, input }),
+  })
   return {
+    ...lifecycle,
     journal,
     changed: claims.wake,
     renew,
