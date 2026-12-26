@@ -195,14 +195,34 @@ re-derived.
 
 | Store | Contract |
 | --- | --- |
-| `journal` | Single slot, written before every publish; `clear({ publishID, outcome })` states `installed`, `rebuilding`, `lost` or `recovered` |
+| `journal` | Single slot, written before every publish; `readmit({ publishID })` decides again about a stored commit; `clear({ publishID, outcome })` states `installed`, `rebuilding`, `lost`, `refused` or `recovered` |
 | `anchorStore` | One slot, overwritten on every rotation, read once at construction |
 | `appCursorStore` | A read position per cursor key, written as each drain finishes |
 
 `installed` means the commit is in the group state. `rebuilding` means another commit won and the lane intends to build again.
 The call can still end in an error, so `rebuilding` alone means neither success nor final loss.
-`lost` means a replayed commit lost. `recovered` means recovery replaced the state, so the commit may or may not have taken effect.
+`lost` means a replayed commit lost. `refused` means the host refused a stored commit, which was never published after that. `recovered` means recovery replaced the state, so the commit may or may not have taken effect.
 A journal that does not need these outcomes may ignore them.
+
+A pending commit has the kind `invite`, `remove`, `ledger` or `renew`. A `renew` commit replaces this device's own leaf.
+A lost renewal reaches `onLostMembership`, like a lost invite or removal, and hands back no tokens.
+
+### Stored commits
+
+A commit whose publication has no known outcome stays in the journal. Before the peer publishes it again, it takes these steps in order:
+
+1. **Read.** An unanchored peer reads the first commit after `expectedHead`. An anchored peer reads the status and head of the installed node, and proves its epoch once more if the head is missing. A commit that the log holds is installed, and one that another commit overtook is lost. The host is not asked in either case.
+2. **Ask.** If the log still ends where the commit expects it to, the peer calls `journal.readmit({ publishID })` once per replay. `admitted` continues and `refused` ends the commit.
+3. **Publish.** The peer publishes the same bytes under the same `publishID`.
+
+If the log was trimmed behind `expectedHead`, the peer publishes without asking, and the hub's own record of the `publishID` settles the commit.
+If the read or `readmit` throws, the commit stays in the journal and the next operation starts again from step 1. `readmit` must throw when the host cannot decide, for example because its storage fails, and must not change the entry.
+
+A refused commit is cleared with the outcome `refused`. `LaneResult.lost` is then `{ kind, journal, refused: true }` without tokens, and `commitThroughPeer` and `recoverThroughPeer` call `onRefused` instead of `onLostMembership` or `onLostLedger`. Send nothing of that commit again.
+A publication that was still on its way can reach the hub after the refusal. The peer then recovers as it does for any commit of its own that it did not install.
+
+`CommitJournalStore` is the storage part of the port. `CommitJournal` adds `readmit`.
+Hosts must pass `testCommitJournalConformance` and `testCommitReadmissionConformance` from `@kumiai/rpc-conformance`.
 
 MLS peers require the per-group `recoveryJournal: RecoveryJournal` peer parameter.
 It stores opaque recovery content and owed re-enact intent, commit identities, publication positions,

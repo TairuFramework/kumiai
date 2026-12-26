@@ -134,6 +134,18 @@ invisible by construction - a port member with no clause produces no failure - a
 eight of `GroupMLS`'s twelve members had no contract at all, across the recovery and ledger lanes,
 which carry the group's whole authority state.
 
+## Commit journal
+
+- `testCommitJournalConformance({ label, createJournal })` - the single slot, isolated bytes and the outcomes of `clear`. It needs only the storage part of the port.
+- `testCommitReadmissionConformance({ label, createHarness, createUndecidedError })` - the decision about a stored commit.
+
+`createHarness({ decide })` returns `{ journal, createEntry }`. The host's own check must follow `decide`, which resolves with `admitted` or `refused` or rejects.
+`createEntry({ publishID })` returns an entry that the journal accepts, so a host whose records carry their own content can build a valid one.
+`createUndecidedError()` returns the error that means "could not decide" for this host. `readmit` must pass that same error on.
+The suite checks that `readmit` leaves the entry unchanged, can be called again for the same `publishID`, and throws for a commit that the journal does not hold.
+
+Run both suites against every host implementation and double.
+
 ## Recovery journal records
 
 `testRecoveryJournalConformance` verifies publication replacement, idempotent markers, intent lifetime, and isolated record snapshots.
