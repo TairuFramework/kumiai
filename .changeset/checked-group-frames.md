@@ -5,7 +5,7 @@
 "@kumiai/rpc": patch
 ---
 
-Check the shape of received frames. `decodeFrame` of `@kumiai/broadcast` refuses a frame that is not an object with a payload that has a type, the same way as a frame of another version: the transport drops and acknowledges it. A responder reads only control data that is a request or a reply.
+Check the shape of received frames. `decodeFrame` of `@kumiai/broadcast` refuses a frame that is not an object with a payload that has a type, the same way as a frame of another version: the transport drops and acknowledges it. A responder reads only control data that is a request or a reply, and answers only the procedures in its `requestHandlers`.
 
 A retained app frame that is not an event is passed over, and the frames behind it are read in the same pass.
 

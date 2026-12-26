@@ -74,6 +74,35 @@ describe('createBroadcastResponder', () => {
     await responder.dispose()
   })
 
+  test('answers only the procedures that it was given', async () => {
+    const bus = createMemoryBus()
+    const responder = createBroadcastResponder({
+      transport: createBroadcastTransport({ topicID: TOPIC, bus }),
+      from: 'peer-1',
+      requestHandlers: { ping: () => 'pong' },
+    })
+    const listener = createBroadcastTransport({ topicID: TOPIC, bus })
+    const sender = createBroadcastTransport({ topicID: TOPIC, bus })
+    for (const prc of ['constructor', 'toString', '__proto__', 'ping'])
+      await sender.write({
+        payload: { typ: 'ctrl', prc, data: { kind: 'req', rid: `to-${prc}`, prm: {} } },
+      })
+
+    const replies: Array<unknown> = []
+    for await (const { payload } of listener) {
+      const { data } = payload
+      if (typeof data !== 'object' || data === null || !('kind' in data) || data.kind !== 'res')
+        continue
+      replies.push(data)
+      if ('rid' in data && data.rid === 'to-ping') break
+    }
+    expect(replies).toEqual([{ kind: 'res', rid: 'to-ping', ok: 'pong' }])
+
+    await sender.dispose()
+    await listener.dispose()
+    await responder.dispose()
+  })
+
   test('suppressible: a slow responder stays silent once it sees another reply', async () => {
     const bus = createMemoryBus()
     const fast = createBroadcastResponder({

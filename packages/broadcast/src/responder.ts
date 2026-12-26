@@ -142,6 +142,10 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
       .catch(() => {})
   }
 
+  function handlerFor(prc: string): (typeof requestHandlers)[string] | undefined {
+    return Object.hasOwn(requestHandlers, prc) ? requestHandlers[prc] : undefined
+  }
+
   void (async () => {
     for await (const msg of transport) {
       if (!running) {
@@ -159,7 +163,7 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
       if (typ === 'ctrl') {
         const { data } = payload
         if (isReply(data)) {
-          const handler = requestHandlers[prc]
+          const handler = handlerFor(prc)
           if (
             handler != null &&
             isSuppressible(handler) &&
@@ -171,7 +175,7 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
           continue
         }
         if (isRequest(data)) {
-          const handler = requestHandlers[prc]
+          const handler = handlerFor(prc)
           if (handler != null) {
             void handleRequest({
               prc,
