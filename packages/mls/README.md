@@ -253,12 +253,16 @@ Member roots are supported only in lifecycle groups. Admission refuses removed o
 
 `publishControllerLog` publishes effect-free log changes and settlement.
 `createInvite` and `renewLeaf` can bundle `controllerLog` changes.
+Logs that reveal a removal, including an unseen add or an already denied manager, require `revokeWithProof` naming its DID and add; this includes intermediate settlements, but excludes removals already recorded by the group.
+Earlier `log` entries containing these effects are dropped on ledger replay.
 `revokeWithProof({ group, identity, log, deny?, remove?, survivors?, evidence? })` proves denials or incarnation removals.
 The reset form is `{ reset: true, log }`. Proofs carry `ControllerLog` and exact `EffectClaim` references.
 References identify a chain index, epoch event or reset snapshot.
 Removing an incarnation cascades through its rooted leaves. Valid holder grants or direct member-signed survivor grants can preserve eligible dependents until their substitute expiry. Controller-signed and delegated survivor grants are refused; a dependent can first renew its leaf with a controller grant to survive a later manager removal.
 A settlement that keeps the removed incarnation as a tombstone (`snapshotOf`'s default) proves the removal itself.
-`removalEvidence` captures the removal's epoch proof before settlement. A host needs it when the settlement drops that tombstone.
+`removalEvidence` captures the removal's epoch proof before settlement; pass it as `evidence` when no chain state proves the removal, otherwise an unseen removal omitted by settlement cannot be detected.
+A seed learns no removal from settlement tombstones alone.
+A settlement that omits an event-added manager without an `rmv` cannot be accepted; a denial or reset allows progress.
 
 Tree time combines a preserved floor, root-issued token times and effective-member attestations over distinct pinned keys.
 The quorum uses the second-highest attestation, or the highest for one effective key.

@@ -186,3 +186,65 @@ test('resets drop membership without removal claims and settlements do not repea
     { did: member.identity.id, add: addID },
   ])
 })
+
+test('an effective membership under another DID does not hide the former member removal', async () => {
+  const f = await buildEpoch({ members: 2 })
+  const [member, other] = f.members
+  if (member == null || other == null) throw new Error('Missing members')
+  const held = f.head.members.get(member.add)
+  if (held == null) throw new Error('Missing member state')
+  const after = {
+    ...f.head,
+    members: new Map(f.head.members).set(member.add, {
+      ...held,
+      did: other.did,
+    }),
+  }
+  expect(effectDelta({ before: f.head, after }).removed).toEqual([
+    { did: member.identity.id, add: member.add },
+  ])
+})
+
+test('reset effects exclude older chain removals and drops of ineffective prior members', async () => {
+  const f = await buildEpoch({ members: 1 })
+  const member = f.members[0]
+  if (member == null) throw new Error('Missing member')
+  const denied = await createRotate({
+    ...f.root.root,
+    did: f.did,
+    prior: f.inception.event,
+    state: f.head,
+    snapshot: { ...snapshotOf({ state: f.head }), deny: [member.identity.id] },
+  })
+  const deniedLog = { chain: [f.inception, denied], events: [] }
+  const before = await foldControllerLog({ did: f.did, log: deniedLog })
+  if (!before.ok) throw new Error(before.reason)
+  const rmv = await createRemove({
+    did: f.did,
+    head: before.head,
+    parents: [before.head.epoch],
+    signer: f.root,
+    add: member.add,
+  })
+  const removed = await foldControllerLog({ did: f.did, log: { ...deniedLog, events: [rmv] } })
+  if (!removed.ok) throw new Error(removed.reason)
+  const settled = await createRotate({
+    ...f.root.root,
+    did: f.did,
+    prior: denied.event,
+    state: removed.head,
+    snapshot: snapshotOf({ state: removed.head }),
+  })
+  const reset = await createReset({ ...f.root.root, gen: 1 })
+  const after = await foldControllerLog({
+    did: f.did,
+    log: { chain: [f.inception, denied, settled, reset], events: [] },
+  })
+  if (!after.ok) throw new Error(after.reason)
+  for (const head of [{ ...f.head, members: new Map() }, before.head])
+    expect(effectDelta({ before: head, after: after.head, states: after.states })).toEqual({
+      denied: [],
+      removed: [],
+      generation: true,
+    })
+})

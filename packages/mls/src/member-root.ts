@@ -275,10 +275,16 @@ export async function effectOf({
 export type EffectProofContextParams = {
   controller: string
   log: ControllerLog
+  removedMembers?: ReadonlyMap<string, { did: string }>
   options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
-export async function effectProofContext({ controller, log, options }: EffectProofContextParams) {
+export async function effectProofContext({
+  controller,
+  log,
+  removedMembers,
+  options,
+}: EffectProofContextParams) {
   options = {
     ...options,
     controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
@@ -290,7 +296,15 @@ export async function effectProofContext({ controller, log, options }: EffectPro
     effectOf: async (claim: EffectClaim, genFloor: number) =>
       await checkEffect({ log, claim, genFloor, proofs }),
     claimsFor: async (recorded: ControllerLog | undefined, genFloor: number) =>
-      await claimsWithProofs({ did, recorded, merged: log, genFloor, proofs, options }),
+      await claimsWithProofs({
+        did,
+        recorded,
+        merged: log,
+        genFloor,
+        proofs,
+        removedMembers,
+        options,
+      }),
   }
 }
 
@@ -299,6 +313,7 @@ export type ClaimsForParams = {
   recorded: ControllerLog | undefined
   merged: ControllerLog
   genFloor: number
+  removedMembers?: ReadonlyMap<string, { did: string }>
 } & ControllerHeadResolutionOptions &
   CryptoOptions &
   YieldOptions
@@ -308,9 +323,10 @@ export async function claimsFor({
   recorded,
   merged,
   genFloor,
+  removedMembers,
   ...options
 }: ClaimsForParams): Promise<Array<EffectClaim>> {
-  return (await effectProofContext({ controller, log: merged, options })).claimsFor(
+  return (await effectProofContext({ controller, log: merged, removedMembers, options })).claimsFor(
     recorded,
     genFloor,
   )
@@ -322,6 +338,7 @@ type ClaimsWithProofsParams = {
   merged: ControllerLog
   genFloor: number
   proofs: EffectProofs
+  removedMembers?: ReadonlyMap<string, { did: string }>
   options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
@@ -331,12 +348,12 @@ async function claimsWithProofs({
   merged,
   genFloor,
   proofs,
+  removedMembers,
   options,
 }: ClaimsWithProofsParams): Promise<Array<EffectClaim>> {
   const before =
     recorded == null ? undefined : await foldedLog({ controller: did, log: recorded, options })
   const after = proofs.folded
-  const delta = effectDelta({ before: before?.head, after: after.head })
   const eventClaims = new Map<string, Array<{ claim: EffectClaim; gen: number }>>()
   for (const [digest, { event }] of proofs.events) {
     if (event.t !== 'rev' && event.t !== 'rmv') continue
@@ -361,19 +378,20 @@ async function claimsWithProofs({
     held.push({ claim, gen: event.g })
     eventClaims.set(target, held)
   }
-  const removed = new Map(delta.removed.map((member) => [member.add, member]))
-  if (before == null) {
-    for (const state of [...after.states, after.head]) {
-      for (const [add, member] of state.members) {
-        if (after.head.members.get(add)?.effective) continue
-        if (member.removed || proofs.drops.has(add))
-          removed.set(add, { did: normalizeDID(member.did), add })
-      }
-    }
-  }
+  const delta = effectDelta({
+    before: before?.head,
+    after: after.head,
+    states: after.states,
+    removedMembers,
+    provenRemovals: [...eventClaims.values()].flatMap((claims) =>
+      claims.flatMap(({ claim, gen }) =>
+        claim.kind === 'remove' && gen === after.head.gen ? [claim.member] : [],
+      ),
+    ),
+  })
   const claims: Array<EffectTarget> = [
     ...delta.denied.map((did): EffectTarget => ({ kind: 'deny', did })),
-    ...[...removed.values()]
+    ...delta.removed
       .sort((a, b) => (a.add < b.add ? -1 : a.add > b.add ? 1 : 0))
       .map((member): EffectTarget => ({ kind: 'remove', member })),
   ]

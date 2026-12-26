@@ -4,7 +4,7 @@
 
 A lifecycle group has `GroupAnchor.controller`, naming one `did:kokuin` controller H.
 The creator passes a `ControllerBinding` and authoritative `options.controllerLog` to `createGroup`.
-A first-position `seed` entry installs the log, generation floor, denials and removed-member tombstones atomically.
+A first-position `seed` entry installs the log, generation floor, denials and provable member removals atomically; settlement tombstones alone create no recorded removal.
 Every leaf belongs to an agent and proves its binding to H.
 Membership is a live leaf in the tree. A local controller-head check is advisory and never an MLS input.
 
@@ -105,6 +105,9 @@ It remains distinct from a refusal, including management verification. An unavai
 A delta carries an empty chain, a suffix after the recorded head, or a full chain for genesis or reset.
 `publishControllerLog(group, log)` publishes effect-free changes, including leases, added members and settlement.
 A `log` entry cannot introduce denials, member removals or generation changes.
+An unseen add's removal or an already denied manager's removal requires `revokeWithProof` naming the DID and add, including when an intermediate settlement proves it; an already recorded removal is no new effect.
+Earlier `log` entries containing these effects are dropped on ledger replay.
+A settlement that omits an event-added manager without an `rmv` cannot be accepted; a denial or reset allows progress.
 Newly applied events from authors already removed or ineffective in the recorded head are refused.
 
 `revokeWithProof(group, { log, deny?, remove?, survivors?, evidence? })` publishes exact declared effects and Removes.
@@ -122,6 +125,7 @@ The `survivors` input carries direct member-signed grants for eligible dependent
 `memberRemoved` reports accepted incarnation removal.
 `removalEvidence(controller, log, rmv)` captures an epoch closure before settlement for a never-snapshotted removal.
 Hosts retain that evidence beside their controller store until every group has accepted the removal.
+Pass it as `evidence` when no chain state proves the removal; without it, an unseen removal omitted by settlement cannot be detected.
 The ledger preserves historical evidence. The recorded log keeps only the authoritative projection.
 A repeat proof for T reports `already-revoked` while only evidenced children of T remain.
 An evidenced child keeps T as its issuer until it renews:

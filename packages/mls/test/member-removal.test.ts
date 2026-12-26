@@ -2671,3 +2671,373 @@ test.each(['event', 'tombstone'] as const)(
     }
   },
 )
+
+async function unseenManager() {
+  const f = await fixture()
+  const add = await createAdd({
+    ...f.root.root,
+    did: f.did,
+    head: f.head,
+    parents: await epochHeads({ did: f.did, log: f.log }),
+    member: {
+      did: f.device.longForm,
+      key: encodePublicKey({ publicKey: f.device.writeKey.publicKey, alg: 'EdDSA' }),
+      lease: 2000,
+    },
+  })
+  const addID = digestOf(add.event)
+  const addedLog = { ...f.log, events: [...f.log.events, add] }
+  const rmv = await createRemove({
+    did: f.did,
+    head: await head(f.did, addedLog),
+    parents: await epochHeads({ did: f.did, log: addedLog }),
+    signer: { member: f.b },
+    add: addID,
+  })
+  return {
+    f,
+    addID,
+    addedLog,
+    rmv,
+    removedLog: { ...addedLog, events: [...addedLog.events, rmv] },
+    remove: [{ did: f.device.id, add: addID }],
+  }
+}
+
+test.each(['member', 'tombstone'] as const)(
+  'an intermediate %s proves an unseen removal after the next settlement drops it',
+  async (form) => {
+    const { f, addID, addedLog, removedLog, remove } = await unseenManager()
+    const first = await settle({ f, log: form === 'member' ? addedLog : removedLog })
+    const log = await settle({ f, log: first, drop: [addID] })
+    expect(await claimsFor({ controller: f.did, recorded: log, merged: log, genFloor: 0 })).toEqual(
+      [],
+    )
+    const seeded = await registryForLog({ controller: f.did, log })
+    expect(await isRemovedManager({ registry: seeded, controller: f.did, did: f.device.id })).toBe(
+      form === 'member',
+    )
+    await expect(
+      api.publishControllerLog({ identity: f.identity, group: f.group, log }),
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
+    await expect(
+      api.renewLeaf(
+        fixtureOptions({
+          now: Date.now,
+          identity: f.identity,
+          group: f.group,
+          binding: await timedBinding({ identity: f.identity, iat: 100, exp: 900 }),
+          controllerLog: log,
+        }),
+      ),
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
+    const verified = {
+      issuer: f.identity.id,
+      entry: {
+        type: DEVICE_ENTRY_TYPE,
+        groupID: f.group.groupID,
+        subject: f.did,
+        value: {
+          op: 'log' as const,
+          proof: { ...log, chain: log.chain.slice(f.log.chain.length) },
+        },
+      },
+    }
+    await expect(
+      authenticateLifecycleProof({ controllerID: f.did, registry: f.receiver.registry, verified }),
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
+    const batched = built(
+      await api.revokeWithProof({ identity: f.identity, group: f.group, log, remove }),
+    )
+    const firstResult =
+      form === 'member'
+        ? await api.publishControllerLog({ identity: f.identity, group: f.group, log: first })
+        : built(
+            await api.revokeWithProof({ identity: f.identity, group: f.group, log: first, remove }),
+          )
+    if (firstResult == null) throw new Error('Missing first settlement')
+    const sequential =
+      form === 'member'
+        ? built(
+            await api.revokeWithProof({
+              identity: f.identity,
+              group: firstResult.newGroup,
+              log,
+              remove,
+            }),
+          )
+        : await api.publishControllerLog({ identity: f.identity, group: firstResult.newGroup, log })
+    if (sequential == null) throw new Error('Missing second settlement')
+    f.publish(batched.newGroup)
+    await f.receiver.processMessage({
+      message: batched.commitMessage,
+      resolveCarriedTokens: async () => batched.carriedTokens,
+    })
+    for (const group of [batched.newGroup, sequential.newGroup, f.receiver]) {
+      expect(group.registry.controllers.get(f.did)?.removedMembers.has(addID)).toBe(true)
+      expect(
+        await isRemovedManager({ registry: group.registry, controller: f.did, did: f.device.id }),
+      ).toBe(true)
+      expect(group.findMemberLeafIndex(f.device.id)).toBeUndefined()
+    }
+  },
+)
+
+test('an unseen removal omitted by settlement needs retained evidence before or after publishing', async () => {
+  const { f, addID, removedLog, rmv, remove } = await unseenManager()
+  const log = await settle({ f, log: removedLog, drop: [addID] })
+  const evidence = await api.removalEvidence({
+    controller: f.did,
+    log: removedLog,
+    rmv: digestOf(rmv.event),
+  })
+  if (evidence == null) throw new Error('Missing evidence')
+  const published = await api.publishControllerLog({ identity: f.identity, group: f.group, log })
+  if (published == null) throw new Error('Missing log')
+  for (const group of [f.group, published.newGroup]) {
+    expect(await api.revokeWithProof({ identity: f.identity, group, log, remove })).toEqual({
+      status: 'not-provable',
+      reason: 'no-rev',
+    })
+    const result = built(
+      await api.revokeWithProof({ identity: f.identity, group, log, remove, evidence: [evidence] }),
+    )
+    expect(
+      result.newGroup.registry.controllers.get(f.did)?.removedMembers.get(addID)?.proofRef,
+    ).toEqual({ event: digestOf(rmv.event), epoch: rmv.event.e })
+    expect(
+      await isRemovedManager({
+        registry: result.newGroup.registry,
+        controller: f.did,
+        did: f.device.id,
+      }),
+    ).toBe(true)
+    expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeUndefined()
+    if (group === f.group) {
+      f.publish(result.newGroup)
+      await f.receiver.processMessage({
+        message: result.commitMessage,
+        resolveCarriedTokens: async () => result.carriedTokens,
+      })
+      expect(f.receiver.registry.controllers.get(f.did)?.removedMembers).toEqual(
+        result.newGroup.registry.controllers.get(f.did)?.removedMembers,
+      )
+    }
+  }
+})
+
+test.each([false, true])(
+  'intermediate drops do not remove a membership restored in the final state: denied %s',
+  async (denied) => {
+    const f = await fixture()
+    const first = await settle({ f, log: f.log })
+    const dropped = await settle({ f, log: first, drop: [f.a.add] })
+    const prior = dropped.chain.at(-1)
+    if (prior == null) throw new Error('Missing settlement')
+    const log = {
+      chain: [
+        ...dropped.chain,
+        await createRotate({
+          ...f.root.root,
+          did: f.did,
+          prior: prior.event,
+          state: await head(f.did, dropped),
+          snapshot: { ...snapshotOf({ state: f.head }), deny: denied ? [f.a.identity.id] : [] },
+        }),
+      ],
+      events: [],
+    }
+    const claims = await claimsFor({ controller: f.did, recorded: f.log, merged: log, genFloor: 0 })
+    expect(claims.filter(({ kind }) => kind === 'remove')).toEqual([])
+    expect(claims.filter(({ kind }) => kind === 'deny')).toHaveLength(denied ? 1 : 0)
+  },
+)
+
+test.each([false, true])(
+  'a repeated recorded removal permits sequential and bundled later logs: batch %s',
+  async (batch) => {
+    const f = await fixture('membership')
+    const joined = await belowGateWelcome({
+      group: f.group,
+      identity: await agent(88),
+      binding: await timedBinding({ identity: await agent(88), iat: 100, exp: 900 }),
+    })
+    const removedResult = built(
+      await api.revokeWithProof({
+        identity: f.identity,
+        group: joined.author,
+        log: f.removedLog,
+        remove: f.remove,
+      }),
+    )
+    const removed = removedResult.newGroup
+    const observer = joined.joined
+    f.publish(removed)
+    await observer.processMessage({
+      message: removedResult.commitMessage,
+      resolveCarriedTokens: async () => removedResult.carriedTokens,
+    })
+    const settlement = await settle({ f, log: f.log })
+    const rmv = await createRemove({
+      did: f.did,
+      head: await head(f.did, settlement),
+      parents: await epochHeads({ did: f.did, log: settlement }),
+      signer: { member: f.b },
+      add: f.a.add,
+    })
+    const repeated = { ...settlement, events: [rmv] }
+    let group = removed
+    for (const log of [
+      ...(batch ? [] : [settlement]),
+      repeated,
+      await settle({ f, log: repeated }),
+    ]) {
+      const result =
+        batch && log === repeated
+          ? await api.renewLeaf(
+              fixtureOptions({
+                now: Date.now,
+                identity: f.identity,
+                group,
+                binding: await timedBinding({ identity: f.identity, iat: 100, exp: 900 }),
+                controllerLog: log,
+              }),
+            )
+          : await api.publishControllerLog({ identity: f.identity, group, log })
+      if (result == null) throw new Error('Missing log update')
+      f.publish(result.newGroup)
+      await observer.processMessage({
+        message: result.commitMessage,
+        resolveCarriedTokens: async () => result.carriedTokens,
+      })
+      group = result.newGroup
+      expect(
+        await isRemovedManager({ registry: group.registry, controller: f.did, did: f.a.did }),
+      ).toBe(true)
+      expect(observer.registry.controllers.get(f.did)?.removedMembers).toEqual(
+        group.registry.controllers.get(f.did)?.removedMembers,
+      )
+    }
+    const prior = group.registry.controllers.get(f.did)?.recordedLog
+    if (prior == null) throw new Error('Missing recorded log')
+    const add = await createAdd({
+      ...f.root.root,
+      did: f.did,
+      head: await head(f.did, prior),
+      parents: await epochHeads({ did: f.did, log: prior }),
+      member: {
+        did: f.a.did,
+        key: encodePublicKey({ publicKey: f.a.identity.writeKey.publicKey, alg: 'EdDSA' }),
+        lease: 2000,
+      },
+    })
+    const result = await api.publishControllerLog({
+      identity: f.identity,
+      group,
+      log: { ...prior, events: [add] },
+    })
+    if (result == null) throw new Error('Missing new manager')
+    f.publish(result.newGroup)
+    await observer.processMessage({
+      message: result.commitMessage,
+      resolveCarriedTokens: async () => result.carriedTokens,
+    })
+    for (const updated of [result.newGroup, observer])
+      expect(
+        await isRemovedManager({ registry: updated.registry, controller: f.did, did: f.a.did }),
+      ).toBe(false)
+    const extra = await createRemove({
+      did: f.did,
+      head: await head(f.did, repeated),
+      parents: await epochHeads({ did: f.did, log: repeated }),
+      signer: { member: f.b },
+      add: f.c.add,
+    })
+    await expect(
+      api.publishControllerLog({
+        identity: f.identity,
+        group: removed,
+        log: { ...repeated, events: [rmv, extra] },
+      }),
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
+    await expect(
+      authenticateLifecycleProof({
+        controllerID: f.did,
+        registry: removed.registry,
+        verified: {
+          issuer: f.identity.id,
+          entry: {
+            type: DEVICE_ENTRY_TYPE,
+            groupID: removed.groupID,
+            subject: f.did,
+            value: {
+              op: 'log',
+              proof: { chain: repeated.chain.slice(f.log.chain.length), events: [rmv, extra] },
+            },
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ detail: 'effects-mismatch' })
+  },
+)
+
+test('an intermediate tombstone does not remove a membership restored as effective', async () => {
+  const { f, addedLog, removedLog, addID } = await unseenManager()
+  const settled = await settle({ f, log: removedLog })
+  const prior = settled.chain.at(-1)
+  if (prior == null) throw new Error('Missing settlement')
+  const log = {
+    chain: [
+      ...settled.chain,
+      await createRotate({
+        ...f.root.root,
+        did: f.did,
+        prior: prior.event,
+        state: await head(f.did, settled),
+        snapshot: snapshotOf({ state: await head(f.did, addedLog) }),
+      }),
+    ],
+    events: [],
+  }
+  expect((await head(f.did, log)).members.get(addID)?.effective).toBe(true)
+  expect(await claimsFor({ controller: f.did, recorded: f.log, merged: log, genFloor: 0 })).toEqual(
+    [],
+  )
+  const result = await api.publishControllerLog({ identity: f.identity, group: f.group, log })
+  expect(result?.newGroup.registry.controllers.get(f.did)?.removedMembers.has(addID)).toBe(false)
+})
+
+test('a denial lifted by a later settlement is still an effect of an update', async () => {
+  const f = await fixture()
+  const deny = await createRotate({
+    ...f.root.root,
+    did: f.did,
+    prior: f.inception.event,
+    state: f.head,
+    snapshot: { ...snapshotOf({ state: f.head }), deny: [f.device.id] },
+  })
+  const deniedLog = { chain: [f.inception, deny], events: [] }
+  const lift = await createRotate({
+    ...f.root.root,
+    did: f.did,
+    prior: deny.event,
+    state: await head(f.did, deniedLog),
+    snapshot: snapshotOf({ state: f.head }),
+  })
+  const log = { chain: [...deniedLog.chain, lift], events: [] }
+  const claims = await claimsFor({ controller: f.did, recorded: f.log, merged: log, genFloor: 0 })
+  expect(claims).toEqual([{ kind: 'deny', did: f.device.id, ref: { chainIndex: 1 } }])
+  await expect(
+    api.publishControllerLog({ identity: f.identity, group: f.group, log }),
+  ).rejects.toMatchObject({ detail: 'effects-mismatch' })
+  const result = built(
+    await api.revokeWithProof({ identity: f.identity, group: f.group, log, deny: [f.device.id] }),
+  )
+  f.publish(result.newGroup)
+  await f.receiver.processMessage({
+    message: result.commitMessage,
+    resolveCarriedTokens: async () => result.carriedTokens,
+  })
+  for (const group of [result.newGroup, f.receiver])
+    expect(group.registry.devices.get(f.device.id)?.status).toBe('revoked')
+})
