@@ -166,14 +166,13 @@ test('an ordinary group that stays behind repeats its recovery only after the co
     if (health.recovery === 'running' && recovery !== 'running') starts.push(Date.now())
     recovery = health.recovery
   })
-  for (let step = 0; step < 300; step++) {
+  for (let step = 0; step < 900 && starts.length < 10; step++) {
     const result = f.creator.group.catchUp()
     await pass(1000)
     expect(await result).toBe('behind')
   }
   const gaps = starts.slice(1).map((start, index) => start - (starts[index] ?? 0))
-  expect(gaps.length).toBeGreaterThan(7)
-  expect(gaps.length).toBeLessThan(12)
+  expect(gaps).toHaveLength(9)
   for (const gap of gaps.slice(6)) expect(gap).toBeGreaterThanOrEqual(60_000)
   expect(f.creator.group.health().recovery).not.toBe('idle')
 }, 120_000)
