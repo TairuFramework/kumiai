@@ -26,3 +26,7 @@ export function isAcceptedReply(acceptReply: AcceptReply | undefined, value: unk
     return false
   }
 }
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}

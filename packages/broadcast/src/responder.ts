@@ -1,13 +1,14 @@
 import type { TransportType } from '@enkaku/transport'
 import type { EventEmitter } from '@sozai/event'
 
-import type { ReplyData, RequestData } from './client.js'
+import { isReply, type ReplyData, type RequestData } from './client.js'
 import type { BroadcastMessage } from './transport.js'
 import {
   type AcceptReply,
   defaultJitter,
   defaultSleep,
   isAcceptedReply,
+  isRecord,
   isSuppressible,
 } from './utils.js'
 
@@ -57,12 +58,8 @@ export type BroadcastResponderParams = {
   getJitterMs?: (maxMs: number) => number
 }
 
-type InboundData = {
-  kind?: string
-  rid?: string
-  prm?: unknown
-  ok?: unknown
-  err?: string
+function isRequest(value: unknown): value is RequestData {
+  return isRecord(value) && value.kind === 'req' && typeof value.rid === 'string'
 }
 
 export function createBroadcastResponder(params: BroadcastResponderParams): {
@@ -160,8 +157,8 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
         continue
       }
       if (typ === 'ctrl') {
-        const data = payload.data as InboundData | undefined
-        if (data?.kind === 'res' && typeof data.rid === 'string') {
+        const { data } = payload
+        if (isReply(data)) {
           const handler = requestHandlers[prc]
           if (
             handler != null &&
@@ -173,12 +170,12 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
           }
           continue
         }
-        if (data?.kind === 'req' && typeof data.rid === 'string') {
+        if (isRequest(data)) {
           const handler = requestHandlers[prc]
           if (handler != null) {
             void handleRequest({
               prc,
-              request: data as RequestData,
+              request: data,
               handler,
               senderDID: msg.senderDID,
             })

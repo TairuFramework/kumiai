@@ -2,11 +2,12 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { fromUTF, toB64U, toUTF } from '@sozai/codec'
+import { fromUTF, toB64U } from '@sozai/codec'
 
 import type { Anchor } from './anchor.js'
 import { decodeAppAAD, encodeAppAAD } from './app-aad.js'
 import type { AppCursorKey, AppCursorStore, AppWindowPruned } from './app-cursor.js'
+import { readAppEvent } from './app-event.js'
 import {
   type GroupCrypto,
   type GroupUnwrapResult,
@@ -518,27 +519,22 @@ export function createAppLane(params: AppLaneParams): AppLane {
     if (disposed) return
     await params.guardRestored?.([record])
     if (protocols[record.frame.protocol] == null) return
-    let message: { payload?: { typ?: string; prc?: unknown; data?: unknown } } | undefined
-    try {
-      message = JSON.parse(toUTF(record.payload))
-    } catch {}
-    const prc = message?.payload?.prc
+    const event = readAppEvent(record.payload)
     const protocol = protocols[record.frame.protocol]
     const events = appEventHandlers.get(record.frame.protocol)
     if (
       normalizeDID(record.senderDID) !== localDID &&
-      message?.payload?.typ === 'event' &&
-      typeof prc === 'string' &&
+      event != null &&
       protocol != null &&
-      retentionOf({ protocol, procedureName: prc }) === 'log' &&
+      retentionOf({ protocol, procedureName: event.prc }) === 'log' &&
       events != null
     ) {
-      const event = {
-        data: message.payload.data ?? {},
+      const delivery = {
+        data: event.data,
         senderDID: normalizeDID(record.senderDID),
         frame: record.frame,
       }
-      await events.emit(prc, event)
+      await events.emit(event.prc, delivery)
     }
     if (!disposed) await finishRecord(record)
   }
@@ -748,19 +744,13 @@ export function createAppLane(params: AppLaneParams): AppLane {
         if (events == null) continue
         const senderDID = normalizeDID(opened.senderDID)
         if (senderDID === localDID) continue
-        let message: { payload?: { typ?: string; prc?: unknown; data?: unknown } }
-        try {
-          message = JSON.parse(toUTF(opened.payload))
-        } catch {
-          continue
-        }
-        const prc = message.payload?.prc
-        if (message.payload?.typ !== 'event' || typeof prc !== 'string') continue
+        const event = readAppEvent(opened.payload)
+        if (event == null) continue
         const protocol = protocols[name]
         if (protocol === undefined) continue
-        if (retentionOf({ protocol, procedureName: prc }) !== 'log') continue
+        if (retentionOf({ protocol, procedureName: event.prc }) !== 'log') continue
         try {
-          await events.emit(prc, { data: message.payload.data ?? {}, senderDID })
+          await events.emit(event.prc, { data: event.data, senderDID })
         } catch {}
       }
       await advanceCursor(name, frames)

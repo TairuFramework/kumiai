@@ -5,7 +5,7 @@ import { createRuntime, type Runtime } from '@sozai/runtime'
 import { buildEventMessage } from './event-frame.js'
 import { sendWhile } from './send-condition.js'
 import type { BroadcastMessage } from './transport.js'
-import { type AcceptReply, isAcceptedReply } from './utils.js'
+import { type AcceptReply, isAcceptedReply, isRecord } from './utils.js'
 
 export type RequestData = { kind: 'req'; rid: string; prm: unknown; gather?: boolean }
 export type ReplyData = { kind: 'res'; rid: string; ok?: unknown; err?: string }
@@ -34,9 +34,9 @@ const DEFAULT_TIMEOUT_MS = 5000
 
 type ReceivedReply = { kind: 'res'; rid: string; ok?: unknown; err?: string | null }
 
-function isReply(value: unknown): value is ReceivedReply {
-  if (typeof value !== 'object' || value == null) return false
-  const { kind, rid, err } = value as Record<string, unknown>
+export function isReply(value: unknown): value is ReceivedReply {
+  if (!isRecord(value)) return false
+  const { kind, rid, err } = value
   return kind === 'res' && typeof rid === 'string' && (err == null || typeof err === 'string')
 }
 

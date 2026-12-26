@@ -67,17 +67,19 @@ async function setup(hub = new DurableFakeHub(), handlers: Record<string, unknow
   })
   await bob.peer.protocol('chat').to('alice')
   const alice = createFakeCrypto({ epoch: 1, localDID: 'alice' })
-  const publish = async (text: string, retain: 'log' | 'ephemeral' = 'log') =>
+  const publishBytes = async (bytes: Uint8Array, retain: 'log' | 'ephemeral' = 'log') =>
     hub.publish({
       topicID,
       senderDID: 'alice',
       payload: await alice.wrap({
-        bytes: payload(text),
+        bytes,
         aad: encodeAppAAD({ topicID, intent: retain }),
       }),
       retain: retain === 'log' ? 'log' : 'mailbox',
     })
-  return { hub, bob, store, unwrap, publish }
+  const publish = (text: string, retain?: 'log' | 'ephemeral') =>
+    publishBytes(payload(text), retain)
+  return { hub, bob, store, unwrap, publish, publishBytes }
 }
 
 describe('durable live app delivery', () => {
@@ -202,6 +204,22 @@ describe('durable live app delivery', () => {
     expect(store.records.size).toBe(0)
     expect(unwrap.mock.calls.some(([params]) => params.frame == null)).toBe(true)
     await alice.peer.dispose()
+    await bob.peer.dispose()
+  })
+
+  test('malformed records are completed once and the next event is delivered', async () => {
+    const seen: Array<unknown> = []
+    const { bob, store, publish, publishBytes } = await setup(new DurableFakeHub(), {
+      'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data),
+    })
+    const complete = vi.spyOn(store.port, 'complete')
+    const texts = ['null', '7', '[]', '{"payload":null}', '{"payload":["x"]}', 'not json']
+    for (const text of texts) await publishBytes(fromUTF(text))
+    await publish('genuine')
+    await vi.waitFor(() => expect(seen).toEqual([{ text: 'genuine' }]))
+    await vi.waitFor(() => expect(store.records.size).toBe(0))
+    expect(new Set(complete.mock.calls.map(([id]) => id)).size).toBe(texts.length + 1)
+    expect(complete).toHaveBeenCalledTimes(texts.length + 1)
     await bob.peer.dispose()
   })
 })
