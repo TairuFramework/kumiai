@@ -3,6 +3,8 @@ import { EnkakuErrors } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import { createDevice } from '@kumiai/device'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import { HubProtocolError } from '@kumiai/hub-client'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { commitLedgerEntries, removeMember, signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
@@ -206,6 +208,76 @@ for (const interruption of ['throwing hook', 'lost reply', 'refusal'] as const) 
     expect(alice.failedGroups()).toEqual([])
   }, 60_000)
 }
+
+test.each([2, 5])(
+  'an anchored commit is installed after %s wrong replies of the hub that stored it',
+  async (wrongReplies) => {
+    const wire = wireFixture(cleanup, { authorize: () => true })
+    const identity = await deviceIdentity()
+    const { adapter } = wire.connect(identity)
+    const key = hubKeyPairFromSeed(new Uint8Array(32).fill(91))
+    const storage = await createMemoryDeviceWorld().open()
+    const installed: Array<string | undefined> = []
+    const failed = vi.fn()
+    const device = await createDevice({
+      identity,
+      storage,
+      runtime: createRuntime({
+        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+      }),
+      protocols: {},
+      handlers: () => ({}),
+      controllerSigner: {
+        controllerKey: async () => ({ alg: 'Ed25519', bytes: key.publicKey }),
+        signController: async () => null,
+      },
+      hubs: { acquire: () => adapter },
+      hooks: {
+        stateChanged: async (_tx, change) => {
+          if (change.cause === 'ownCommit') installed.push(change.publishID)
+        },
+      },
+    })
+    cleanup.push(() => device.dispose())
+    device.events.on('groupFailed', failed)
+    const group = await device.createGroup({ hub: 'https://hub.example/', anchored: true })
+    await vi.waitFor(() => expect(group.health().activation).toBe('active'), 20_000)
+    const { epoch } = await group.snapshot()
+    const answers: Array<{ at: number; publishID: string; sequenceID: string }> = []
+    const publish = adapter.publish.bind(adapter)
+    vi.spyOn(adapter, 'publish').mockImplementation(async (params: HubPublishParams) => {
+      const result = await publish(params)
+      if (params.publishID == null || !('expectedHead' in params)) return result
+      answers.push({ at: performance.now(), publishID: params.publishID, ...result })
+      if (answers.length > wrongReplies) return result
+      throw new HubProtocolError({
+        procedure: 'hub/v1/publish',
+        message: 'Invalid hub/v1/publish response',
+        issues: [],
+      })
+    })
+    const token = await signLedgerEntry({
+      identity,
+      entry: { type: 'app.value', groupID: group.id, subject: identity.id, value: true },
+    })
+    await expect(group.commitLedger({ tokens: [token] })).rejects.toMatchObject({
+      reason: 'COMMIT_OUTCOME_UNKNOWN',
+      cause: expect.any(HubProtocolError),
+    })
+    await vi.waitFor(async () => {
+      expect((await group.snapshot()).epoch).toBe(epoch + 1)
+      expect(group.health()).toMatchObject({ running: true, activation: 'active' })
+    }, 40_000)
+    expect(await (await storage.group(storage.base, group.id)).commitJournal.get()).toBeNull()
+    expect(answers).toHaveLength(wrongReplies + 1)
+    expect(new Set(answers.map(({ publishID }) => publishID))).toEqual(new Set(installed))
+    expect(new Set(answers.map(({ sequenceID }) => sequenceID)).size).toBe(1)
+    const elapsed = (answers.at(-1)?.at ?? 0) - (answers[0]?.at ?? 0)
+    if (wrongReplies === 5) expect(elapsed).toBeGreaterThan(500)
+    expect(failed).not.toHaveBeenCalled()
+  },
+  60_000,
+)
 
 for (const custom of [false, true]) {
   test(`a real competing removal rejects a ${custom ? 'custom commit' : 'remove'} rebuild with CommitLostError`, async () => {

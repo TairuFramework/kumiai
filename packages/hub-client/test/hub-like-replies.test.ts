@@ -54,6 +54,7 @@ async function connect() {
   const relay = await startTestRelay({ authorize: () => true, listen: false })
   const identity = randomIdentity()
   const rewrites = new Map<string, Rewrite>()
+  const called = new Set<string>()
   const hub = createHubLike({
     runtime: createRuntime(),
     localDID: identity.id,
@@ -73,6 +74,7 @@ async function connect() {
               request.method === 'POST'
                 ? decodeMessage<WireMessage>(await request.clone().json())
                 : undefined
+            if (sent?.payload.prc != null) called.add(sent.payload.prc)
             const response = await relay.fetch(request)
             const rewrite = rewrites.get(sent?.payload.prc ?? '')
             if (rewrite == null) return response
@@ -96,7 +98,7 @@ async function connect() {
   })
   const publish = (text: string) =>
     hub.publish({ senderDID: identity.id, topicID, payload: fromUTF(text), retain: 'log' })
-  return { hub, publish, relay, rewrites, subscriberDID: identity.id }
+  return { called, hub, publish, relay, rewrites, subscriberDID: identity.id }
 }
 
 async function captureError(call: () => unknown): Promise<unknown> {
@@ -115,12 +117,22 @@ function expectRefusal(error: unknown, procedure: string): void {
 }
 
 test('accepts what a hub answers to every procedure it calls', async () => {
-  const { hub, publish, subscriberDID } = await connect()
+  const { called, hub, publish, relay, subscriberDID } = await connect()
+  const messages = hub.receive({ subscriberDID })[Symbol.asyncIterator]()
   await hub.subscribe({ subscriberDID, topicID })
   const { sequenceID } = await publish('hello')
   const page = await hub.fetchTopic({ subscriberDID, topicID })
   expect(page).toMatchObject({ messages: [{ sequenceID }], head: sequenceID, gap: false })
+  const received = await createDevice(relay).publish({ topicID, payload: fromUTF('hello back') })
+  expect((await messages.next()).value).toMatchObject(received)
   await hub.unsubscribe?.({ subscriberDID, topicID })
+  expect([...called].sort()).toEqual([
+    'hub/v1/publish',
+    'hub/v1/receive',
+    'hub/v1/subscribe',
+    'hub/v1/topic/fetch',
+    'hub/v1/unsubscribe',
+  ])
 })
 
 test('refuses a wrong result of a publication', async () => {
