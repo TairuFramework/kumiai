@@ -1,7 +1,7 @@
 ---
-'@kumiai/hub-chain': patch
-'@kumiai/rpc': patch
-'@kumiai/rpc-conformance': patch
+'@kumiai/hub-chain': minor
+'@kumiai/rpc': minor
+'@kumiai/rpc-conformance': minor
 ---
 
 A host can refuse a recovery candidate for good. `PendingRecovery.onAccepted` rejects with the new reason `RECOVERY_CANDIDATE_REFUSED` from `HubChainErrors`, and `isRecoveryCandidateRefused` in `@kumiai/rpc` recognises it. The error is local and is never sent.
