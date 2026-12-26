@@ -10,7 +10,7 @@ import {
 import { concatBytes } from '@sozai/bytes'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 import { parse } from '@sozai/json'
-import { asType, createValidator, type Schema } from '@sozai/schema'
+import { asType, createValidator, type FromSchema, type Schema } from '@sozai/schema'
 
 import { DeviceErrors } from './error-registry.js'
 
@@ -131,9 +131,25 @@ export function decodePendingBundle(bytes: Uint8Array): KeyPackageBundle {
   }
 }
 
+type InviteWireBody = FromSchema<typeof inviteBodySchema>
+type DecodedBody = { value: InviteWireBody; welcome: Uint8Array; appData?: Uint8Array }
+
+function decodeBody(raw: Uint8Array): DecodedBody {
+  try {
+    const value = asType(validateInviteBody, parse(toUTF(raw)))
+    return {
+      value,
+      welcome: fromB64U(value.welcome),
+      ...(value.appData === undefined ? {} : { appData: fromB64U(value.appData) }),
+    }
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the body.
+    throw DeviceErrors.create('ENVELOPE_MALFORMED', { message: 'Invalid invite body' })
+  }
+}
+
 function parseBody(raw: Uint8Array): InviteBody {
-  const value = asType(validateInviteBody, parse(toUTF(raw)))
-  const appData = value.appData === undefined ? undefined : fromB64U(value.appData)
+  const { value, welcome, appData } = decodeBody(raw)
   if (appData != null && appData.length > APP_LIMIT)
     throw DeviceErrors.create('ENVELOPE_TOO_LARGE', { message: 'App data exceeds size limit' })
   return {
@@ -150,7 +166,7 @@ function parseBody(raw: Uint8Array): InviteBody {
       recipientDID: value.invite.recipientDID,
       ledgerEntries: value.invite.ledgerEntries,
     },
-    welcome: fromB64U(value.welcome),
+    welcome,
     ...(appData === undefined ? {} : { appData }),
   }
 }
