@@ -153,7 +153,11 @@ describe('capability issuing', () => {
     const f = await leafCapabilityFixture({ child: { mbr: 'unread' } })
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: f.credential(),
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
