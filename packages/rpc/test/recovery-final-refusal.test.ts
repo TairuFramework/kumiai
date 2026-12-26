@@ -145,11 +145,15 @@ describe('a final refusal without a hub anchor', { concurrent: false }, () => {
       const restarted = await s.restart(device)
       await s.settle(restarted.peer.replay())
       expect(await canSend(restarted)).toBe(true)
-      if (!isBehind) expect(s.attempts()).toBe(started)
+      if (!isBehind) {
+        await vi.advanceTimersByTimeAsync(120_000)
+        await restarted.peer.replay()
+        expect(s.attempts()).toBe(started)
+      }
       await s.expectAbandoned(1)
     })
 
-    test.each([...faults, { step: 'get', applied: false } as const])(
+    test.each(faults)(
       'the next operation finishes a cleanup that failed at $step, applied=$applied',
       async (fault) => {
         const s = await prepareRefusedRecovery({ epoch })
@@ -167,7 +171,7 @@ describe('a final refusal without a hub anchor', { concurrent: false }, () => {
       },
     )
 
-    test.each([...faults, { step: 'get', applied: false } as const])(
+    test.each(faults)(
       'a restart finishes a cleanup that ended at $step, applied=$applied',
       async (fault) => {
         const s = await prepareRefusedRecovery({ epoch })

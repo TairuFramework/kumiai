@@ -46,6 +46,29 @@ async function refusedPeers(distinctChildren = true) {
     await store.save({ ...slot, proved: (await store.load())?.proved ?? null })
     return slot.pending
   }
+  const refuseWithFailedSlot = async (applied: boolean) => {
+    const store = s.alice.anchorStore
+    const save = store.save.bind(store)
+    const saves = vi.spyOn(store, 'save')
+    const accept = s.alice.mls.applyRecovery
+    s.alice.mls.applyRecovery = async (params) => {
+      const pending = await accept(params)
+      if (pending == null || 'renewalRequired' in pending) return pending
+      return {
+        ...pending,
+        onAccepted: async () => {
+          saves.mockImplementationOnce(async (slot) => {
+            if (applied) await save(slot)
+            throw new Error(storageError)
+          })
+          await pending.onAccepted()
+        },
+      }
+    }
+    s.alice.mls.refuseNextRecoveryAdopt()
+    await expect(s.alice.peer.recover()).rejects.toThrow(storageError)
+    expect((await store.load())?.pending == null).toBe(applied)
+  }
   const expectAbandoned = async (count: number) => {
     expect(record()).toMatchObject({ abandoned: true, position: expect.any(String) })
     const identities = await s.alice.recoveryJournal.abandoned()
@@ -66,6 +89,7 @@ async function refusedPeers(distinctChildren = true) {
     record,
     intent,
     needAnchorRecovery,
+    refuseWithFailedSlot,
     expectAbandoned,
     expectSameMemory,
   }
@@ -220,40 +244,147 @@ describe('a final refusal with a hub anchor', { concurrent: false }, () => {
       const { s } = f
       f.offers(2)
       const store = s.alice.anchorStore
-      const save = store.save.bind(store)
-      const saves = vi.spyOn(store, 'save')
-      const accept = s.alice.mls.applyRecovery
-      s.alice.mls.applyRecovery = async (params) => {
-        const pending = await accept(params)
-        if (pending == null || 'renewalRequired' in pending) return pending
-        return {
-          ...pending,
-          onAccepted: async () => {
-            saves.mockImplementationOnce(async (slot) => {
-              if (applied) await save(slot)
-              throw new Error(storageError)
-            })
-            await pending.onAccepted()
-          },
-        }
-      }
-      s.alice.mls.refuseNextRecoveryAdopt()
-      await expect(s.alice.peer.recover()).rejects.toThrow(storageError)
-      expect((await store.load())?.pending == null).toBe(applied)
+      await f.refuseWithFailedSlot(applied)
+      const restartedAt = Date.now()
       await s.restart()
       await s.alice.peer.replay()
       expect((await store.load())?.pending).toBeUndefined()
       expect(await canSend(s.alice)).toBe(true)
       await f.expectAbandoned(1)
       expect(s.published).toHaveLength(1)
-      await vi.advanceTimersByTimeAsync(1000)
       await drainUntil({
         done: () => s.alice.mls.epoch() === 2,
         description: 'the attempt after the restart',
       })
+      expect(Date.now()).toBe(restartedAt)
       expect(s.published).toHaveLength(2)
     },
   )
+
+  test.each(['get', 'slot'] as const)(
+    'a start with an ordinary pending rotation is tried again after a failed %s',
+    async (step) => {
+      const f = await refusedPeers()
+      const { s } = f
+      const { peer, anchorStore, recoveryJournal } = s.alice
+      await peer.replay()
+      const stored = await anchorStore.load()
+      if (stored == null) throw new Error('Missing anchor slot')
+      await peer.dispose()
+      const pending = {
+        epochBefore: 1,
+        epochAfter: 2,
+        rosterBefore: ['alice', 'bob'],
+        admissionsBefore: [],
+        forced: true,
+        advance: 'ordinary-advance',
+      }
+      await anchorStore.save({ ...stored, pending })
+      const fault =
+        step === 'get' ? vi.spyOn(recoveryJournal, 'get') : vi.spyOn(anchorStore, 'save')
+      fault.mockRejectedValueOnce(new Error(storageError))
+      await s.restart()
+      expect(await canSend(s.alice)).toBe(false)
+      expect((await anchorStore.load())?.pending).toEqual(pending)
+      await vi.advanceTimersByTimeAsync(2000)
+      await drainUntil({
+        done: async () => (await anchorStore.load())?.pending == null,
+        description: 'the pending rotation is resolved',
+      })
+      await s.alice.peer.replay()
+      expect(await canSend(s.alice)).toBe(true)
+      expect(s.published).toHaveLength(0)
+    },
+  )
+
+  test.each(['get', 'fingerprint', 'slot'] as const)(
+    'a start that settles a refused recovery is tried again after a failed %s',
+    async (step) => {
+      const f = await refusedPeers()
+      const { s } = f
+      f.offers(2)
+      const { anchorStore, recoveryJournal } = s.alice
+      await f.refuseWithFailedSlot(false)
+      const pending = (await anchorStore.load())?.pending
+      expect(pending).toBeDefined()
+      await s.alice.peer.dispose()
+      if (step === 'get')
+        vi.spyOn(recoveryJournal, 'get').mockRejectedValueOnce(new Error(storageError))
+      if (step === 'slot')
+        vi.spyOn(anchorStore, 'save').mockRejectedValueOnce(new Error(storageError))
+      const { mls } = await s.restart()
+      const readKey = vi.spyOn(mls, 'confirmationKey')
+      if (step === 'fingerprint') readKey.mockRejectedValueOnce(new Error(storageError))
+      expect(await canSend(s.alice)).toBe(false)
+      expect((await anchorStore.load())?.pending).toEqual(pending)
+      expect(f.record()?.abandoned).toBe(false)
+      await vi.advanceTimersByTimeAsync(2000)
+      await drainUntil({
+        done: () => f.record()?.abandoned === true,
+        description: 'the settled start',
+      })
+      await s.alice.peer.replay()
+      expect((await anchorStore.load())?.pending).toBeUndefined()
+      expect(await canSend(s.alice)).toBe(true)
+      expect(s.published).toHaveLength(1)
+      await f.pause({ ms: 1000, attempts: 1 })
+      await drainUntil({
+        done: () => s.alice.mls.epoch() === 2,
+        description: 'the attempt after the settled start',
+      })
+      expect(s.published).toHaveLength(2)
+    },
+  )
+
+  test('a restart after a finished cleanup starts no attempt by itself', async () => {
+    const f = await refusedPeers()
+    const { s } = f
+    s.alice.mls.refuseNextRecoveryAdopt()
+    f.offers(1)
+    await s.alice.peer.recover()
+    await f.expectAbandoned(1)
+    await s.restart()
+    await s.alice.peer.replay()
+    await vi.advanceTimersByTimeAsync(120_000)
+    await s.alice.peer.replay()
+    expect(s.requests).toHaveLength(1)
+    expect(s.published).toHaveLength(1)
+    expect(await canSend(s.alice)).toBe(true)
+    await f.expectAbandoned(1)
+  })
+
+  test('an operation settles a start that failed before the next try', async () => {
+    const f = await refusedPeers()
+    const { s } = f
+    f.offers(1)
+    await f.refuseWithFailedSlot(false)
+    await s.alice.peer.dispose()
+    vi.spyOn(s.alice.recoveryJournal, 'get').mockRejectedValueOnce(new Error(storageError))
+    await s.restart()
+    expect(await canSend(s.alice)).toBe(false)
+    expect((await s.alice.anchorStore.load())?.pending).toBeDefined()
+    await s.alice.peer.replay()
+    expect((await s.alice.anchorStore.load())?.pending).toBeUndefined()
+    await f.expectAbandoned(1)
+  })
+
+  test('a needed anchor recovery runs after a start that failed once', async () => {
+    const f = await refusedPeers()
+    const { s } = f
+    f.offers(1)
+    const needed = await f.needAnchorRecovery()
+    vi.spyOn(s.alice.recoveryJournal, 'get').mockRejectedValueOnce(new Error(storageError))
+    await s.restart()
+    expect(await canSend(s.alice)).toBe(false)
+    expect((await s.alice.anchorStore.load())?.pending).toEqual(needed)
+    await vi.advanceTimersByTimeAsync(2000)
+    await drainUntil({
+      done: async () => (await s.alice.anchorStore.load())?.pending == null,
+      description: 'the needed recovery',
+    })
+    expect(s.alice.mls.epoch()).toBe(2)
+    expect(s.published).toHaveLength(1)
+  })
 
   test('an anchor recovery that was needed before stays needed, also after a restart', async () => {
     const f = await refusedPeers()

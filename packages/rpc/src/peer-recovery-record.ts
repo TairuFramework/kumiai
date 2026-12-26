@@ -56,10 +56,8 @@ export type SettlePendingAnchorParams = {
   recoveryJournal: RecoveryJournal
 }
 
-export type PendingAnchorOutcome = 'unrelated' | 'installed' | 'abandoned'
-
 export type RecoveryRecord = {
-  settlePendingAnchor: (params: SettlePendingAnchorParams) => Promise<PendingAnchorOutcome>
+  settlePendingAnchor: (params: SettlePendingAnchorParams) => Promise<void>
   isInstalled: (params: InstalledRecordParams) => Promise<boolean>
   finishInstalled: (params: InstalledRecordParams) => Promise<void>
   markRecoveryPublished: (
@@ -223,32 +221,22 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
   const settlePendingAnchor = async ({
     port,
     recoveryJournal,
-  }: SettlePendingAnchorParams): Promise<PendingAnchorOutcome> => {
+  }: SettlePendingAnchorParams): Promise<void> => {
     const pending = state.anchorPending
-    if (pending == null) return 'unrelated'
+    if (pending == null) return
     const record = await readRecord(recoveryJournal)
     assertLive()
-    if (record?.position == null) return 'unrelated'
+    if (record?.position == null) return
     const advance = toB64U(record.identity)
     const adopted = !record.abandoned && (await isInstalled({ port, record }))
     assertLive()
     if (adopted) {
       await anchorRotation.captureAnchor(advance)
-      return 'installed'
+      return
     }
-    if (pending.advance !== advance || (await port.readEpoch()) !== pending.epochBefore)
-      return 'unrelated'
+    if (pending.advance !== advance || (await port.readEpoch()) !== pending.epochBefore) return
     assertLive()
     await anchorRotation.resolveRefused({ port, advance })
-    if (record.abandoned || state.intentBlock != null) return 'abandoned'
-    await owed.retainUnadoptedIntent(record, recoveryJournal)
-    assertLive()
-    await recoveryJournal.markAbandoned({
-      publishID: record.publishID,
-      position: record.position,
-    })
-    abandoned.set(record.position, record.identity)
-    return 'abandoned'
   }
 
   type ReconcileRecoveryRecordParams = {

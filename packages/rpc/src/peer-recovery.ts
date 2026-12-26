@@ -98,7 +98,7 @@ export type Recovery = {
   ) => void
   clearRecoveryRetry: () => void
   retryRecovery: () => void
-  retryAfterRefusal: () => void
+  endRefusedAttempt: () => void
   queueFresh: () => void
   recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
   healIfRequested: () => Promise<void>
@@ -238,9 +238,8 @@ export function createRecovery(params: RecoveryParams): Recovery {
     }, recoveryBackoff)
     recoveryBackoff = Math.min(recoveryBackoff * 2, 60_000)
   }
-  const retryAfterRefusal = (): void => {
-    if (state.activeRecovery == null) retryRecovery()
-    else attemptRefused = true
+  const endRefusedAttempt = (): void => {
+    attemptRefused = true
   }
   const queueFresh = (): void => {
     queuedFresh = {
@@ -799,13 +798,10 @@ export function createRecovery(params: RecoveryParams): Recovery {
             assertLive()
             await owed.retainUnadoptedIntent(record, recoveryJournal)
             assertLive()
-            const stored = await recoveryJournal.get()
-            assertLive()
-            if (stored?.publishID === record.publishID && !stored.abandoned)
-              await recoveryJournal.markAbandoned({
-                publishID: record.publishID,
-                position: sequenceID,
-              })
+            await recoveryJournal.markAbandoned({
+              publishID: record.publishID,
+              position: sequenceID,
+            })
             assertLive()
             abandoned.set(sequenceID, record.identity)
             record.abandoned = true
@@ -815,7 +811,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             publication.discard()
             replaceablePublication = { publishID: record.publishID, refused: true }
             state.retryRecoveryAdoption = null
-            retryAfterRefusal()
+            endRefusedAttempt()
           }
           const install = async (): Promise<void> => {
             await owed.updateIntent(recoveryJournal, (current) =>
@@ -828,18 +824,15 @@ export function createRecovery(params: RecoveryParams): Recovery {
               port,
               ratchet: async () => {
                 let accepted = false
-                let refused = false
                 try {
                   await pending.onAccepted()
                   accepted = true
                 } catch (error) {
-                  if (isRecoveryCandidateRefused(error)) {
-                    refused = true
+                  if (isRecoveryCandidateRefused(error))
                     state.retryRecoveryAdoption = cleanUpRefused
-                  }
                   throw error
                 } finally {
-                  if (accepted || (!refused && (await port.readEpoch()) !== epochBeforeRejoin)) {
+                  if (accepted || (await port.readEpoch()) !== epochBeforeRejoin) {
                     if (rejoinedAtEpoch != null) {
                       appliedByEpoch.set(rejoinedAtEpoch, {
                         sequenceID,
@@ -1056,7 +1049,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     blockRecovery,
     clearRecoveryRetry,
     retryRecovery,
-    retryAfterRefusal,
+    endRefusedAttempt,
     queueFresh,
     recover,
     healIfRequested,

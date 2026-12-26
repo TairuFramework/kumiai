@@ -537,8 +537,33 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     blockRecovery: (error, source) => recovery.blockRecovery(error, source),
   })
 
+  let startUnsettled = false
+  let isStartAnchorOwed = false
+  const settlePendingAnchor = async (): Promise<void> => {
+    if (mls == null) return
+    startUnsettled = true
+    await recoveryRecord.settlePendingAnchor({ port: mls, recoveryJournal })
+    startUnsettled = false
+    if (state.disposed) return
+    await anchorRotation.resolveAnchorRotation({ port: mls, initial: true })
+  }
+  const settleStart = async (): Promise<void> => {
+    if (!isStartAnchorOwed) return
+    const stored = await slots?.load()
+    assertLive()
+    if (stored != null) {
+      state.anchor = stored.anchor
+      state.anchorPending = stored.pending
+    }
+    await settlePendingAnchor()
+    assertLive()
+    isStartAnchorOwed = false
+    if (state.healRequested) lane.post(() => void recovery.healIfRequested())
+  }
+
   const replayJournal = async (): Promise<boolean> => {
     if (isLogClosed()) return false
+    await settleStart()
     const wasOutdated = epochRuntime.isOutdated()
     let isAdopted = await commitLane.replayCommitJournal()
     const isAdvanced = () => (isAdopted || !wasOutdated) && epochRuntime.isOutdated()
@@ -668,6 +693,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     recoveryDeadlineMs,
     installedStatus,
     installControlListeners,
+    settleStart,
     replayJournal,
     rebuildEpoch,
   })
@@ -706,7 +732,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     appDelivery.initAppDelivery()
     isConfigured = true
   }
-  let startUnsettled = false
   const start = async (): Promise<void> => {
     startUnsettled = false
     await configured
@@ -729,13 +754,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         if (state.disposed) return
       }
       if (mls != null && stored.pending != null) {
-        startUnsettled = true
-        const settled = await recoveryRecord.settlePendingAnchor({ port: mls, recoveryJournal })
-        startUnsettled = false
-        if (state.disposed) return
-        if (settled === 'unrelated')
-          await anchorRotation.resolveAnchorRotation({ port: mls, initial: true })
-        else if (settled === 'abandoned' && state.hubIdentity != null) recovery.queueFresh()
+        if (state.hubIdentity == null) await settlePendingAnchor()
+        else isStartAnchorOwed = true
       }
     } else {
       await anchorRotation.captureAnchor()
