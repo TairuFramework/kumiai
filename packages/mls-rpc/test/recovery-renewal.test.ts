@@ -3,6 +3,7 @@ import {
   type ControllerLog,
   createRemove,
   createRenew,
+  createReset,
   createRevoke,
   createRotate,
   digestOf,
@@ -26,6 +27,7 @@ import {
   type GroupHandle,
   processWelcome,
   publishControllerLog,
+  type ResolveControllerChain,
   renewLeaf,
   revokeWithProof,
 } from '@kumiai/mls'
@@ -52,7 +54,7 @@ import {
   type EpochMember,
   timedBinding,
 } from './fixtures/controller.js'
-import { fixtureHead } from './fixtures/controller-head.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -139,7 +141,9 @@ type World = {
   rejectHeld: () => Promise<void>
 }
 
-async function world(): Promise<World> {
+type WorldParams = { resolveControllerChain?: ResolveControllerChain }
+
+async function world({ resolveControllerChain }: WorldParams = {}): Promise<World> {
   const now = Math.floor(Date.now() / 1000)
   const epoch = await buildEpoch({ members: 3, renewEvery: now + 10_000 })
   const [first, second, third] = epoch.members
@@ -208,7 +212,7 @@ async function world(): Promise<World> {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: entrySlot.resolve },
+    options: { resolveLedgerEntries: entrySlot.resolve, resolveControllerChain },
   })
   let offered: ControllerBinding | null = null
   const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
@@ -337,12 +341,45 @@ async function excludeSecond(f: World, { kind, to }: ExcludeSecondParams): Promi
   await exchange({ from: f.helper, to, result: built.result })
 }
 
-function denyInOwnGroup(f: World, record: { did: string; reason?: 'reset' }): void {
+function denyInOwnGroup(f: World, did: string): void {
   const devices = f.own.handle.registry.devices as Map<string, DeviceRecord>
-  devices.set(normalizeDID(record.did), {
-    controller: normalizeDID(f.epoch.did),
-    status: 'revoked',
-    ...(record.reason == null ? {} : { reason: record.reason }),
+  devices.set(normalizeDID(did), { controller: normalizeDID(f.epoch.did), status: 'revoked' })
+}
+
+type AdmitParams = { identity: MultiKeyIdentity; binding: ControllerBinding; to: Array<Side> }
+
+async function admit(f: World, { identity, binding, to }: AdmitParams): Promise<void> {
+  const { identity: author, handle: group } = f.helper
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity, controller: binding }),
+  )
+  const { invite } = await createInvite({ group, identity: author, recipientDID: identity.id })
+  const result = await commitInvite({
+    identity: author,
+    now: Date.now,
+    group,
+    keyPackage: bundle.publicPackage,
+    invite,
+  })
+  await exchange({ from: f.helper, to, result })
+}
+
+type DelegateParams = { issuer: MultiKeyIdentity; prefix?: Array<SignedEvent> }
+
+async function delegated(f: World, { issuer, prefix }: DelegateParams): Promise<ControllerBinding> {
+  const parent = await timedBinding({
+    identity: issuer,
+    iat: f.now - 8,
+    exp: f.now + 1000,
+    prefix,
+  })
+  return await timedBinding({
+    identity: f.own.identity,
+    issuer,
+    parent: fixtureToken(parent.capabilityDigest),
+    iat: f.now - 5,
+    exp: f.now + 500,
+    prefix,
   })
 }
 
@@ -434,56 +471,100 @@ test('an own device that only the own group denies is refused', async () => {
   const f = await world()
   await f.rejectHeld()
   f.offer(await f.rootBinding(f.own.identity, 5))
-  denyInOwnGroup(f, { did: f.own.identity.id })
+  denyInOwnGroup(f, f.own.identity.id)
   await expect(f.recover({ helper: f.helper, requestID: 'denied-device' })).resolves.toBeNull()
 })
 
-test.each([true, false])(
-  'an issuer that only the own group removed with a reset is refused: %s',
-  async (denied) => {
-    const f = await world()
-    const issuer = await agent(71)
-    const trusted = await timedBinding({ identity: issuer, iat: f.now - 20, exp: f.now + 1000 })
-    await f.rejectHeld()
-    f.offer(
-      await timedBinding({
-        identity: f.own.identity,
-        issuer,
-        parent: fixtureToken(trusted.capabilityDigest),
-        iat: f.now - 5,
-        exp: f.now + 500,
-      }),
-    )
-    if (denied) denyInOwnGroup(f, { did: issuer.id, reason: 'reset' })
-    const result = await f.recover({ helper: f.helper, requestID: 'reset-issuer' })
-    if (denied) expect(result).toEqual({ renewalRequired: true })
-    else candidate(result)
-  },
-)
+test('an issuer that the recovered group admitted again after a reset is accepted', async () => {
+  const f = await world({ resolveControllerChain: fixtureResolveControllerChain })
+  const issuer = await agent(71)
+  await admit(f, {
+    identity: issuer,
+    binding: await f.rootBinding(issuer, 30),
+    to: [f.own],
+  })
+  const reset = await createReset({ seed: f.epoch.seed, profile: 0, gen: 1 })
+  const prefix = [f.epoch.inception, reset]
+  const renewed = (identity: MultiKeyIdentity) =>
+    timedBinding({ identity, iat: f.now - 20, exp: f.now + 1000, prefix })
+  await f.renew(await renewed(f.helper.identity), { from: f.helper, to: [f.own] })
+  await f.renew(await renewed(f.own.identity), { from: f.own, to: [f.helper] })
+  const built = await revokeWithProof({
+    identity: f.helper.identity,
+    group: f.helper.handle,
+    reset: true,
+    log: { chain: prefix, events: [] },
+  })
+  if (built.status !== 'built') throw new Error(`No commit: ${built.status}`)
+  await exchange({ from: f.helper, to: [f.own], result: built.result })
+  await admit(f, { identity: issuer, binding: await renewed(issuer), to: [] })
+  const recordIn = (side: Side) => side.handle.registry.devices.get(normalizeDID(issuer.id))
+  expect(recordIn(f.own)).toMatchObject({ status: 'revoked', reason: 'reset' })
+  expect(recordIn(f.helper)).toMatchObject({ status: 'active' })
+  await f.rejectHeld()
+  const binding = await delegated(f, { issuer, prefix })
+  f.offer(binding)
+  await candidate(await f.recover({ helper: f.helper, requestID: 'admitted-again' })).onAccepted()
+  expect(f.own.handle.bindingOfDID(f.own.identity.id)?.capabilityDigest).toBe(
+    binding.capabilityDigest,
+  )
+})
 
-test.each([true, false])(
-  'a retired key that only the own group still denies is refused: %s',
-  async (denied) => {
-    const f = await world()
-    const key = f.epoch.inception.event.k[0]
-    if (key == null) throw new Error('Missing controller key')
-    const log = await rotated(f)
-    const denial = await createRevoke({
-      did: f.epoch.did,
-      head: await headState(f, log),
-      parents: await epochHeads({ did: f.epoch.did, log }),
-      signer: f.epoch.root,
-      target: keyTarget(key),
-    })
-    await f.rejectHeld()
-    await f.publish(denied ? { ...log, events: [denial] } : log, { from: f.helper, to: [f.own] })
-    await f.publish(await rotated(f, log), { from: f.helper })
-    f.offer(await f.rootBinding(f.own.identity, 5))
-    const result = await f.recover({ helper: f.helper, requestID: 'retired-key' })
-    if (denied) expect(result).toEqual({ renewalRequired: true })
-    else candidate(result)
-  },
-)
+test('an issuer that the own group has denied for good is refused by every helper', async () => {
+  const f = await world()
+  const issuer = await agent(71)
+  await admit(f, {
+    identity: issuer,
+    binding: await f.rootBinding(issuer, 30),
+    to: [f.own],
+  })
+  await f.rejectHeld()
+  f.offer(await delegated(f, { issuer }))
+  const late = f.clone(f.helper)
+  const log = f.logOf(1)
+  const denial = await createRevoke({
+    did: f.epoch.did,
+    head: await headState(f, log),
+    parents: await epochHeads({ did: f.epoch.did, log }),
+    signer: f.epoch.root,
+    target: issuer.id,
+  })
+  candidate(await f.recover({ helper: late, requestID: 'before-denial' }))
+  const built = await revokeWithProof({
+    identity: f.helper.identity,
+    group: f.helper.handle,
+    log: { ...log, events: [...log.events, denial] },
+    deny: [issuer.id],
+  })
+  if (built.status !== 'built') throw new Error(`No commit: ${built.status}`)
+  await exchange({ from: f.helper, to: [f.own], result: built.result })
+  await expect(f.recover({ helper: late, requestID: 'late' })).resolves.toBeNull()
+  await expect(f.recover({ helper: f.helper, requestID: 'current' })).resolves.toEqual({
+    renewalRequired: true,
+  })
+})
+
+test('a retired key whose denial ended with a later controller state is accepted', async () => {
+  const f = await world()
+  const key = f.epoch.inception.event.k[0]
+  if (key == null) throw new Error('Missing controller key')
+  const log = await rotated(f)
+  const denial = await createRevoke({
+    did: f.epoch.did,
+    head: await headState(f, log),
+    parents: await epochHeads({ did: f.epoch.did, log }),
+    signer: f.epoch.root,
+    target: keyTarget(key),
+  })
+  await f.rejectHeld()
+  await f.publish({ ...log, events: [denial] }, { from: f.helper, to: [f.own] })
+  f.offer(await f.rootBinding(f.own.identity, 5))
+  await expect(f.recover({ helper: f.helper, requestID: 'denied' })).resolves.toEqual({
+    renewalRequired: true,
+  })
+  await f.publish(await rotated(f, log), { from: f.helper })
+  candidate(await f.recover({ helper: f.helper, requestID: 'ended' }))
+})
 
 test('a manager grant that names a newer head of the recovered group is accepted', async () => {
   const f = await world()

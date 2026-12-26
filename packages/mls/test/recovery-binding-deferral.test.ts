@@ -8,7 +8,6 @@ import {
   createRotate,
   digestOf,
   epochHeads,
-  keyTarget,
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
@@ -28,9 +27,9 @@ import type { GroupHandle } from '../src/group-handle.js'
 import { HISTORY_HORIZON, historySize } from '../src/history.js'
 import {
   type AssertRecoveryBindingParams,
-  type AssertReplacementBindingParams,
+  type AssertSuccessorBindingParams,
   assertRecoveryBinding,
-  assertReplacementBinding,
+  assertSuccessorBinding,
   attestedTreeTime,
   recordedController,
 } from '../src/lifecycle.js'
@@ -204,13 +203,9 @@ function changeProjection(group: GroupHandle, change: Partial<ControllerProjecti
   controllers.set(did, { ...projection, ...change })
 }
 
-function deny(group: GroupHandle, did: string, record: Partial<DeviceRecord> = {}): void {
+function deny(group: GroupHandle, did: string): void {
   const devices = group.registry.devices as Map<string, DeviceRecord>
-  devices.set(normalizeDID(did), {
-    controller: normalizeDID(epoch.did),
-    status: 'revoked',
-    ...record,
-  })
+  devices.set(normalizeDID(did), { controller: normalizeDID(epoch.did), status: 'revoked' })
 }
 
 function check(params: Omit<AssertRecoveryBindingParams, 'now'>) {
@@ -683,8 +678,8 @@ test('a known signer still cannot lower the tree time', async () => {
 })
 
 describe('a replacement compared with the own leaf', () => {
-  function compare(params: Omit<AssertReplacementBindingParams, 'capabilityTokens'>) {
-    return assertReplacementBinding({
+  function compare(params: Omit<AssertSuccessorBindingParams, 'capabilityTokens'>) {
+    assertSuccessorBinding({
       capabilityTokens: bindingTokens(params.controller),
       ...params,
     })
@@ -694,21 +689,23 @@ describe('a replacement compared with the own leaf', () => {
     const { group, identity } = await setup({ kind })
     changeProjection(group, { timeFloor: 400 })
     const controller = await replacement({ kind, identity, exp: 300 })
-    await expect(
+    expect(() =>
       compare({
         group,
         identity,
         controller: { ...controller, head: { sequence: 9, digest: digestOf({ unknown: true }) } },
       }),
-    ).resolves.toBeUndefined()
+    ).not.toThrow()
   })
 
   test.each(kinds)('an older binding is refused: %s', async (kind) => {
     const { group, identity } = await setup({ kind })
     const controller = await replacement({ kind, identity, iat: 90 })
-    await expect(compare({ group, identity, controller })).rejects.toMatchObject({
-      detail: 'renewal-order',
-    })
+    expect(() => compare({ group, identity, controller })).toThrow(
+      expect.objectContaining({
+        detail: 'renewal-order',
+      }),
+    )
   })
 
   test('an older binding may replace one from a revoked issuer', async () => {
@@ -723,11 +720,13 @@ describe('a replacement compared with the own leaf', () => {
       }),
     )
     const controller = await timedBinding({ identity, iat: 90, exp: 900 })
-    await expect(compare({ group, identity, controller })).rejects.toMatchObject({
-      detail: 'renewal-order',
-    })
+    expect(() => compare({ group, identity, controller })).toThrow(
+      expect.objectContaining({
+        detail: 'renewal-order',
+      }),
+    )
     deny(group, (await agent(71)).id)
-    await expect(compare({ group, identity, controller })).resolves.toBeUndefined()
+    expect(() => compare({ group, identity, controller })).not.toThrow()
   })
 
   test('another key or controller is refused', async () => {
@@ -738,53 +737,8 @@ describe('a replacement compared with the own leaf', () => {
       { group, identity: { ...identity, writeKey }, controller },
       { group, identity, controller: { ...controller, id: known.identity.id } },
     ])
-      await expect(compare(params)).rejects.toMatchObject({ detail: 'identity-change' })
+      expect(() => compare(params)).toThrow(expect.objectContaining({ detail: 'identity-change' }))
   })
-
-  test.each(['capability', 'parent', 'holder'] as const)(
-    'an issuer that a reset removed is refused: %s',
-    async (kind) => {
-      const { group, identity } = await setup({ kind })
-      const controller = await replacement({ kind, identity })
-      deny(group, missing.did, { reason: 'reset' })
-      await expect(compare({ group, identity, controller })).rejects.toMatchObject({
-        detail: 'denied-issuer',
-      })
-    },
-  )
-
-  test.each(['capability', 'parent', 'holder'] as const)(
-    'a grant signed by a key that the recorded log denies is refused: %s',
-    async (kind) => {
-      const { group, identity } = await setup({ kind })
-      const controller =
-        kind === 'capability'
-          ? await timedBinding({ identity, iat: 120, exp: 900 })
-          : await replacement({ kind: kind === 'parent' ? 'holder' : 'parent', identity })
-      await expect(compare({ group, identity, controller })).resolves.toBeUndefined()
-      const key = epoch.inception.event.k[0]
-      if (key == null) throw new Error('Missing controller key')
-      const rotate = async (chain: Array<SignedEvent>, deny: Array<string>) => {
-        const state = await headOf({ chain, events: [] })
-        const prior = chain.at(-1)
-        if (prior == null) throw new Error('Missing chain event')
-        const rotation = await createRotate({
-          seed: epoch.seed,
-          profile: 0,
-          did: epoch.did,
-          prior: prior.event,
-          state,
-          snapshot: { ...snapshotOf({ state }), deny },
-        })
-        return [...chain, rotation]
-      }
-      const chain = await rotate(await rotate([epoch.inception], []), [keyTarget(key)])
-      changeProjection(group, { recordedLog: { chain, events: [] } })
-      await expect(compare({ group, identity, controller })).rejects.toMatchObject({
-        detail: 'denied-issuer',
-      })
-    },
-  )
 })
 
 describe('the recorded controller', () => {

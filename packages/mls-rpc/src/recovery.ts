@@ -2,8 +2,8 @@ import { type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import {
   advanceTokenSet,
   assertRecoveryBinding,
-  assertReplacementBinding,
   assertRetainsKnownEffects,
+  assertSuccessorBinding,
   attestedTreeTime,
   type ControllerBinding,
   confirmationKey,
@@ -160,9 +160,9 @@ export function createRecoveryBindingState({
       return 'unusable'
     }
   }
-  async function mayReplace({ group, candidate }: AssessParams): Promise<boolean> {
+  function mayReplace({ group, candidate }: AssessParams): boolean {
     try {
-      await assertReplacementBinding({
+      assertSuccessorBinding({
         group,
         identity,
         controller: candidate.binding,
@@ -272,7 +272,7 @@ export function createRecoveryBindingState({
             signerEligible = true
             candidateSource = source
             if (candidate == null) throw new LeafBindingError('floating-refused')
-            if (candidate.replacement && !(await mayReplace({ group, candidate })))
+            if (candidate.replacement && !mayReplace({ group, candidate }))
               throw new LeafBindingError('floating-refused')
             const verdict = await assess({ group: source, candidate })
             if (verdict === 'unusable') throw new LeafBindingError('floating-refused')

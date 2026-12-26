@@ -1,5 +1,5 @@
 import { decodeKey, digestOf } from '@kokuin/controller'
-import { type CryptoOptions, documentDenied, normalizeDID } from '@kokuin/token'
+import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
 
@@ -76,7 +76,6 @@ import {
   type DeviceValue,
   denySetOf,
   mayReadmitResetDevice,
-  recordedKeyDenials,
   registryApply,
 } from './registry.js'
 import { assertNewerBinding, bindingIssuedAt, stalePairedAdd } from './stale-leaf.js'
@@ -1336,7 +1335,7 @@ export async function assertRecoveryBinding(
   return { deferred }
 }
 
-export type AssertReplacementBindingParams = YieldOptions & {
+export type AssertSuccessorBindingParams = {
   capabilityTokens: Array<string>
   group: GroupHandle
   identity: MLSIdentity
@@ -1344,13 +1343,15 @@ export type AssertReplacementBindingParams = YieldOptions & {
 }
 
 /** @internal */
-export async function assertReplacementBinding(
-  params: AssertReplacementBindingParams,
-): Promise<void> {
-  const { group, identity: ownIdentity, controller } = params
+export function assertSuccessorBinding({
+  capabilityTokens,
+  group,
+  identity: ownIdentity,
+  controller,
+}: AssertSuccessorBindingParams): void {
   const tokens: TokenLookup = {
     held: group.tokenLookup().held,
-    carried: tokenSetOf(params.capabilityTokens),
+    carried: tokenSetOf(capabilityTokens),
   }
   const index = group.findMemberLeafIndex(normalizeDID(ownIdentity.id))
   if (index == null) throw new LeafBindingError('identity-change')
@@ -1361,30 +1362,6 @@ export async function assertReplacementBinding(
     controller,
   })
   assertSuccessor({ tokens, group, leaf: leafFacts(leaf), previous: leafFacts(old) })
-  if (controller.capabilityDigest == null) return
-  const read = (digest: string) => readCapability(resolveToken({ digest, lookup: tokens }))
-  const capability = read(controller.capabilityDigest)
-  const evidence = [
-    capability,
-    ...[capability.payload.capDigest, controller.holderGrantDigest].flatMap((digest) =>
-      digest == null ? [] : [read(digest)],
-    ),
-  ]
-  const denied = denySetOf(group.registry)
-  const deniedKeys = await recordedKeyDenials({
-    registry: group.registry,
-    controllerID: controller.id,
-    crypto: group.crypto,
-    yield: params.yield,
-  })
-  for (const { header, payload } of evidence) {
-    if (
-      documentDenied({ deny: denied, did: payload.iss }) ||
-      (normalizeDID(payload.iss) === normalizeDID(controller.id) &&
-        deniedKeys.has(header.kid ?? ''))
-    )
-      throw new LeafBindingError('denied-issuer')
-  }
 }
 
 export type RecordedController = { head: ControllerHeadRef | null; generation: number }
