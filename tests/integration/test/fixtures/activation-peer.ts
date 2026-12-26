@@ -19,7 +19,7 @@ import {
   restoreGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
-import type { CreateHubAnchoredGroupParams } from '@kumiai/mls-rpc'
+import type { CreateHubAnchoredGroupParams, GroupMLSParams, HandleAccess } from '@kumiai/mls-rpc'
 import {
   buildInviteCommit,
   createGroupCrypto,
@@ -32,7 +32,7 @@ import {
   guardedReplace,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
-import { createMemoryGroupStateWorld } from '@kumiai/mls-rpc-testing'
+import { createMemoryGroupStateWorld, type MemoryScope } from '@kumiai/mls-rpc-testing'
 import type {
   AdoptionRecord,
   ControllerSignRequest,
@@ -75,6 +75,7 @@ type ConfiguredPeerParams = Omit<PeerParams, 'protocols'> & {
   protocols: Record<string, typeof chat>
 }
 export type ActivationHooks = {
+  createMLS?: (params: GroupMLSParams<MemoryScope>) => GroupMLS
   hub?: (hub: PeerParams['hub']) => PeerParams['hub']
   crypto?: (crypto: GroupCrypto) => GroupCrypto
   mls?: (mls: GroupMLS) => GroupMLS
@@ -117,6 +118,7 @@ export async function activationDeviceIdentities() {
 }
 
 export async function activationScenario(params: {
+  clock?: () => number
   variant: ActivationVariant
   hubRegistry?: HubRegistry
   identity?: MultiKeyIdentity
@@ -132,6 +134,7 @@ export async function activationScenario(params: {
   create?: (params: CreateHubAnchoredGroupParams) => Promise<void>
 }) {
   const wire = wireFixture(params.cleanup, {
+    clock: params.clock,
     authorize: params.authorize,
     registry: params.hubRegistry,
   })
@@ -207,17 +210,20 @@ export async function activationScenario(params: {
         await registry.seed({ groupID: group.groupID, handle: group, scope: world.scopes.base })
     }
     await seed()
-    const makeAccess = () =>
+    const makeAccess = (): HandleAccess<MemoryScope> =>
       params.variant === 'ordinary'
-        ? simpleHandleAccess({
-            handle: () => group,
-            adopt: async (next) => {
-              group = next
-            },
-            persist: async (next) => {
-              snapshot = structuredClone(serializeGroupState(next))
-            },
-          })
+        ? {
+            ...simpleHandleAccess({
+              handle: () => group,
+              adopt: async (next) => {
+                group = next
+              },
+              persist: async (next) => {
+                snapshot = structuredClone(serializeGroupState(next))
+              },
+            }),
+            withPrecondition: undefined,
+          }
         : createRegistryHandleAccess({
             registry,
             entrySlot,
@@ -294,7 +300,7 @@ export async function activationScenario(params: {
         registrationStore: input.creator ? ports.registrationStore : undefined,
         hub: input.hooks?.hub?.(spreadableHub(connection.adapter)) ?? connection.adapter,
         crypto: input.hooks?.crypto?.(crypto) ?? crypto,
-        mls: createGroupMLS({
+        mls: (input.hooks?.createMLS ?? createGroupMLS)({
           access,
           identity: input.identity,
           yield: false,

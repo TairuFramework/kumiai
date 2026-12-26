@@ -23,6 +23,7 @@ test('admission stays synchronous at the old epoch through awaited adoption', as
       expect(confirm).not.toHaveBeenCalled()
     },
   })
+  expect(access.settlesReplace).toBeUndefined()
   const mls = createGroupMLS({ access, identity: member.identity, entrySlot: member.slot })
   expect(access.admission()).toEqual({ epoch: epochBefore, admissible: true })
   await buildRealCommit(group)

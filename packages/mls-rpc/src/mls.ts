@@ -37,9 +37,10 @@ import { randomBytes } from '@noble/hashes/utils.js'
 import { toB64U } from '@sozai/codec'
 import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
-import { guardedReplace, type HandleAccess } from './access.js'
+import type { HandleAccess } from './access.js'
 import { applyCommit } from './apply-commit.js'
 import { exportSecretForHandle } from './crypto.js'
+import { GroupStateErrors } from './error-registry.js'
 import { createDelegatedRotationSigner } from './hub-signing.js'
 import {
   createRecoveryBindingState,
@@ -48,6 +49,8 @@ import {
   type RecoveryCandidate,
   readTrustedResponders,
 } from './recovery.js'
+import { createRecoveryCandidateLifecycle } from './recovery-candidate.js'
+import { authorizeRecoveryRequester, type RecoveryPolicy } from './recovery-policy.js'
 
 export const groupHandleAccess = new WeakMap<GroupMLS, HandleAccess>()
 
@@ -75,10 +78,11 @@ export function createLedgerEntrySlot(): LedgerEntrySlot {
   }
 }
 
-export type GroupMLSParams = YieldOptions & {
+export type GroupMLSParams<TScope = unknown> = YieldOptions & {
+  recoveryPolicy?: RecoveryPolicy<TScope>
   runtime?: Runtime
   onControllerChains?: (chains: Array<Array<SignedEvent>>) => void | Promise<void>
-  access: HandleAccess
+  access: HandleAccess<TScope>
   identity: MultiKeyIdentity
   entrySlot: LedgerEntrySlot
   recoverySecret?: (handle: GroupHandle) => Promise<Uint8Array>
@@ -183,18 +187,28 @@ export async function deriveRecoverySecret(handle: GroupHandle): Promise<Uint8Ar
   return await handle.deriveRecoverySecret()
 }
 
-export function createGroupMLS(params: GroupMLSParams): GroupMLS {
+export function createGroupMLS<TScope = unknown>(params: GroupMLSParams<TScope>): GroupMLS {
   return createGroupMLSWithKeySource({ params })
 }
 
-export function createGroupMLSWithKeySource({
+export function createGroupMLSWithKeySource<TScope = unknown>({
   params,
   keySource,
 }: {
-  params: GroupMLSParams
+  params: GroupMLSParams<TScope>
   keySource?: () => HubKeyPair
 }): GroupMLS {
   const { access, identity, entrySlot } = params
+  if (
+    params.recoveryPolicy?.openCandidate != null &&
+    (access.withPrecondition == null ||
+      access.settlesReplace !== true ||
+      access.readCommitted == null)
+  )
+    throw GroupStateErrors.create('RECOVERY_POLICY_UNSUPPORTED', {
+      message:
+        'Recovery candidate policy requires a settled transactional access with committed reads',
+    })
   const runtime = createRuntime(params.runtime)
   const pending = createRecoveryPending({ monotonicNow: runtime.monotonicNow })
   const recovery = createRecoveryBindingState({
@@ -202,6 +216,13 @@ export function createGroupMLSWithKeySource({
     host: params.recoveryBinding,
     now: runtime.now,
   })
+
+  const sealReply = (request: Uint8Array, seal: (group: GroupHandle) => Promise<Uint8Array>) => {
+    const authorize = params.recoveryPolicy?.authorizeRequester
+    return authorize == null
+      ? access.read(seal)
+      : authorizeRecoveryRequester({ access, request, authorize, seal })
+  }
 
   const port: GroupMLS = {
     recoveryInstallState: ({ commitDigest, epoch, label }) => {
@@ -447,7 +468,7 @@ export function createGroupMLSWithKeySource({
       }
     },
     async sealGroupInfo(request: Uint8Array): Promise<Uint8Array> {
-      return await access.read((group) =>
+      return await sealReply(request, (group) =>
         sealGroupInfo({
           now: runtime.now,
           group,
@@ -521,11 +542,18 @@ export function createGroupMLSWithKeySource({
           return null
         }
         delegate = null
-        let accepted: Promise<void> | undefined
+        const lifecycle = createRecoveryCandidateLifecycle({
+          access,
+          group: rejoined.group,
+          commit: rejoined.commitMessage,
+          close: signer.close,
+          judgeVerdict: judge.judgeVerdict,
+          openCandidate: params.recoveryPolicy?.openCandidate,
+        })
         const result: RecoveryCandidate = {
           delegated: signer.delegated,
           signRotation: signer.signRotation,
-          onDiscarded: signer.close,
+          ...lifecycle,
           group: rejoined.group,
           sourceTree: rejoined.sourceTree,
           groupInfo: reply.groupInfo,
@@ -536,17 +564,6 @@ export function createGroupMLSWithKeySource({
           epoch: Number(rejoined.group.epoch),
           markBindingUnusable: rejoined.markBindingUnusable,
           confirmationKey: judge.confirmationKey,
-          judgeVerdict: judge.judgeVerdict,
-          onAccepted: () => {
-            signer.close()
-            accepted ??= guardedReplace({ access, next: rejoined.group }).catch(
-              (error: unknown) => {
-                accepted = undefined
-                throw error
-              },
-            )
-            return accepted
-          },
         }
         return result
       } finally {
@@ -564,7 +581,7 @@ export function createGroupMLSWithKeySource({
       return await access.read((group) => group.getLedger())
     },
     async sealLedger(request: Uint8Array): Promise<Uint8Array> {
-      return await access.read((group) =>
+      return await sealReply(request, (group) =>
         sealLedger({ group, request: new TextDecoder().decode(request) }),
       )
     },

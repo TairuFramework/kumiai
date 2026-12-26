@@ -256,7 +256,7 @@ Its configuration path is `MlsContext.clientConfig.keyRetentionConfig.maximumFor
 The sender uses half the smaller of its configured window and that default. Members must use compatible receiver windows.
 Missing key retention configuration uses the default window. A window below 2 throws `HandshakeWindowConfigError` on reservation.
 Consuming a stale reservation throws `HandshakeReservationError`, including after an epoch advance.
-All checkpoints use client-state format v2, including optional reservation evidence and leaf-zero proposal sender references.
+All checkpoints use client-state format v4, including reservation evidence, recovery receipts and leaf-zero proposal sender references.
 The decoder refuses every other version with an unsupported-version error. There is no migration path.
 Each framed attempt adds a consumption save before journalling.
 Durable hosts must supply `simpleHandleAccess.persist` or an equivalent transactional `HandleAccess`.
@@ -311,11 +311,67 @@ A host with its own handle store implements the port instead:
     and rejects with `GROUP_REPLACEMENT_REFUSED`.
   - If the scope of the access is already a transaction, these errors reach its owner. Writes of the precondition stay
     unless the owner rolls back.
-  - If `replace` rejects after the added precondition passed, the registry access first waits for
+  - If `replace` rejects after the guard and all preconditions passed, the registry access first waits for
     `registry.reload(groupID).dropped`, so the next read reports what storage holds. It does not wait when its own scope is
     already a transaction: there the owner of the transaction reloads after it ends.
   - `adoptHandle` must finish its own transaction before it rejects. An access that works in a caller's transaction must
     be created with that transaction as its `scope`. Otherwise `replace` can wait for a transaction that cannot end.
+
+- `settlesReplace?: true` states that a resolved replacement is durable and cannot be rolled back. The registry access
+  sets it for a base scope. Without a precondition, replacing by a handle behind the held epoch resolves without changing
+  anything; recovery acceptance reads the outcome in that case. An access over an open transaction never has this marker.
+- An `adoptHandle` callback owns its transaction. Pass `settlesAdoption: true` to `createRegistryHandleAccess` only when
+  adoption settles that transaction before resolving or rejecting. The device access does so. A wrapper that spreads an
+  access carries its capabilities through and must preserve their promises.
+- `readCommitted(fn)` reads a separate restricted handle restored from one stored row outside open transactions. The handle
+  cannot encrypt, and changes to it are discarded. Keep related evidence and secret exports in one callback. The registry
+  access refreshes its held state when epoch, tree hash or receipts differ; a transaction-bound access rejects with
+  `GROUP_STATE_UNCERTAIN`. Do not await it inside a host transaction that changed the same group: a reload can wait for that
+  transaction. This is the same restriction as for encryption.
+- `readLowestEpoch()` states the lowest epoch that replacement can install, read from committed state. The registry returns
+  the committed epoch; a stricter adoption can state a higher floor. Replies below that floor give no candidate. An access
+  without this capability, including `simpleHandleAccess`, retains recovery to a lower epoch on a losing branch.
+
+Recovery install evidence bypasses the registry cache. Other reads and ordinary mutations still need `reload` after
+outside writes or a rolled-back cold read. An ordinary commit built on a cached state with matching epoch and version can
+replace another registry's committed state, including its receipts. Committed recovery reads do not provide general cache
+coherence. A host whose persistence can write and then reject should provide `readCommitted`; without it, install-state
+queries use the held handle until the host restores its stored state.
+
+## Recovery policy
+
+`createGroupMLS<TScope>({ recoveryPolicy, ... })` accepts `RecoveryPolicy<TScope>`. Both callbacks are optional.
+`authorizeRequester({ group, requesterDID })` decides whether `sealGroupInfo` and `sealLedger` may reply. It receives an
+independent `RecoverySnapshot`, outside the handle read. Invalid, foreign and non-member requests keep their usual errors
+and never reach the callback. A false result gives `RECOVERY_REQUESTER_DENIED`; a thrown error refuses that request.
+Do not wait for the group or peer from this callback: creator-managed peers call it inside their serial lane.
+
+The reply is as fresh as the second snapshot, captured in the read that seals it. Changes of epoch, tree hash or ledger
+entry IDs ask the app again, up to three calls, then `RECOVERY_SNAPSHOT_CHANGED`. A group change after that capture, or an
+app denial stored after the callback answered, can be missed by this reply.
+
+`openCandidate({ group })` receives the candidate's snapshot and returns `CandidateAuthority<TScope>` or null. Null or a
+throw makes that verdict advisory; a later verdict can ask again. `isSignerAllowed({ did, binding })` can only lower the
+base judgement, for confirmations, refusals and superseding verdicts. Only confirmed signers count, once per normalised DID.
+Each callback receives copies. Callback errors are logged and make the verdict advisory.
+
+`assertCurrent(tx, signers)` runs in the installing transaction with the signers whose confirmations counted. It can run
+more than once and must use only that transaction. An empty list refuses the candidate. Throw
+`RecoveryAuthorityLostError(message?, { cause? })` to end the attempt with `RECOVERY_CANDIDATE_REFUSED`. Any other error is
+retried with the same candidate and signers before the next operation, which waits for it. No authority or signer list is
+restored after a restart.
+
+`openCandidate` requires `withPrecondition`, `settlesReplace` and `readCommitted`. Creation otherwise throws
+`RECOVERY_POLICY_UNSUPPORTED`, including for an access over an open transaction. `RECOVERY_PRECONDITION_SKIPPED` reports an
+access that installed without running the check; it is reported after installation and cannot undo it.
+`RECOVERY_INSTALL_UNRESOLVED` keeps an unreadable outcome for the next call to resolve before another replacement.
+`RECOVERY_CANDIDATE_DISPOSED` ends acceptance of a discarded candidate or deleted membership. Installation proved by its
+receipt takes precedence over disposal and refusal. Install evidence is retained for the newest 16 recoveries. An older
+attempt can read as absent and send its entries again; this is no general guarantee of a single application effect for raw hosts.
+
+An app that refuses every candidate is asked again without a limit. Each round publishes one commit that confirming
+members apply and stores one journal identity. The timer grows to one minute between rounds; every call of `recover()`
+starts at once.
 
 ## Renewing a binding for recovery
 

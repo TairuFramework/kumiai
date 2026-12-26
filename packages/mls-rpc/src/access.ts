@@ -20,6 +20,7 @@ export type HandleAccessOpenParams<TValue> = {
 }
 
 export type HandleAccess<TScope = unknown> = {
+  settlesReplace?: true
   readLowestEpoch?: () => Promise<number>
   readCommitted?: <TValue>(fn: (handle: GroupHandle) => TValue | Promise<TValue>) => Promise<TValue>
   epoch(): number

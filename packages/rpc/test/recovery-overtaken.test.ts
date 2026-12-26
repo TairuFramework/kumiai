@@ -362,38 +362,59 @@ test('two overtaken recoveries are followed by an observed one', async () => {
   expect(s.commits()).toHaveLength(3)
 })
 
-test('receipt eviction finishes bootstrap and retains every entry in the ledger', async () => {
-  const { s, device } = await stopped(2)
-  const host = device.mls.restart()
-  for (let index = 0; index < 16; index++)
-    await installFrom({ requester: host, responder: s.responder.mls, requestID: `evict-${index}` })
-  const allow = s.silenceResponder()
-  const first = s.start({ ...device, mls: host })
-  const firstReplay = await first.peer.replay()
-  expect((await s.recoveryJournal.abandoned()).length).toBe(1)
-  const active = await s.restart(first)
-  const nextReplay = await active.peer.replay()
-  expect(await canSend(active)).toBe(false)
-  allow()
-  const recovered = await active.peer.recover()
-  expect(recovered.advanced).toBe(true)
-  const reenact = [
-    ...new Set([
-      ...(firstReplay.reenact ?? []),
-      ...(nextReplay.reenact ?? []),
-      ...recovered.reenact,
-    ]),
-  ]
-  expect(reenact).toEqual(expect.arrayContaining([owedEntry, flyingEntry]))
-  expect(s.commits()).toHaveLength(2)
-  await active.peer.commit({ build: buildLedgerCommit({ member: active, tokens: reenact }) })
-  await s.responder.peer.resync()
-  expect(s.intent()).toBeNull()
-  for (const token of [owedEntry, flyingEntry]) {
-    expect((await active.mls.getLedger()).filter((entry) => entry === token)).toHaveLength(1)
-    expect((await s.responder.mls.getLedger()).filter((entry) => entry === token)).toHaveLength(1)
-  }
-})
+test.each([
+  { count: 16, sameEpoch: false, secondRestart: false },
+  { count: 16, sameEpoch: false, secondRestart: true },
+  { count: 16, sameEpoch: true, secondRestart: false },
+  { count: 16, sameEpoch: true, secondRestart: true },
+  { count: 15, sameEpoch: false, secondRestart: true },
+])(
+  'receipt eviction finishes bootstrap and retains every entry: %j',
+  async ({ count, sameEpoch, secondRestart }) => {
+    const { s, device, oldHelper } = await stopped(2)
+    const host = device.mls.restart()
+    const originalEpoch = host.epoch()
+    for (let index = 0; index < count; index++) {
+      const pending = await installFrom({
+        requester: host,
+        responder: sameEpoch ? oldHelper : s.responder.mls,
+        requestID: `evict-${index}`,
+      })
+      if (!sameEpoch) s.responder.mls.adopt(pending.commit)
+    }
+    expect(host.epoch()).toBe(sameEpoch ? originalEpoch : originalEpoch + count)
+    const allow = s.silenceResponder()
+    const first = s.start({ ...device, mls: host })
+    const firstReplay = await first.peer.replay()
+    expect((await s.recoveryJournal.abandoned()).length).toBe(count === 16 ? 1 : 0)
+    const active = secondRestart ? await s.restart(first) : first
+    const nextReplay = secondRestart ? await active.peer.replay() : { reenact: [] }
+    expect((await s.anchorStore.load())?.pending).toMatchObject({ recovery: true })
+    expect(await canSend(active)).toBe(false)
+    allow()
+    const recovered = await active.peer.recover()
+    expect(recovered.advanced).toBe(true)
+    expect(await canSend(active)).toBe(true)
+    expect((await s.anchorStore.load())?.pending).toBeUndefined()
+    expect(s.intent()?.awaitingBootstrap ?? null).toBeNull()
+    const reenact = [
+      ...new Set([
+        ...(firstReplay.reenact ?? []),
+        ...(nextReplay.reenact ?? []),
+        ...recovered.reenact,
+      ]),
+    ]
+    expect(reenact).toEqual(expect.arrayContaining([owedEntry, flyingEntry]))
+    expect(s.commits()).toHaveLength(2)
+    await active.peer.commit({ build: buildLedgerCommit({ member: active, tokens: reenact }) })
+    await s.responder.peer.resync()
+    expect(s.intent()).toBeNull()
+    for (const token of [owedEntry, flyingEntry]) {
+      expect((await active.mls.getLedger()).filter((entry) => entry === token)).toHaveLength(1)
+      expect((await s.responder.mls.getLedger()).filter((entry) => entry === token)).toHaveLength(1)
+    }
+  },
+)
 
 test('closing the log settles a recovery that was overtaken', async () => {
   const { s, device } = await stopped(1)

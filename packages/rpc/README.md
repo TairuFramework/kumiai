@@ -394,6 +394,17 @@ So a peer that skipped a change stays `stranded` until a trusted member that is 
 
 Without the method, with `null`, and in hub-anchored groups, the first reply ends the wait and any member answers. Hub-anchored groups rely on the hub to refuse a commit whose parent is outdated.
 
+After a reply that cannot be installed, subsequent signed requests carry `asksEveryone: true`. Each helper answers that
+request once, and the requester keeps consuming replies until one is usable or the request times out. This also applies
+to anchored groups and retains the delegation key until a candidate is built or the request ends.
+
+A recovery installed before another state overtook it is finished as installed, without repeating its replacement. Its
+app anchor needs a further confirmed recovery observed as `current`; this can repeat if that recovery is overtaken too.
+`AnchorSlot.pending` can carry `recovery: true`. Hosts must preserve this field with the rest of the pending record.
+
+Before joining by Welcome or deleting group state, stop the peer. Clear the recovery journal, commit journal and anchor
+slot in the transaction that changes the membership. Clearing a recovery journal alone does not remove install receipts.
+
 ## Recovery journal abandoned publications
 
 `RecoveryJournal.abandoned()` returns an isolated snapshot of abandoned publication identities: opaque `position` and `identity` fields.
@@ -576,7 +587,7 @@ Stores start fresh: never reuse old topic-only cursor rows.
 | Store or key | Contract |
 | --- | --- |
 | `RegistrationStore` (per group, creator only) | `get(): Promise<Uint8Array \| null>`, `put(signedGenesis)`, `clear()`. `put` is insert-or-identical: conflicting bytes reject. A rejected write may have landed, so reload before deciding. `clear` is atomic and idempotent. |
-| `AnchorSlot` | `{ anchor, proved: ProvedPosition \| null, pending? }`, proof `{ audience, chainID, nodeID, epoch }`. Save the whole merged slot. Unanchored peers save `proved: null`. |
+| `AnchorSlot` | `{ anchor, proved: ProvedPosition \| null, pending? }`, proof `{ audience, chainID, nodeID, epoch }`. Save the whole merged slot, including `pending.recovery?: true`. Unanchored peers save `proved: null`. |
 | `AppCursorKey` | `{ source, topicID, authority?: { audience, chainID, nodeID } }`. `AppCursorStore.load(key)` and atomic `save({ ...key, position })`. Every field is part of the namespace. Required for MLS peers. |
 | `CommitCursor` | `{ source, position: string \| null, epoch, stranded?: true, authority? }` |
 

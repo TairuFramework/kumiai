@@ -18,6 +18,7 @@ export type RegistryHandleAccessParams<TScope> = {
   scope: TScope
   initialEpoch: number
   entrySlot?: LedgerEntrySlot
+  settlesAdoption?: true
   adoptHandle?: (params: AdoptHandleParams<TScope>) => Promise<void>
   precondition?: (next: GroupHandle) => GroupStatePrecondition<TScope> | undefined
 }
@@ -114,27 +115,31 @@ export function createRegistryHandleAccess<TScope>(
       const own = params.precondition?.(next)
       let passed = false
       const precondition: GroupStatePrecondition<TScope> | undefined =
-        registration == null
-          ? own
+        own == null && registration == null
+          ? undefined
           : async (tx, handle) => {
               if (own != null && !(await own(tx, handle))) return false
-              if (!(await registration.check(tx, handle))) return false
-              passed = tx !== scope
+              if (registration != null && !(await registration.check(tx, handle))) return false
+              passed = true
               return true
             }
+      const checkedGuard = async (live: GroupHandle): Promise<void> => {
+        await guard(live)
+        if (precondition == null) passed = true
+      }
       try {
         if (params.adoptHandle != null)
-          await params.adoptHandle({ handle: next, guard, precondition })
+          await params.adoptHandle({ handle: next, guard: checkedGuard, precondition })
         else
           await registry.replaceHandle({
             groupID,
             handle: next,
             scope,
             ...(precondition == null
-              ? { guard }
+              ? { guard: checkedGuard }
               : {
                   guard: async (live) => {
-                    await guard(live)
+                    await checkedGuard(live)
                     if (next.epoch < live.epoch)
                       throw GroupStateErrors.create('GROUP_HANDLE_BEHIND', {
                         message: `Replacement handle for group ${groupID} is behind the held one`,
@@ -149,12 +154,17 @@ export function createRegistryHandleAccess<TScope>(
                 }),
           })
       } catch (error) {
-        if (passed) await settleStoredState()
+        if (passed && !registry.isTransactionBound(scope)) await settleStoredState()
         throw error
       }
     },
     open: ({ fn }) => registry.openStaged(groupID, fn),
   }
+  if (
+    !registry.isTransactionBound(scope) &&
+    (params.adoptHandle == null || params.settlesAdoption === true)
+  )
+    access.settlesReplace = true
   if (!registry.isTransactionBound(scope))
     access.readLowestEpoch = () => {
       const readCommitted = access.readCommitted
