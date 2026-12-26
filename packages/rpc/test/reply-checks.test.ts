@@ -1,3 +1,4 @@
+import { inspect } from 'node:util'
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ProcedureHandlers } from '@enkaku/server'
 import { FakeHub } from '@kumiai/rpc-testing'
@@ -122,7 +123,7 @@ describe('replies of one device', () => {
       code: 'EK09',
       data: { reason: 'INVALID_REPLY', procedure: 'ledger/head' },
     })
-    expect(JSON.stringify(failure)).not.toContain(secret)
+    expect(inspect(failure, { depth: 10 })).not.toContain(secret)
     await expect(client.request('ledger/head', { param: {} })).resolves.toEqual(head)
   })
 
