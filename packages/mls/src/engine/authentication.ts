@@ -318,7 +318,7 @@ function withoutIssuer(denied: ReadonlySet<string>, capability: string): Readonl
 }
 
 export type AssertDirectGrantParams = {
-  binding: ControllerBinding
+  binding: Pick<ControllerBinding, 'member' | 'capabilityDigest'>
   tokens: TokenLookup
 }
 

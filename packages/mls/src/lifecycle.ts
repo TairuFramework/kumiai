@@ -689,8 +689,7 @@ async function checkSurvivors({
       binding.member != null || binding.capabilityDigest == null
         ? undefined
         : readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
-    if (directGrantsOnly && payload?.capDigest !== undefined)
-      throw new LeafBindingError('chain-depth')
+    if (directGrantsOnly) assertDirectGrant({ binding, tokens })
     if (
       payload?.capDigest != null &&
       denied.has(normalizeDID(payload.iss)) &&

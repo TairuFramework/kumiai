@@ -20,6 +20,7 @@ import {
   createControllerHeadCache,
   resolveControllerHead,
 } from './embedded-resolver.js'
+import { assertDirectGrant } from './engine/authentication.js'
 import { treeView } from './engine/tree.js'
 import type { GroupHandle } from './group-handle.js'
 import { engineStateFor } from './group-handle.js'
@@ -207,14 +208,12 @@ export async function recoverySignerEligible(
   try {
     const binding = group.bindingOfDID(signer)
     if (binding?.controller !== controller || binding.head == null) return false
+    const tokens = group.tokenLookup()
+    if (bindingLimitsOf(group.anchor).directGrantsOnly) assertDirectGrant({ binding, tokens })
     const payload =
       binding.member != null || binding.capabilityDigest == null
         ? undefined
-        : readCapability(
-            resolveToken({ digest: binding.capabilityDigest, lookup: group.tokenLookup() }),
-          ).payload
-    if (bindingLimitsOf(group.anchor).directGrantsOnly && payload?.capDigest !== undefined)
-      return false
+        : readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
     if (
       registry.devices.get(normalizeDID(signer))?.status === 'revoked' ||
       (payload?.capDigest != null &&
@@ -235,7 +234,7 @@ export async function recoverySignerEligible(
     if (!folded.ok || (folded.states.at(-1)?.gen ?? 0) < (projection?.genFloor ?? 0)) return false
     const bound: ControllerBinding = { ...binding, id: controller, head: binding.head }
     const authority = await effectiveAuthorityOf({
-      tokens: group.tokenLookup(),
+      tokens,
       leaf: { did: signer, binding: bound, leafKey: binding.leafKey },
       registry,
       controller,
