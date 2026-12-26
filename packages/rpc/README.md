@@ -48,6 +48,10 @@ Constraints the suite pins:
 - **`processCommit` returns `advanced: false` for anything it cannot apply** (including another
   epoch), and throws only for a Commit it may yet apply: `MissingLedgerEntriesError`, or a
   resolver or store fault. A throw makes the lane re-read the frame, so a wrong throw wedges it.
+- **`PendingRecovery.onAccepted` rejects with `RECOVERY_CANDIDATE_REFUSED` only when the candidate is not
+  installed and never will be.** Later and concurrent calls reject the same way. Create the error with
+  `HubChainErrors` from `@kumiai/hub-chain` and throw it unwrapped: `isRecoveryCandidateRefused(error)`
+  does not look at causes. Every other rejection is temporary, and the peer calls `onAccepted` again.
 
 `sealEntries`/`openEntries` are not `wrap`/`unwrap`: opening runs inside the apply of the commit
 that carries it, so it must not mutate the handle.

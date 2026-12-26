@@ -75,6 +75,7 @@ export {
   type ConformanceGroupMLS,
   type ConformanceMLSGroup,
   type ConformanceMLSMember,
+  type ConformanceRefusedRecovery,
   type GroupMLSConformanceParams,
   testGroupMLSConformance,
 } from './group-mls.js'

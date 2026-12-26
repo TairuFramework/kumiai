@@ -78,6 +78,12 @@ contract is about, and the one the memory double got wrong. `buildExternalCommit
 implementation with no way to build a rejoin says so by omitting it, and the two external clauses
 are skipped rather than faked.
 
+`createRefusedRecovery` is optional. It returns `{ requester, responder, pending }`: a candidate of the
+requester that the implementation refuses for good, with the recovery commit applied by the responder
+and a `confirmed` verdict already judged as `authoritative`. The suite then expects every call of
+`onAccepted` to reject with `RECOVERY_CANDIDATE_REFUSED` and the epoch to stay as it is. Without the
+member the case is skipped.
+
 `buildHubHandover` is required for indices up to 64. Opt into the index-65 refusal test with
 `overCapHandover: true` and `buildOverCapHandover` - otherwise vitest reports it as skipped.
 
