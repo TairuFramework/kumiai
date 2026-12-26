@@ -1477,11 +1477,11 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           onAccepted: async () => {
             close()
             if (accepted) return
-            if (failRecoveryAdopt) {
+            if (!refused && failRecoveryAdopt) {
               failRecoveryAdopt = false
               throw new Error('the process died in the acceptance window')
             }
-            if (refuseRecoveryAdopt) {
+            if (!refused && refuseRecoveryAdopt) {
               refuseRecoveryAdopt = false
               refused = true
             }

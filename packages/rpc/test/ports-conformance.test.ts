@@ -33,6 +33,7 @@ import {
   type GroupMLS,
   type HubAnchorKeys,
   isAppFrameStorageError,
+  isRecoveryCandidateRefused,
   type PendingAppFrame,
 } from '../src/crypto.js'
 import { confirmationTag } from '../src/recovery-confirmation.js'
@@ -438,6 +439,16 @@ async function createRefusedRecovery() {
   requester.refuseNextRecoveryAdopt()
   return { requester, responder, pending }
 }
+
+test('a refused candidate stays refused when a later fault is armed', async () => {
+  const { requester, pending } = await createRefusedRecovery()
+  await expect(pending.onAccepted()).rejects.toSatisfy(isRecoveryCandidateRefused)
+  requester.failNextRecoveryAdopt()
+  requester.refuseNextRecoveryAdopt()
+  await expect(pending.onAccepted()).rejects.toSatisfy(isRecoveryCandidateRefused)
+  await expect(pending.onAccepted()).rejects.toSatisfy(isRecoveryCandidateRefused)
+  expect(requester.epoch()).toBe(0)
+})
 
 testGroupMLSConformance({
   overCapHandover: true,
