@@ -32,6 +32,7 @@ import {
 import { treeBindings } from './group-tokens.js'
 import { decodeLedgerHead, extendHead, genesisHead, headsMatch } from './head.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
+import { assertRetainedManagers } from './removed-manager.js'
 
 export type SerializedGroupState = {
   mlsState: Uint8Array
@@ -124,7 +125,9 @@ function deserializeColumns(serialized: SerializedGroupState): DeserializedGroup
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
-  return restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+  const group = await restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+  await assertRetainedManagers({ group, yield: params.yield })
+  return group
 }
 
 export async function restoreGroupStateForDeletion(

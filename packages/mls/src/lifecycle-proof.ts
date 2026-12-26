@@ -54,6 +54,7 @@ import {
   type RevokedEffect,
   registryApply,
 } from './registry.js'
+import { isRemovedManager } from './removed-manager.js'
 import type { YieldOptions } from './types.js'
 
 export { controllerLogSize, HISTORY_HORIZON } from './history.js'
@@ -326,6 +327,8 @@ export async function lifecycleProofEffects({
     throw new RevokeProofError('wrong-controller')
   }
   const previous = registry.controllers.get(controller)
+  if (await isRemovedManager({ registry, controller, did: verified.issuer, ...options }))
+    throw new RevokeProofError('effects-mismatch')
   const leaves: Array<{ did: string; leafIndex: number; generation?: number }> = []
   for (const member of group.listMembers()) {
     const binding = group.bindingOfDID(member.id)
@@ -437,8 +440,13 @@ export async function lifecycleProofEffects({
     const raw = resolveToken({ digest, lookup: tokens })
     const { payload } = readCapability(raw)
     assertControllerGrant(payload, controller)
-    if (payload.mbr == null || payload.capDigest != null)
+    if (
+      payload.capDigest != null ||
+      (payload.mbr == null && normalizeDID(payload.iss) !== controller)
+    )
       throw new LeafBindingError('issuer-mismatch')
+    if (await isRemovedManager({ registry: candidate, controller, did: payload.aud, ...options }))
+      throw new LeafBindingError('member-removed')
     assertCapabilityLifetime(payload, group.anchor.trustedGrantLifetime ?? 2_592_000)
     const leaf = group.bindingOfDID(payload.aud)
     const key = capabilityKey(payload).publicKey
@@ -448,18 +456,21 @@ export async function lifecycleProofEffects({
       key.some((byte, index) => byte !== leaf.leafKey[index])
     )
       throw new LeafBindingError('confirmation-invalid')
-    const status = await memberRootStatus({
-      registry: candidate,
-      controller,
-      root: {
-        kind: 'member',
-        did: payload.iss,
-        add: payload.mbr.add,
-        gen: payload.mbr.g,
-      },
-      ...options,
-    })
-    if (status.status !== 'effective')
+    const status =
+      payload.mbr == null
+        ? { status: 'root' as const }
+        : await memberRootStatus({
+            registry: candidate,
+            controller,
+            root: {
+              kind: 'member',
+              did: payload.iss,
+              add: payload.mbr.add,
+              gen: payload.mbr.g,
+            },
+            ...options,
+          })
+    if (status.status !== 'effective' && status.status !== 'root')
       throw new LeafBindingError(
         status.status === 'removed' ? 'member-removed' : 'member-unavailable',
       )

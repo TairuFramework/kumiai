@@ -45,6 +45,7 @@ import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
 import { signHubDelegation } from './hub-delegation.js'
 import { authorityIdentity } from './identity.js'
 import { ledgerEntryDigest } from './ledger.js'
+import { isRemovedManager } from './removed-manager.js'
 
 const utf8 = new TextEncoder()
 
@@ -412,18 +413,27 @@ type AssertRecoveryRequesterParams = {
   requireMember?: boolean
 }
 
-function assertRecoveryRequester({
+async function assertRecoveryRequester({
   group,
   verified,
   requireMember = true,
-}: AssertRecoveryRequesterParams): void {
+}: AssertRecoveryRequesterParams): Promise<void> {
   if (verified.groupID !== group.groupID) {
     throw new RecoveryRequestError({
       reason: 'group-mismatch',
       message: `recovery request names group ${verified.groupID}, not ${group.groupID}`,
     })
   }
-  if (requireMember && group.findMemberLeafIndex(verified.requesterDID) === undefined) {
+  if (
+    (group.anchor.controller != null &&
+      (await isRemovedManager({
+        registry: group.registry,
+        controller: group.anchor.controller,
+        did: verified.requesterDID,
+        crypto: group.crypto,
+      }))) ||
+    (requireMember && group.findMemberLeafIndex(verified.requesterDID) === undefined)
+  ) {
     throw new RecoveryRequestError({
       reason: 'not-a-member',
       message: `recovery requester ${verified.requesterDID} has no leaf in the current ratchet tree`,
@@ -435,7 +445,7 @@ export async function sealToRequest(params: SealToRequestParams): Promise<Uint8A
   const { kind, group, request, plaintext, requireMember = true } = params
   const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
 
-  assertRecoveryRequester({ group, verified, requireMember })
+  await assertRecoveryRequester({ group, verified, requireMember })
 
   const aad = recoveryAAD({
     kind,
@@ -513,7 +523,7 @@ export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8A
   }
 
   const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
-  assertRecoveryRequester({ group, verified })
+  await assertRecoveryRequester({ group, verified })
   const { groupInfo } = await exportGroupInfo({ group })
   const anchor = readHubAnchorKeys(group.anchor)
   let delegationFields: { delegation: string; parentKey: string } | undefined

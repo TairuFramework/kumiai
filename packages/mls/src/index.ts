@@ -363,6 +363,7 @@ export {
   type RecordedController,
   recordedController,
 } from './lifecycle.js'
+export { managerEntries } from './manager-entries.js'
 export type {
   CascadeOfParams,
   ClaimsForParams,
@@ -481,6 +482,7 @@ export {
   REMOVAL_ENTRY_TYPE,
   type RemovalValue,
 } from './removal-entry.js'
+export { type IsRemovedManagerParams, isRemovedManager } from './removed-manager.js'
 export type { FoldAdminRosterParams, FoldRosterParams } from './roster.js'
 export {
   type AdminRosterState,

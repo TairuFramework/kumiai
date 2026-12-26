@@ -282,7 +282,10 @@ async function createBoundRecovery(
         id: 'member-add',
         op: 'add',
         target: 'member-add',
-        member: { did: 'bob', key: 'bob-key' },
+        member:
+          kind === 'membership'
+            ? { did: 'bob', key: 'bob-key' }
+            : { did: 'manager', key: 'manager-key' },
         grants: [
           ...[100, 110].map((iat) => ({
             capability: JSON.stringify({ mbr: { add: 'member-add', g: 0 }, iat }),
@@ -704,4 +707,27 @@ testAnchorStoreConformance({
       reopen: async () => (await fixture.reopen()).anchorStore,
     }
   },
+})
+
+test('the memory double refuses a removed DID under a controller grant', async () => {
+  const binding: MemoryRecoveryBinding = {
+    id: 'controller',
+    prefix: ['inception'],
+    capability: 'root-grant',
+  }
+  const mls = createMemoryGroupMLS({
+    binding,
+    localDID: 'bob',
+    members: ['alice', 'bob'],
+    signatureKey: 'bob-key',
+    controllerLog: {
+      chain: ['inception'],
+      grants: [{ capability: 'root-grant', did: 'bob', key: 'bob-key' }],
+      events: [
+        { id: 'add', op: 'add', target: 'add', member: { did: 'bob', key: 'bob-key' } },
+        { id: 'remove', op: 'remove', target: 'add' },
+      ],
+    },
+  })
+  expect(await mls.prepareRecovery()).toBe('renewal-required')
 })

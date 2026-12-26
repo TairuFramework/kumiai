@@ -40,6 +40,7 @@ import {
   type RemovedMember,
 } from './member-root.js'
 import { REMOVAL_ENTRY_TYPE } from './removal-entry.js'
+import { isRemovedManager } from './removed-manager.js'
 import {
   adminCount,
   ROLE_ENTRY_TYPE,
@@ -288,6 +289,8 @@ export async function registryApply({
       value.op === 'seed')
   ) {
     const controller = normalizeDID(controllerID)
+    if (await isRemovedManager({ registry: state, controller, did: verified.issuer, ...options }))
+      throw new RevokeProofError('effects-mismatch')
     const previous = controllers.get(controller) ?? controllerProjection()
     if (value.op === 'clock') {
       if (value.attest === true) {
@@ -469,6 +472,11 @@ export async function mayReadmitResetDevice({
   const record = registry.devices.get(normalizeDID(parsed.id))
   const binding = parsed.controller
   if (
+    binding != null &&
+    (await isRemovedManager({ registry, controller: binding.id, did: parsed.id, ...options }))
+  )
+    return false
+  if (
     record == null ||
     !isResetOnly(record) ||
     binding == null ||
@@ -601,7 +609,19 @@ export async function assertRetainsKnownEffects({
   const resetPast = (generation: number): boolean =>
     after?.ok === true && after.head.gen > generation && (offered?.genFloor ?? 0) > generation
   for (const [add, member] of held?.removedMembers ?? []) {
-    if (!offered?.removedMembers.has(add) && !resetPast(member.gen))
+    if (
+      !offered?.removedMembers.has(add) &&
+      !(
+        after?.ok &&
+        [...after.head.members].some(
+          ([entryID, effective]) =>
+            effective.effective &&
+            normalizeDID(effective.did) === normalizeDID(member.did) &&
+            !held?.removedMembers.has(entryID) &&
+            !offered?.removedMembers.has(entryID),
+        )
+      )
+    )
       throw new RecoveryKnowledgeError('removal')
   }
   if (before?.ok) {
@@ -730,6 +750,7 @@ export type FoldControlParams = {
   anchor: GroupAnchor
   groupID: string
   onDrop?: (drop: FoldDrop) => void
+  onEntry?: (entry: FoldInput & { registry: DeviceRegistry }) => Promise<void>
 } & ControllerHeadResolutionOptions &
   CryptoOptions &
   YieldOptions
@@ -747,6 +768,7 @@ export async function foldControl({
   anchor,
   groupID,
   onDrop,
+  onEntry,
   ...options
 }: FoldControlParams): Promise<FoldControlResult> {
   options.controllerHeadCache ??= createControllerHeadCache()
@@ -760,12 +782,20 @@ export async function foldControl({
       onDrop?.({ entryID, type: entry.type, reason: `cross-group entry for '${groupID}'` })
       continue
     }
+    if (
+      anchor.controller != null &&
+      (await isRemovedManager({ registry, controller: anchor.controller, did: issuer, ...options }))
+    ) {
+      onDrop?.({ entryID, type: entry.type, reason: 'member-removed' })
+      continue
+    }
     const auth = authority({ registry, issuer })
     const rule = checkCreatorRule({ anchor, roster, removed, issuer: auth, entry })
     if (!rule.ok) {
       onDrop?.({ entryID, type: entry.type, reason: rule.reason })
       continue
     }
+    await onEntry?.({ verified, entryID, registry })
     if (entry.type === REMOVAL_ENTRY_TYPE) {
       removed.add(normalizeDID(entry.subject))
       continue

@@ -20,12 +20,14 @@ export type RecordedProjectionFoldParams = {
   controller: string
   projection: ControllerProjection | undefined
   options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
+  copy?: boolean
 }
 
 export async function recordedProjectionFold({
   controller,
   projection,
   options,
+  copy = true,
 }: RecordedProjectionFoldParams): Promise<FoldResult | undefined> {
   const log = projection?.recordedLog
   if (projection == null || log == null) return undefined
@@ -52,5 +54,5 @@ export async function recordedProjectionFold({
     crypto,
     result,
   })
-  return structuredClone(result)
+  return copy ? structuredClone(result) : result
 }

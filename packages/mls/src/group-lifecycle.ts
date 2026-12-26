@@ -531,19 +531,27 @@ export type RemoveLapsedLeavesParams = YieldOptions & {
   group: GroupHandle
   identity: AuthorityIdentity
   hubHandover?: SignedHubStatement
+  dids?: Array<string>
 }
 
 export async function removeLapsedLeaves({
   group,
   identity,
+  dids,
   ...options
 }: RemoveLapsedLeavesParams): Promise<RemoveLapsedLeavesResult> {
+  const selected = dids == null ? undefined : new Set(dids.map(normalizeDID))
   assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const removed: Array<string> = []
     const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
+      if (
+        member.leafIndex === group.ownLeafIndex ||
+        (selected != null && !selected.has(normalizeDID(member.id)))
+      )
+        continue
       const leaf = stateLeaf(engineStateFor(group), member.leafIndex)
       if (
         leaf == null ||

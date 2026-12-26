@@ -79,6 +79,7 @@ import {
   mayReadmitResetDevice,
   registryApply,
 } from './registry.js'
+import { isRemovedManager } from './removed-manager.js'
 import { assertNewerBinding, bindingIssuedAt, stalePairedAdd } from './stale-leaf.js'
 import type { GroupExtension, YieldOptions } from './types.js'
 
@@ -145,13 +146,15 @@ export async function attestedTreeTime({
     attestations.set(member.key, projection?.attestations.get(member.key) ?? 0)
   let rootTime = 0
   for (const leaf of tree.leaves()) {
-    const binding = parseMLSCredentialIdentity(leaf.identity).controller
+    const parsed = parseMLSCredentialIdentity(leaf.identity)
+    const binding = parsed.controller
     if (
       binding?.capabilityDigest == null ||
       binding.member != null ||
       normalizeDID(binding.id) !== controller
     )
       continue
+    if (await isRemovedManager({ registry, controller, did: parsed.id, ...options })) continue
     const payload = readCapability(
       resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
     ).payload
@@ -424,6 +427,19 @@ async function checkBinding({
     throw new LeafBindingError('controller-mismatch')
   const registry = judging.registry
   const full = judging.stage === 'full'
+  if (
+    full &&
+    registry != null &&
+    controller != null &&
+    (await isRemovedManager({
+      registry,
+      controller,
+      did: parsed.id,
+      crypto: group.crypto,
+      yield: judging.yield,
+    }))
+  )
+    throw new LeafBindingError('member-removed')
   const denied = full && registry != null ? denySetOf(registry) : new Set<string>()
   if (
     denied.has(normalizeDID(parsed.id)) &&
@@ -1112,6 +1128,16 @@ export async function prepareLifecycleGate(
       throw new Error('Missing head move')
     if (controller != null && incoming.kind === 'commit' && committerIndex != null) {
       const sender = leafAt(before, committerIndex)
+      if (
+        sender != null &&
+        (await isRemovedManager({
+          registry: group.registry,
+          controller,
+          did: identity(leafFacts(sender)).id,
+          ...options,
+        }))
+      )
+        throw new LeafBindingError('member-removed')
       const changesMoreThanHead = proposals.some(
         (proposal) =>
           proposal.kind !== 'groupContextExtensions' ||
@@ -1227,6 +1253,10 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
     yield: params.yield,
     tokens,
   }
+  if (
+    await isRemovedManager({ registry, controller, did: identity(leafFacts(leaf)).id, ...options })
+  )
+    throw new LeafBindingError('member-removed')
   const binding = identity(leafFacts(leaf)).controller
   const expiry =
     binding == null ? undefined : await leafExpiry({ binding, registry, controller, ...options })

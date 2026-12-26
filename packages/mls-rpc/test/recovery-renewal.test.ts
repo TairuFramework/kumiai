@@ -19,9 +19,11 @@ import {
   type ControllerBinding,
   type ControllerProjection,
   commitInvite,
+  confirmationTag,
   createGroup,
   createInvite,
   createKeyPackageBundle,
+  createRecoveryRequest,
   type DeviceRecord,
   type DeviceWriteResult,
   type GroupHandle,
@@ -41,6 +43,8 @@ import {
   type RecoveryBindingRequest,
   simpleHandleAccess,
 } from '../src/index.js'
+import { createVerdictJudge } from '../src/recovery.js'
+import { createRecoveryCandidateLifecycle } from '../src/recovery-candidate.js'
 import {
   bindingTokens,
   fixtureOptions,
@@ -698,3 +702,137 @@ test('a binding that names the recovered head needs no chain resolver', async ()
   candidate(await f.recover({ helper: f.helper, requestID: 'recovered-head' }))
   expect(f.host).toHaveBeenCalledTimes(1)
 })
+
+test('a cached reset candidate cannot discard a removal recorded before installation', async () => {
+  const f = await world({ resolveControllerChain: fixtureResolveControllerChain })
+  await f.publish(f.logOf(2), { from: f.helper, to: [f.own] })
+  const reset = await createReset({ seed: f.epoch.seed, profile: 0, gen: 1 })
+  const log = { chain: [f.epoch.inception, reset], events: [] }
+  await f.renew(
+    await timedBinding({
+      identity: f.own.identity,
+      iat: f.now - 5,
+      exp: f.now + 1000,
+      prefix: log.chain,
+    }),
+    { from: f.own, to: [f.helper] },
+  )
+  await f.renew(
+    await timedBinding({
+      identity: f.helper.identity,
+      iat: f.now - 5,
+      exp: f.now + 1000,
+      prefix: log.chain,
+    }),
+    { from: f.helper, to: [f.own] },
+  )
+  const old = f.clone(f.helper)
+  const build = await revokeWithProof({
+    identity: f.helper.identity,
+    group: f.helper.handle,
+    log,
+    reset: true,
+  })
+  if (build.status !== 'built') throw new Error('Missing reset')
+  await exchange({ from: f.helper, to: [], result: build.result })
+  const pending = candidate(await f.recover({ helper: f.helper, requestID: 'reset-cached' }))
+  const held = f.helper
+  f.helper = old
+  await excludeSecond(f, { kind: 'removed', to: [f.own] })
+  f.helper = held
+  await expect(pending.onAccepted()).rejects.toMatchObject({ reason: 'removal' })
+})
+
+test.each([false, true])(
+  'a blocked requester gets no disclosure with approving policy %s',
+  async (policy) => {
+    const f = await world({ resolveControllerChain: fixtureResolveControllerChain })
+    await f.publish(f.logOf(2), { from: f.helper, to: [f.own] })
+    await admit(f, {
+      identity: f.second.identity,
+      binding: await f.rootBinding(f.second.identity, 30),
+      to: [],
+    })
+    const retained = f.helper.handle.clone()
+    await excludeSecond(f, { kind: 'removed', to: [] })
+    await retained.applyLedgerEntries(f.helper.handle.ledgerTokens)
+    const requester = (
+      await createGroup(
+        fixtureOptions({
+          now: Date.now,
+          identity: f.second.identity,
+          groupID: retained.groupID,
+          controller: await f.rootBinding(f.second.identity, 30),
+          controllerLog: f.logOf(2),
+        }),
+      )
+    ).group
+    const held = await createRecoveryRequest({
+      group: requester,
+      identity: f.second.identity,
+      requestID: 'removed-policy',
+    })
+    const authorise = vi.fn(async () => true)
+    const helper = createGroupMLS({
+      identity: f.helper.identity,
+      entrySlot: createLedgerEntrySlot(),
+      access: simpleHandleAccess({ handle: () => retained, adopt: async () => {} }),
+      ...(policy ? { recoveryPolicy: { authorizeRequester: authorise } } : {}),
+    })
+    for (const method of ['sealGroupInfo', 'sealLedger'] as const)
+      await expect(helper[method](new TextEncoder().encode(held.request))).rejects.toMatchObject({
+        reason: 'not-a-member',
+      })
+  },
+)
+
+test.each([false, true])(
+  'an approving signer policy cannot authorise a removed root-bound manager: %s',
+  async (policy) => {
+    const f = await world({ resolveControllerChain: fixtureResolveControllerChain })
+    await f.publish(f.logOf(2), { from: f.helper })
+    await admit(f, {
+      identity: f.second.identity,
+      binding: await f.rootBinding(f.second.identity, 30),
+      to: [],
+    })
+    const group = f.helper.handle.clone()
+    await excludeSecond(f, { kind: 'removed', to: [] })
+    await group.applyLedgerEntries(f.helper.handle.ledgerTokens)
+    const judge = createVerdictJudge({
+      group,
+      sourceTree: group.members(),
+      known: group.registry,
+      now: Date.now,
+      requestID: 'blocked-signer',
+      trustedResponders: null,
+    })
+    const key = await judge.confirmationKey({ position: '0', commitDigest: 'digest' })
+    const allow = vi.fn(async () => true)
+    const lifecycle = createRecoveryCandidateLifecycle({
+      access: simpleHandleAccess({ handle: () => group, adopt: async () => {} }),
+      group,
+      commit: new Uint8Array([0]),
+      close: () => {},
+      judgeVerdict: judge.judgeVerdict,
+      ...(policy
+        ? { openCandidate: async () => ({ isSignerAllowed: allow, assertCurrent: async () => {} }) }
+        : {}),
+    })
+    expect(
+      await lifecycle.judgeVerdict({
+        signer: f.second.identity.id,
+        verdict: {
+          groupID: group.groupID,
+          requestID: 'blocked-signer',
+          position: '0',
+          commitDigest: 'digest',
+          verdict: 'confirmed',
+          epoch: Number(group.epoch),
+          tag: confirmationTag({ key, requestID: 'blocked-signer' }),
+        },
+      }),
+    ).toBe('advisory')
+    expect(allow).not.toHaveBeenCalled()
+  },
+)

@@ -25,6 +25,7 @@ import {
 import { LeafBindingError, RevokeProofError } from './errors.js'
 import { recordedProjectionFold } from './recorded-fold.js'
 import type { ControllerProjection, DeviceRegistry, RevokedEffect } from './registry.js'
+import { isRemovedManager } from './removed-manager.js'
 import type { YieldOptions } from './types.js'
 
 export type MemberRoot =
@@ -477,6 +478,8 @@ export async function memberRootStatus({
   ...options
 }: MemberRootStatusParams): Promise<MemberRootStatus> {
   if (root.kind === 'root') return { status: 'root' }
+  if (await isRemovedManager({ registry, controller, did: root.did, ...options }))
+    return { status: 'removed' }
   const did = normalizeDID(controller)
   const projection = registry.controllers.get(did)
   if (projection?.removedMembers.has(root.add)) return { status: 'removed' }
@@ -512,6 +515,7 @@ export async function isUnrecordedMember({
   ...options
 }: IsUnrecordedMemberParams): Promise<boolean> {
   if (root.kind !== 'member') return false
+  if (await isRemovedManager({ registry, controller, did: root.did, ...options })) return false
   const did = normalizeDID(controller)
   const projection = registry.controllers.get(did)
   const recorded = projection?.recordedLog
@@ -569,6 +573,8 @@ export async function effectiveAuthorityOf({
   options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   if (normalizeDID(leaf.binding.id) !== did) return { status: 'unavailable' }
+  if (await isRemovedManager({ registry, controller: did, did: leaf.did, ...options }))
+    return { status: 'removed' }
   const roots = memberRootsOf({ tokens: options.tokens, binding: leaf.binding, leafDID: leaf.did })
   const primary = roots[0]
   if (primary == null) return { status: 'unavailable' }
@@ -695,6 +701,11 @@ export async function cascadeOf({
       affected.add(did)
     }
     if (affected.has(did)) {
+      removeLeafIndices.push(leaf.leafIndex)
+      continue
+    }
+    if (await isRemovedManager({ registry: after, controller, did, ...options })) {
+      removed.push({ did, cascadedFrom: did })
       removeLeafIndices.push(leaf.leafIndex)
       continue
     }
