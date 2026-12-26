@@ -51,7 +51,13 @@ export type InstalledRecordParams = {
   position?: LogPosition
 }
 
+export type SettlePendingAnchorParams = {
+  port: GroupMLS
+  recoveryJournal: RecoveryJournal
+}
+
 export type RecoveryRecord = {
+  settlePendingAnchor: (params: SettlePendingAnchorParams) => Promise<void>
   isInstalled: (params: InstalledRecordParams) => Promise<boolean>
   finishInstalled: (params: InstalledRecordParams) => Promise<void>
   markRecoveryPublished: (
@@ -197,6 +203,40 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
     })
     assertLive()
     await commitCursor.saveCommitCursor(position)
+  }
+
+  const readRecord = async (
+    recoveryJournal: RecoveryJournal,
+  ): Promise<OpenRecoveryRecord | null> => {
+    const stored = await recoveryJournal.get()
+    if (stored == null) return null
+    try {
+      return openRecord(stored)
+    } catch (error) {
+      if (!(error instanceof RecoveryRecordError)) throw error
+      return null
+    }
+  }
+
+  const settlePendingAnchor = async ({
+    port,
+    recoveryJournal,
+  }: SettlePendingAnchorParams): Promise<void> => {
+    const pending = state.anchorPending
+    if (pending == null) return
+    const record = await readRecord(recoveryJournal)
+    assertLive()
+    if (record?.position == null) return
+    const advance = toB64U(record.identity)
+    const adopted = !record.abandoned && (await isInstalled({ port, record }))
+    assertLive()
+    if (adopted) {
+      await anchorRotation.captureAnchor(advance)
+      return
+    }
+    if (pending.advance !== advance || (await port.readEpoch()) !== pending.epochBefore) return
+    assertLive()
+    await anchorRotation.resolveRefused({ port, advance })
   }
 
   type ReconcileRecoveryRecordParams = {
@@ -405,6 +445,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
   }
 
   return {
+    settlePendingAnchor,
     isInstalled,
     finishInstalled,
     markRecoveryPublished,

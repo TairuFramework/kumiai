@@ -26,14 +26,17 @@ import { toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
 import type { AppOutbox } from '../src/app-outbox.js'
+import { digestAppliedCommit } from '../src/classify.js'
 import {
   type CommitTransition,
   type GroupCrypto,
   type GroupMLS,
   type HubAnchorKeys,
   isAppFrameStorageError,
+  isRecoveryCandidateRefused,
   type PendingAppFrame,
 } from '../src/crypto.js'
+import { confirmationTag } from '../src/recovery-confirmation.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { deviceIdentity } from './fixtures/device.js'
@@ -397,11 +400,62 @@ async function createBoundRecovery(
   }
 }
 
+async function createRefusedRecovery() {
+  const members = ['alice', 'bob']
+  const requester = createMemoryGroupMLS({ localDID: 'bob', members })
+  const responder = createMemoryGroupMLS({ localDID: 'alice', members })
+  const requestID = 'refused-recovery'
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+  const pending = await requester.applyRecovery({
+    sealed: await responder.sealGroupInfo(request),
+    requestID,
+  })
+  if (pending == null || 'renewalRequired' in pending) throw new Error('No pending recovery')
+  const verified = await requester.verifyRecoveryRequest(request)
+  if (verified == null) throw new Error('No verified request')
+  const publication = {
+    position: 'refused-position',
+    commitDigest: digestAppliedCommit(pending.commit),
+  }
+  await pending.confirmationKey(publication)
+  await responder.processCommit({ commit: pending.commit, context: { senderDID: 'bob' } })
+  const { epoch, key } = await responder.confirmationKey(publication)
+  const opened = await requester.openRecoveryVerdict({
+    sealed: await responder.sealRecoveryVerdict({
+      request,
+      verdict: {
+        ...publication,
+        groupID: verified.groupID,
+        requestID,
+        verdict: 'confirmed',
+        epoch,
+        tag: confirmationTag(key, requestID),
+      },
+    }),
+    requestID,
+  })
+  if (opened == null || (await pending.judgeVerdict(opened)) !== 'authoritative')
+    throw new Error('No counted confirmation')
+  requester.refuseNextRecoveryAdopt()
+  return { requester, responder, pending }
+}
+
+test('a refused candidate stays refused when a later fault is armed', async () => {
+  const { requester, pending } = await createRefusedRecovery()
+  await expect(pending.onAccepted()).rejects.toSatisfy(isRecoveryCandidateRefused)
+  requester.failNextRecoveryAdopt()
+  requester.refuseNextRecoveryAdopt()
+  await expect(pending.onAccepted()).rejects.toSatisfy(isRecoveryCandidateRefused)
+  await expect(pending.onAccepted()).rejects.toSatisfy(isRecoveryCandidateRefused)
+  expect(requester.epoch()).toBe(0)
+})
+
 testGroupMLSConformance({
   overCapHandover: true,
   label: 'createMemoryGroupMLS',
   createBoundRecovery,
   createBoundAdmission: createBoundRecovery,
+  createRefusedRecovery,
   createGroup: async ({ size, id, hub }) => {
     let hintOffset = 0
     const dids = Array.from({ length: size }, (_, index) => didAt(index))

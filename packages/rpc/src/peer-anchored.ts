@@ -98,6 +98,7 @@ export type AnchoredParams = {
   recoveryDeadlineMs: number
   installedStatus: () => Promise<ChainNodeStatus>
   installControlListeners: (topics: { commitTopicID: string; rendezvousTopicID: string }) => void
+  settleStart: () => Promise<void>
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
 }
@@ -133,6 +134,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     recoveryDeadlineMs,
     installedStatus,
     installControlListeners,
+    settleStart,
     replayJournal,
     rebuildEpoch,
   } = params
@@ -428,6 +430,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
         return next
       },
       runInLane: lane.runSerial,
+      settleStart,
       onRetryOwned: pass.hold,
       replayJournal: async () => {
         await replayJournal()
@@ -501,6 +504,9 @@ export function createAnchored(params: AnchoredParams): Anchored {
           }),
         )
       },
+      retainUnadoptedIntent: (record) => owed.retainUnadoptedIntent(record, recoveryJournal),
+      releaseAnchor: (record) =>
+        anchorRotation.resolveRefused({ port, advance: toB64U(record.identity) }),
       adopt: async ({ pending, position }) => {
         await anchorRotation.advanceHandle({
           port,
@@ -526,6 +532,10 @@ export function createAnchored(params: AnchoredParams): Anchored {
         if (active.isPublishing()) pullOwedApp()
       },
       requestFresh: async () => recovery.queueFresh(),
+      retryLater: () => {
+        state.unresolvedRecoveryPublication = false
+        recovery.endRefusedAttempt()
+      },
       requestKeyExpired: (record) =>
         state.recoveryRequestKey?.requestID === record.attempt.requestID &&
         monotonicNow() >= state.recoveryRequestKey.expiresAt,

@@ -135,6 +135,7 @@ export {
   type GroupUnwrapResult,
   isAppFrameStorageError,
   isMissingLedgerEntries,
+  isRecoveryCandidateRefused,
   type OpenedRecoveryVerdict,
   type PendingAppFrame,
   type PendingAppFrames,

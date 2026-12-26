@@ -48,6 +48,10 @@ Constraints the suite pins:
 - **`processCommit` returns `advanced: false` for anything it cannot apply** (including another
   epoch), and throws only for a Commit it may yet apply: `MissingLedgerEntriesError`, or a
   resolver or store fault. A throw makes the lane re-read the frame, so a wrong throw wedges it.
+- **`PendingRecovery.onAccepted` rejects with `RECOVERY_CANDIDATE_REFUSED` only when the candidate is not
+  installed and never will be.** Later and concurrent calls reject the same way. Create the error with
+  `HubChainErrors` from `@kumiai/hub-chain` and throw it unwrapped: `isRecoveryCandidateRefused(error)`
+  does not look at causes. Every other rejection is temporary, and the peer calls `onAccepted` again.
 
 `sealEntries`/`openEntries` are not `wrap`/`unwrap`: opening runs inside the apply of the commit
 that carries it, so it must not mutate the handle.
@@ -267,6 +271,20 @@ attempt requests fresh GroupInfo and publishes a replacement. Without a respondi
 replacement is published. A candidate whose local adoption has started is retained. Owed entries survive
 replacement. For groups without a hub anchor, superseded and refused confirmations retain the
 one-fresh-publication session limit.
+
+A candidate that the host refuses for good, with `RECOVERY_CANDIDATE_REFUSED` from `onAccepted`, is
+never offered again. Its publication is durably abandoned, all entries and earlier recovery needs
+stay, and the pending commit in the commit journal is not touched. The attempt ends with `failed`
+(`unconfirmed`), and a new attempt starts after the normal retry delay. A group that is behind may
+start its next attempt earlier. If a write of this cleanup fails, the current operation fails with
+that error and the next one continues the cleanup, also after a restart. Once the publication is
+marked as abandoned, a restarted peer starts a new attempt only when the group needs one. A peer
+with a hub anchor that finds an unfinished cleanup at its start marks the publication and starts a
+new attempt.
+
+Within one process, a refusal does not count against the one-fresh-publication limit. A host that
+always refuses therefore gets a new publication on every retry, at most about once a minute after
+the pauses have grown.
 
 Automatic healing and calls to `recover()` share one in-flight attempt. Joiners get its result or
 error. They do not start another attempt. Owed `reenact` entries stay owed until the applied MLS

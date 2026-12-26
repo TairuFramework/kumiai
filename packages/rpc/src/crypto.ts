@@ -298,6 +298,10 @@ export function isMissingLedgerEntries(error: unknown): boolean {
   return HubChainErrors.isDirect(error, 'LEDGER_ENTRIES_MISSING')
 }
 
+export function isRecoveryCandidateRefused(error: unknown): boolean {
+  return HubChainErrors.isDirect(error, 'RECOVERY_CANDIDATE_REFUSED')
+}
+
 export type HubEpochKey = { epoch: number; publicKey: Uint8Array }
 export type HubEpochSignature = { epoch: number; node: Uint8Array; signed: SignedHubStatement }
 export type GroupCryptoSignHubProofParams = {

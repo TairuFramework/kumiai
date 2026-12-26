@@ -4,6 +4,7 @@ import {
   deriveChainID,
   deriveNodeID,
   encodeSignedHubStatement,
+  HubChainErrors,
   hubKeyPairFromSeed,
   type SignedHubStatement,
   signHubStatement,
@@ -263,6 +264,12 @@ export type GroupMLSConformanceParamsCreateGroupParams = {
   id: string
 }
 
+export type ConformanceRefusedRecovery = {
+  requester: ConformanceGroupMLS
+  responder: ConformanceGroupMLS
+  pending: ConformancePendingRecovery
+}
+
 export type GroupMLSConformanceParams = {
   label: string
   overCapHandover?: true
@@ -274,6 +281,7 @@ export type GroupMLSConformanceParams = {
     binding?: 'root' | 'mbr' | 'membership',
     hub?: ConformanceHubAnchorKeys,
   ) => Promise<ConformanceBoundRecovery>
+  createRefusedRecovery?: () => Promise<ConformanceRefusedRecovery>
 }
 
 function memberAt(members: Array<ConformanceMLSMember>, index: number): ConformanceMLSMember {
@@ -1741,6 +1749,28 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             expect(await bob.mls.readEpoch()).toBe(pending.epoch)
           },
         })
+      })
+      const { createRefusedRecovery } = params
+      test.skipIf(createRefusedRecovery == null)('a final refusal is kept', async () => {
+        if (createRefusedRecovery == null) throw new Error('Missing refused recovery')
+        const { requester, responder, pending } = await createRefusedRecovery()
+        const before = await requester.readEpoch()
+        expect(await responder.readEpoch()).toBe(pending.epoch)
+        const attempts = await Promise.allSettled([pending.onAccepted(), pending.onAccepted()])
+        attempts.push(...(await Promise.allSettled([pending.onAccepted()])))
+        expect(
+          attempts.map(
+            (attempt) =>
+              attempt.status === 'rejected' &&
+              HubChainErrors.isDirect(attempt.reason, 'RECOVERY_CANDIDATE_REFUSED'),
+          ),
+        ).toEqual([true, true, true])
+        expect(await requester.readEpoch()).toBe(before)
+        expect(() => pending.onDiscarded()).not.toThrow()
+        await expect(pending.onAccepted()).rejects.toMatchObject({
+          reason: 'RECOVERY_CANDIDATE_REFUSED',
+        })
+        expect(await requester.readEpoch()).toBe(before)
       })
       test('sealed verdicts retain request keys, separate domains and bind the complete tuple', async () => {
         await withGroup({

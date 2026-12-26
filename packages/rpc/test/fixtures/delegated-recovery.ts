@@ -349,7 +349,7 @@ export async function delegatedPeers(
     rendezvousTopic(recoverySecret),
   ])
   vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
-    if (params.retain === 'log' && !handshakeTopics.has(params.topicID)) return publish(params)
+    if (!handshakeTopics.has(params.topicID)) return publish(params)
     if (
       (params.topicID === topic && params.transition?.delegation != null) ||
       (anchored &&

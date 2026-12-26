@@ -384,6 +384,7 @@ async function fixture(
     coordinator,
     watcher,
     runInLane,
+    settleStart: async () => {},
     replayJournal: replay,
     prepare,
     activate,

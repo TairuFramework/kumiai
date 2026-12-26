@@ -219,6 +219,13 @@ test('opening and closing one tunnel takes a fixed number of hub requests', asyn
   const f = await createTunnelTeam({ cleanup, anchored: false })
   const [opener, acceptor] = [f.at(0).device.did, f.at(1).device.did]
   f.resetCounts()
+  await (await f.connect(0, 1)).dispose()
+  await (await f.connect(1, 0)).dispose()
+  await waitFor(() => {
+    expect(f.closedTopics(opener)).toBe(3)
+    expect(f.closedTopics(acceptor)).toBe(3)
+  })
+  f.resetCounts()
   const transport = await f.admin.tunnel({ protocol: 'files', memberDID: acceptor })
   await vi.waitFor(
     () =>

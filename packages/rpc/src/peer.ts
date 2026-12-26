@@ -537,8 +537,33 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     blockRecovery: (error, source) => recovery.blockRecovery(error, source),
   })
 
+  let startUnsettled = false
+  let isStartAnchorOwed = false
+  const settlePendingAnchor = async (): Promise<void> => {
+    if (mls == null) return
+    startUnsettled = true
+    await recoveryRecord.settlePendingAnchor({ port: mls, recoveryJournal })
+    startUnsettled = false
+    if (state.disposed) return
+    await anchorRotation.resolveAnchorRotation({ port: mls, initial: true })
+  }
+  const settleStart = async (): Promise<void> => {
+    if (!isStartAnchorOwed) return
+    const stored = await slots?.load()
+    assertLive()
+    if (stored != null) {
+      state.anchor = stored.anchor
+      state.anchorPending = stored.pending
+    }
+    await settlePendingAnchor()
+    assertLive()
+    isStartAnchorOwed = false
+    if (state.healRequested) lane.post(() => void recovery.healIfRequested())
+  }
+
   const replayJournal = async (): Promise<boolean> => {
     if (isLogClosed()) return false
+    await settleStart()
     const wasOutdated = epochRuntime.isOutdated()
     let isAdopted = await commitLane.replayCommitJournal()
     const isAdvanced = () => (isAdopted || !wasOutdated) && epochRuntime.isOutdated()
@@ -668,6 +693,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     recoveryDeadlineMs,
     installedStatus,
     installControlListeners,
+    settleStart,
     replayJournal,
     rebuildEpoch,
   })
@@ -706,9 +732,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     appDelivery.initAppDelivery()
     isConfigured = true
   }
-  let cursorUnsettled = false
   const start = async (): Promise<void> => {
-    cursorUnsettled = false
+    startUnsettled = false
     await configured
     if (state.disposed) return
     if (state.hubIdentity != null) await composeAnchored(state.hubIdentity)
@@ -723,12 +748,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       state.anchor = stored.anchor
       state.anchorPending = stored.pending
       if (stored.pending?.cursor != null && state.hubIdentity == null && !isLogClosed()) {
-        cursorUnsettled = true
+        startUnsettled = true
         await commitCursor.qualifyCommitCursor()
-        cursorUnsettled = false
+        startUnsettled = false
         if (state.disposed) return
       }
-      if (mls != null) await anchorRotation.resolveAnchorRotation({ port: mls, initial: true })
+      if (mls != null && stored.pending != null) {
+        if (state.hubIdentity == null) await settlePendingAnchor()
+        else isStartAnchorOwed = true
+      }
     } else {
       await anchorRotation.captureAnchor()
     }
@@ -762,7 +790,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       state.disposed ||
       state.hubIdentity != null ||
       state.commitTopicID != null ||
-      (!cursorUnsettled && !hasCategory(error, 'unavailable', 'outcomeUnknown'))
+      (!startUnsettled && !hasCategory(error, 'unavailable', 'outcomeUnknown'))
     )
       return
     report('The start of a group failed and will be tried again.', error)
