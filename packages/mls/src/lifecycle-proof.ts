@@ -440,10 +440,7 @@ export async function lifecycleProofEffects({
     const raw = resolveToken({ digest, lookup: tokens })
     const { payload } = readCapability(raw)
     assertControllerGrant(payload, controller)
-    if (
-      payload.capDigest != null ||
-      (payload.mbr == null && normalizeDID(payload.iss) !== controller)
-    )
+    if (payload.capDigest != null || payload.mbr == null)
       throw new LeafBindingError('issuer-mismatch')
     if (await isRemovedManager({ registry: candidate, controller, did: payload.aud, ...options }))
       throw new LeafBindingError('member-removed')
@@ -456,21 +453,18 @@ export async function lifecycleProofEffects({
       key.some((byte, index) => byte !== leaf.leafKey[index])
     )
       throw new LeafBindingError('confirmation-invalid')
-    const status =
-      payload.mbr == null
-        ? { status: 'root' as const }
-        : await memberRootStatus({
-            registry: candidate,
-            controller,
-            root: {
-              kind: 'member',
-              did: payload.iss,
-              add: payload.mbr.add,
-              gen: payload.mbr.g,
-            },
-            ...options,
-          })
-    if (status.status !== 'effective' && status.status !== 'root')
+    const status = await memberRootStatus({
+      registry: candidate,
+      controller,
+      root: {
+        kind: 'member',
+        did: payload.iss,
+        add: payload.mbr.add,
+        gen: payload.mbr.g,
+      },
+      ...options,
+    })
+    if (status.status !== 'effective')
       throw new LeafBindingError(
         status.status === 'removed' ? 'member-removed' : 'member-unavailable',
       )

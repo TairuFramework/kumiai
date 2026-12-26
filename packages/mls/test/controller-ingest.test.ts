@@ -1,16 +1,23 @@
 import {
+  createAdd,
   createInception,
+  createRemove,
   createReset,
   createRotate,
   didFromInception,
+  digestOf,
   MAX_EPOCH_EVENTS,
   MAX_LOG_EVENTS,
   type SignedEvent,
+  snapshotOf,
 } from '@kokuin/controller'
+import { encodePublicKey } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
-import { ingestControllerLog } from '../src/controller-ingest.js'
+import { effectDelta, ingestControllerLog } from '../src/controller-ingest.js'
+import { foldControllerLog } from '../src/controller-log.js'
 import { mergeLifecycleProofLogs } from '../src/lifecycle-proof.js'
+import { buildEpoch } from './fixtures/controller-epoch.js'
 
 const options = { seed: new Uint8Array(32).fill(17), profile: 0 }
 const first = await createInception(options)
@@ -88,4 +95,94 @@ test('propagates a fork unchanged', async () => {
   await expect(
     mergeLifecycleProofLogs({ controller, first: recorded, second: log(first, fork) }),
   ).rejects.toMatchObject({ reason: 'CONTROLLER_LOG_FORKED' })
+})
+
+test('resets drop membership without removal claims and settlements do not repeat removals', async () => {
+  const f = await buildEpoch({ members: 2 })
+  const member = f.members[0]
+  if (member == null) throw new Error('Missing member')
+  const removal = await createRemove({
+    did: f.did,
+    head: f.head,
+    parents: [member.add],
+    signer: f.root,
+    add: member.add,
+  })
+  const removedLog = { ...f.log, events: [...f.log.events, removal] }
+  const removed = await foldControllerLog({ did: f.did, log: removedLog })
+  if (!removed.ok) throw new Error(removed.reason)
+  expect(effectDelta({ before: f.head, after: removed.head }).removed).toEqual([
+    { did: member.identity.id, add: member.add },
+  ])
+  const settlement = await createRotate({
+    seed: f.seed,
+    profile: 0,
+    did: f.did,
+    prior: f.inception.event,
+    state: removed.head,
+    snapshot: snapshotOf({ state: removed.head }),
+  })
+  const settledLog = { chain: [f.inception, settlement], events: [] }
+  const settled = await foldControllerLog({ did: f.did, log: settledLog })
+  if (!settled.ok) throw new Error(settled.reason)
+  expect(effectDelta({ before: removed.head, after: settled.head }).removed).toEqual([])
+  expect(effectDelta({ before: settled.head, after: settled.head }).removed).toEqual([])
+  const reset = await createReset({
+    seed: f.seed,
+    profile: 0,
+    gen: 1,
+    snapshot: snapshotOf({ state: removed.head }),
+  })
+  const resetLog = { chain: [f.inception, reset], events: [] }
+  const next = await foldControllerLog({ did: f.did, log: resetLog })
+  if (!next.ok) throw new Error(next.reason)
+  const unseen = { ...f.head, members: new Map() }
+  expect(next.head.tombstones?.has(member.add)).toBe(false)
+  expect(effectDelta({ before: unseen, after: next.head })).toMatchObject({
+    removed: [],
+    generation: true,
+  })
+  const add = await createAdd({
+    ...f.root.root,
+    did: f.did,
+    head: next.head,
+    parents: [next.head.epoch],
+    member: {
+      did: member.did,
+      key: encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      lease: 2000,
+    },
+  })
+  const addedLog = { ...resetLog, events: [add] }
+  const added = await foldControllerLog({ did: f.did, log: addedLog })
+  if (!added.ok) throw new Error(added.reason)
+  const addID = digestOf(add.event)
+  const rmv = await createRemove({
+    did: f.did,
+    head: added.head,
+    parents: [addID],
+    signer: f.root,
+    add: addID,
+  })
+  const final = await foldControllerLog({ did: f.did, log: { ...addedLog, events: [add, rmv] } })
+  if (!final.ok) throw new Error(final.reason)
+  expect(effectDelta({ before: unseen, after: final.head }).removed).toEqual([
+    { did: member.identity.id, add: addID },
+  ])
+  const rotation = await createRotate({
+    seed: f.seed,
+    profile: 0,
+    did: f.did,
+    prior: reset.event,
+    state: final.head,
+    snapshot: snapshotOf({ state: final.head }),
+  })
+  const compacted = await foldControllerLog({
+    did: f.did,
+    log: { chain: [f.inception, reset, rotation], events: [] },
+  })
+  if (!compacted.ok) throw new Error(compacted.reason)
+  expect(effectDelta({ before: unseen, after: compacted.head }).removed).toEqual([
+    { did: member.identity.id, add: addID },
+  ])
 })

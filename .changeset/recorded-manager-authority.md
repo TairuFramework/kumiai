@@ -21,4 +21,6 @@
 
 Controller groups retain recorded management removals until a distinct effective, untombstoned membership add is recorded. Apply the rule to every credential form, cascade, restoration and recovery boundary. Controller grants and resets do not override it; all controller-group members must upgrade together. Controllerless groups retain their existing behaviour.
 
-Export `isRemovedManager` and historical `managerEntries`, allow direct controller-signed survivor grants for eligible dependents, and filter lapse removal by optional DIDs while keeping the caller. Coordinate the shared minor version band across the published packages.
+Export `isRemovedManager` and historical `managerEntries`, and filter lapse removal by optional DIDs while keeping the caller. Coordinate the shared minor version band across the published packages.
+
+A stored group that still holds the leaf of a removed management device cannot be opened by this version.

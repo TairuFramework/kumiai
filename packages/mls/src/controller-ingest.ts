@@ -171,6 +171,20 @@ export function effectDelta({ before, after }: EffectDeltaParams): {
     if (held?.effective && normalizeDID(held.did) === normalizeDID(member.did)) continue
     removed.push({ did: normalizeDID(member.did), add })
   }
+  const knownRemoved = (add: string) =>
+    before?.members.get(add)?.removed === true || before?.tombstones?.has(add) === true
+  const targets = new Set(removed.map(({ add }) => add))
+  for (const [add, member] of after.members) {
+    if (!member.removed || knownRemoved(add) || targets.has(add)) continue
+    removed.push({ did: normalizeDID(member.did), add })
+    targets.add(add)
+  }
+  if (before != null)
+    for (const [add, member] of after.tombstones ?? []) {
+      if (knownRemoved(add) || targets.has(add)) continue
+      removed.push({ did: normalizeDID(member.did), add })
+      targets.add(add)
+    }
   removed.sort((a, b) => a.did.localeCompare(b.did) || a.add.localeCompare(b.add))
   return { denied, removed, generation: after.gen !== (before?.gen ?? 0) }
 }

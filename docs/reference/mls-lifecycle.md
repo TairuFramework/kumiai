@@ -114,12 +114,11 @@ Each claim carries `ref: ProofRef`: `{ chainIndex }`, `{ event, epoch? }`, or re
 `DeviceRecord.proofRef` and `Revocation.proofRef` replace log positions.
 Epoch `rev` events prove DID denial. Epoch `rmv` events prove incarnation removal.
 An `rmv` cascades through that incarnation's membership leaf and rooted grants, without permanently denying their holder DIDs.
-Grants other effective members issued to that DID remain valid. Root may deny the DID at its next settlement.
-A removed holder can return through another effective root or a new incarnation.
+A removed management DID stays out under every grant until the recorded log contains a distinct effective membership add that has not itself been removed. Dependents with other effective roots can remain; root may deny their DIDs at its next settlement.
 
 `effectiveAuthorityOf` chooses the primary root, then valid holder evidence, then an accepted survivor grant.
 `survivorTargets(group, add)` lists affected leaf holders and keys for substitute grants.
-The `survivors` input carries those grants. Their expiry bounds surviving leaves, including membership leaves.
+The `survivors` input carries direct member-signed grants for eligible dependents; controller-signed and delegated survivor grants are refused. Their expiry bounds surviving dependent leaves. A removed management device cannot survive through a substitute grant.
 `memberRemoved` reports accepted incarnation removal.
 `removalEvidence(controller, log, rmv)` captures an epoch closure before settlement for a never-snapshotted removal.
 Hosts retain that evidence beside their controller store until every group has accepted the removal.

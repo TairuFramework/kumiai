@@ -1,12 +1,14 @@
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
+import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
 import { LeafBindingError } from './errors.js'
 import type { GroupHandle } from './group-handle.js'
 import { recordedProjectionFold } from './recorded-fold.js'
 import type { DeviceRegistry } from './registry.js'
 import type { YieldOptions } from './types.js'
 
-export type IsRemovedManagerParams = CryptoOptions &
+export type IsRemovedManagerParams = ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions & {
     registry: DeviceRegistry
     controller: string

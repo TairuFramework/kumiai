@@ -13,10 +13,13 @@ import { expect, test } from 'vitest'
 import { foldControllerLog } from '../src/controller-log.js'
 import {
   assertRetainsKnownEffects,
+  DEVICE_ENTRY_TYPE,
   mayReadmitResetDevice,
+  registryApply,
   registryForLog,
 } from '../src/registry.js'
 import { isRemovedManager } from '../src/removed-manager.js'
+import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
@@ -322,3 +325,72 @@ test.each([false, true])(
     else await expect(result).rejects.toMatchObject({ reason: 'removal' })
   },
 )
+
+test('a reset without the newer add blocks again until its log carries a new generation add', async () => {
+  const f = await buildEpoch({ members: 1 })
+  const member = f.members[0]
+  if (member == null) throw new Error('Missing member')
+  const removal = await createRemove({
+    did: f.did,
+    head: f.head,
+    parents: [member.add],
+    signer: f.root,
+    add: member.add,
+  })
+  const removedLog = { ...f.log, events: [...f.log.events, removal] }
+  const folded = await foldControllerLog({ did: f.did, log: removedLog })
+  if (!folded.ok) throw new Error(folded.reason)
+  const add = await createAdd({
+    ...f.root.root,
+    did: f.did,
+    head: folded.head,
+    parents: [digestOf(removal.event)],
+    member: {
+      did: member.did,
+      key: encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      lease: 2000,
+    },
+  })
+  const known = await registryForLog({
+    controller: f.did,
+    log: { ...removedLog, events: [...removedLog.events, add] },
+  })
+  expect(await isRemovedManager({ registry: known, controller: f.did, did: member.did })).toBe(
+    false,
+  )
+  const reset = await createReset({ seed: f.seed, profile: 0, gen: 1 })
+  const log = { chain: [f.inception, reset], events: [] }
+  const next = await foldControllerLog({ did: f.did, log })
+  if (!next.ok) throw new Error(next.reason)
+  const newAdd = await createAdd({
+    ...f.root.root,
+    did: f.did,
+    head: next.head,
+    parents: [next.head.epoch],
+    member: {
+      did: member.did,
+      key: encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }),
+      lease: 2000,
+    },
+  })
+  for (const events of [[], [newAdd]]) {
+    const registry = await registryApply({
+      tokens: fixtureLookup(),
+      state: known,
+      controllerID: f.did,
+      verified: {
+        issuer: f.did,
+        entry: {
+          type: DEVICE_ENTRY_TYPE,
+          groupID: 'reset-readd',
+          subject: f.did,
+          value: { op: 'reset', proof: { ...log, events }, effects: [], revoked: [], removed: [] },
+        },
+      },
+    })
+    expect(await isRemovedManager({ registry, controller: f.did, did: member.did })).toBe(
+      events.length === 0,
+    )
+    expect(registry.controllers.get(f.did)?.removedMembers.has(member.add)).toBe(true)
+  }
+})
