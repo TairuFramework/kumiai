@@ -8,7 +8,7 @@ import { createDevice } from '../src/device.js'
 import * as groupPeerModule from '../src/group-peer.js'
 import * as connectionsModule from '../src/hub-connections.js'
 import { createDeviceHubConnections } from '../src/hub-connections.js'
-import { checkHubConnection, createHubRegistry } from '../src/hub-registry.js'
+import { checkHubConnection, createHubRegistry } from '../src/index.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -47,14 +47,14 @@ async function fixture(connected = true) {
     hubs: registry,
   }
   const connections = createDeviceHubConnections(params)
-  await connections.acquire({
+  const first = await connections.acquire({
     user: {},
     hubURL,
     signal: new AbortController().signal,
     onStatus: () => {},
   })
   cleanup.push(() => connections.dispose())
-  return { params, connections, hub, info, registry, hubURL }
+  return { params, connections, first, hub, info, registry, hubURL }
 }
 
 test('a healthy connection keeps calls in flight', async () => {
@@ -74,6 +74,24 @@ test('a healthy connection keeps calls in flight', async () => {
   held.resolve()
   await expect(publish).resolves.toEqual({ sequenceID: 'one' })
   expect(f.hub.publish).toHaveBeenCalledOnce()
+})
+
+test('two leases of a disconnected hub share one immediate retry', async () => {
+  const f = await fixture(false)
+  const other = createDeviceHubConnections(f.params)
+  cleanup.push(() => other.dispose())
+  const second = await other.acquire({
+    user: {},
+    hubURL: f.hubURL,
+    signal: new AbortController().signal,
+    onStatus: () => {},
+  })
+  await Promise.all([
+    checkHubConnection(f.first, new AbortController().signal),
+    checkHubConnection(second, new AbortController().signal),
+  ])
+  expect(f.hub.retryNow).toHaveBeenCalledOnce()
+  expect(f.info).not.toHaveBeenCalled()
 })
 
 test('dead open hubs are checked together and replaced after three seconds', async () => {
