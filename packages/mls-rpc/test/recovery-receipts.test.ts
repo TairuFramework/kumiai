@@ -1,10 +1,13 @@
 import {
+  commitLedgerEntries,
   exportGroupInfo,
   type GroupHandle,
   joinGroupExternal,
+  ledgerEntryDigest,
   readGroupStateSummary,
   restoreGroupState,
   serializeGroupState,
+  signLedgerEntry,
 } from '@kumiai/mls'
 import { createRegistryHandleAccess, GroupHandleRegistry } from '@kumiai/mls-rpc'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
@@ -42,12 +45,13 @@ async function setup() {
       initialEpoch: 1,
     })
   const commits = new Map<GroupHandle, Uint8Array>()
-  const candidate = async (source?: GroupHandle) => {
+  const candidate = async (source?: GroupHandle, creator = false) => {
+    const joining = creator ? s.group.real.committer : member
     const helper =
       source ?? (await s.aliceRegistry.readHandle({ groupID: s.groupID, fn: (handle) => handle }))
     const joined = await joinGroupExternal({
-      identity: member.identity,
-      credential: member.handle.credential,
+      identity: joining.identity,
+      credential: joining.handle.credential,
       groupInfo: (await exportGroupInfo({ group: helper })).groupInfo,
       now: Date.now,
       resync: true,
@@ -325,3 +329,130 @@ test('a direct save that was applied and rejected leaves a receipt', async () =>
     await s.restart().readHandle({ groupID: s.groupID, fn: (handle) => handle.recoveryReceipts }),
   ).toEqual([next.joinReceipt])
 })
+
+test('a failed seed leaves the caller unchanged before a new membership is seeded', async () => {
+  const s = await setup()
+  const installed = await s.candidate()
+  await s.install(installed)
+  const replacement = await restoreGroupState({
+    serialized: serializeGroupState(await s.candidate(installed)),
+    resolveControllerChain: fixtureResolveControllerChain,
+  })
+  replacement.retainRecoveryReceipts([])
+  const before = serializeGroupState(replacement)
+  const stop = s.bobMember.store.intercept('save', () => async () => {
+    throw rollback
+  })
+  await expect(
+    s.bobRegistry.seed({
+      groupID: s.groupID,
+      handle: replacement,
+      scope: s.scopes.base,
+      replace: true,
+    }),
+  ).rejects.toBe(rollback)
+  stop()
+  expect(serializeGroupState(replacement)).toEqual(before)
+  await s.bobRegistry.deleteHandle({ groupID: s.groupID, scope: s.scopes.base })
+  await s.bobRegistry.seed({ groupID: s.groupID, handle: replacement, scope: s.scopes.base })
+  expect((await s.stored()).recoveryReceipts).toEqual([])
+})
+
+test.each([false, true])(
+  'adoptHandle identifies recovery at an equal epoch: previously recovered %s',
+  async (recovered) => {
+    const s = await setup()
+    const source = await s.aliceRegistry.readHandle({ groupID: s.groupID, fn: (held) => held })
+    if (recovered)
+      await s.aliceRegistry.replaceHandle({
+        groupID: s.groupID,
+        handle: await s.candidate(source, true),
+        scope: s.aliceMember.world.scopes.base,
+      })
+    const next = await s.candidate(source, true)
+    const seen: Array<boolean> = []
+    const access = createRegistryHandleAccess({
+      registry: s.aliceRegistry,
+      groupID: s.groupID,
+      scope: s.aliceMember.world.scopes.base,
+      initialEpoch: 1,
+      adoptHandle: async ({ handle, guard, precondition }) => {
+        seen.push(handle.joinReceipt != null)
+        await s.aliceRegistry.replaceHandle({
+          groupID: s.groupID,
+          handle,
+          scope: s.aliceMember.world.scopes.base,
+          guard,
+          precondition,
+        })
+      },
+    })
+    if (recovered) expect(next.epoch).toBe(await access.read((held) => held.epoch))
+    await access.replace({ next, guard: async () => {} })
+    const held = await access.read((handle) => handle)
+    const member = s.group.real.committer
+    if (member == null) throw new Error('Missing member')
+    const token = await signLedgerEntry({
+      identity: member.identity,
+      entry: { type: 'app.receipt', groupID: s.groupID, subject: member.identity.id, value: true },
+    })
+    s.group.real.bodies.set(ledgerEntryDigest(token), token)
+    const built = await commitLedgerEntries({
+      group: held,
+      identity: member.identity,
+      tokens: [token],
+    })
+    expect(built.newGroup.joinReceipt).toBeNull()
+    expect(built.newGroup.recoveryReceipts).toEqual(held.recoveryReceipts)
+    await access.replace({ next: built.newGroup, guard: async () => {} })
+    expect(seen).toEqual([true, false])
+  },
+)
+
+test.each(['applied', 'rolled back'] as const)(
+  'a seed with an unacknowledged %s save leaves its caller unchanged',
+  async (outcome) => {
+    const s = await setup()
+    const installed = await s.candidate()
+    await s.install(installed)
+    const next = await restoreGroupState({
+      serialized: serializeGroupState(await s.candidate(installed)),
+      resolveControllerChain: fixtureResolveControllerChain,
+    })
+    next.retainRecoveryReceipts([])
+    const before = serializeGroupState(next)
+    const unconfirmed = createUnconfirmedScopes(s.scopes)
+    const registry = new GroupHandleRegistry({
+      scopes: unconfirmed.scopes,
+      runtime: createRuntime(),
+    })
+    registries.push(registry)
+    unconfirmed.failCommit(outcome, rollback)
+    await expect(
+      registry.seed({ groupID: s.groupID, handle: next, scope: s.scopes.base, replace: true }),
+    ).rejects.toBe(rollback)
+    expect(unconfirmed.faultReached()).toBe(true)
+    expect(serializeGroupState(next)).toEqual(before)
+    expect((await s.stored()).recoveryReceipts).toEqual([installed.joinReceipt])
+  },
+)
+
+test.each([false, true])(
+  'a new membership keeps only its own join receipt: recovery %s',
+  async (recovery) => {
+    const s = await setup()
+    const installed = await s.candidate()
+    await s.install(installed)
+    const next = await s.candidate(installed)
+    next.retainRecoveryReceipts(installed.recoveryReceipts)
+    const fresh = recovery
+      ? next
+      : await restoreGroupState({
+          serialized: serializeGroupState(next),
+          resolveControllerChain: fixtureResolveControllerChain,
+        })
+    await s.bobRegistry.deleteHandle({ groupID: s.groupID, scope: s.scopes.base })
+    await s.bobRegistry.seed({ groupID: s.groupID, handle: fresh, scope: s.scopes.base })
+    expect((await s.stored()).recoveryReceipts).toEqual(recovery ? [next.joinReceipt] : [])
+  },
+)

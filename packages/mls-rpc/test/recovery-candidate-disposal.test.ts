@@ -271,3 +271,34 @@ test('disposal before a captured precondition keeps its attempt metadata', async
   expect(assertCurrent).not.toHaveBeenCalled()
   await pending.onAccepted()
 })
+
+test('discarding while a wrapper waits before replace cannot install the candidate', async () => {
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const assertCurrent = vi.fn(async () => {
+    throw new RecoveryAuthorityLostError('Ended')
+  })
+  const s = await setup({
+    policy: allow(assertCurrent),
+    wrap: (access) => ({
+      ...access,
+      replace: async (params) => {
+        entered.resolve()
+        await resume.promise
+        return access.replace(params)
+      },
+    }),
+  })
+  const pending = await s.candidate()
+  await pending.judgeVerdict(await s.verdict(pending))
+  const epoch = await s.requester.readEpoch()
+  const accepting = pending.onAccepted()
+  const result = expect(accepting).rejects.toMatchObject({ reason: 'RECOVERY_CANDIDATE_DISPOSED' })
+  await entered.promise
+  pending.onDiscarded()
+  resume.resolve()
+  await result
+  expect(await s.requester.readEpoch()).toBe(epoch)
+  expect(await s.access.readCommitted?.((held) => held.recoveryReceipts)).toEqual([])
+  expect(assertCurrent).not.toHaveBeenCalled()
+})

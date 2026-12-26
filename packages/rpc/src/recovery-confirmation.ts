@@ -79,7 +79,7 @@ export type ConfirmationOutcome =
   | { kind: 'confirmed'; position: string; epoch: number }
   | { kind: 'superseded' }
   | { kind: 'refused'; refusal: RecoveryRefusalReason; responder: string }
-  | { kind: 'unconfirmed'; advisory: Array<OpenedRecoveryVerdict> }
+  | { kind: 'unconfirmed'; advisory: Array<OpenedRecoveryVerdict>; interrupted?: true }
   | { kind: 'log-closed' }
   | { kind: 'disposed' }
   | { kind: 'error'; error: unknown }
@@ -123,14 +123,19 @@ export function waitForRecoveryConfirmation(
   } = params
   return new Promise((resolve) => {
     let finished = false
+    let receiving = true
+    let settling = false
+    let drain: ReturnType<typeof setTimeout> | undefined
     let settle: ReturnType<typeof setTimeout> | undefined
     let best: Extract<ConfirmationOutcome, { kind: 'superseded' | 'refused' }> | undefined
     const advisory = new Map<string, OpenedRecoveryVerdict>()
     let opening = Promise.resolve()
+    let outstanding = 0
     const finish = (outcome: ConfirmationOutcome): void => {
       if (finished) return
       finished = true
       clearTimeout(end)
+      if (drain != null) clearTimeout(drain)
       clearInterval(repeat)
       if (settle != null) clearTimeout(settle)
       waiters.delete(requestID)
@@ -138,25 +143,49 @@ export function waitForRecoveryConfirmation(
       resolve(outcome)
     }
     const ask = (): void => {
-      if (finished) return
+      if (finished || !receiving || monotonicNow() >= deadline) return
       void send().catch((error: unknown) => finish({ kind: 'error', error }))
     }
     const finishWithBest = (): void => {
-      finish(best ?? { kind: 'unconfirmed', advisory: [...advisory.values()] })
+      if (finished) return
+      if (outstanding > 0) pending.onDiscarded()
+      finish(
+        best ?? {
+          kind: 'unconfirmed',
+          advisory: [...advisory.values()],
+          ...(outstanding > 0 ? { interrupted: true as const } : {}),
+        },
+      )
+    }
+    const stopIfExpired = (): boolean => {
+      if (monotonicNow() >= deadline + timeoutMs) finishWithBest()
+      return finished
     }
     const finishAfterReceived = (): void => {
-      void opening.then(finishWithBest)
+      settling = true
+      if (outstanding === 0) finishWithBest()
     }
-    const end = setTimeout(finishAfterReceived, Math.max(0, deadline - monotonicNow()))
+    const end = setTimeout(
+      () => {
+        receiving = false
+        clearInterval(repeat)
+        if (settle != null) clearTimeout(settle)
+        if (outstanding === 0) finishWithBest()
+        else drain = setTimeout(finishWithBest, Math.max(0, deadline + timeoutMs - monotonicNow()))
+      },
+      Math.max(0, deadline - monotonicNow()),
+    )
     const repeat = setInterval(ask, timeoutMs)
     waiters.set(requestID, {
       dispose: (kind = 'disposed') => finish({ kind }),
       receive: (sealed) => {
+        if (finished || !receiving || monotonicNow() >= deadline) return
+        outstanding++
         opening = opening
           .then(async () => {
-            if (finished) return
+            if (stopIfExpired()) return
             const opened = await port.openRecoveryVerdict({ sealed, requestID })
-            if (finished || opened == null) return
+            if (stopIfExpired() || opened == null) return
             const verdict = opened.verdict
             const boundToAttempt =
               verdict.groupID === groupID &&
@@ -170,7 +199,7 @@ export function waitForRecoveryConfirmation(
             )
               return
             const standing = await pending.judgeVerdict(opened)
-            if (finished) return
+            if (stopIfExpired()) return
             if (standing === 'advisory') {
               advisory.set(JSON.stringify(opened), opened)
               if (advisory.size > 1024) {
@@ -186,7 +215,7 @@ export function waitForRecoveryConfirmation(
             if (verdict.verdict === 'superseded') best = { kind: 'superseded' }
             else if (best == null)
               best = { kind: 'refused', refusal: verdict.reason, responder: opened.signer }
-            if (settle == null) {
+            if (receiving && settle == null) {
               clearInterval(repeat)
               settle = setTimeout(
                 finishAfterReceived,
@@ -196,6 +225,10 @@ export function waitForRecoveryConfirmation(
             }
           })
           .catch((error: unknown) => finish({ kind: 'error', error }))
+          .finally(() => {
+            outstanding--
+            if ((!receiving || settling) && outstanding === 0) finishWithBest()
+          })
       },
     })
     ask()

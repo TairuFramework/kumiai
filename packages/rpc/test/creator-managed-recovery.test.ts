@@ -1,9 +1,10 @@
 import { controlRecoveryClock, FakeHub } from '@kumiai/rpc-testing'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
-import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
+import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent } from '../src/peer.js'
-import { commitTopic } from '../src/topic.js'
+import { encodeRecoveryReply, encodeRecoveryRequest } from '../src/recovery.js'
+import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
@@ -318,3 +319,96 @@ test('a group without the setting recovers from an ordinary member although it h
   expect(world.replies()).toContain(PHONE)
   expect(desktop.mls.epoch()).toBe(3)
 })
+
+test.each(['stranded', 'behind'] as const)(
+  'asksEveryone checks a trusted manager that is %s before it answers',
+  async (condition) => {
+    controlRecoveryClock(-1)
+    const world = createWorld()
+    const desktop = world.join({ did: DESKTOP })
+    const manager = world.join({
+      did: MANAGER,
+      misses: condition === 'stranded',
+      options: knowsManagers,
+    })
+    await appoint(world.hub, [desktop, manager])
+    if (condition === 'behind') world.hub.hideFrom(MANAGER, '000000000002')
+    const { sequenceID } = await removePhone(world.hub)
+    if (condition === 'behind') world.hub.revealTo(MANAGER, sequenceID)
+    else expect(await manager.peer.catchUpCommits()).toBe('stranded')
+    const sealedAt: Array<number> = []
+    const seal = manager.mls.sealGroupInfo.bind(manager.mls)
+    vi.spyOn(manager.mls, 'sealGroupInfo').mockImplementation(async (request) => {
+      sealedAt.push(manager.mls.epoch())
+      return seal(request)
+    })
+    const requestID = 'ask-all-managers'
+    const topicID = rendezvousTopic(recoverySecret)
+    await world.hub.publish({
+      senderDID: REMOVER,
+      topicID,
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.recoveryReply,
+        payload: encodeRecoveryReply({ requestID, groupInfo: new Uint8Array([0]) }),
+      }),
+    })
+    const request = await desktop.mls.createRecoveryRequest({
+      purpose: 'rejoin',
+      requestID,
+      asksEveryone: true,
+    })
+    await world.hub.publish({
+      senderDID: DESKTOP,
+      topicID,
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.recoveryRequest,
+        payload: encodeRecoveryRequest({ requestID, request }),
+      }),
+    })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sealedAt).toEqual(condition === 'stranded' ? [] : [3])
+    expect(world.replies().filter((did) => did === MANAGER)).toHaveLength(
+      condition === 'stranded' ? 0 : 1,
+    )
+  },
+)
+
+test.each([false, true])(
+  'a hanging reply callback holds the helper serial lane only with trusted responders: %s',
+  async (trusted) => {
+    controlRecoveryClock(-1)
+    const world = createWorld()
+    const desktop = world.join({ did: DESKTOP })
+    const manager = world.join({ did: MANAGER, options: trusted ? {} : { creatorDID: undefined } })
+    await appoint(world.hub, [desktop, manager])
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const seal = manager.mls.sealGroupInfo.bind(manager.mls)
+    vi.spyOn(manager.mls, 'sealGroupInfo').mockImplementation(async (request) => {
+      entered.resolve()
+      await resume.promise
+      return seal(request)
+    })
+    const requestID = 'hanging-helper'
+    const request = await desktop.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
+    await world.hub.publish({
+      senderDID: DESKTOP,
+      topicID: rendezvousTopic(recoverySecret),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.recoveryRequest,
+        payload: encodeRecoveryRequest({ requestID, request }),
+      }),
+    })
+    await vi.advanceTimersByTimeAsync(1)
+    await entered.promise
+    let caughtUp = false
+    const catchingUp = manager.peer.catchUpCommits().then((result) => {
+      caughtUp = true
+      return result
+    })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(caughtUp).toBe(!trusted)
+    resume.resolve()
+    expect(await catchingUp).toBe('current')
+  },
+)

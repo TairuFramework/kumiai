@@ -154,7 +154,9 @@ export function createRecoveryCandidateLifecycle<TScope>({
       await access.replace({
         next,
         guard: async (live) => {
+          if (openCandidate != null && discarded) throw disposed()
           await guard(live)
+          if (openCandidate != null && discarded) throw disposed()
           ran = true
           behind = live.epoch > epoch && access.readLowestEpoch != null
           if (openCandidate == null) state = 'installing'
@@ -219,7 +221,7 @@ export function createRecoveryCandidateLifecycle<TScope>({
       close()
       if (openCandidate == null) return
       discarded = true
-      if (state === 'open') finish('disposed')
+      if (state === 'open' && pending == null) finish('disposed')
     },
     onAccepted: (): Promise<void> => {
       close()

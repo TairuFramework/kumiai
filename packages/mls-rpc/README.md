@@ -33,8 +33,9 @@ depend on both.
   live handle knows. `guardedReplace({ access, next })` replaces through it, and throws afterwards if
   `access` never invoked the guard (a broken adapter has then already adopted `next`).
 - `createGroupCrypto({ access, entryLabel?, runtime?, pending? })` - `GroupCrypto` over that access.
-- `createGroupMLS({ access, identity, entrySlot, recoverySecret?, recoveryBinding? })` - `GroupMLS` over the same
-  access. For `recoveryBinding`, see [Renewing a binding for recovery](#renewing-a-binding-for-recovery).
+- `createGroupMLS({ access, identity, entrySlot, recoverySecret?, recoveryBinding?, recoveryPolicy? })` - `GroupMLS` over the same
+  access. See [Recovery policy](#recovery-policy) for `recoveryPolicy` and
+  [Renewing a binding for recovery](#renewing-a-binding-for-recovery) for `recoveryBinding`.
 - `recoverySnapshotOf(handle)` - an independent `RecoverySnapshot` of a group: its control values, `groupID`, `epoch`,
   `members` and device `registry`.
 - `applyCommit({ handle, commit, entrySlot, ownDID, persist?, ... })` - apply a received Commit inside the host's own
@@ -320,6 +321,8 @@ A host with its own handle store implements the port instead:
 - `settlesReplace?: true` states that a resolved replacement is durable and cannot be rolled back. The registry access
   sets it for a base scope. Without a precondition, replacing by a handle behind the held epoch resolves without changing
   anything; recovery acceptance reads the outcome in that case. An access over an open transaction never has this marker.
+- Inside `adoptHandle`, `handle.joinReceipt != null` identifies a recovery installation, including at the held epoch;
+  handles returned by commit builders have a null `joinReceipt`, also after an earlier recovery.
 - An `adoptHandle` callback owns its transaction. Pass `settlesAdoption: true` to `createRegistryHandleAccess` only when
   adoption settles that transaction before resolving or rejecting. The device access does so. A wrapper that spreads an
   access carries its capabilities through and must preserve their promises.
@@ -344,7 +347,11 @@ queries use the held handle until the host restores its stored state.
 `authorizeRequester({ group, requesterDID })` decides whether `sealGroupInfo` and `sealLedger` may reply. It receives an
 independent `RecoverySnapshot`, outside the handle read. Invalid, foreign and non-member requests keep their usual errors
 and never reach the callback. A false result gives `RECOVERY_REQUESTER_DENIED`; a thrown error refuses that request.
-Do not wait for the group or peer from this callback: creator-managed peers call it inside their serial lane.
+`authorizeRequester` must settle and must not wait for the group or peer. For `sealGroupInfo` in creator-managed groups
+with trusted responders, it runs inside the helper's serial lane; a hanging callback holds up commit catch-up, serial
+operations and `drained()` until it settles. `dispose()` still closes the peer. Ledger authorisation and helpers without
+trusted responders hold up only that reply. The requester's deadline does not cancel the helper's callback; hosts must
+bound their own I/O.
 
 The reply is as fresh as the second snapshot, captured in the read that seals it. Changes of epoch, tree hash or ledger
 entry IDs ask the app again, up to three calls, then `RECOVERY_SNAPSHOT_CHANGED`. A group change after that capture, or an
@@ -354,12 +361,19 @@ app denial stored after the callback answered, can be missed by this reply.
 throw makes that verdict advisory; a later verdict can ask again. `isSignerAllowed({ did, binding })` can only lower the
 base judgement, for confirmations, refusals and superseding verdicts. Only confirmed signers count, once per normalised DID.
 Each callback receives copies. Callback errors are logged and make the verdict advisory.
+`openCandidate` and `isSignerAllowed` must settle. Verdicts are judged in receive order, so a hanging callback holds up
+later verdicts in the same attempt. At the recovery deadline the peer stops accepting verdicts and asking again. Verdicts
+received before it share one extra `timeoutMs` period to finish opening and judgement, in receive order. A confirmation
+within that period succeeds. Otherwise the peer uses the best result already judged, discards a candidate with work still
+pending and releases its waiter, timers and confirmation key. An interrupted attempt requires a fresh candidate. Host
+callback promises themselves cannot be cancelled.
 
 `assertCurrent(tx, signers)` runs in the installing transaction with the signers whose confirmations counted. It can run
 more than once and must use only that transaction. An empty list refuses the candidate. Throw
 `RecoveryAuthorityLostError(message?, { cause? })` to end the attempt with `RECOVERY_CANDIDATE_REFUSED`. Any other error is
 retried with the same candidate and signers before the next operation, which waits for it. No authority or signer list is
-restored after a restart.
+restored after a restart. An installation already underway waits for its transaction to settle; the confirmation deadline
+does not cancel `assertCurrent`.
 
 `openCandidate` requires `withPrecondition`, `settlesReplace` and `readCommitted`. Creation otherwise throws
 `RECOVERY_POLICY_UNSUPPORTED`, including for an access over an open transaction. `RECOVERY_PRECONDITION_SKIPPED` reports an

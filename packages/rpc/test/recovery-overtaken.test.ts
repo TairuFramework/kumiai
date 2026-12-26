@@ -248,7 +248,7 @@ test('a commit before the judgement keeps the requirement', async () => {
   expect((await s.anchorStore.load())?.pending).toBeUndefined()
 })
 
-test.each([false, true, 'installed'] as const)(
+test.each([false, true, 'installed', 'captured'] as const)(
   'a recovery observation preserves the pending anchor: %s',
   async (abandoned) => {
     const { s, device } = await stopped(2)
@@ -267,7 +267,7 @@ test.each([false, true, 'installed'] as const)(
         const record = await get()
         return record == null
           ? null
-          : { ...record, abandoned: abandoned === 'installed' ? false : abandoned }
+          : { ...record, abandoned: typeof abandoned === 'string' ? false : abandoned }
       },
     }
     const unit = createRecoveryRecord({
@@ -289,7 +289,11 @@ test.each([false, true, 'installed'] as const)(
         resolveAnchorRotation: async () => {},
         releaseUnlanded: async () => {},
         resolveRefused: release,
-        advanceHandle: async ({ ratchet }) => ratchet(),
+        advanceHandle: async ({ ratchet }) => {
+          const result = await ratchet()
+          if (abandoned === 'captured') state.anchorRecoveryPending = false
+          return result
+        },
       },
       abandoned: new Map(),
       appliedByEpoch: new Map(),
@@ -299,14 +303,14 @@ test.each([false, true, 'installed'] as const)(
       clearRecoveryRetry: () => {},
       blockRecovery: () => {},
     })
-    if (abandoned === 'installed') {
+    if (typeof abandoned === 'string') {
       state.anchorRecoveryPending = true
       state.healRequested = true
       const stored = await journal.get()
       if (stored == null) throw new Error('Missing installed journal')
       const { openRecoveryRecord } = await import('../src/recovery-record.js')
       await unit.finishInstalled({ port, record: openRecoveryRecord(stored) })
-      expect(state.healRequested).toBe(true)
+      expect(state.healRequested).toBe(abandoned === 'installed')
     } else await unit.settlePendingAnchor({ port, recoveryJournal: journal })
     expect(release).not.toHaveBeenCalled()
     expect(capture).not.toHaveBeenCalled()
@@ -432,6 +436,34 @@ test('closing the log settles a recovery that was overtaken', async () => {
     expect(s.record()).toBeNull()
     expect(await s.recoveryJournal.abandoned()).toEqual([])
   } finally {
+    await closed.peer.dispose()
+  }
+})
+
+test('closing the log keeps uncertain installation entries and the recovery anchor', async () => {
+  const { s, device } = await stopped(1)
+  const closed = makeMLSPeer({
+    hub: s.hub,
+    localDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0xc7),
+    options: { restartOf: device, isLogClosed: () => true },
+  })
+  const read = vi
+    .spyOn(closed.mls, 'recoveryInstallState')
+    .mockResolvedValue({ kind: 'absent', isCertain: false })
+  try {
+    await closed.peer.leaveLog({ read: false })
+    expect(s.record()).toBeNull()
+    expect((await s.anchorStore.load())?.pending).toMatchObject({ recovery: true })
+    const intent = s.intent()
+    expect([
+      ...(intent?.owed ?? []),
+      ...(intent?.inFlight ?? []),
+      ...(intent?.awaitingBootstrap?.entries ?? []),
+      ...(await closed.mls.getLedger()),
+    ]).toEqual(expect.arrayContaining([owedEntry, flyingEntry]))
+  } finally {
+    read.mockRestore()
     await closed.peer.dispose()
   }
 })

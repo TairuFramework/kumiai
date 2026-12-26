@@ -384,7 +384,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             const requestID = newPublishID()
             const requestKeyLifetimeMs = Math.max(
               MIN_RECOVERY_REQUEST_KEY_LIFETIME_MS,
-              recoveryDeadlineMs,
+              recoveryDeadlineMs + recoveryTimeoutMs,
             )
             const requestKeyExpiresAt = monotonicNow() + requestKeyLifetimeMs
             let creationSettled = false
@@ -551,7 +551,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
               const flow = state.recoveryFlow
               return {
                 completeAnchored: async () => {
-                  state.recoveryRequestKey = { requestID, expiresAt: requestKeyExpiresAt }
+                  state.recoveryRequestKey = { requestID, expiresAt: requestKeyExpiresAt, deadline }
                   state.recoveryFreshRequested = false
                   state.recoveryConfirmation = undefined
                   state.recoveryFlowRunning = true
@@ -561,6 +561,8 @@ export function createRecovery(params: RecoveryParams): Recovery {
                     owner.discard = null
                   } finally {
                     state.recoveryFlowRunning = false
+                    if (state.recoveryRequestKey?.requestID === requestID)
+                      delete state.recoveryRequestKey.deadline
                     if (flow.owns(record.publishID)) owner.discard = null
                   }
                   if (advanced) {
@@ -754,7 +756,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
           if (
             confirmation.kind === 'unconfirmed' &&
             record.position != null &&
-            monotonicNow() >= publication.requestKeyExpiresAt
+            (confirmation.interrupted === true || monotonicNow() >= publication.requestKeyExpiresAt)
           ) {
             await lane.runSerial(async () => {
               if (isLogClosed()) return
@@ -782,6 +784,8 @@ export function createRecovery(params: RecoveryParams): Recovery {
           if (confirmation.kind === 'disposed') throw new PeerDisposedError('Peer is disposed')
           return failed('unconfirmed', { advisory: confirmation.advisory })
         }
+        const bootstrapDeadline =
+          monotonicNow() >= deadline ? deadline + recoveryTimeoutMs : deadline
         return await lane.runSerial(async () => {
           if (isLogClosed()) return endClosed()
           if (
@@ -897,7 +901,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
             return isLogClosed() ? endClosed() : failed('unconfirmed', { advisory: [] })
           hasOnlyBootstrapLeft = true
 
-          if (!(await ledgerBootstrap.ensureLedger(deadline))) {
+          if (!(await ledgerBootstrap.ensureLedger(bootstrapDeadline))) {
             assertLive()
             if (isLogClosed()) return endClosed()
             state.healRequested = true

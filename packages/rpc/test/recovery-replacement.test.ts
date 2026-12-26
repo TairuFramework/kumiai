@@ -274,7 +274,7 @@ test.each([600, 180_000])(
     expect(create).toHaveBeenCalledWith({
       purpose: 'rejoin',
       requestID: expect.any(String),
-      deadlineMs: Math.max(120_000, deadlineMs),
+      deadlineMs: Math.max(120_000, deadlineMs + recovery.timeoutMs),
     })
   },
 )

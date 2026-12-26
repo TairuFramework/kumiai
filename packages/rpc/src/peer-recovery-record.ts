@@ -193,6 +193,7 @@ export function createRecoveryRecord(params: RecoveryRecordParams): RecoveryReco
       floorPosition: position,
     })
     assertLive()
+    if (!state.anchorRecoveryPending) state.healRequested = false
     await commitCursor.saveCommitCursor(position)
   }
 

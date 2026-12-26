@@ -1,10 +1,14 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import { createGroup, createRecoveryRequest, removeMember } from '@kumiai/mls'
 import { createGroupMLS, createRegistryHandleAccess, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import type { GroupMLS } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import type { AuthorizeRequesterParams } from '../src/recovery-policy.js'
+import {
+  type AuthorizeRequesterParams,
+  authorizeRecoveryRequester,
+} from '../src/recovery-policy.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { createRecoveryOutcomeWorld } from './fixtures/recovery-outcome.js'
 
@@ -68,6 +72,25 @@ for (const method of ['sealGroupInfo', 'sealLedger'] as const) {
     worlds.push(empty)
     await expect(helper(empty, authorise)[method](token)).rejects.toThrow()
     expect(authorise).not.toHaveBeenCalled()
+  })
+  test(`${method}: a temporary verification failure never bypasses the app`, async () => {
+    const s = await setup()
+    const token = await request(s)
+    const verify = vi
+      .spyOn(nobleCrypto, 'verify')
+      .mockRejectedValueOnce(new Error('Provider unavailable'))
+    const authorise = vi.fn(async () => false)
+    const port = helper(s, authorise)
+    try {
+      await expect(port[method](token)).rejects.toMatchObject({ reason: 'unverified' })
+      expect(authorise).not.toHaveBeenCalled()
+      await expect(port[method](token)).rejects.toMatchObject({
+        reason: 'RECOVERY_REQUESTER_DENIED',
+      })
+      expect(authorise).toHaveBeenCalledTimes(1)
+    } finally {
+      verify.mockRestore()
+    }
   })
   test(`${method}: a registry change within the epoch asks again`, async () => {
     const s = await setup()
@@ -235,3 +258,59 @@ for (const method of ['sealGroupInfo', 'sealLedger'] as const) {
     expect(read).toHaveBeenCalledTimes(1)
   })
 }
+
+test.each(['foreign', 'non-member'] as const)(
+  'even an unexpectedly successful seal cannot bypass authorisation for a %s request',
+  async (kind) => {
+    const s = await setup()
+    const access = createRegistryHandleAccess({
+      registry: s.aliceRegistry,
+      groupID: s.groupID,
+      scope: s.aliceMember.world.scopes.base,
+      initialEpoch: 1,
+    })
+    const identity =
+      kind === 'foreign' ? await randomDeviceIdentity() : s.group.real.members[0]?.identity
+    if (identity == null) throw new Error('Missing requester')
+    const group =
+      kind === 'foreign'
+        ? (
+            await createGroup(
+              fixtureOptions({ now: Date.now, identity, groupID: 'foreign-bypass' }),
+            )
+          ).group
+        : await s.access.read((held) => held)
+    const created = await createRecoveryRequest({ group, identity, requestID: 'bypass' })
+    if (kind === 'non-member')
+      await s.aliceRegistry.withHandleReplacing({
+        groupID: s.groupID,
+        scope: s.aliceMember.world.scopes.base,
+        fn: async (held) => ({
+          result: undefined,
+          updated: (
+            await removeMember({
+              group: held,
+              identity: s.alice,
+              leafIndex: held.findMemberLeafIndex(identity.id) ?? -1,
+            })
+          ).newGroup,
+        }),
+      })
+    const authorise = vi.fn(async () => true)
+    const seal = vi.fn(async () => new Uint8Array([9]))
+    try {
+      await expect(
+        authorizeRecoveryRequester({
+          access,
+          request: new TextEncoder().encode(created.request),
+          authorize: authorise,
+          seal,
+        }),
+      ).rejects.toMatchObject({ reason: 'RECOVERY_REQUESTER_DENIED' })
+      expect(seal).toHaveBeenCalledTimes(1)
+      expect(authorise).not.toHaveBeenCalled()
+    } finally {
+      created.ephemeralPrivateKey.fill(0)
+    }
+  },
+)

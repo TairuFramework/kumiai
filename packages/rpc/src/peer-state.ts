@@ -42,7 +42,7 @@ export type PeerState = {
   recoveryResumed: boolean
   recoveryFreshRequested: boolean
   recoveryConfirmation: ConfirmationOutcome | undefined
-  recoveryRequestKey: { requestID: string; expiresAt: number } | undefined
+  recoveryRequestKey: { requestID: string; expiresAt: number; deadline?: number } | undefined
   coordinator: AdoptionCoordinator | undefined
   watcher: InstalledNodeWatcher | undefined
   handleGeneration: object

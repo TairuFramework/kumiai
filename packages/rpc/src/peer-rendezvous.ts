@@ -302,17 +302,20 @@ export function createPeerRendezvous(params: PeerRendezvousParams): PeerRendezvo
     request,
   }: SealAnswerParams): Promise<Uint8Array | undefined> => {
     if (publishedReplies.has(requestID)) return undefined
+    let asksEveryone = false
     if (answeredRequests.has(requestID)) {
       const verified = await port.verifyRecoveryRequest(request)
       if (verified?.requestID !== requestID) return undefined
-      if (verified.asksEveryone === true) return port.sealGroupInfo(request)
+      asksEveryone = verified.asksEveryone === true
     }
     if ((await readTrustedResponders(port)) == null)
-      return answeredRequests.has(requestID) ? undefined : await port.sealGroupInfo(request)
+      return answeredRequests.has(requestID) && !asksEveryone
+        ? undefined
+        : await port.sealGroupInfo(request)
     return await whenCurrent(async () => {
       const trusted = await port.trustedResponders?.()
       const answeredBy = answeredRequests.get(requestID)
-      if (trusted?.some((did) => answeredBy?.has(did))) return undefined
+      if (!asksEveryone && trusted?.some((did) => answeredBy?.has(did))) return undefined
       return await port.sealGroupInfo(request)
     })
   }

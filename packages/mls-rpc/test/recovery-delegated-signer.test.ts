@@ -11,7 +11,7 @@ import { deriveHubEpochKey } from '@kumiai/mls'
 import { buildRealCommit, createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { toB64, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import {
@@ -35,6 +35,7 @@ for (const yielding of [true, false]) {
     if (member == null) throw new Error('Missing member')
     const key = hubKeyPairFromSeed(new Uint8Array(32).fill(7))
     const delegatePublicKey = key.publicKey.slice()
+    const erase = vi.spyOn(key.secretKey, 'fill')
     const requester = createGroupMLSWithKeySource({
       keySource: () => key,
       params: {
@@ -129,6 +130,11 @@ for (const yielding of [true, false]) {
     } as never)
     expect(position).toHaveProperty('sequenceID')
     await pending.onAccepted()
+    pending.onDiscarded()
+    pending.onDiscarded()
+    requester.discardRecoveryRequest(requestID)
+    expect(erase).toHaveBeenCalledTimes(1)
+    erase.mockRestore()
     const candidateKey = await deriveHubEpochKey({ handle: member.handle })
     expect(pending.delegated?.childKey).toEqual(candidateKey.publicKey)
     candidateKey.secretKey.fill(0)

@@ -304,8 +304,13 @@ terminal event is required. It can arrive while the attempt is waiting on a port
 that disposes the peer then ends the attempt with `failed` (`disposed`).
 
 An unconfirmed recovery retries confirmation of the same commit while its request key lives.
-The key is retained for 120 seconds, or the recovery deadline if longer. After expiry, an
-unconfirmed candidate with a known publication position is durably abandoned before a later
+At the deadline the peer stops accepting verdicts and repeating confirmation requests. Verdicts received
+before it share one extra `timeoutMs` period to finish opening and judgement, in receive order. A
+confirmation within that period succeeds. If none are outstanding, or when that period ends, the
+peer uses the best result already judged. If work is still pending, the peer discards the candidate
+and requires a fresh recovery. Disposal ends either period and releases the waiter, timers and confirmation key.
+The request key is retained for 120 seconds, or the recovery deadline plus that extra period if
+longer. After expiry, an unconfirmed candidate with a known publication position is durably abandoned before a later
 attempt requests fresh GroupInfo and publishes a replacement. Without a responding member no
 replacement is published. A candidate whose local adoption has started is retained. Owed entries survive
 replacement. For groups without a hub anchor, superseded and refused confirmations retain the
@@ -401,6 +406,7 @@ to anchored groups and retains the delegation key until a candidate is built or 
 A recovery installed before another state overtook it is finished as installed, without repeating its replacement. Its
 app anchor needs a further confirmed recovery observed as `current`; this can repeat if that recovery is overtaken too.
 `AnchorSlot.pending` can carry `recovery: true`. Hosts must preserve this field with the rest of the pending record.
+An uncertain absence after restart also stores this requirement before clearing the anchored recovery journal.
 
 Before joining by Welcome or deleting group state, stop the peer. Clear the recovery journal, commit journal and anchor
 slot in the transaction that changes the membership. Clearing a recovery journal alone does not remove install receipts.

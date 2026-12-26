@@ -262,9 +262,11 @@ export class RegistryLifecycle<TScope> {
     if (row != null && !row.deleted && replace !== true) {
       throw new Error(`GroupHandleRegistry.seed: handle already stored for group ${groupID}`)
     }
-    if (row != null && !row.deleted)
-      handle.retainRecoveryReceipts(readGroupStateSummary(row.serialized).recoveryReceipts)
-    const serialized = serializeGroupState(handle)
+    const seeded = handle.clone()
+    seeded.retainRecoveryReceipts(
+      row != null && !row.deleted ? readGroupStateSummary(row.serialized).recoveryReceipts : [],
+    )
+    const serialized = serializeGroupState(seeded)
     if (row != null && !row.deleted && storedEpoch(row) >= serialized.epoch) {
       throw new GroupHandleConflictError(groupID)
     }
@@ -306,6 +308,7 @@ export class RegistryLifecycle<TScope> {
             let displaced = false
             if (intent?.invalid) this.#params.facade.invalidate(groupID)
             else if (intent?.written && !intent.deleted) {
+              handle.retainRecoveryReceipts(seeded.recoveryReceipts)
               if (displacing) {
                 displace()
                 displaced = true
@@ -346,6 +349,7 @@ export class RegistryLifecycle<TScope> {
 
     if (intent == null)
       this.#params.core.scopes.onCommit(scope, () => {
+        handle.retainRecoveryReceipts(seeded.recoveryReceipts)
         if (displacing) displace()
         this.#params.snapshots.publishCommitted(groupID, {
           handle,

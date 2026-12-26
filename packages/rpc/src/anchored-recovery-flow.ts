@@ -34,6 +34,7 @@ export type AnchoredRecoveryFlow = {
 export type AnchoredRecoveryFlowParams = {
   runInLane?: <TResult>(work: () => Promise<TResult>) => Promise<TResult>
   isAnchorRecoveryNeeded: () => boolean
+  requireAnchorRecovery: (record: OpenRecoveryRecord) => Promise<void>
   mls: GroupMLS
   journal: RecoveryJournal
   publish: (record: OpenRecoveryRecord) => Promise<{ position: string }>
@@ -241,7 +242,11 @@ export function createAnchoredRecoveryFlow(
         if (outcome.kind === 'error') throw outcome.error
         if (outcome.kind === 'disposed') throw new Error('Recovery confirmation disposed')
         if (outcome.kind === 'unconfirmed') {
-          if (params.requestKeyExpired(record) || (await candidateDead(record)))
+          if (
+            outcome.interrupted ||
+            params.requestKeyExpired(record) ||
+            (await candidateDead(record))
+          )
             return abandon(record, 'now')
           return false
         }
@@ -323,7 +328,12 @@ export function createAnchoredRecoveryFlow(
     }
     if (!(await publication(record))) return false
     const answer = await installed(record)
-    if (answer.kind === 'absent') return abandon(record, 'now')
+    if (answer.kind === 'absent') {
+      if (answer.isCertain) return abandon(record, 'now')
+      await params.requireAnchorRecovery(record)
+      check()
+      return closeOvertaken(record)
+    }
     if (answer.kind === 'overtaken') return closeOvertaken(record)
     await params.reconcileIntent(record)
     check()

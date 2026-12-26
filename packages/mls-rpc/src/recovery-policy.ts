@@ -68,14 +68,19 @@ export async function authorizeRecoveryRequester<TScope>(
           token: new TextDecoder().decode(request),
           crypto: group.crypto,
         })
-      } catch {
-        return { kind: 'sealed', reply: await seal(group) } as const
+      } catch (error) {
+        await seal(group)
+        throw error
       }
       if (
         verified.groupID !== group.groupID ||
         group.findMemberLeafIndex(verified.requesterDID) === undefined
-      )
-        return { kind: 'sealed', reply: await seal(group) } as const
+      ) {
+        await seal(group)
+        throw GroupStateErrors.create('RECOVERY_REQUESTER_DENIED', {
+          message: 'Recovery requester is outside the group',
+        })
+      }
       return {
         kind: 'captured',
         state: requesterState(group),
@@ -83,7 +88,6 @@ export async function authorizeRecoveryRequester<TScope>(
         requesterDID: verified.requesterDID,
       } as const
     })
-    if (captured.kind === 'sealed') return captured.reply
     const allowed = await authorize({ group: captured.group, requesterDID: captured.requesterDID })
     const reply = await access.read(async (group) => {
       if (!sameState(captured.state, requesterState(group))) return null
