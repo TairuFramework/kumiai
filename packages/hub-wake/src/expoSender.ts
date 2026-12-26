@@ -19,7 +19,7 @@ function isExpoTicket(value: unknown): value is ExpoTicket {
 function readTicket(payload: unknown): ExpoTicket | undefined {
   if (typeof payload !== 'object' || payload === null) return undefined
   const { data } = payload as Record<string, unknown>
-  const ticket: unknown = Array.isArray(data) ? data[0] : undefined
+  const ticket: unknown = Array.isArray(data) ? data[0] : data
   return isExpoTicket(ticket) ? ticket : undefined
 }
 

@@ -110,6 +110,18 @@ describe('createExpoSender', () => {
     await expect(sender.send({ registration, body })).resolves.toBe('gone')
   })
 
+  test('a single ticket is read like a list of one', async () => {
+    const send = (data: unknown) => {
+      const { fetchImpl } = jsonFetch({ data })
+      const sender = createExpoSender({ runtime: createRuntime({ fetch: fetchImpl }) })
+      return sender.send({ registration, body })
+    }
+    await expect(send({ status: 'ok', id: '1' })).resolves.toBe('delivered')
+    await expect(
+      send({ status: 'error', details: { error: 'DeviceNotRegistered' } }),
+    ).resolves.toBe('gone')
+  })
+
   test('another error status is retry', async () => {
     const { fetchImpl } = jsonFetch({
       data: [{ status: 'error', details: { error: 'MessageRateExceeded' } }],
