@@ -5,7 +5,7 @@ import type {
   AnchorStore,
   AppCursorStore,
   AppOutbox,
-  CommitJournal,
+  CommitJournalStore,
   PendingAppFrames,
   RecoveryJournal,
   RegistrationStore,
@@ -27,7 +27,7 @@ export type DeviceStore = {
   hubs: HubRecordStore
 }
 export type DeviceGroupStore = {
-  commitJournal: CommitJournal
+  commitJournal: CommitJournalStore
   recoveryJournal: RecoveryJournal
   anchor: AnchorStore
   appCursor: AppCursorStore

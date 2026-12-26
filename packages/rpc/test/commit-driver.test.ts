@@ -49,6 +49,7 @@ function fixture(params: { steps: Array<Step>; recovery?: PeerRecoveryResult }) 
   const handlers: LaneResultHandlers = {
     onLostMembership: vi.fn(async () => {}),
     onLostLedger: vi.fn(async () => {}),
+    onRefused: vi.fn(async () => {}),
     onReenact: vi.fn(async () => {}),
     onHousekeepingError: vi.fn(),
   }
@@ -363,6 +364,27 @@ describe('token reissue and housekeeping', () => {
       await commitThroughPeer(f)
       expect(f.handlers.onLostMembership).toHaveBeenCalledWith(lost)
       expect(f.handlers.onLostLedger).not.toHaveBeenCalled()
+    },
+  )
+
+  test('a lost renewal reaches the membership handler once and no ledger handler', async () => {
+    const lost = { kind: 'renew' as const, journal: new Uint8Array() }
+    const f = fixture({ steps: [{ result: { lost } }] })
+    await commitThroughPeer(f)
+    expect(f.handlers.onLostMembership).toHaveBeenCalledExactlyOnceWith(lost)
+    expect(f.handlers.onLostLedger).not.toHaveBeenCalled()
+  })
+
+  test.each(['ledger', 'invite', 'remove', 'renew'] as const)(
+    'a refused commit reaches onRefused once and no other handler (%s)',
+    async (kind) => {
+      const lost = { kind, journal: new Uint8Array(), refused: true as const }
+      const f = fixture({ steps: [{ result: { lost } }] })
+      await commitThroughPeer(f)
+      expect(f.handlers.onRefused).toHaveBeenCalledExactlyOnceWith(lost)
+      expect(f.handlers.onLostMembership).not.toHaveBeenCalled()
+      expect(f.handlers.onLostLedger).not.toHaveBeenCalled()
+      expect(f.handlers.onReenact).not.toHaveBeenCalled()
     },
   )
 

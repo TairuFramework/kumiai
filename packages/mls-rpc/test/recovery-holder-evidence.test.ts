@@ -323,7 +323,7 @@ test('recovery binding state carries a membership binding', async () => {
     binding: offered,
     capabilityTokens: bindingTokens(offered),
   }))
-  const validation = vi.spyOn(mls, 'assertRecoveryBinding').mockResolvedValue()
+  const validation = vi.spyOn(mls, 'assertRecoveryBinding').mockResolvedValue({ deferred: false })
   const join = vi.spyOn(mls, 'joinGroupExternal').mockResolvedValue({
     group,
     carriedTokens: [],
@@ -353,9 +353,19 @@ test('recovery binding state carries a membership binding', async () => {
       groupID: group.groupID,
       controllerID: binding.id,
       current: binding,
+      recorded: await mls.recordedController(group),
     })
+    expect(host).toHaveBeenCalledTimes(1)
     offered = { ...binding, iat: 101 }
     await expect(state.prepare(group)).resolves.toBe('ready')
+    expect(validation).toHaveBeenLastCalledWith({
+      now: Date.now,
+      group,
+      identity,
+      controller: offered,
+      capabilityTokens: [],
+      deferMissingMember: true,
+    })
     offered = { ...binding, member: { add: 'another-add', g: 0 } }
     await expect(state.prepare(group)).resolves.toBe('ready')
   } finally {

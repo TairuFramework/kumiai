@@ -6,7 +6,6 @@ import {
   type GroupHandle,
   type GroupHandleEvents,
   type LedgerLogEntry,
-  readGroupAnchor,
   revocationOf,
   type SendAdmission,
 } from '@kumiai/mls'
@@ -15,6 +14,7 @@ import { EventEmitter } from '@sozai/event'
 
 import type { DecryptFailure } from './encryptor.js'
 import type { GroupStateVersion } from './group-state-store.js'
+import { controlSnapshotOf } from './recovery-snapshot.js'
 import type { RegistryCore } from './registry-core.js'
 import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryLifecycle } from './registry-lifecycle.js'
@@ -129,7 +129,7 @@ export class RegistrySnapshots<TScope> {
     const intent = this.#params.core.entries.get(groupID)?.intent
     if (intent != null && intent.scope === options?.scope) {
       if (intent.deleted || intent.handle == null) throw new MissingGroupMLSStateError(groupID)
-      return this.#copyControlSnapshot(this.#makeControlSnapshot(intent.handle))
+      return this.#copyControlSnapshot(controlSnapshotOf(intent.handle))
     }
     const published = this.#controlSnapshots.get(groupID)
     if (published != null) return this.#copyControlSnapshot(published.value)
@@ -144,7 +144,7 @@ export class RegistrySnapshots<TScope> {
         generation: this.#params.core.generation(groupID),
       })
       this.#params.durableOpen.throwIfUncertainOpen(groupID)
-      return this.#copyControlSnapshot(this.#makeControlSnapshot(restored.handle))
+      return this.#copyControlSnapshot(controlSnapshotOf(restored.handle))
     }
     const deadline = this.#params.core.runtime.monotonicNow() + this.#params.core.mutexTimeoutMs
     for (;;) {
@@ -216,7 +216,7 @@ export class RegistrySnapshots<TScope> {
     ) {
       return previous.value
     }
-    const value = this.#makeControlSnapshot(handle)
+    const value = controlSnapshotOf(handle)
     this.#controlSnapshots.set(groupID, {
       handle,
       roster,
@@ -283,37 +283,6 @@ export class RegistrySnapshots<TScope> {
     }
     this.#publishEpoch({ groupID, handle: state.handle, members })
     return true
-  }
-
-  #makeControlSnapshot(handle: GroupHandle): ControlSnapshot {
-    const roster = handle.roster
-    const ledger = handle.ledger
-    const members = handle.listMembers()
-    return {
-      anchor: readGroupAnchor(handle),
-      capabilityTokens: new Map(handle.capabilityTokens),
-      bindings: new Map(
-        members.flatMap((member) => {
-          const did = normalizeDID(member.id)
-          const binding = handle.bindingOfDID(did)
-          return binding == null ? [] : [[did, binding] as const]
-        }),
-      ),
-      revokedDIDs: new Set(handle.revokedDevices().map(({ device }) => normalizeDID(device))),
-      terminalRevokedDIDs: new Set(
-        [...handle.registry.devices]
-          .filter(
-            ([, record]) =>
-              record.status === 'revoked' &&
-              (record.reason !== 'reset' || record.cascadedFrom != null),
-          )
-          .map(([device]) => normalizeDID(device)),
-      ),
-      roster: { roles: new Map(roster.roles) },
-      hub: handle.hub,
-      ledger: ledger.slice(),
-      memberLongForms: new Map(members.map((member) => [normalizeDID(member.id), member.longForm])),
-    }
   }
 
   groupEpoch(groupID: string): number | null {

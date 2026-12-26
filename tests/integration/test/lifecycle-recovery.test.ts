@@ -1,5 +1,13 @@
-import type { SignedEvent } from '@kokuin/controller'
-import type { MultiKeyIdentity } from '@kokuin/token'
+import { audienceConfirmation } from '@kokuin/capability'
+import {
+  type ControllerLog,
+  createAdd,
+  digestOf,
+  epochHeads,
+  foldLog,
+  type SignedEvent,
+} from '@kokuin/controller'
+import { encodePublicKey, type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -13,6 +21,8 @@ import {
   joinGroupExternal,
   parseMLSCredentialIdentity,
   processWelcome,
+  publishControllerLog,
+  recordedController,
   renewLeaf,
   revokeWithProof,
   signLedgerEntry,
@@ -54,7 +64,7 @@ import {
   fixtureToken,
   rememberToken,
 } from './fixtures/capability-tokens.js'
-import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
@@ -62,6 +72,7 @@ const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: SignedEvent
   agent: (byte: number) => Promise<MultiKeyIdentity>
   controllerID: string
+  controllerSeed: Uint8Array
   resetPrefix: () => Promise<Array<SignedEvent>>
   oversizedBinding: (params: {
     identity: MultiKeyIdentity
@@ -301,6 +312,7 @@ test('recovery replaces an expired cached binding with one host call', async () 
   let fresh: ControllerBinding
   const host = vi.fn(async () => fresh)
   const s = await setup(host)
+  const recorded = await recordedController(s.bobGroup())
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
   fresh = await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
   expect(await s.mls.prepareRecovery()).toBe('ready')
@@ -339,7 +351,9 @@ test('recovery replaces an expired cached binding with one host call', async () 
     groupID: 'lifecycle-recovery',
     controllerID: fixture.controllerID,
     current: s.cached,
+    recorded,
   })
+  expect(recorded).toMatchObject({ head: { sequence: 0 }, generation: 0 })
   expect(await s.mls.prepareRecovery()).toBe('ready')
   expect(host).toHaveBeenCalledTimes(1)
 })
@@ -912,6 +926,96 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
     await hub.dispose()
   }
 }, 10_000)
+
+test('a reply from before a manager was added does not end the recovery that rests on it', async () => {
+  let fresh: ControllerBinding | null = null
+  const host = vi.fn(async () => fresh)
+  const s = await setup(host, { aliceExp: 500 })
+  const manager = await fixture.agent(75)
+  const log: ControllerLog = { chain: [fixture.inception], events: [] }
+  const folded = await foldLog({ did: fixture.controllerID, input: log })
+  if (!folded.ok) throw new Error(folded.reason)
+  const add = await createAdd({
+    seed: fixture.controllerSeed,
+    profile: 0,
+    did: fixture.controllerID,
+    head: folded.head,
+    parents: await epochHeads({ did: fixture.controllerID, log }),
+    member: {
+      did: manager.longForm,
+      key: encodePublicKey({ publicKey: manager.writeKey.publicKey, alg: 'EdDSA' }),
+      lease: 1000,
+    },
+  })
+  const stale = s.aliceGroup().clone()
+  const late = createGroupMLS({
+    access: simpleHandleAccess({ handle: () => stale, adopt: () => {} }),
+    identity: s.alice,
+    entrySlot: createLedgerEntrySlot(),
+  })
+  const published = await publishControllerLog({
+    identity: s.alice,
+    group: s.aliceGroup(),
+    log: { ...log, events: [add] },
+  })
+  if (published == null) throw new Error('Missing log commit')
+  s.installAlice(published.newGroup)
+  vi.spyOn(Date, 'now').mockReturnValue(250_000)
+  fresh = {
+    id: fixture.controllerID,
+    head: fixtureHead([fixture.inception]),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await manager.signAuthorityToken({
+          embedLongForm: true,
+          payload: {
+            sub: fixture.controllerID,
+            aud: s.bob.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: s.bob.writeKey.publicKey }),
+            iat: 240,
+            exp: 400,
+            mbr: { add: digestOf(add.event), g: 0 },
+          },
+        }),
+      ),
+    ),
+  }
+  const sealGroupInfo = vi
+    .fn(s.responder.sealGroupInfo)
+    .mockImplementationOnce((request) => late.sealGroupInfo(request))
+  const hub = createWireHub({ authorize: () => true })
+  const alicePeer = recoveryPeer({
+    hub,
+    identity: s.alice,
+    access: simpleHandleAccess({ handle: s.aliceGroup, adopt: s.installAlice }),
+    mls: { ...s.responder, sealGroupInfo },
+  })
+  const applied = vi.spyOn(s.mls, 'applyRecovery')
+  const bobPeer = recoveryPeer({
+    hub,
+    identity: s.bob,
+    access: s.access,
+    mls: s.mls,
+    deadlineMs: 5000,
+  })
+  try {
+    await alicePeer.resync()
+    await bobPeer.resync()
+    expect(await bobPeer.recover()).toMatchObject({ advanced: true })
+    expect(applied).toHaveBeenCalledTimes(2)
+    await expect(applied.mock.results[0]?.value).resolves.toBeNull()
+    expect(sealGroupInfo).toHaveBeenCalledTimes(2)
+    expect(host).toHaveBeenCalledTimes(1)
+    expect(s.bobGroup().epoch).toBe(s.aliceGroup().epoch)
+    expect(s.bobGroup().bindingOfDID(s.bob.id)?.capabilityDigest).toBe(fresh.capabilityDigest)
+  } finally {
+    await bobPeer.dispose()
+    await alicePeer.dispose()
+    await hub.dispose()
+  }
+}, 20_000)
 
 async function ineligibleReply(s: Setup, kind: 'leafless' | 'revoked' | 'issuer') {
   vi.spyOn(Date, 'now').mockReturnValue(250_000)

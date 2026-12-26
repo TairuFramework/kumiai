@@ -74,6 +74,9 @@ export async function createGroup({
     nowSeconds: Math.floor(now() / 1000),
   })
 
+  if (options.directGrantsOnly === true && options.controller == null)
+    throw new Error('createGroup: directGrantsOnly requires a controller')
+
   const extensions = [...(options?.extensions ?? [])]
   const suppliedAnchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
   if (suppliedAnchorExtension != null) {
@@ -117,6 +120,8 @@ export async function createGroup({
       ) {
         throw new Error('Lifecycle lifetime options must match the supplied anchor')
       }
+      if (options.directGrantsOnly === true && suppliedAnchor.directGrantsOnly !== true)
+        throw new Error('createGroup: the supplied anchor does not state directGrantsOnly')
       const original: unknown = JSON.parse(new TextDecoder().decode(suppliedAnchorData))
       extensions[extensions.indexOf(suppliedAnchorExtension)] = buildGroupAnchorExtension({
         ...suppliedAnchor,
@@ -137,6 +142,7 @@ export async function createGroup({
             controller: options.controller.id,
             leafLifetime: options.leafLifetime ?? 86_400,
             trustedGrantLifetime: options.trustedGrantLifetime ?? 2_592_000,
+            ...(options.directGrantsOnly === true ? { directGrantsOnly: true } : {}),
             ...(hub === undefined ? { salt: createAnchorSalt(runtime) } : hubFields),
           }),
     )

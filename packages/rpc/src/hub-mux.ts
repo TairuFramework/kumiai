@@ -227,7 +227,6 @@ export function createHubMux(params: HubMuxParams): HubMux {
     options: HubSubscribeOptions | undefined
     attempt: number
     asking: AskingSubscription
-    rearmed: boolean
   }
 
   const attemptSubscribe = async ({
@@ -235,7 +234,6 @@ export function createHubMux(params: HubMuxParams): HubMux {
     options,
     attempt,
     asking,
-    rearmed,
   }: AttemptSubscribeParams): Promise<void> => {
     const { signal } = asking.abort
     asking.askAgain = false
@@ -264,12 +262,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
       return
     } catch (error) {
       if (disposed || signal.aborted) return
-      if (rearmed && error instanceof InstalledProofUnavailableError) {
+      if (error instanceof InstalledProofUnavailableError) {
         asking.proofWait = error
         for (const waiter of asking.waiters) waiter.proofUnavailable(error)
         await error.wait(signal).catch(() => {})
         if (disposed || signal.aborted) return
-        return attemptSubscribe({ topicID, options, attempt, asking, rearmed })
+        return attemptSubscribe({ topicID, options, attempt, asking })
       }
       const permanent = proofFailed || isPermanentSubscribeFailure(error)
       const delay = retryDelaysMs[attempt]
@@ -280,7 +278,6 @@ export function createHubMux(params: HubMuxParams): HubMux {
             options: topicOptions.get(topicID),
             attempt: 0,
             asking,
-            rearmed: true,
           })
         }
         subscriptions.set(topicID, {
@@ -295,18 +292,16 @@ export function createHubMux(params: HubMuxParams): HubMux {
       }
       await sleep(delay)
       if (disposed || signal.aborted) return
-      await attemptSubscribe({ topicID, options, attempt: attempt + 1, asking, rearmed })
+      await attemptSubscribe({ topicID, options, attempt: attempt + 1, asking })
     }
   }
 
   const startSubscribe = ({
     topicID,
     options,
-    rearmed = false,
   }: {
     topicID: string
     options: HubSubscribeOptions | undefined
-    rearmed?: boolean
   }): void => {
     const previous = subscriptions.get(topicID)
     if (previous?.kind === 'asking') previous.abort.abort()
@@ -327,7 +322,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
     onAbort(abort.signal, settleWaiters)
     subscriptions.set(topicID, asking)
-    void attemptSubscribe({ topicID, options, attempt: 0, asking, rearmed }).finally(() => {
+    void attemptSubscribe({ topicID, options, attempt: 0, asking }).finally(() => {
       settle()
       settleWaiters()
     })
@@ -373,7 +368,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const { options } = state
     subscriptions.delete(topicID)
     if ((refcount.get(topicID) ?? 0) > 0) {
-      startSubscribe({ topicID, options, rearmed: true })
+      startSubscribe({ topicID, options })
     }
   }
 

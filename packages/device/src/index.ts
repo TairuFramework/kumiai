@@ -12,7 +12,12 @@ export {
   HubIdentityUnverifiedError,
   type HubIdentityUnverifiedErrorParams,
 } from './hub-identity.js'
-export { type AcquireHubParams, createHubRegistry, type HubRegistry } from './hub-registry.js'
+export {
+  type AcquireHubParams,
+  checkHubConnection,
+  createHubRegistry,
+  type HubRegistry,
+} from './hub-registry.js'
 export { discoverHubSource } from './hub-source.js'
 export {
   canonicalHubURL,

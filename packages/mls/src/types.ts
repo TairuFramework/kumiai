@@ -16,6 +16,7 @@ export type GroupOptions = {
   controllerLog?: ControllerLog
   leafLifetime?: number
   trustedGrantLifetime?: number
+  directGrantsOnly?: true
   crypto?: KokuinCryptoProvider
   ciphersuiteName?: string
   extensions?: Array<GroupExtension>

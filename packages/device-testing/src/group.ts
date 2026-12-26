@@ -14,6 +14,7 @@ import type { MemoryWrite } from './world.js'
 
 export type GroupData = {
   journal: ConformanceJournalEntry | null
+  refused: Array<ConformanceJournalEntry>
   recovery: ConformanceRecoveryRecord | null
   abandoned: Array<ConformanceAbandonedPublication>
   intent: Uint8Array | null
@@ -28,6 +29,7 @@ export type GroupData = {
 
 export const createGroupData = (): GroupData => ({
   journal: null,
+  refused: [],
   recovery: null,
   abandoned: [],
   intent: null,
@@ -79,7 +81,31 @@ export function groupPorts(
       clear: async (p) => {
         return write((touch) => {
           touch('journal')
-          if (data().journal?.publishID === p.publishID) data().journal = null
+          const r = data().journal
+          if (r?.publishID !== p.publishID) return
+          if (p.outcome === 'refused') {
+            touch('refused')
+            data().refused.push({ ...r, refused: true })
+          }
+          data().journal = null
+        })
+      },
+      listRefused: async () => structuredClone(data().refused),
+      acceptRefused: async (p) => {
+        return write((touch) => {
+          touch('journal')
+          touch('refused')
+          const r = data().refused.find((entry) => entry.publishID === p.publishID)
+          if (r == null) throw new Error('Refused commit missing')
+          if (data().journal != null) throw new Error('Commit journal occupied')
+          data().journal = { ...r, acceptedAs: p.sequenceID }
+          data().refused = data().refused.filter((entry) => entry !== r)
+        })
+      },
+      forgetRefused: async () => {
+        return write((touch) => {
+          touch('refused')
+          data().refused = []
         })
       },
     },

@@ -308,6 +308,7 @@ function fixture(epoch = 0) {
   const createWalker = () =>
     createAnchoredCommitWalker({
       source,
+      localDID: 'did:key:receiver',
       identity,
       mux,
       mls,

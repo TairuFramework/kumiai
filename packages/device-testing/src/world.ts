@@ -84,6 +84,7 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
       }
       if (field === '*') data.groups.set(id, structuredClone(source))
       else if (field === 'journal') target.journal = structuredClone(source.journal)
+      else if (field === 'refused') target.refused = structuredClone(source.refused)
       else if (field === 'recovery') target.recovery = structuredClone(source.recovery)
       else if (field === 'abandoned') target.abandoned = structuredClone(source.abandoned)
       else if (field === 'intent') target.intent = structuredClone(source.intent)

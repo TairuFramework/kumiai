@@ -5,6 +5,8 @@ import {
 } from '@kumiai/mls'
 import type { PendingAppFrame, SendAdmission } from '@kumiai/rpc'
 
+import type { GroupStatePrecondition } from './group-state-scopes.js'
+
 type PersistOpened = (stagedState: Uint8Array, record: PendingAppFrame) => Promise<void>
 
 export type HandleAccessReplaceParams = {
@@ -17,7 +19,7 @@ export type HandleAccessOpenParams<TValue> = {
   persistOpened: PersistOpened
 }
 
-export type HandleAccess = {
+export type HandleAccess<TScope = unknown> = {
   epoch(): number
   admission(): SendAdmission
   read<TValue>(fn: (handle: GroupHandle) => TValue | Promise<TValue>): Promise<TValue>
@@ -27,7 +29,11 @@ export type HandleAccess = {
   encrypt(params: GroupHandleEncryptParams): Promise<Uint8Array>
   replace(params: HandleAccessReplaceParams): Promise<void>
   open<TValue>(params: HandleAccessOpenParams<TValue>): Promise<TValue>
+  withPrecondition?: (next: GroupHandle, precondition: GroupStatePrecondition<TScope>) => () => void
 }
+
+export type TransactionalHandleAccess<TScope> = HandleAccess<TScope> &
+  Required<Pick<HandleAccess<TScope>, 'withPrecondition'>>
 
 export function retainsKnownEffects(next: GroupHandle): (live: GroupHandle) => Promise<void> {
   return async (live) => {

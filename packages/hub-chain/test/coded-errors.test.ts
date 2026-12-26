@@ -7,6 +7,7 @@ test('chain errors stay internal', () => {
   expect(Object.keys(HubChainErrors.definitions).sort()).toEqual([
     'HUB_STATEMENT_INVALID',
     'LEDGER_ENTRIES_MISSING',
+    'RECOVERY_CANDIDATE_REFUSED',
   ])
   const cause = new Error('private')
   const error = new HubStatementError('Invalid hub statement', { cause })
@@ -21,6 +22,10 @@ test('chain errors stay internal', () => {
   expect(missing.code).toBe('KM06')
   expect(missing.reason).toBe('LEDGER_ENTRIES_MISSING')
   expect(isPublicError(missing)).toBe(false)
+  const refused = HubChainErrors.create('RECOVERY_CANDIDATE_REFUSED')
+  expect(refused.category).toBe('denied')
+  expect(refused.reason).toBe('RECOVERY_CANDIDATE_REFUSED')
+  expect(isPublicError(refused)).toBe(false)
 })
 
 test('HubStatementError distinguishes an omitted cause from explicit undefined', () => {

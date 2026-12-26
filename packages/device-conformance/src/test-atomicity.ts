@@ -42,16 +42,19 @@ export function testAtomicity<TScope>(
       expected: null,
       serverDID: 'did:key:hub',
     })
-    await g.commitJournal.put({
+    const entry = {
       publishID: 'commit',
       expectedHead: null,
       epoch: 1,
       commit: new Uint8Array([2]),
       tokens: ['token'],
       bodies: ['body'],
-      kind: 'ledger',
+      kind: 'ledger' as const,
       journal: new Uint8Array([3]),
-    })
+    }
+    await g.commitJournal.put({ ...entry, publishID: 'refused' })
+    await g.commitJournal.clear({ publishID: 'refused', outcome: 'refused' })
+    await g.commitJournal.put(entry)
     await g.recoveryJournal.put({
       publishID: 'recovery',
       identity: new Uint8Array([4]),
@@ -123,6 +126,7 @@ export function testAtomicity<TScope>(
       hub: await d.hubs.getServerDID('https://hub.example'),
       address: await d.hubs.getAddress('https://hub.example'),
       journal: await g.commitJournal.get(),
+      refused: await g.commitJournal.listRefused(),
       recovery: await g.recoveryJournal.get(),
       abandoned: await g.recoveryJournal.abandoned(),
       intent: await g.recoveryJournal.getIntent(),
@@ -157,6 +161,7 @@ export function testAtomicity<TScope>(
       const stored = await snapshot({ s, scope: s.base, id: 'g' })
       expect(stored).toEqual(expected)
       expect(stored.record).not.toBeNull()
+      expect(stored.refused).toHaveLength(1)
       expect(stored.frames).toHaveLength(1)
       expect(stored.mls).toBeDefined()
     })
@@ -181,6 +186,7 @@ export function testAtomicity<TScope>(
         ...before,
         announcements: [],
         journal: null,
+        refused: [],
         recovery: null,
         abandoned: [],
         intent: null,

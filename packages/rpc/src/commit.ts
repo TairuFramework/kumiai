@@ -6,7 +6,7 @@ import { CodedError } from '@sozai/error'
 
 import { PeerErrors } from './error-registry.js'
 
-export type CommitKind = 'ledger' | 'invite' | 'remove'
+export type CommitKind = 'ledger' | 'invite' | 'remove' | 'renew'
 
 export type PendingCommit = {
   controllerChains?: Array<Array<SignedEvent>>
@@ -29,6 +29,7 @@ export type JournalEntry = {
   epoch: number
   holdsLogSends?: true
   acceptedAs?: string
+  refused?: true
   commit: Uint8Array
   tokens: Array<string>
   bodies: Array<string>
@@ -41,23 +42,37 @@ export type CommitJournalMarkAcceptedParams = {
   sequenceID: string
 }
 
-export type CommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered'
+export type CommitJournalAcceptRefusedParams = CommitJournalMarkAcceptedParams
+
+export type CommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered' | 'refused'
 
 export type CommitJournalClearParams = {
   publishID: string
   outcome: CommitJournalOutcome
 }
 
-export type CommitJournal = {
+export type CommitJournalStore = {
   put(entry: JournalEntry): Promise<void>
   markAccepted(params: CommitJournalMarkAcceptedParams): Promise<void>
   get(): Promise<JournalEntry | null>
   clear(params: CommitJournalClearParams): Promise<void>
+  listRefused(): Promise<Array<JournalEntry>>
+  acceptRefused(params: CommitJournalAcceptRefusedParams): Promise<void>
+  forgetRefused(): Promise<void>
+}
+
+export type CommitReadmission = 'admitted' | 'refused'
+
+export type CommitJournalReadmitParams = { publishID: string }
+
+export type CommitJournal = Omit<CommitJournalStore, 'forgetRefused'> & {
+  readmit(params: CommitJournalReadmitParams): Promise<CommitReadmission>
 }
 
 export type LostCommit =
-  | { kind: 'ledger'; tokens: Array<string>; journal: Uint8Array }
-  | { kind: 'invite' | 'remove'; journal: Uint8Array }
+  | { kind: 'ledger'; tokens: Array<string>; journal: Uint8Array; refused?: never }
+  | { kind: 'invite' | 'remove' | 'renew'; journal: Uint8Array; refused?: never }
+  | { kind: CommitKind; journal: Uint8Array; refused: true }
 
 export type LaneResult = { lost?: LostCommit; reenact?: Array<string> }
 

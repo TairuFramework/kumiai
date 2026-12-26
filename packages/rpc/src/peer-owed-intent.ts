@@ -212,14 +212,20 @@ export function createOwedIntent(params: OwedIntentParams): OwedIntent {
     record: OpenRecoveryRecord,
     recoveryJournal: RecoveryJournal,
   ): Promise<void> => {
-    if (owedIntent?.awaitingBootstrap?.publishID !== record.publishID) return
-    await updateIntent(recoveryJournal, (current) => ({
-      owed: current?.owed ?? [],
-      inFlight: [
-        ...new Set([...(current?.inFlight ?? []), ...(current?.awaitingBootstrap?.entries ?? [])]),
-      ],
-      awaitingBootstrap: null,
-    }))
+    await enqueue(async () => {
+      if (intentUncertain) await readIntent(recoveryJournal)
+      if (owedIntent?.awaitingBootstrap?.publishID !== record.publishID) return
+      await writeIntent(recoveryJournal, (current) => ({
+        owed: current?.owed ?? [],
+        inFlight: [
+          ...new Set([
+            ...(current?.inFlight ?? []),
+            ...(current?.awaitingBootstrap?.entries ?? []),
+          ]),
+        ],
+        awaitingBootstrap: null,
+      }))
+    })
   }
 
   return {

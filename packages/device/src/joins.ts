@@ -194,6 +194,7 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
             const receipts = [...current.receipts]
             if (
               entry != null &&
+              entry.refused !== true &&
               !receipts.some((receipt) => receipt.publishID === entry.publishID)
             ) {
               const receipt = createCommitReceipt({

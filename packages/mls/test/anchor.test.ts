@@ -487,6 +487,143 @@ test('a supplied standard anchor keeps its exact bytes without a binding', async
   expect(readGroupAnchorExtension(group)?.data).toEqual(bytes)
 })
 
+test('decodeGroupAnchor accepts directGrantsOnly only as true and only with a controller', () => {
+  const base = { creatorDID: 'did:key:zCreator', version: 1 }
+  const controlled = { ...base, controller: 'did:kokuin:profile' }
+  const decode = (value: unknown) =>
+    decodeGroupAnchor(new TextEncoder().encode(JSON.stringify(value)))
+  for (const directGrantsOnly of [false, 1, 'true', null])
+    expect(decode({ ...controlled, directGrantsOnly })).toBeNull()
+  expect(decode({ ...base, directGrantsOnly: true })).toBeNull()
+  const anchor: GroupAnchor = { ...controlled, directGrantsOnly: true }
+  expect(decodeGroupAnchor(encodeGroupAnchor(anchor))).toEqual(anchor)
+  expect(decode(controlled)).not.toHaveProperty('directGrantsOnly')
+})
+
+type ControlledGroupParams = {
+  groupID: string
+  directGrantsOnly?: true
+  supplied?: Partial<GroupAnchor>
+}
+
+async function createControlledGroup({
+  groupID,
+  directGrantsOnly,
+  supplied,
+}: ControlledGroupParams) {
+  const { identity, controller } = await suppliedAnchorFixture()
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID,
+      controller,
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
+      ...(directGrantsOnly == null ? {} : { directGrantsOnly }),
+      ...(supplied == null
+        ? {}
+        : {
+            extensions: [
+              buildGroupAnchorExtension({
+                creatorDID: identity.id,
+                version: 1,
+                controller: controller.id,
+                ...supplied,
+              }),
+            ],
+          }),
+    }),
+  )
+  return { group, identity, controller }
+}
+
+test('createGroup fixes directGrantsOnly in its anchor', async () => {
+  const own = await createControlledGroup({ groupID: 'direct-own', directGrantsOnly: true })
+  expect(readGroupAnchor(own.group)?.directGrantsOnly).toBe(true)
+  for (const option of [{}, { directGrantsOnly: true as const }]) {
+    const supplied = await createControlledGroup({
+      groupID: 'direct-supplied',
+      supplied: { directGrantsOnly: true, app: { name: 'team' } },
+      ...option,
+    })
+    expect(readGroupAnchor(supplied.group)).toMatchObject({
+      directGrantsOnly: true,
+      app: { name: 'team' },
+    })
+  }
+  for (const supplied of [undefined, {}]) {
+    const without = await createControlledGroup({ groupID: 'direct-absent', supplied })
+    expect(readGroupAnchor(without.group)).not.toHaveProperty('directGrantsOnly')
+  }
+})
+
+test.each([false, true])(
+  'createGroup refuses directGrantsOnly without a controller, supplied anchor: %j',
+  async (isSupplied) => {
+    const identity = await randomIdentity()
+    await expect(
+      createGroup(
+        fixtureOptions({
+          now: Date.now,
+          identity,
+          groupID: 'direct-uncontrolled',
+          directGrantsOnly: true,
+          ...(isSupplied
+            ? { extensions: [buildGroupAnchorExtension({ creatorDID: identity.id, version: 1 })] }
+            : {}),
+        }),
+      ),
+    ).rejects.toThrow('directGrantsOnly requires a controller')
+  },
+)
+
+test('createGroup refuses an option that the supplied anchor does not state', async () => {
+  await expect(
+    createControlledGroup({ groupID: 'direct-conflict', directGrantsOnly: true, supplied: {} }),
+  ).rejects.toThrow('the supplied anchor does not state directGrantsOnly')
+})
+
+test('a Welcome joiner and a restored handle read the same value', async () => {
+  const { group, identity, controller } = await createControlledGroup({
+    groupID: 'direct-shared',
+    directGrantsOnly: true,
+  })
+  const writeSeed = new Uint8Array(32).fill(42)
+  const leaf = await buildBoundLeaf({ deviceSeed: writeSeed })
+  const recipient = await createFixtureIdentity({ writeSeed })
+  const binding = parseMLSCredentialIdentity(leaf.identity).controller
+  if (binding == null) throw new Error('fixture has no controller binding')
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: recipient,
+      controller: binding,
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
+    }),
+  )
+  const { invite } = await createInvite({ group, identity, recipientDID: recipient.id })
+  const { welcomeMessage, newGroup } = await commitInvite({
+    identity,
+    now: Date.now,
+    group,
+    keyPackage: bundle.publicPackage,
+    invite,
+  })
+  const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
+    identity: recipient,
+    invite,
+    welcome: welcomeMessage,
+    keyPackageBundle: bundle,
+  })
+  const restored = await restoreGroupState({
+    serialized: serializeGroupState(newGroup),
+    resolveControllerChain: fixtureResolveControllerChain,
+  })
+  expect(joined.anchor.directGrantsOnly).toBe(true)
+  expect(restored.anchor).toEqual(joined.anchor)
+})
+
 const GENESIS = ed25519.getPublicKey(new Uint8Array(32).fill(1))
 const CONTROLLER = ed25519.getPublicKey(new Uint8Array(32).fill(5))
 const NON_CANONICAL_B64U = toB64U(Uint8Array.from([0xed, ...new Array(30).fill(0xff), 0x7f]))

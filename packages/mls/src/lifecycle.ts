@@ -1,9 +1,9 @@
-import { decodeKey } from '@kokuin/controller'
+import { decodeKey, digestOf } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
 
-import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import { bindingLimitsOf, LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
 import {
   assertCapabilityLifetime,
   capabilityKey,
@@ -13,14 +13,23 @@ import {
 } from './capability.js'
 import { resolveToken, type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
-import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import {
+  type ControllerBinding,
+  type ControllerHeadRef,
+  parseMLSCredentialIdentity,
+} from './credential.js'
 import {
   type ControllerHeadResolutionOptions,
   createControllerHeadCache,
   prefixRelation,
   resolveControllerHead,
 } from './embedded-resolver.js'
-import { checkHolderEvidence, type JudgingContext } from './engine/authentication.js'
+import {
+  assertDirectGrant,
+  checkHolderEvidence,
+  type DeferredMember,
+  type JudgingContext,
+} from './engine/authentication.js'
 import {
   type IncomingFacts,
   type LeafCredentialFacts,
@@ -352,6 +361,33 @@ function replacesRevokedIssuer({
   )
 }
 
+type AssertSuccessorParams = {
+  tokens: TokenLookup
+  group: GroupHandle
+  leaf: LeafCredentialFacts
+  previous: LeafCredentialFacts
+}
+
+function assertSuccessor({ tokens, group, leaf, previous }: AssertSuccessorParams): void {
+  const next = identity(leaf)
+  const old = identity(previous)
+  const binding = next.controller
+  if (
+    next.id !== old.id ||
+    next.longForm !== old.longForm ||
+    !equalBytes(leaf.signaturePublicKey, previous.signaturePublicKey) ||
+    (old.controller != null && (binding == null || binding.id !== old.controller.id))
+  )
+    throw new LeafBindingError('identity-change')
+  if (
+    binding != null &&
+    old.controller != null &&
+    bindingIssuedAt(binding, tokens) < bindingIssuedAt(old.controller, tokens) &&
+    !replacesRevokedIssuer({ tokens, group, binding, old: old.controller })
+  )
+    throw new LeafBindingError('renewal-order')
+}
+
 type CheckBindingParams = {
   group: GroupHandle
   leaf: LeafCredentialFacts
@@ -406,53 +442,29 @@ async function checkBinding({
   const record = full ? registry?.devices.get(normalizeDID(parsed.id)) : undefined
   if (record != null && (binding == null || normalizeDID(binding.id) !== record.controller))
     throw new LeafBindingError('controller-mismatch')
-  if (previous != null) {
-    const old = identity(previous)
-    if (
-      parsed.id !== old.id ||
-      parsed.longForm !== old.longForm ||
-      !equalBytes(leaf.signaturePublicKey, previous.signaturePublicKey) ||
-      (old.controller != null && (binding == null || binding.id !== old.controller.id))
-    )
-      throw new LeafBindingError('identity-change')
-    if (
-      binding != null &&
-      old.controller != null &&
-      bindingIssuedAt(binding, tokens) < bindingIssuedAt(old.controller, tokens) &&
-      !replacesRevokedIssuer({ tokens, group, binding, old: old.controller })
-    )
-      throw new LeafBindingError('renewal-order')
-  }
+  if (previous != null) assertSuccessor({ tokens, group, leaf, previous })
   if (binding == null) return
+  const limits = bindingLimitsOf(group.anchor)
+  if (limits.directGrantsOnly) assertDirectGrant({ binding, tokens })
+  const trustedGrantLifetime = limits.trustedGrantLifetime ?? MAX_TRUSTED_GRANT_LIFETIME
   checkHolderEvidence({
     tokens,
     parsed,
     signaturePublicKey: leaf.signaturePublicKey,
-    trustedGrantLifetime:
-      controller == null
-        ? MAX_TRUSTED_GRANT_LIFETIME
-        : (group.anchor.trustedGrantLifetime ?? 2_592_000),
+    trustedGrantLifetime,
   })
   if (binding.member == null) {
     if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
     const payload = readCapability(
       resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
     ).payload
-    assertCapabilityLifetime(
-      payload,
-      controller == null ? MAX_LEAF_LIFETIME : (group.anchor.leafLifetime ?? 86_400),
-    )
+    assertCapabilityLifetime(payload, limits.leafLifetime ?? MAX_LEAF_LIFETIME)
     const parent =
       payload.capDigest == null
         ? undefined
         : resolveToken({ digest: payload.capDigest, lookup: tokens })
     if (parent != null)
-      assertCapabilityLifetime(
-        readCapability(parent).payload,
-        controller == null
-          ? MAX_TRUSTED_GRANT_LIFETIME
-          : (group.anchor.trustedGrantLifetime ?? 2_592_000),
-      )
+      assertCapabilityLifetime(readCapability(parent).payload, trustedGrantLifetime)
     if (
       payload.capDigest != null &&
       denied.has(normalizeDID(payload.iss)) &&
@@ -551,6 +563,7 @@ async function validateBoundLeaf({
   judging = { registry: group.registry, stage: 'full', mode: 'admit' },
 }: ValidateBoundLeafParams): Promise<void> {
   const tokens = judging.tokens ?? group.tokenLookup()
+  const limits = bindingLimitsOf(group.anchor)
   await checkBinding({
     group,
     leaf: leafFacts(leaf),
@@ -571,12 +584,9 @@ async function validateBoundLeaf({
     deviceDenySet: () => (judging.registry == null ? new Set() : denySetOf(judging.registry)),
     mayKeepDeniedIssuer: () =>
       (welcome || judging.mode === 'retain') && group.anchor.controller != null,
-    leafLifetime: () =>
-      group.anchor.controller == null ? undefined : (group.anchor.leafLifetime ?? 86_400),
-    trustedGrantLifetime: () =>
-      group.anchor.controller == null
-        ? undefined
-        : (group.anchor.trustedGrantLifetime ?? 2_592_000),
+    leafLifetime: () => limits.leafLifetime,
+    trustedGrantLifetime: () => limits.trustedGrantLifetime,
+    directGrantsOnly: () => limits.directGrantsOnly,
   })
 }
 
@@ -598,7 +608,10 @@ export async function validateEntry({
     controllerHeadCache: judging.controllerHeadCache ?? createControllerHeadCache(),
   }
   await validateBoundLeaf({ group, leaf, previous, welcome: false, judging })
-  if (judging.mode === 'admit')
+  const leaseDeferred =
+    judging.deferredMembers?.has('primary') === true &&
+    identity(leafFacts(leaf)).controller?.member != null
+  if (judging.mode === 'admit' && !leaseDeferred)
     await checkAdmissionExpiry({
       group,
       leaf: leafFacts(leaf),
@@ -649,6 +662,7 @@ async function checkSurvivors({
 }: CheckSurvivorsParams): Promise<void> {
   const denied = denySetOf(registry)
   const controller = group.anchor.controller
+  const { directGrantsOnly } = bindingLimitsOf(group.anchor)
   const options = {
     controllerHeadCache: policy?.controllerHeadCache ?? createControllerHeadCache(),
     resolveControllerChain: group.resolveControllerChain,
@@ -675,6 +689,7 @@ async function checkSurvivors({
       binding.member != null || binding.capabilityDigest == null
         ? undefined
         : readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
+    if (directGrantsOnly) assertDirectGrant({ binding, tokens })
     if (
       payload?.capDigest != null &&
       denied.has(normalizeDID(payload.iss)) &&
@@ -1234,11 +1249,16 @@ export type AssertRecoveryBindingParams = YieldOptions & {
   group: GroupHandle
   identity: MLSIdentity
   controller: ControllerBinding
+  deferMissingMember?: boolean
 }
 
 /** @internal */
-export async function assertRecoveryBinding(params: AssertRecoveryBindingParams): Promise<void> {
+export async function assertRecoveryBinding(
+  params: AssertRecoveryBindingParams,
+): Promise<{ deferred: boolean }> {
+  const deferredMembers = params.deferMissingMember === true ? new Set<DeferredMember>() : undefined
   const { group, identity: ownIdentity, controller } = params
+  const controllerHeadCache = createControllerHeadCache()
   const tokens: TokenLookup = {
     held: group.tokenLookup().held,
     carried: tokenSetOf(params.capabilityTokens ?? []),
@@ -1267,27 +1287,32 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
       stage: 'full',
       mode: 'admit',
       yield: params.yield,
+      controllerHeadCache,
+      ...(deferredMembers == null ? {} : { deferredMembers }),
     },
   })
+  const deferred = deferredMembers != null && deferredMembers.size > 0
   const tree = preview()
   const controllerID = group.anchor.controller
-  if (controllerID == null) return
+  if (controllerID == null) return { deferred }
   if (
+    deferredMembers?.has('primary') !== true &&
     (await attestedTreeTime({
       tree: tree,
       tokens,
       registry: group.registry,
       controllerID,
+      controllerHeadCache,
       resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: params.yield,
     })) <
-    (await treeTime({
-      group,
-      controllerID,
-      registry: group.registry,
-      options: { tokens, yield: params.yield },
-    }))
+      (await treeTime({
+        group,
+        controllerID,
+        registry: group.registry,
+        options: { tokens, yield: params.yield },
+      }))
   )
     throw new RevokeProofError('effects-mismatch')
   const ledger = group.ledger.map(({ verified }) => verified)
@@ -1300,4 +1325,50 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     size > historySize({ tree: treeView(engineStateFor(group)), entries: ledger })
   )
     throw new LeafBindingError('history-horizon')
+  return { deferred }
+}
+
+export type AssertSuccessorBindingParams = {
+  capabilityTokens: Array<string>
+  group: GroupHandle
+  identity: MLSIdentity
+  controller: ControllerBinding
+}
+
+/** @internal */
+export function assertSuccessorBinding({
+  capabilityTokens,
+  group,
+  identity: ownIdentity,
+  controller,
+}: AssertSuccessorBindingParams): void {
+  const tokens: TokenLookup = {
+    held: group.tokenLookup().held,
+    carried: tokenSetOf(capabilityTokens),
+  }
+  const index = group.findMemberLeafIndex(normalizeDID(ownIdentity.id))
+  if (index == null) throw new LeafBindingError('identity-change')
+  const { old, leaf } = candidateIdentity({
+    state: engineStateFor(group),
+    index,
+    identity: ownIdentity,
+    controller,
+  })
+  assertSuccessor({ tokens, group, leaf: leafFacts(leaf), previous: leafFacts(old) })
+}
+
+export type RecordedController = { head: ControllerHeadRef | null; generation: number }
+
+export async function recordedController(group: GroupHandle): Promise<RecordedController | null> {
+  if (group.anchor.controller == null) return null
+  const controller = normalizeDID(group.anchor.controller)
+  const projection = group.registry.controllers.get(controller)
+  const genFloor = projection?.genFloor ?? 0
+  const last = projection?.recordedLog?.chain.at(-1)?.event
+  const folded = await projectionFold({ controller, projection, options: { crypto: group.crypto } })
+  if (last == null || !folded?.ok) return { head: null, generation: genFloor }
+  return {
+    head: { sequence: last.s, digest: digestOf(last) },
+    generation: Math.max(folded.head.gen, genFloor),
+  }
 }

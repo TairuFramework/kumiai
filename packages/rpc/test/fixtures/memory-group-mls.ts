@@ -53,6 +53,7 @@ export type MemoryGroupMLS = GroupMLS & {
   adopt: (commit: Uint8Array) => void
   evict: (did: string) => void
   failNextRecoveryAdopt: () => void
+  refuseNextRecoveryAdopt: () => void
 }
 
 export type MemoryRecoveryBinding = {
@@ -585,6 +586,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     }
   }
   let failRecoveryAdopt = false
+  let refuseRecoveryAdopt = false
   let binding = options.binding
   let preparedBinding = binding
   let prepared = false
@@ -900,6 +902,9 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     failNextRecoveryAdopt() {
       failRecoveryAdopt = true
     },
+    refuseNextRecoveryAdopt() {
+      refuseRecoveryAdopt = true
+    },
     buildCommit(
       tokens: Array<string> = [],
       options: { adds?: Array<string>; removes?: Array<string> } = {},
@@ -1075,7 +1080,12 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
         return { advanced: false, epochBefore: epoch, epochAfter: epoch }
       }
       if (localDID != null && parsed.committerDID === localDID) {
-        return { advanced: false, epochBefore: epoch, epochAfter: epoch }
+        return {
+          advanced: false,
+          epochBefore: epoch,
+          epochAfter: epoch,
+          refusal: 'invalid' as const,
+        }
       }
       if (!acceptsCommitter(parsed.committerDID)) {
         return {
@@ -1345,6 +1355,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
         const candidateBindingID =
           candidateBinding == null ? undefined : bindingID(candidateBinding)
         let accepted = false
+        let refused = false
         let tuple: { position: string; commitDigest: string; tag: string } | undefined
         const commit = encodeMemoryCommit({
           epoch: info.epoch,
@@ -1471,10 +1482,18 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           onAccepted: async () => {
             close()
             if (accepted) return
-            if (failRecoveryAdopt) {
+            if (!refused && failRecoveryAdopt) {
               failRecoveryAdopt = false
               throw new Error('the process died in the acceptance window')
             }
+            if (!refused && refuseRecoveryAdopt) {
+              refuseRecoveryAdopt = false
+              refused = true
+            }
+            if (refused)
+              throw HubChainErrors.create('RECOVERY_CANDIDATE_REFUSED', {
+                message: 'the host refused this recovery for good',
+              })
             ledger = []
             ledgerHead = info.head
             if (info.attested != null && options.creatorDID != null) {

@@ -216,7 +216,11 @@ test.each(['aud', 'cnf'] as const)('holderGrantMustNameLeafKey: %s', async (clai
   )
   await expect(
     verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential: makeMLSCredential({
         identity: f.device,
         controller: { ...f.evidenced, holderGrantDigest: rememberToken(holderGrant) },
@@ -266,7 +270,11 @@ test('directCLeafUnchanged', async () => {
   const credential = makeMLSCredential({ identity: f.device, controller: binding })
   await expect(
     verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential,
       signaturePublicKey: f.device.writeKey.publicKey,
     }),
@@ -301,7 +309,11 @@ test.each(['signature', 'issuer', 'subject', 'chain', 'permission', 'lifetime'] 
     }
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: makeMLSCredential({
           identity: f.device,
           controller: { ...f.evidenced, holderGrantDigest: rememberToken(holderGrant) },
@@ -633,6 +645,7 @@ async function memberHolderFixture() {
     log: epoch.log,
   })
   const deps: DIDAuthenticationDependencies = {
+    directGrantsOnly: () => false,
     resolveControllerChain: fixtureResolveControllerChain,
     tokens: fixtureLookup,
     judging: () => ({ registry, stage: 'full' as const, mode: 'admit' as const }),

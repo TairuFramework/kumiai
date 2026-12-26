@@ -24,6 +24,7 @@ function admissionsOf(entries: Array<RosterEntry>): Array<string> {
 
 type ResolveAnchorRotationParams = {
   port: GroupMLS
+  record?: PendingAnchorRotation
   knownUnlanded?: boolean
   initial?: boolean
   landed?: boolean
@@ -67,11 +68,17 @@ export type ReleaseUnlandedParams = {
   advance: string
 }
 
+export type ResolveRefusedParams = {
+  port: GroupMLS
+  advance: string
+}
+
 export type AnchorRotation = {
   finishSealBarrier: () => void
   captureAnchor: (advance?: string) => Promise<void>
   resolveAnchorRotation: (params: ResolveAnchorRotationParams) => Promise<void>
   releaseUnlanded: (params: ReleaseUnlandedParams) => Promise<void>
+  resolveRefused: (params: ResolveRefusedParams) => Promise<void>
   advanceHandle: <TResult>(params: AdvanceHandleParams<TResult>) => Promise<TResult>
 }
 
@@ -136,8 +143,8 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
 
   const resolveAnchorRotation = async (params: ResolveAnchorRotationParams): Promise<void> => {
     const { port, knownUnlanded = false, initial = false, landed = false } = params
-    const record = state.anchorPending
-    if (record == null) return
+    if (state.anchorPending == null) return
+    const record = params.record ?? state.anchorPending
     const epoch = await port.readEpoch()
     assertLive()
     const sameNumber = record.epochAfter === record.epochBefore
@@ -183,6 +190,24 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     const epoch = await port.readEpoch()
     assertLive()
     if (epoch !== record.epochBefore || state.anchorPending !== record) return
+    state.anchorPending = undefined
+    state.sealError = undefined
+    finishSealBarrier()
+  }
+
+  const resolveRefused = async ({ port, advance }: ResolveRefusedParams): Promise<void> => {
+    const record = state.anchorPending
+    if (state.anchorRecoveryPending || record?.advance !== advance) return
+    const epoch = await port.readEpoch()
+    assertLive()
+    if (epoch !== record.epochBefore) {
+      await resolveAnchorRotation({ port, knownUnlanded: true })
+      return
+    }
+    const captured = state.anchor
+    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured }) })
+    assertLive()
+    if (state.anchorPending !== record) return
     state.anchorPending = undefined
     state.sealError = undefined
     finishSealBarrier()
@@ -237,14 +262,17 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
               ? { cursor: { from: commitCursor.readPosition(), to: floorPosition } }
               : {}),
           }
-    const captured = state.anchor
-    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured, pending: record }) })
-    assertLive()
-    state.anchorPending = record
-    if (state.sealBarrier == null)
-      state.sealBarrier = new Promise<void>((resolve) => {
-        state.releaseSealBarrier = resolve
-      })
+    const keepsEarlier = confirmedRecovery && pending != null && !retry
+    if (!keepsEarlier) {
+      const captured = state.anchor
+      await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured, pending: record }) })
+      assertLive()
+      state.anchorPending = record
+      if (state.sealBarrier == null)
+        state.sealBarrier = new Promise<void>((resolve) => {
+          state.releaseSealBarrier = resolve
+        })
+    }
     const observe = async (): Promise<void> => {
       const epoch = await port.readEpoch()
       const roster = (await port.rosterEntries()).map((entry) => normalizeDID(entry.did))
@@ -261,16 +289,16 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
       if (state.hubIdentity == null && floorPosition != null)
         await commitCursor.saveCommitCursor(floorPosition)
       await observe()
-      await resolveAnchorRotation({ port, knownUnlanded: true, landed: true })
+      await resolveAnchorRotation({ port, record, knownUnlanded: true, landed: true })
       if (confirmedRecovery && state.anchorPending == null) state.anchorRecoveryPending = false
       await owed.settleHeldEntries({ port })
       return advanced
     } catch (error) {
       try {
         await observe()
-        await resolveAnchorRotation({ port })
+        await resolveAnchorRotation({ port, record })
       } catch {}
-      if (state.anchorPending != null) {
+      if (state.anchorPending != null && !keepsEarlier) {
         state.sealError = new Error('app anchor unavailable after failed epoch advance', {
           cause: error,
         })
@@ -286,6 +314,7 @@ export function createAnchorRotation(params: AnchorRotationParams): AnchorRotati
     captureAnchor,
     resolveAnchorRotation,
     releaseUnlanded,
+    resolveRefused,
     advanceHandle,
   }
 }

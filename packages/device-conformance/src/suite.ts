@@ -95,6 +95,9 @@ export function testDeviceStorageConformance<TScope>(
         put: async (p) => (await g()).commitJournal.put(p),
         markAccepted: async (p) => (await g()).commitJournal.markAccepted(p),
         clear: async (p) => (await g()).commitJournal.clear(p),
+        listRefused: async () => (await g()).commitJournal.listRefused(),
+        acceptRefused: async (p) => (await g()).commitJournal.acceptRefused(p),
+        forgetRefused: async () => (await g()).commitJournal.forgetRefused(),
       }
     },
   })

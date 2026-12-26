@@ -38,7 +38,7 @@ const commitRecordSchema = {
   type: 'object',
   properties: {
     version: { const: 1 },
-    kind: { enum: ['ledger', 'invite', 'remove'] },
+    kind: { enum: ['ledger', 'invite', 'remove', 'renew'] },
     added: stringsSchema,
     removed: stringsSchema,
     knownRoles: { type: 'object', additionalProperties: stringsSchema },

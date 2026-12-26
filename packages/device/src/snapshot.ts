@@ -1,12 +1,8 @@
 import { normalizeDID } from '@kokuin/token'
 import type { GroupHandle, GroupMember, GroupPermission, VerifiedLedgerEntry } from '@kumiai/mls'
-import { readGroupAnchor } from '@kumiai/mls'
-import type { ControlSnapshot } from '@kumiai/mls-rpc'
+import { type RecoverySnapshot, recoverySnapshotOf } from '@kumiai/mls-rpc'
 
-export type GroupSnapshot = ControlSnapshot & {
-  groupID: string
-  epoch: number
-  members: Array<GroupMember>
+export type GroupSnapshot = RecoverySnapshot & {
   ownDID: string | null
   removedDIDs: Set<string>
 }
@@ -24,37 +20,12 @@ export type SnapshotChange = {
 }
 
 export function snapshotOf(handle: GroupHandle): GroupSnapshot {
-  const members = handle.listMembers()
-  return structuredClone({
-    groupID: handle.groupID,
-    epoch: Number(handle.epoch),
-    ownDID: members.find((member) => member.leafIndex === handle.ownLeafIndex)?.id ?? null,
-    members,
-    anchor: readGroupAnchor(handle),
-    capabilityTokens: new Map(handle.capabilityTokens),
-    roster: { roles: new Map(handle.roster.roles) },
-    hub: handle.hub,
-    ledger: [...handle.ledger],
-    bindings: new Map(
-      members.flatMap((member) => {
-        const did = normalizeDID(member.id)
-        const binding = handle.bindingOfDID(did)
-        return binding == null ? [] : [[did, binding] as const]
-      }),
-    ),
+  const snapshot = recoverySnapshotOf(handle)
+  return {
+    ...snapshot,
+    ownDID: snapshot.members.find((member) => member.leafIndex === handle.ownLeafIndex)?.id ?? null,
     removedDIDs: new Set(handle.removedDIDs),
-    revokedDIDs: new Set(handle.revokedDevices().map(({ device }) => normalizeDID(device))),
-    terminalRevokedDIDs: new Set(
-      [...handle.registry.devices]
-        .filter(
-          ([, record]) =>
-            record.status === 'revoked' &&
-            (record.reason !== 'reset' || record.cascadedFrom != null),
-        )
-        .map(([did]) => normalizeDID(did)),
-    ),
-    memberLongForms: new Map(members.map((member) => [normalizeDID(member.id), member.longForm])),
-  })
+  }
 }
 
 export type CompareSnapshotsParams = { before: GroupSnapshot; after: GroupSnapshot }

@@ -11,7 +11,7 @@ import { toB64 } from '@sozai/codec'
 import { CodedError } from '@sozai/error'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 
-import { encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.js'
+import { bindingLimitsOf, encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.js'
 import {
   advanceTokenSet,
   citedTokenDigests,
@@ -686,10 +686,7 @@ export class GroupHandle {
         stage: 'full',
         mode: 'admit',
       })
-      denyHolder.leafLifetime =
-        anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400)
-      denyHolder.trustedGrantLifetime =
-        anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000)
+      denyHolder.limits = bindingLimitsOf(anchor)
     }
     EMITTERS.set(this, params.events ?? new EventEmitter<GroupHandleEvents>())
     this.#pendingControlEvents = params.speculative ? [] : undefined
@@ -1963,6 +1960,7 @@ export class GroupHandle {
       }
       let result: ProcessedFrame
       const verifiedBindings = new Map<string, LeafBinding>()
+      const limits = bindingLimitsOf(this.#anchor)
       try {
         result = await processFrame({
           state: this.#checkpoint.state,
@@ -1983,14 +1981,9 @@ export class GroupHandle {
                   mode: retained ? 'retain' : 'admit',
                 }),
                 mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
-                leafLifetime: () =>
-                  this.#anchor.controller == null
-                    ? undefined
-                    : (this.#anchor.leafLifetime ?? 86_400),
-                trustedGrantLifetime: () =>
-                  this.#anchor.controller == null
-                    ? undefined
-                    : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
+                leafLifetime: () => limits.leafLifetime,
+                trustedGrantLifetime: () => limits.trustedGrantLifetime,
+                directGrantsOnly: () => limits.directGrantsOnly,
               })
               if (item.leaf.identity != null) {
                 const parsed = parseMLSCredentialIdentity(item.leaf.identity)

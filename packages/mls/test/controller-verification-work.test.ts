@@ -242,6 +242,7 @@ test('candidate denials are applied after the same operation has verified the lo
     signaturePublicKey: leaf.deviceKey,
     deps: {
       ...options,
+      directGrantsOnly: () => false,
       tokens: fixtureLookup,
       judging: () => ({ registry, stage: 'full' as const, mode: 'admit' as const }),
     },
