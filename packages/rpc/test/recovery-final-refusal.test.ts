@@ -222,6 +222,12 @@ describe('a final refusal without a hub anchor', { concurrent: false }, () => {
   test('a recovery installed at the current epoch is finished after a crash', async () => {
     const s = await prepareRefusedRecovery({ epoch: 2 })
     const device = s.start()
+    const read = device.mls.recoveryInstallState.bind(device.mls)
+    let stopped = false
+    device.mls.recoveryInstallState = async (query) => {
+      if (stopped) throw new Error('stopped after the install')
+      return read(query)
+    }
     const apply = device.mls.applyRecovery.bind(device.mls)
     device.mls.applyRecovery = async (params) => {
       const pending = await apply(params)
@@ -230,6 +236,7 @@ describe('a final refusal without a hub anchor', { concurrent: false }, () => {
         ...pending,
         onAccepted: async () => {
           await pending.onAccepted()
+          stopped = true
           throw new Error('stopped after the install')
         },
       }

@@ -660,3 +660,82 @@ test('recovery adoption waits for an in-flight walker advance', async () => {
   expect(f.applied).toEqual([winner])
   expect(f.mls.snapshot()).toEqual(installed)
 })
+
+test.each([false, true])(
+  'an install found at a later epoch is closed: restart %s',
+  async (restart) => {
+    const f = await recoveryFlowFixture()
+    f.hooks.prepare = async () => {
+      throw new Error('stopped after install')
+    }
+    await expect(f.flow.attempt(f.candidate)).rejects.toThrow('stopped after install')
+    f.hooks.prepare = async () => {}
+    const current = restart ? f.reopen() : f
+    current.params.isAnchorRecoveryNeeded = () => true
+    vi.spyOn(current.mls, 'recoveryInstallState').mockResolvedValue({ kind: 'overtaken' })
+    const position = await current.proofs.position()
+    vi.spyOn(current.proofs, 'position').mockResolvedValue({
+      ...position,
+      epoch: position.epoch + 1,
+    })
+    const replaced = vi.spyOn(current.walker, 'replaceAfterRecovery').mockResolvedValue(undefined)
+    const before = f.order.length
+    expect(await current.flow.resume()).toBe(false)
+    expect(replaced).toHaveBeenCalledWith({ ...position, epoch: position.epoch + 1 })
+    expect(f.journal.record()).toBeNull()
+    expect(await f.journal.abandoned()).toEqual([])
+    expect(f.order.slice(before)).not.toContain('prove')
+    expect(f.freshRequests).toHaveLength(1)
+  },
+)
+
+test('an uncertain absence after restart preserves the need for an anchor recovery', async () => {
+  const f = await recoveryFlowFixture()
+  f.hooks.prepare = async () => {
+    throw new Error('Stopped after install')
+  }
+  await expect(f.flow.attempt(f.candidate)).rejects.toThrow('Stopped after install')
+  f.hooks.prepare = async () => {}
+  const current = f.reopen()
+  vi.spyOn(current.mls, 'recoveryInstallState').mockResolvedValue({
+    kind: 'absent',
+    isCertain: false,
+  })
+  const reconcile = vi.spyOn(current.params, 'reconcileIntent')
+  expect(await current.flow.resume()).toBe(false)
+  expect(reconcile).toHaveBeenCalled()
+  expect(f.journal.record()).toBeNull()
+  expect(await f.journal.abandoned()).toEqual([])
+  expect(f.freshRequests).toHaveLength(1)
+  expect(f.savedSlot().pending).toMatchObject({ recovery: true })
+  expect(f.reopen().params.isAnchorRecoveryNeeded()).toBe(true)
+})
+
+test.each([false, true])(
+  'an uncertain install keeps its journal until the anchor requirement is stored: applied %s',
+  async (applied) => {
+    const f = await recoveryFlowFixture()
+    f.hooks.prepare = async () => {
+      throw new Error('Stopped after install')
+    }
+    await expect(f.flow.attempt(f.candidate)).rejects.toThrow('Stopped after install')
+    f.hooks.prepare = async () => {}
+    const current = f.reopen()
+    vi.spyOn(current.mls, 'recoveryInstallState').mockResolvedValue({
+      kind: 'absent',
+      isCertain: false,
+    })
+    const requireAnchor = current.params.requireAnchorRecovery
+    current.params.requireAnchorRecovery = async (record) => {
+      if (applied) await requireAnchor(record)
+      throw new Error('Anchor requirement unavailable')
+    }
+    await expect(current.flow.resume()).rejects.toThrow('Anchor requirement unavailable')
+    expect(f.journal.record()).not.toBeNull()
+    expect(f.freshRequests).toHaveLength(0)
+    current.params.requireAnchorRecovery = requireAnchor
+    expect(await current.flow.resume()).toBe(false)
+    expect(f.savedSlot().pending).toMatchObject({ recovery: true })
+    expect(f.journal.record()).toBeNull()
+  },
+)

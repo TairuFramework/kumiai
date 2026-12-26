@@ -1,5 +1,6 @@
 import {
   MLSErrors,
+  readGroupStateSummary,
   restoreGroupState,
   restoreGroupStateForDeletion,
   serializeGroupState,
@@ -252,7 +253,6 @@ export class RegistryLifecycle<TScope> {
     const { groupID, handle, scope, replace } = params
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     restrictSender(handle)
-    const serialized = serializeGroupState(handle)
     const { row, restored } = await this.loadRow({
       scope,
       groupID,
@@ -262,6 +262,11 @@ export class RegistryLifecycle<TScope> {
     if (row != null && !row.deleted && replace !== true) {
       throw new Error(`GroupHandleRegistry.seed: handle already stored for group ${groupID}`)
     }
+    const seeded = handle.clone()
+    seeded.retainRecoveryReceipts(
+      row != null && !row.deleted ? readGroupStateSummary(row.serialized).recoveryReceipts : [],
+    )
+    const serialized = serializeGroupState(seeded)
     if (row != null && !row.deleted && storedEpoch(row) >= serialized.epoch) {
       throw new GroupHandleConflictError(groupID)
     }
@@ -287,7 +292,7 @@ export class RegistryLifecycle<TScope> {
           intent = {
             adoption: { revoked: [], beacons: [] },
             scope,
-            handle,
+            handle: seeded,
             epoch: serialized.epoch,
             version: nextVersion,
             deleted: false,
@@ -303,6 +308,7 @@ export class RegistryLifecycle<TScope> {
             let displaced = false
             if (intent?.invalid) this.#params.facade.invalidate(groupID)
             else if (intent?.written && !intent.deleted) {
+              handle.retainRecoveryReceipts(seeded.recoveryReceipts)
               if (displacing) {
                 displace()
                 displaced = true
@@ -343,6 +349,7 @@ export class RegistryLifecycle<TScope> {
 
     if (intent == null)
       this.#params.core.scopes.onCommit(scope, () => {
+        handle.retainRecoveryReceipts(seeded.recoveryReceipts)
         if (displacing) displace()
         this.#params.snapshots.publishCommitted(groupID, {
           handle,

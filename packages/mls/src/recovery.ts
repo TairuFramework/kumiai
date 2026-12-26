@@ -96,6 +96,7 @@ const LEDGER_REPLY: SealedReplyKind = {
 }
 
 export type RecoveryRequest = {
+  asksEveryone?: true
   type: typeof RECOVERY_REQUEST_TYPE
   groupID: string
   requestID: string
@@ -104,6 +105,7 @@ export type RecoveryRequest = {
 }
 
 export type VerifiedRecoveryRequest = {
+  asksEveryone?: true
   requesterDID: string
   groupID: string
   requestID: string
@@ -297,6 +299,7 @@ export async function verifyRecoveryRequest({
 
   const { iss, type, groupID, requestID, ephemeralKey } = verified.payload
   if (
+    (verified.payload.asksEveryone !== undefined && verified.payload.asksEveryone !== true) ||
     type !== RECOVERY_REQUEST_TYPE ||
     typeof groupID !== 'string' ||
     typeof requestID !== 'string' ||
@@ -340,10 +343,18 @@ export async function verifyRecoveryRequest({
     })
     throw error
   }
-  return { requesterDID: normalizeDID(iss), groupID, requestID, ephemeralPublicKey, delegateKey }
+  return {
+    requesterDID: normalizeDID(iss),
+    groupID,
+    requestID,
+    ephemeralPublicKey,
+    delegateKey,
+    ...(verified.payload.asksEveryone === true ? { asksEveryone: true as const } : {}),
+  }
 }
 
 export type CreateRecoveryRequestParams = {
+  asksEveryone?: true
   group: GroupHandle
   identity: SigningIdentity
   requestID: string
@@ -373,6 +384,7 @@ export async function createRecoveryRequest(
   const signed = await authorityIdentity(identity).signAuthorityToken<RecoveryRequest>({
     payload: {
       type: RECOVERY_REQUEST_TYPE,
+      ...(params.asksEveryone === true ? { asksEveryone: true as const } : {}),
       groupID: group.groupID,
       requestID,
       ephemeralKey: encodeMultibase(ephemeralPublicKey),

@@ -10,7 +10,12 @@ import { createHubLike } from '@kumiai/hub-client'
 import * as mls from '@kumiai/mls'
 import { signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
-import { decodeHandshakeFrame, HANDSHAKE_KIND } from '@kumiai/rpc'
+import {
+  decodeHandshakeFrame,
+  decodeRecoveryReply,
+  decodeRecoveryRequest,
+  HANDSHAKE_KIND,
+} from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -547,4 +552,139 @@ test('an anchored group is active only while its hub connection is', async () =>
   await vi.waitFor(() => expect(b.health().activation).toBe('pending'), { timeout: 10_000 })
   await connection.goOnline()
   await vi.waitFor(() => expect(b.health().activation).toBe('active'), { timeout: 20_000 })
+}, 60_000)
+
+test('anchored devices recover when a permanently outdated helper is always first', async () => {
+  const f = await fixture(true)
+  const carolIdentity = await deviceIdentity()
+  const carol = await createDevice({
+    ...f.common,
+    identity: carolIdentity,
+    storage: await createMemoryDeviceWorld().open(),
+    hubs: createHubRegistry({
+      create: (params) => createHubLike({ ...params, pacer: { acquire: async () => {} } }),
+    }),
+  })
+  cleanup.push(() => carol.dispose())
+  const c = await carol.join(
+    await f.b.invite((await carol.prepareJoin()).request, { permission: 'admin' }),
+  )
+  const joinedEpoch = (await c.snapshot()).epoch
+  await expect.poll(async () => (await f.a.snapshot()).epoch).toBe(joinedEpoch)
+  await expect.poll(async () => (await f.b.snapshot()).epoch).toBe(joinedEpoch)
+  const outdatedEpoch = (await f.a.snapshot()).epoch
+  await f.alice.dispose()
+  for (let index = 0; index < 3; index++) {
+    const token = await signLedgerEntry({
+      identity: f.bobIdentity,
+      entry: { type: 'app.value', groupID: f.a.id, subject: f.bobIdentity.id, value: index },
+    })
+    await f.b.commitLedger({ tokens: [token] })
+  }
+  await expect.poll(async () => (await c.snapshot()).epoch).toBe((await f.b.snapshot()).epoch)
+  expect((await c.snapshot()).epoch).toBeGreaterThan(outdatedEpoch + 1)
+  const jitter = vi.spyOn(Math, 'random').mockReturnValue(0)
+  const handshake = (payload: Uint8Array) => {
+    try {
+      return decodeHandshakeFrame(payload)
+    } catch {
+      return null
+    }
+  }
+  const stale = await createDevice({
+    ...f.common,
+    identity: f.aliceIdentity,
+    storage: f.aliceStorage,
+    hubs: createHubRegistry({
+      create: (params) => {
+        const hub = createHubLike({ ...params, pacer: { acquire: async () => {} } })
+        const fetch = hub.fetchTopic.bind(hub)
+        hub.fetchTopic = async (request) => ({ ...(await fetch(request)), messages: [] })
+        const receive = hub.receive.bind(hub)
+        hub.receive = (request) => {
+          const subscription = receive(request)
+          return {
+            ...subscription,
+            async *[Symbol.asyncIterator]() {
+              for await (const message of subscription) {
+                if (message.transition != null) continue
+                const frame = handshake(message.payload)
+                if (
+                  frame?.kind !== HANDSHAKE_KIND.recoveryReply &&
+                  frame?.kind !== HANDSHAKE_KIND.recoveryVerdict
+                )
+                  yield message
+              }
+            },
+          }
+        }
+        return hub
+      },
+    }),
+  })
+  cleanup.push(() => stale.dispose())
+  const a = stale.group(f.a.id)
+  if (a == null) throw new Error('Missing outdated group')
+  await vi.waitFor(() => expect(a.health().running).toBe(true), { timeout: 10_000 })
+  const firsts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
+  const replyOrder = new Map<string, Array<string>>()
+  const gate = (requestID: string) => {
+    let held = firsts.get(requestID)
+    if (held == null) {
+      held = Promise.withResolvers<void>()
+      firsts.set(requestID, held)
+    }
+    return held
+  }
+  const publish = f.wire.store.publish.bind(f.wire.store)
+  const publication = vi.spyOn(f.wire.store, 'publish').mockImplementation(async (params) => {
+    const frame = handshake(params.payload)
+    const reply =
+      frame?.kind === HANDSHAKE_KIND.recoveryReply ? decodeRecoveryReply(frame.payload) : null
+    if (reply != null && params.senderDID === f.bobIdentity.id) await gate(reply.requestID).promise
+    const result = await publish(params)
+    if (reply != null) {
+      replyOrder.set(reply.requestID, [
+        ...(replyOrder.get(reply.requestID) ?? []),
+        params.senderDID,
+      ])
+      if (params.senderDID === f.aliceIdentity.id) gate(reply.requestID).resolve()
+    }
+    return result
+  })
+  cleanup.push(async () => {
+    for (const first of firsts.values()) first.resolve()
+    publication.mockRestore()
+    jitter.mockRestore()
+  })
+  const before = f.wire.publicationAttempts.length
+  expect(await c.recover()).toHaveProperty('advanced', true)
+  const traffic = f.wire.publicationAttempts
+    .slice(before)
+    .filter(({ senderDID }) => senderDID === carolIdentity.id)
+  const requests = traffic.flatMap(({ payload }) => {
+    const frame = handshake(payload)
+    return frame?.kind === HANDSHAKE_KIND.recoveryRequest
+      ? [decodeRecoveryRequest(frame.payload)]
+      : []
+  })
+  expect(requests).toHaveLength(2)
+  for (const [index, request] of requests.entries()) {
+    if (request == null) throw new Error('Missing request')
+    const verified = await mls.verifyRecoveryRequest({
+      token: new TextDecoder().decode(request.request),
+    })
+    expect(verified.asksEveryone).toBe(index === 0 ? undefined : true)
+    expect(replyOrder.get(request.requestID)?.[0]).toBe(f.aliceIdentity.id)
+  }
+  expect(
+    traffic.filter(({ payload }) => handshake(payload)?.kind === HANDSHAKE_KIND.commit),
+  ).toHaveLength(1)
+  expect((await a.snapshot()).epoch).toBe(outdatedEpoch)
+  expect(carol.failedGroups()).toEqual([])
+  const received = f.received.mock.calls.length
+  await c.protocol('app').dispatch('ping')
+  await vi.waitFor(() => expect(f.received.mock.calls.length).toBeGreaterThan(received), {
+    timeout: 10_000,
+  })
 }, 60_000)

@@ -193,111 +193,117 @@ testPendingGroupCryptoConformance({
   },
 })
 
-testGroupMLSConformance({
-  overCapHandover: true,
-  createBoundAdmission: (binding) =>
-    createRealBoundAdmission(async (member) => {
-      const host = await createTransactionalAccess({
-        member,
-        store: createTransactionalStore(member.handle),
-      })
-      return host.access
-    }, binding),
-  createBoundRecovery: (binding, hub) =>
-    createRealBoundRecovery({
-      makeAccess: async (member) => {
+for (const withPolicy of [false, true])
+  testGroupMLSConformance({
+    lowerEpochRecovery: 'installs',
+    overCapHandover: true,
+    createBoundAdmission: (binding) =>
+      createRealBoundAdmission(async (member) => {
         const host = await createTransactionalAccess({
           member,
           store: createTransactionalStore(member.handle),
         })
         return host.access
-      },
-      options: {},
-      bindingKind: binding,
-      hub,
-    }),
-  label: 'createGroupMLS over a transactional HandleAccess',
-  createGroup: async ({ size, id, hub }) => {
-    const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
-    const group = await createRealGroupFactory(createLedgerEntrySlot, { hub, committerIdentity })(
-      size,
-      `tx-mls-conformance-${id}`,
-    )
-    let hintOffset = 0
-    const hosts = await Promise.all(
-      group.members.map((member) =>
-        createTransactionalAccess({ member, store: createTransactionalStore(member.handle) }),
-      ),
-    )
-    return {
-      groupID: group.committer.handle.groupID,
-      withoutDelegate: (request) => {
-        const member = group.members[1]
-        if (member == null) throw new Error('Missing requester')
-        return withoutRecoveryDelegate(request, member.identity)
-      },
-      sealVerdictPayload: async ({ member: index, request, verdict }) => {
-        const member = group.members[index]
-        if (member == null) throw new Error('missing member')
-        return await sealRealRecoveryVerdict({ member, request, verdict })
-      },
-      setEpochHintOffset: (offset) => {
-        hintOffset = offset
-      },
-      committerDID: group.committer.identity.id,
-      members: group.members.map((member, index) => {
-        const host = hosts[index]
-        if (host == null) throw new Error('missing host')
-        return {
-          did: member.identity.id,
-          hubEpochKey: () => createGroupCrypto({ access: host.access }).hubEpochKey(),
-          mls: createGroupMLS({
-            access: hinted(host.access, () => hintOffset),
-            identity: member.identity,
-            entrySlot: member.slot,
-          }),
-        }
+      }, binding),
+    createBoundRecovery: (binding, hub) =>
+      createRealBoundRecovery({
+        recoveryPolicy: withPolicy ? { authorizeRequester: async () => true } : undefined,
+        makeAccess: async (member) => {
+          const host = await createTransactionalAccess({
+            member,
+            store: createTransactionalStore(member.handle),
+          })
+          return host.access
+        },
+        options: {},
+        bindingKind: binding,
+        hub,
       }),
-      buildHubHandover: createHubHandoverBuilder(group),
-      buildOverCapHandover: createOverCapHandoverBuilder(group),
-      buildCommit: async (options) => {
-        const parent = group.committer.handle
-        const commit = await buildRealCommit(group, options ?? {})
-        const pending = withRotationSigner({
-          parent,
-          child: group.committer.handle,
-          pending: {
-            commit,
-            tokens: [],
-            bodies: [],
-            kind: options?.removes == null ? 'invite' : 'remove',
-            journal: commit,
-            onAccepted: async () => {},
-          },
-        })
-        return {
-          ...pending,
-          ...(hub != null && {
-            transition: await createConformanceTransition({
-              parent,
-              pending,
-              committerDID: group.committer.identity.id,
-              ...(options?.topicID == null ? {} : { topicID: options?.topicID }),
-              ...(options?.delegated === true
-                ? { delegatedRequesterDID: committerIdentity?.longForm }
-                : {}),
+    label: withPolicy
+      ? 'createGroupMLS with requester policy over a transactional HandleAccess'
+      : 'createGroupMLS over a transactional HandleAccess',
+    createGroup: async ({ size, id, hub }) => {
+      const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
+      const group = await createRealGroupFactory(createLedgerEntrySlot, { hub, committerIdentity })(
+        size,
+        `tx-mls-conformance-${id}`,
+      )
+      let hintOffset = 0
+      const hosts = await Promise.all(
+        group.members.map((member) =>
+          createTransactionalAccess({ member, store: createTransactionalStore(member.handle) }),
+        ),
+      )
+      return {
+        groupID: group.committer.handle.groupID,
+        withoutDelegate: (request) => {
+          const member = group.members[1]
+          if (member == null) throw new Error('Missing requester')
+          return withoutRecoveryDelegate(request, member.identity)
+        },
+        sealVerdictPayload: async ({ member: index, request, verdict }) => {
+          const member = group.members[index]
+          if (member == null) throw new Error('missing member')
+          return await sealRealRecoveryVerdict({ member, request, verdict })
+        },
+        setEpochHintOffset: (offset) => {
+          hintOffset = offset
+        },
+        committerDID: group.committer.identity.id,
+        members: group.members.map((member, index) => {
+          const host = hosts[index]
+          if (host == null) throw new Error('missing host')
+          return {
+            did: member.identity.id,
+            hubEpochKey: () => createGroupCrypto({ access: host.access }).hubEpochKey(),
+            mls: createGroupMLS({
+              access: hinted(host.access, () => hintOffset),
+              recoveryPolicy: withPolicy ? { authorizeRequester: async () => true } : undefined,
+              identity: member.identity,
+              entrySlot: member.slot,
             }),
-          }),
-          context: {
-            senderDID:
-              options?.delegated === true
-                ? group.committer.identity.longForm
-                : group.committer.identity.id,
-            resolveLedgerEntries: group.resolveLedgerEntries,
-          },
-        }
-      },
-      buildExternalCommit: async (params) => await buildRealExternalCommit(group, params),
-    }
-  },
-})
+          }
+        }),
+        buildHubHandover: createHubHandoverBuilder(group),
+        buildOverCapHandover: createOverCapHandoverBuilder(group),
+        buildCommit: async (options) => {
+          const parent = group.committer.handle
+          const commit = await buildRealCommit(group, options ?? {})
+          const pending = withRotationSigner({
+            parent,
+            child: group.committer.handle,
+            pending: {
+              commit,
+              tokens: [],
+              bodies: [],
+              kind: options?.removes == null ? 'invite' : 'remove',
+              journal: commit,
+              onAccepted: async () => {},
+            },
+          })
+          return {
+            ...pending,
+            ...(hub != null && {
+              transition: await createConformanceTransition({
+                parent,
+                pending,
+                committerDID: group.committer.identity.id,
+                ...(options?.topicID == null ? {} : { topicID: options?.topicID }),
+                ...(options?.delegated === true
+                  ? { delegatedRequesterDID: committerIdentity?.longForm }
+                  : {}),
+              }),
+            }),
+            context: {
+              senderDID:
+                options?.delegated === true
+                  ? group.committer.identity.longForm
+                  : group.committer.identity.id,
+              resolveLedgerEntries: group.resolveLedgerEntries,
+            },
+          }
+        },
+        buildExternalCommit: async (params) => await buildRealExternalCommit(group, params),
+      }
+    },
+  })

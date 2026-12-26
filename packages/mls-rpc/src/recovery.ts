@@ -228,7 +228,15 @@ export function createRecoveryBindingState({
         ? 'ready'
         : 'renewal-required'
     },
-    async join(group: GroupHandle, reply: RecoveryReply) {
+    async join({
+      group,
+      reply,
+      lowestEpoch,
+    }: {
+      group: GroupHandle
+      reply: RecoveryReply
+      lowestEpoch?: number
+    }) {
       const trustedResponders = await readTrustedResponders(group)
       if (trustedResponders?.includes(normalizeDID(reply.signer)) === false) return null
       if (!prepared) {
@@ -248,6 +256,8 @@ export function createRecoveryBindingState({
           resync: true,
           controller,
           beforeBinding: async ({ pending, source }) => {
+            if (lowestEpoch != null && source.epoch + 1n < BigInt(lowestEpoch))
+              throw new Error('Recovery reply is below the lowest installable epoch')
             for (const did of group.removedDIDs) {
               if (!source.removedDIDs.has(did))
                 throw new Error('The recovery reply lacks a known removal')

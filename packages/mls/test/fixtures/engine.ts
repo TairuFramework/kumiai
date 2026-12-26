@@ -34,6 +34,7 @@ import { fixtureLookup } from './capability-tokens.js'
 import { fixtureResolveControllerChain } from './controller-head.js'
 
 export type TestCheckpoint = {
+  recoveryReceipts: Array<Uint8Array>
   state: EngineState
   reservation: HandshakeReservation | null
 }
@@ -67,6 +68,7 @@ export async function restoreFromState(
     capabilityTokens: fixtureLookup().held,
     yield: params.yield,
     state: params.state as EngineState,
+    recoveryReceipts: [],
     reservation: params.reservation,
     credential: params.credential,
     context: nativeContext(
@@ -83,7 +85,8 @@ export async function restoreFromState(
 }
 
 export function constructFromEngine(
-  params: Omit<GroupHandleParams, 'state' | 'context'> & {
+  params: Omit<GroupHandleParams, 'state' | 'context' | 'recoveryReceipts'> & {
+    recoveryReceipts?: Array<Uint8Array>
     state: ClientState
     context: MlsContext
     reservation?: HandshakeReservation | null
@@ -92,6 +95,7 @@ export function constructFromEngine(
   return createGroupHandle({
     resolveControllerChain: fixtureResolveControllerChain,
     capabilityTokens: fixtureLookup().held,
+    recoveryReceipts: [],
     ...params,
     state: params.state as EngineState,
     context: params.context as EngineContext,
@@ -101,8 +105,13 @@ export function constructFromEngine(
 export function encodeEngine(checkpoint: {
   state: ClientState
   reservation: HandshakeReservation | null
+  recoveryReceipts?: Array<Uint8Array>
 }): Uint8Array {
-  return encodeEnvelope({ ...checkpoint, state: checkpoint.state as EngineState })
+  return encodeEnvelope({
+    recoveryReceipts: [],
+    ...checkpoint,
+    state: checkpoint.state as EngineState,
+  })
 }
 
 export function decodeEngine(bytes: Uint8Array): TestCheckpoint | undefined {
@@ -192,6 +201,7 @@ export async function reconstructGroup({
       available: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
     }),
     state,
+    recoveryReceipts: group.recoveryReceipts,
     credential: group.credential,
     context: deriveEngineContext({
       source: handleInternals(group).context(),

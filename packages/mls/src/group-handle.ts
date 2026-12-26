@@ -6,6 +6,7 @@ import {
   normalizeDID,
 } from '@kokuin/token'
 import { createMutex, type Mutex, maybeYield } from '@sozai/async'
+import { equalBytes } from '@sozai/bytes'
 import { LRUCache } from '@sozai/cache'
 import { toB64 } from '@sozai/codec'
 import { CodedError } from '@sozai/error'
@@ -508,6 +509,8 @@ export type GroupHandleParams = CryptoOptions &
     capabilityTokens?: TokenSet
     resolveCarriedTokens?: () => Promise<Array<string>>
     state: EngineState
+    recoveryReceipts: Array<Uint8Array>
+    joinReceipt?: Uint8Array | null
     reservation?: HandshakeReservation | null
     credential: MemberCredential
     context: EngineContext
@@ -590,6 +593,7 @@ export class GroupHandle {
   #capabilityTokens: TokenSet
   #resolveCarriedTokens?: () => Promise<Array<string>>
   #checkpoint: EngineCheckpoint
+  #joinReceipt: Uint8Array | null
   #credential: MemberCredential
   #context: EngineContext
   #resolveControllerChain?: ResolveControllerChain
@@ -613,7 +617,12 @@ export class GroupHandle {
     const params = CONSTRUCTION_PARAMS.get(token)
     if (params == null) throw new Error('Invalid group construction token')
     CONSTRUCTION_PARAMS.delete(token)
-    this.#checkpoint = { state: params.state, reservation: params.reservation ?? null }
+    this.#checkpoint = {
+      state: params.state,
+      reservation: params.reservation ?? null,
+      recoveryReceipts: params.recoveryReceipts.map((receipt) => receipt.slice()),
+    }
+    this.#joinReceipt = params.joinReceipt?.slice() ?? null
     HANDLE_INTERNALS.set(this, {
       checkpoint: () => this.#checkpoint,
       context: () => this.#context,
@@ -692,6 +701,23 @@ export class GroupHandle {
     this.#pendingControlEvents = params.speculative ? [] : undefined
   }
 
+  get joinReceipt(): Uint8Array | null {
+    return this.#joinReceipt?.slice() ?? null
+  }
+
+  get recoveryReceipts(): Array<Uint8Array> {
+    return this.#checkpoint.recoveryReceipts.map((receipt) => receipt.slice())
+  }
+
+  retainRecoveryReceipts(held: Array<Uint8Array>): void {
+    const own = this.#joinReceipt
+    this.#checkpoint.recoveryReceipts = (
+      own != null && !held.some((receipt) => equalBytes(receipt, own)) ? [own, ...held] : held
+    )
+      .slice(0, 16)
+      .map((receipt) => receipt.slice())
+  }
+
   get resolveControllerChain(): ResolveControllerChain | undefined {
     return this.#resolveControllerChain
   }
@@ -721,6 +747,7 @@ export class GroupHandle {
       resolveCarriedTokens: options?.resolveCarriedTokens ?? this.#resolveCarriedTokens,
       crypto: this.#crypto,
       ...checkpoint,
+      joinReceipt: this.#joinReceipt,
       credential: structuredClone(this.#credential),
       context,
       commitPolicy: this.#commitPolicy,
@@ -1356,7 +1383,11 @@ export class GroupHandle {
       assertCreatorManagedChange(incoming, context)
       const prior = this.#checkpoint
       const transition = await reserveHandshake({ ...prior, context: this.#context })
-      this.#checkpoint = { state: transition.next, reservation: transition.reservation }
+      this.#checkpoint = {
+        ...this.#checkpoint,
+        state: transition.next,
+        reservation: transition.reservation,
+      }
       try {
         await options.persist(this)
       } catch (error) {
@@ -1444,7 +1475,11 @@ export class GroupHandle {
     return mutexFor(this).run(async () => {
       const prior = this.#checkpoint
       const transition = await reserveHandshake({ ...prior, context: this.#context })
-      this.#checkpoint = { state: transition.next, reservation: transition.reservation }
+      this.#checkpoint = {
+        ...this.#checkpoint,
+        state: transition.next,
+        reservation: transition.reservation,
+      }
       try {
         await persist(this)
       } catch (error) {
@@ -2046,6 +2081,7 @@ export class GroupHandle {
         }
       }
       this.#checkpoint = {
+        recoveryReceipts: this.#checkpoint.recoveryReceipts,
         state: result.newState,
         reservation:
           stateEpoch(result.newState) === stateEpoch(previousState)
@@ -2180,6 +2216,7 @@ export async function deriveGroup({
   const derived = await createGroupHandle({
     controllerHeadCache: options?.controllerHeadCache,
     state: structuredClone(state),
+    recoveryReceipts: group.recoveryReceipts,
     capabilityTokenHistory: tokenHistoryFor({
       group,
       state,

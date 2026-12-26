@@ -198,6 +198,7 @@ testPendingGroupCryptoConformance({
 })
 
 testGroupMLSConformance({
+  lowerEpochRecovery: 'installs',
   overCapHandover: true,
   label: 'createGroupMLS over a real GroupHandle',
   createBoundAdmission: (binding) => createRealBoundAdmission(undefined, binding),

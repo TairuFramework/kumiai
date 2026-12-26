@@ -8,6 +8,7 @@ import {
   createRotationSigner,
   GroupHandleRegistry,
   GroupStateErrors,
+  type RegistryHandleAccessParams,
   simpleHandleAccess,
   withRotationSigner,
 } from '@kumiai/mls-rpc'
@@ -15,6 +16,7 @@ import {
   buildRealCommit,
   buildRealExternalCommit,
   createMemoryGroupStateWorld,
+  type MemoryScope,
   type RealMember,
   sealRealRecoveryVerdict,
 } from '@kumiai/mls-rpc-testing'
@@ -38,6 +40,7 @@ import {
   createOverCapHandoverBuilder,
 } from './fixtures/hub-handover-builder.js'
 import { withoutRecoveryDelegate } from './fixtures/recovery-request.js'
+import { createRefusedRecovery } from './fixtures/refused-recovery.js'
 import { createManualScheduler, createRegistryGroup } from './fixtures/registry-world.js'
 
 const runtime = createRuntime()
@@ -266,105 +269,132 @@ async function boundAccess(member: RealMember) {
   })
 }
 
-testGroupMLSConformance({
-  overCapHandover: true,
-  label: 'createGroupMLS over registry HandleAccess',
-  createBoundAdmission: (binding) => createRealBoundAdmission(boundAccess, binding),
-  createBoundRecovery: (binding, hub) =>
-    createRealBoundRecovery({ makeAccess: boundAccess, options: {}, bindingKind: binding, hub }),
-  createGroup: async ({ size, id, hub }) => {
-    const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
-    const group = await createRegistryGroup({
-      size,
-      id: `registry-mls-${id}`,
-      hub,
-      committerIdentity,
-    })
-    let hintOffset = 0
-    return {
-      groupID: group.groupID,
-      committerDID: group.real.committer.identity.id,
-      setEpochHintOffset: (offset) => {
-        hintOffset = offset
-      },
-      members: group.members.map((member, index) => {
-        const real = group.real.members[index]
-        if (real == null) throw new Error('missing real member')
-        const access = createRegistryHandleAccess({
-          registry: member.registry,
-          groupID: group.groupID,
-          scope: member.world.scopes.base,
-          initialEpoch: Number(real.handle.epoch),
-        })
-        return {
-          did: member.did,
-          hubEpochKey: () =>
-            createRegistryGroupCrypto({
-              registry: member.registry,
-              groupID: group.groupID,
-              initialEpoch: Number(real.handle.epoch),
-              runtime,
-            }).hubEpochKey(),
-          mls: createGroupMLS({
-            access: { ...access, epoch: () => access.epoch() + hintOffset },
-            identity: real.identity,
-            entrySlot: real.slot,
-          }),
-        }
+for (const withPolicy of [false, true])
+  testGroupMLSConformance({
+    createRefusedRecovery,
+    confirmBeforeAccept: withPolicy ? true : undefined,
+    lowerEpochRecovery: 'refused',
+    overCapHandover: true,
+    label: withPolicy
+      ? 'createGroupMLS with a candidate policy over registry HandleAccess'
+      : 'createGroupMLS over registry HandleAccess',
+    createBoundAdmission: (binding) => createRealBoundAdmission(boundAccess, binding),
+    createBoundRecovery: (binding, hub) =>
+      createRealBoundRecovery({
+        makeAccess: boundAccess,
+        options: {},
+        bindingKind: binding,
+        hub,
+        recoveryPolicy: withPolicy
+          ? {
+              openCandidate: async () => ({
+                isSignerAllowed: async () => true,
+                assertCurrent: async () => {},
+              }),
+            }
+          : undefined,
       }),
-      withoutDelegate: (request) => {
-        const member = group.real.members[1]
-        if (member == null) throw new Error('Missing requester')
-        return withoutRecoveryDelegate(request, member.identity)
-      },
-      sealVerdictPayload: async ({ member: index, request, verdict }) => {
-        const member = group.real.members[index]
-        if (member == null) throw new Error('missing real member')
-        return sealRealRecoveryVerdict({ member, request, verdict })
-      },
-      buildHubHandover: createHubHandoverBuilder(group.real),
-      buildOverCapHandover: createOverCapHandoverBuilder(group.real),
-      buildCommit: async (options) => {
-        const parent = group.real.committer.handle
-        const commit = await buildRealCommit(group.real, options ?? {})
-        const pending = withRotationSigner({
-          parent,
-          child: group.real.committer.handle,
-          pending: {
-            commit,
-            tokens: [],
-            bodies: [],
-            kind: options?.removes == null ? 'invite' : 'remove',
-            journal: commit,
-            onAccepted: async () => {},
-          },
-        })
-        return {
-          ...pending,
-          ...(hub != null && {
-            transition: await createConformanceTransition({
-              parent,
-              pending,
-              committerDID: group.real.committer.identity.id,
-              ...(options?.topicID == null ? {} : { topicID: options?.topicID }),
-              ...(options?.delegated === true
-                ? { delegatedRequesterDID: committerIdentity?.longForm }
-                : {}),
+    createGroup: async ({ size, id, hub }) => {
+      const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
+      const group = await createRegistryGroup({
+        size,
+        id: `registry-mls-${id}`,
+        hub,
+        committerIdentity,
+      })
+      let hintOffset = 0
+      return {
+        groupID: group.groupID,
+        committerDID: group.real.committer.identity.id,
+        setEpochHintOffset: (offset) => {
+          hintOffset = offset
+        },
+        members: group.members.map((member, index) => {
+          const real = group.real.members[index]
+          if (real == null) throw new Error('missing real member')
+          const access = createRegistryHandleAccess({
+            registry: member.registry,
+            groupID: group.groupID,
+            scope: member.world.scopes.base,
+            initialEpoch: Number(real.handle.epoch),
+          })
+          return {
+            did: member.did,
+            hubEpochKey: () =>
+              createRegistryGroupCrypto({
+                registry: member.registry,
+                groupID: group.groupID,
+                initialEpoch: Number(real.handle.epoch),
+                runtime,
+              }).hubEpochKey(),
+            mls: createGroupMLS({
+              access: { ...access, epoch: () => access.epoch() + hintOffset },
+              recoveryPolicy: withPolicy
+                ? {
+                    openCandidate: async () => ({
+                      isSignerAllowed: async () => true,
+                      assertCurrent: async () => {},
+                    }),
+                  }
+                : undefined,
+              identity: real.identity,
+              entrySlot: real.slot,
             }),
-          }),
-          context: {
-            senderDID:
-              options?.delegated === true
-                ? group.real.committer.identity.longForm
-                : group.real.committer.identity.id,
-            resolveLedgerEntries: group.real.resolveLedgerEntries,
-          },
-        }
-      },
-      buildExternalCommit: (params) => buildRealExternalCommit(group.real, params),
-    }
-  },
-})
+          }
+        }),
+        withoutDelegate: (request) => {
+          const member = group.real.members[1]
+          if (member == null) throw new Error('Missing requester')
+          return withoutRecoveryDelegate(request, member.identity)
+        },
+        sealVerdictPayload: async ({ member: index, request, verdict }) => {
+          const member = group.real.members[index]
+          if (member == null) throw new Error('missing real member')
+          return sealRealRecoveryVerdict({ member, request, verdict })
+        },
+        buildHubHandover: createHubHandoverBuilder(group.real),
+        buildOverCapHandover: createOverCapHandoverBuilder(group.real),
+        buildCommit: async (options) => {
+          const parent = group.real.committer.handle
+          const commit = await buildRealCommit(group.real, options ?? {})
+          const pending = withRotationSigner({
+            parent,
+            child: group.real.committer.handle,
+            pending: {
+              commit,
+              tokens: [],
+              bodies: [],
+              kind: options?.removes == null ? 'invite' : 'remove',
+              journal: commit,
+              onAccepted: async () => {},
+            },
+          })
+          return {
+            ...pending,
+            ...(hub != null && {
+              transition: await createConformanceTransition({
+                parent,
+                pending,
+                committerDID: group.real.committer.identity.id,
+                ...(options?.topicID == null ? {} : { topicID: options?.topicID }),
+                ...(options?.delegated === true
+                  ? { delegatedRequesterDID: committerIdentity?.longForm }
+                  : {}),
+              }),
+            }),
+            context: {
+              senderDID:
+                options?.delegated === true
+                  ? group.real.committer.identity.longForm
+                  : group.real.committer.identity.id,
+              resolveLedgerEntries: group.real.resolveLedgerEntries,
+            },
+          }
+        },
+        buildExternalCommit: (params) => buildRealExternalCommit(group.real, params),
+      }
+    },
+  })
 
 test('a refused replacement precondition has a generic access error', async () => {
   const group = await createRegistryGroup({ size: 1, id: 'access-precondition' })
@@ -387,13 +417,15 @@ test('custom adoption receives the candidate, guard and replacement precondition
   const group = await createRegistryGroup({ size: 1, id: 'access-adoption' })
   const member = group.members[0]
   if (member == null) throw new Error('missing registry member')
-  const precondition = async () => true
-  const guard = async () => {}
+  const precondition = vi.fn(async () => true)
+  const guard = vi.fn(async () => {})
   const next = await member.registry.readHandle({
     groupID: group.groupID,
     fn: (handle) => handle.clone(),
   })
-  const adoptHandle = vi.fn(async () => {})
+  const adoptHandle = vi.fn<NonNullable<RegistryHandleAccessParams<MemoryScope>['adoptHandle']>>(
+    async () => {},
+  )
   const access = createRegistryHandleAccess({
     registry: member.registry,
     groupID: group.groupID,
@@ -406,7 +438,17 @@ test('custom adoption receives the candidate, guard and replacement precondition
     adoptHandle,
   })
   await access.replace({ next, guard })
-  expect(adoptHandle).toHaveBeenCalledExactlyOnceWith({ handle: next, guard, precondition })
+  expect(adoptHandle).toHaveBeenCalledExactlyOnceWith({
+    handle: next,
+    guard: expect.any(Function),
+    precondition: expect.any(Function),
+  })
+  const forwarded = adoptHandle.mock.calls[0]?.[0]
+  if (forwarded == null) throw new Error('Missing adoption')
+  await forwarded.guard(next)
+  expect(guard).toHaveBeenCalledExactlyOnceWith(next)
+  expect(await forwarded.precondition?.(member.world.scopes.base, next)).toBe(true)
+  expect(precondition).toHaveBeenCalledTimes(1)
 })
 
 test('beforeWrap propagates a generic access refusal before reserving a sender generation', async () => {

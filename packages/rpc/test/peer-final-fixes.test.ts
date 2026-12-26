@@ -6,7 +6,7 @@ import { decodeCommitFrame } from '../src/commit-frame.js'
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { encodeRecoveryConfirmRequest } from '../src/recovery.js'
-import { APP_TOPIC_LABEL, commitTopic, rendezvousTopic } from '../src/topic.js'
+import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import {
@@ -217,7 +217,8 @@ test('a rejoin that lands on the same epoch number captures a new app anchor', a
   const exportSecret = vi.spyOn(bob.crypto, 'exportSecret')
   expect((await bob.peer.recover()).advanced).toBe(true)
   expect(await bob.mls.readEpoch()).toBe(3)
-  expect(exportSecret).toHaveBeenCalledWith({ label: APP_TOPIC_LABEL })
+  expect(exportSecret).not.toHaveBeenCalled()
+  expect(bob.anchorStore.stored()?.epoch).toBe(bob.mls.epoch())
 })
 
 test('an ambiguous same-number anchor record found at startup asks for confirmed recovery', async () => {

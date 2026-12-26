@@ -96,3 +96,35 @@ test('a restarted test peer rebuilds MLS from its snapshot', async () => {
     await restarted.peer.dispose()
   }
 })
+
+test.each([0, 15, 16])(
+  'the snapshot keeps receipts after %s further recoveries',
+  async (further) => {
+    const requester = createMemoryGroupMLS({ localDID: 'bob', members: ['alice', 'bob'] })
+    const responder = createMemoryGroupMLS({ localDID: 'alice', members: ['alice', 'bob'] })
+    const { pending } = await recoveryCandidate({ requester, responder })
+    const { digestAppliedCommit } = await import('../src/classify.js')
+    const query = {
+      commitDigest: digestAppliedCommit(pending.commit),
+      epoch: pending.epoch,
+      label: 'app-test',
+    }
+    expect(await requester.recoveryInstallState(query)).toEqual({ kind: 'absent', isCertain: true })
+    await pending.onAccepted()
+    for (let index = 0; index < further; index++) {
+      const { pending: next } = await recoveryCandidate({
+        requester,
+        responder,
+        requestID: `next-${index}`,
+      })
+      await next.onAccepted()
+    }
+    const restored = createMemoryGroupMLS({ restore: requester.snapshot() })
+    const result = await restored.recoveryInstallState(query)
+    if (further === 0) {
+      expect(result.kind).toBe('current')
+      if (result.kind === 'current') result.exported.secret.fill(0)
+    } else if (further === 15) expect(result).toEqual({ kind: 'overtaken' })
+    else expect(result).toEqual({ kind: 'absent', isCertain: false })
+  },
+)

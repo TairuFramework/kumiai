@@ -34,8 +34,11 @@
     "test:types": "kigu-types --noEmit --skipLibCheck -p tsconfig.test.json"
   },
   "dependencies": {
+    "@kokuin/token": "catalog:",
     "@kumiai/hub-chain": "workspace:^",
-    "@sozai/bytes": "catalog:"
+    "@noble/hashes": "catalog:",
+    "@sozai/bytes": "catalog:",
+    "@sozai/codec": "catalog:"
   },
   "devDependencies": {
     "vitest": "catalog:"

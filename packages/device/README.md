@@ -512,6 +512,7 @@ Recovery and strand notices identify RPC commit topics. The device associates th
 Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch. `recover()` on a stopped group rejects and keeps the refusal.
 A current commit cursor without a strand clears stranded health after reconciliation, unless a device report still waits for recovery. Refusal and renewal holds take precedence.
 An unconfirmed anchored recovery publication can remain journalled after reopening while group state and application effects remain atomic.
+The device handle access settles recovery replacements before resolving. Recovery receipts, refused commits, their adoption duties and application writes share the installing transaction.
 
 ## Tunnels
 

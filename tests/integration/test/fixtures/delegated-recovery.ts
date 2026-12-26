@@ -118,6 +118,7 @@ export function wireFixture(
   cleanup: Array<() => Promise<unknown>>,
   options: {
     now?: number
+    clock?: () => number
     authorize?: AuthorizeHook
     registry?: HubRegistry
     chains?: boolean
@@ -125,6 +126,7 @@ export function wireFixture(
   } = {},
 ) {
   let now = options.now ?? Math.floor(Date.now() / 1000)
+  const clock = options.clock ?? (() => now)
   let identity = randomIdentity()
   const first: WireTransport = new DirectTransports()
   const transports = [first]
@@ -191,7 +193,7 @@ export function wireFixture(
         perDID: { rate: 10000, burst: 10000 },
         perTopic: { rate: 10000, burst: 10000 },
       },
-      now: () => now,
+      now: clock,
     })
     created.server.events.on('handlerStart', ({ procedure }) => {
       requests.push(procedure)
@@ -335,7 +337,7 @@ export function wireFixture(
     loseBinding: (topicID: string) => lostBindings.add(topicID),
     refuseNextPublication: (topicID: string) => refusedTopics.add(topicID),
     rateLimitNextPublication: (topicID: string) => limitedTopics.add(topicID),
-    now: () => now,
+    now: clock,
     advance: () => {
       now += 301
     },

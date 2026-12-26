@@ -94,12 +94,15 @@ export const chainInfo = (nodes: NonNullable<HubChainInfo['nodes']>): HubChainIn
 })
 
 type DelegatedPeersOptions = {
+  recovery?: { timeoutMs: number; deadlineMs: number }
   withChain?: boolean
   anchored?: boolean
   queuedApp?: boolean
   owed?: Array<string>
   refusalReason?: 'floor' | 'policy'
   distinctChildren?: boolean
+  refusesLowerEpochs?: true
+  epoch?: number
 }
 
 export async function delegatedPeers(
@@ -108,11 +111,14 @@ export async function delegatedPeers(
 ) {
   const {
     withChain = true,
+    recovery = { timeoutMs: 120, deadlineMs: 600 },
     anchored = true,
     queuedApp = false,
     owed = [],
     refusalReason = 'floor',
     distinctChildren = false,
+    refusesLowerEpochs,
+    epoch: initialEpoch = 1,
   } = typeof options === 'boolean' ? { withChain: options, anchored: withAnchor } : options
   controlRecoveryClock(5)
   const script = scriptedChain()
@@ -128,8 +134,9 @@ export async function delegatedPeers(
       statement: {
         kind: 'genesis',
         chainID,
-        rootEpoch: 1,
-        rootKey: (await createFakeCrypto({ epoch: 1, hubAnchor }).hubEpochKey()).publicKey,
+        rootEpoch: initialEpoch,
+        rootKey: (await createFakeCrypto({ epoch: initialEpoch, hubAnchor }).hubEpochKey())
+          .publicKey,
         rendezvousKey: deriveRendezvousKeyPair(recoverySecret).publicKey,
         initialControllerKey: null,
         commitTag: commitTopic(recoverySecret),
@@ -168,11 +175,11 @@ export async function delegatedPeers(
   const childSeed = ({ epoch, lineage }: { epoch: number; lineage: string }) =>
     fakeEpochSecret({
       epoch,
-      label: epoch === 1 ? 'kumiai/hub-epoch-key/v1' : `fork/${lineage}`,
+      label: epoch === initialEpoch ? 'kumiai/hub-epoch-key/v1' : `fork/${lineage}`,
     })
   const make = async (localDID: string) => {
     const crypto = createFakeCrypto({
-      epoch: 1,
+      epoch: initialEpoch,
       localDID,
       hubAnchor,
       ...(distinctChildren
@@ -182,9 +189,10 @@ export async function delegatedPeers(
         : {}),
     })
     const mls: MemoryGroupMLS = createMemoryGroupMLS({
-      epoch: 1,
+      epoch: initialEpoch,
       localDID,
       recoverySecret,
+      refusesLowerEpochs,
       hubAnchor,
       ...(distinctChildren ? { hubEpochSeed: childSeed } : {}),
       recoveryDelegateKey: () => {
@@ -251,7 +259,7 @@ export async function delegatedPeers(
         runtime: createRuntime({ monotonicNow: () => Date.now() }),
         crypto,
         mls,
-        recovery: { timeoutMs: 120, deadlineMs: 600, getDelayMs: () => 5 },
+        recovery: { ...recovery, getDelayMs: () => 5 },
       },
     })
     onTestFinished(() => peer.peer.dispose())
@@ -281,7 +289,7 @@ export async function delegatedPeers(
             deriveNodeID({
               chainID,
               publicKey: hubKeyPairFromSeed(
-                fakeEpochSecret({ epoch: 1, label: 'kumiai/hub-epoch-key/v1' }),
+                fakeEpochSecret({ epoch: initialEpoch, label: 'kumiai/hub-epoch-key/v1' }),
               ).publicKey,
             }),
           ))
@@ -302,7 +310,7 @@ export async function delegatedPeers(
     const transition = params.transition
     if (transition?.delegation == null) throw new Error('Missing delegation')
     const parentKey = hubKeyPairFromSeed(
-      fakeEpochSecret({ epoch: 1, label: 'kumiai/hub-epoch-key/v1' }),
+      fakeEpochSecret({ epoch: initialEpoch, label: 'kumiai/hub-epoch-key/v1' }),
     ).publicKey
     const delegation = verifyHubStatement({
       signed: decodeSignedHubStatement(transition.delegation),
@@ -500,7 +508,7 @@ export async function delegatedPeers(
             },
           },
           runtime: createRuntime({ monotonicNow: () => Date.now() }),
-          recovery: { timeoutMs: 120, deadlineMs: 600, getDelayMs: () => 5 },
+          recovery: { ...recovery, getDelayMs: () => 5 },
         },
       })
       onTestFinished(() => alice.peer.dispose())

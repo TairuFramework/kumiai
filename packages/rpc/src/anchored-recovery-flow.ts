@@ -4,7 +4,12 @@ import { toB64U } from '@sozai/codec'
 import { sameKey } from './adoption-validation.js'
 import { finishAnchoredRecovery } from './anchored-recovery.js'
 import type { AnchoredCommitWalker } from './anchored-walk.js'
-import { type GroupMLS, isRecoveryCandidateRefused, type PendingRecovery } from './crypto.js'
+import {
+  type GroupMLS,
+  isRecoveryCandidateRefused,
+  type PendingRecovery,
+  type RecoveryInstallState,
+} from './crypto.js'
 import type { HubMux } from './hub-mux.js'
 import type { HubProofManager } from './hub-proof.js'
 import type { ConfirmationOutcome } from './recovery-confirmation.js'
@@ -16,6 +21,7 @@ import {
   openRecoveryRecord,
   RecoveryRecordError,
 } from './recovery-record.js'
+import { APP_TOPIC_LABEL } from './topic.js'
 
 export type AnchoredRecoveryFlow = {
   attempt(params: { record: OpenRecoveryRecord; pending: PendingRecovery }): Promise<boolean>
@@ -27,6 +33,8 @@ export type AnchoredRecoveryFlow = {
 }
 export type AnchoredRecoveryFlowParams = {
   runInLane?: <TResult>(work: () => Promise<TResult>) => Promise<TResult>
+  isAnchorRecoveryNeeded: () => boolean
+  requireAnchorRecovery: (record: OpenRecoveryRecord) => Promise<void>
   mls: GroupMLS
   journal: RecoveryJournal
   publish: (record: OpenRecoveryRecord) => Promise<{ position: string }>
@@ -113,22 +121,16 @@ export function createAnchoredRecoveryFlow(
       derived.key.fill(0)
     }
   }
-  const installed = async (record: OpenRecoveryRecord): Promise<boolean> => {
-    if (record.position == null || record.fingerprint == null) return false
-    const derived = await params.mls.confirmationKey({
-      position: record.position,
+  const installed = async (record: OpenRecoveryRecord): Promise<RecoveryInstallState> => {
+    if (record.position == null) return { kind: 'absent', isCertain: true }
+    const answer = await params.mls.recoveryInstallState({
       commitDigest: toB64U(record.identity),
+      epoch: record.attempt.epoch,
+      label: APP_TOPIC_LABEL,
     })
-    try {
-      check()
-      return (
-        derived != null &&
-        derived.epoch === record.attempt.epoch &&
-        sameKey(recoveryAdoptionFingerprint(derived.key), record.fingerprint)
-      )
-    } finally {
-      derived?.key.fill(0)
-    }
+    if (answer.kind === 'current') answer.exported.secret.fill(0)
+    check()
+    return answer
   }
   const candidateDead = async (record: OpenRecoveryRecord): Promise<boolean> => {
     const delegated = record.attempt.delegated
@@ -166,6 +168,17 @@ export function createAnchoredRecoveryFlow(
     })
     discard()
     return true
+  }
+  const closeOvertaken = async (record: OpenRecoveryRecord): Promise<boolean> => {
+    await params.reconcileIntent(record)
+    check()
+    await params.walker.replaceAfterRecovery(await params.proofs.position())
+    check()
+    await params.journal.clear(record.publishID)
+    check()
+    discard()
+    await startNext(params.isAnchorRecoveryNeeded() ? 'now' : 'none')
+    return false
   }
   const abandon = async (record: OpenRecoveryRecord, next: NextAttempt): Promise<boolean> => {
     const isCurrent = candidate?.record.publishID === record.publishID
@@ -257,7 +270,7 @@ export function createAnchoredRecoveryFlow(
             currentState.epoch === current.started.epoch &&
             sameKey(currentState.fingerprint, current.started.fingerprint)
           ) &&
-          !(await installed(record))
+          (await installed(record)).kind === 'absent'
         )
           return false
         check()
@@ -269,10 +282,12 @@ export function createAnchoredRecoveryFlow(
           return false
         }
         check()
-        if (!(await installed(record))) throw new Error('Recovery adoption is unresolved')
+        if ((await installed(record)).kind === 'absent')
+          throw new Error('Recovery adoption is unresolved')
         return true
       })
       if (!adopted) return abandon(record, current.abandoning?.next ?? 'now')
+      if ((await installed(record)).kind === 'overtaken') return closeOvertaken(record)
       return finish(record)
     }
     return inLane || params.runInLane == null ? install() : params.runInLane(install)
@@ -308,7 +323,14 @@ export function createAnchoredRecoveryFlow(
       return continueCandidate(candidate, true)
     }
     if (!(await publication(record))) return false
-    if (!(await installed(record))) return abandon(record, 'now')
+    const answer = await installed(record)
+    if (answer.kind === 'absent') {
+      if (answer.isCertain) return abandon(record, 'now')
+      await params.requireAnchorRecovery(record)
+      check()
+      return closeOvertaken(record)
+    }
+    if (answer.kind === 'overtaken') return closeOvertaken(record)
     await params.reconcileIntent(record)
     check()
     return finish(record)

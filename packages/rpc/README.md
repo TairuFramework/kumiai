@@ -56,6 +56,14 @@ Constraints the suite pins:
 `sealEntries`/`openEntries` are not `wrap`/`unwrap`: opening runs inside the apply of the commit
 that carries it, so it must not mutate the handle.
 
+`GroupMLS.recoveryInstallState({ commitDigest, epoch, label })` reads the committed group state.
+It returns `absent` with `isCertain`, `overtaken` when the recovery was installed and the group
+moved on, or `current` with `{ secret, epoch }` exported from the state it judged. It rejects
+when the state is missing or cannot be read. The answer is reliable for the newest 16 recoveries
+of a group state. An older receipt can be removed and read as `absent` with `isCertain: false`;
+its entries may then be sent again. This gives hosts using the ports directly no guarantee
+that an app effect occurs exactly once. Callers that need only the kind erase the returned secret.
+
 ## The app lane: logged events
 
 ### Durable delivery (opt-in)
@@ -296,8 +304,13 @@ terminal event is required. It can arrive while the attempt is waiting on a port
 that disposes the peer then ends the attempt with `failed` (`disposed`).
 
 An unconfirmed recovery retries confirmation of the same commit while its request key lives.
-The key is retained for 120 seconds, or the recovery deadline if longer. After expiry, an
-unconfirmed candidate with a known publication position is durably abandoned before a later
+At the deadline the peer stops accepting verdicts and repeating confirmation requests. Verdicts received
+before it share one extra `timeoutMs` period to finish opening and judgement, in receive order. A
+confirmation within that period succeeds. If none are outstanding, or when that period ends, the
+peer uses the best result already judged. If work is still pending, the peer discards the candidate
+and requires a fresh recovery. Disposal ends either period and releases the waiter, timers and confirmation key.
+The request key is retained for 120 seconds, or the recovery deadline plus that extra period if
+longer. After expiry, an unconfirmed candidate with a known publication position is durably abandoned before a later
 attempt requests fresh GroupInfo and publishes a replacement. Without a responding member no
 replacement is published. A candidate whose local adoption has started is retained. Owed entries survive
 replacement. For groups without a hub anchor, superseded and refused confirmations retain the
@@ -385,6 +398,18 @@ With a list:
 So a peer that skipped a change stays `stranded` until a trusted member that is up to date is online.
 
 Without the method, with `null`, and in hub-anchored groups, the first reply ends the wait and any member answers. Hub-anchored groups rely on the hub to refuse a commit whose parent is outdated.
+
+After a reply that cannot be installed, subsequent signed requests carry `asksEveryone: true`. Each helper answers that
+request once, and the requester keeps consuming replies until one is usable or the request times out. This also applies
+to anchored groups and retains the delegation key until a candidate is built or the request ends.
+
+A recovery installed before another state overtook it is finished as installed, without repeating its replacement. Its
+app anchor needs a further confirmed recovery observed as `current`; this can repeat if that recovery is overtaken too.
+`AnchorSlot.pending` can carry `recovery: true`. Hosts must preserve this field with the rest of the pending record.
+An uncertain absence after restart also stores this requirement before clearing the anchored recovery journal.
+
+Before joining by Welcome or deleting group state, stop the peer. Clear the recovery journal, commit journal and anchor
+slot in the transaction that changes the membership. Clearing a recovery journal alone does not remove install receipts.
 
 ## Recovery journal abandoned publications
 
@@ -568,7 +593,7 @@ Stores start fresh: never reuse old topic-only cursor rows.
 | Store or key | Contract |
 | --- | --- |
 | `RegistrationStore` (per group, creator only) | `get(): Promise<Uint8Array \| null>`, `put(signedGenesis)`, `clear()`. `put` is insert-or-identical: conflicting bytes reject. A rejected write may have landed, so reload before deciding. `clear` is atomic and idempotent. |
-| `AnchorSlot` | `{ anchor, proved: ProvedPosition \| null, pending? }`, proof `{ audience, chainID, nodeID, epoch }`. Save the whole merged slot. Unanchored peers save `proved: null`. |
+| `AnchorSlot` | `{ anchor, proved: ProvedPosition \| null, pending? }`, proof `{ audience, chainID, nodeID, epoch }`. Save the whole merged slot, including `pending.recovery?: true`. Unanchored peers save `proved: null`. |
 | `AppCursorKey` | `{ source, topicID, authority?: { audience, chainID, nodeID } }`. `AppCursorStore.load(key)` and atomic `save({ ...key, position })`. Every field is part of the namespace. Required for MLS peers. |
 | `CommitCursor` | `{ source, position: string \| null, epoch, stranded?: true, authority? }` |
 

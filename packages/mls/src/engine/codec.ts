@@ -34,11 +34,11 @@ export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefine
     throw new UnsupportedEngineError({ engineID, engineFormat })
   }
   const flags = encoded[5]
-  if (flags !== 0 && flags !== 1) return undefined
+  if (flags === undefined || (flags & ~3) !== 0) return undefined
   const view = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength)
   let offset = 6
   let reservation: HandshakeReservation | null = null
-  if (flags === 1) {
+  if ((flags & 1) !== 0) {
     if (encoded.length < offset + RESERVATION_BYTES || (encoded[18] !== 0 && encoded[18] !== 1))
       return undefined
     reservation = {
@@ -47,6 +47,18 @@ export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefine
       consumed: encoded[18] === 1,
     }
     offset += RESERVATION_BYTES
+  }
+  const recoveryReceipts: Array<Uint8Array> = []
+  if ((flags & 2) !== 0) {
+    const count = encoded[offset++]
+    if (count === undefined || count < 1 || count > 16 || encoded.length < offset + count * 32)
+      return undefined
+    for (let index = 0; index < count; index++) {
+      const receipt = encoded.slice(offset, offset + 32)
+      if (recoveryReceipts.some((held) => equalBytes(held, receipt))) return undefined
+      recoveryReceipts.push(receipt)
+      offset += 32
+    }
   }
   const readLength = () => {
     if (encoded.length - offset < 4) return undefined
@@ -86,7 +98,7 @@ export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefine
       )
         return undefined
     }
-    return { state: nativeState(state), reservation }
+    return { state: nativeState(state), reservation, recoveryReceipts }
   } catch {
     return undefined
   }
@@ -95,7 +107,17 @@ export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefine
 export function encodeEnvelope({
   state,
   reservation: heldReservation,
+  recoveryReceipts,
 }: EngineCheckpoint): Uint8Array {
+  if (
+    recoveryReceipts.length > 16 ||
+    recoveryReceipts.some(
+      (receipt, index) =>
+        receipt.length !== 32 ||
+        recoveryReceipts.slice(0, index).some((held) => equalBytes(held, receipt)),
+    )
+  )
+    throw new RangeError('Invalid recovery receipts')
   let reservation = heldReservation
   if (
     reservation != null &&
@@ -122,17 +144,24 @@ export function encodeEnvelope({
   if (body.length === 0 || body.length > MAX_BODY_BYTES) {
     throw new RangeError('EngineState payload length must be between 1 and 64,000,000')
   }
-  const header = reservation == null ? 6 : 6 + RESERVATION_BYTES
+  const receiptOffset = reservation == null ? 6 : 6 + RESERVATION_BYTES
+  const header =
+    receiptOffset + (recoveryReceipts.length === 0 ? 0 : 1 + recoveryReceipts.length * 32)
   const out = new Uint8Array(header + 4 + body.length)
   const view = new DataView(out.buffer)
   out[0] = CLIENT_STATE_VERSION
   view.setUint16(1, ENGINE_ID_TS_MLS)
   view.setUint16(3, ENGINE_FORMAT_TS_MLS_2)
-  out[5] = reservation == null ? 0 : 1
+  out[5] = (reservation == null ? 0 : 1) | (recoveryReceipts.length === 0 ? 0 : 2)
   if (reservation != null) {
     view.setBigUint64(6, reservation.epoch)
     view.setUint32(14, reservation.generation)
     out[18] = reservation.consumed ? 1 : 0
+  }
+  if (recoveryReceipts.length > 0) {
+    out[receiptOffset] = recoveryReceipts.length
+    for (const [index, receipt] of recoveryReceipts.entries())
+      out.set(receipt, receiptOffset + 1 + index * 32)
   }
   view.setUint32(header, body.length)
   out.set(body, header + 4)

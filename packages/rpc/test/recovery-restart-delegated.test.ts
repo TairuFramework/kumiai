@@ -304,7 +304,7 @@ test('a put that stores and rejects is replayed after the candidate is discarded
   expect(journal.record()).toMatchObject({ abandoned: true, position: '001' })
 })
 
-test('an accepted attempt with a matching fingerprint completes adoption', async () => {
+test('an accepted attempt with its receipt completes adoption', async () => {
   const { s, stored } = await storedAttempt(true)
   s.alice.recoveryJournal.revive()
   const candidate = s.candidate
@@ -589,7 +589,7 @@ test('a stored attempt never sent before expiry is refused and the next recovery
 })
 
 test.each(['missing', 'mismatched', 'matching'] as const)(
-  'private recovery restart uses the installed fingerprint: %s',
+  'private recovery restart uses the receipt regardless of its fingerprint: %s',
   async (fingerprint) => {
     const f = await recoveryFlowFixture()
     f.hooks.prepare = async () => {
@@ -609,21 +609,10 @@ test.each(['missing', 'mismatched', 'matching'] as const)(
     f.hooks.prepare = async () => {}
     const reopened = f.reopen()
     const before = f.order.length
-    expect(await reopened.flow.resume()).toBe(fingerprint === 'matching')
-    if (fingerprint === 'matching') {
-      expect(f.journal.record()).toBeNull()
-      expect(f.order.slice(before)).not.toContain('publish')
-      expect(f.adopted).toHaveBeenCalledOnce()
-    } else {
-      expect(f.journal.record()?.abandoned).toBe(true)
-      const abandonIndex = f.journal.trace().indexOf(`markAbandoned:${saved.publishID}`)
-      expect(abandonIndex).toBeGreaterThan(-1)
-      expect(f.order.slice(before)).not.toContain('prove')
-      expect(f.freshRequests).toHaveLength(1)
-      const intent = decodeOwedIntent(f.journal.intent() ?? new Uint8Array())
-      expect(intent.inFlight).toEqual(['role:carol=admin'])
-    }
-    expect(f.publicByteCandidateBuilds).not.toHaveBeenCalled()
+    expect(await reopened.flow.resume()).toBe(true)
+    expect(f.journal.record()).toBeNull()
+    expect(f.order.slice(before)).not.toContain('publish')
+    expect(f.adopted).toHaveBeenCalledOnce()
   },
 )
 

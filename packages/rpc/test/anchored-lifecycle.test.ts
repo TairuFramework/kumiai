@@ -80,6 +80,7 @@ async function fixture(
     history?: boolean
     ready?: () => Promise<void>
     beforeObligationsList?: () => Promise<void>
+    settleStart?: () => Promise<void>
   } = {},
 ) {
   const order: Array<string> = []
@@ -384,7 +385,7 @@ async function fixture(
     coordinator,
     watcher,
     runInLane,
-    settleStart: async () => {},
+    settleStart: options.settleStart ?? (async () => {}),
     replayJournal: replay,
     prepare,
     activate,
@@ -2438,4 +2439,47 @@ test('an open publication gate needs no asynchronous wait', async () => {
   await f.lifecycle.check({ trigger: 'startup' })
   expect(f.lifecycle.waitForPublishing()).toBeUndefined()
   expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+})
+
+test('the pass settles the pending anchor before anything else', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const f = await fixture(false, {
+    settleStart: async () => {
+      entered.resolve()
+      await release.promise
+    },
+  })
+  const load = vi.spyOn(f.slots, 'load')
+  const ready = vi.spyOn(f.gate, 'ready')
+  f.order.length = 0
+  const pass = f.lifecycle.check({ trigger: 'startup' })
+  await entered.promise
+  try {
+    expect(f.order).toEqual([])
+    expect(load).not.toHaveBeenCalled()
+    expect(ready).not.toHaveBeenCalled()
+    expect(f.prepare).not.toHaveBeenCalled()
+    expect(f.activate).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+  }
+  await pass
+  expect(f.order.length).toBeGreaterThan(0)
+})
+
+test('a failed pending-anchor settlement keeps the next pass first', async () => {
+  let calls = 0
+  const f = await fixture(false, {
+    settleStart: async () => {
+      calls++
+      if (calls === 1) throw new Error('anchor unavailable')
+      expect(f.order).toEqual([])
+    },
+  })
+  f.order.length = 0
+  await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toThrow('anchor unavailable')
+  expect(f.order).toEqual([])
+  await f.lifecycle.check({ trigger: 'startup' })
+  expect(calls).toBe(2)
 })

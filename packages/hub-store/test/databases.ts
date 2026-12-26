@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { HozonDB, Kysely, type StoreDefinition, sql } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { PostgresAdapter } from '@hozon/postgres'
-import { inject } from 'vitest'
+import { afterAll, inject } from 'vitest'
 
-import { HUB_STORE } from '../src/definition.js'
+import { createHubStoreDefinition, HUB_STORE } from '../src/definition.js'
 import type { HubTables } from '../src/tables.js'
 
 declare module 'vitest' {
@@ -17,6 +17,10 @@ declare module 'vitest' {
     postgresICUURL: string | null
     postgresFileDatabasePrefix: string
   }
+}
+
+type BackendOptions = {
+  reuseSchema?: boolean
 }
 
 export type Backend = {
@@ -95,9 +99,10 @@ function fileDatabase(serverURL: string, icu = false): Promise<string> {
   return pending
 }
 
-export function icuBackend(): Backend | null {
+export function icuBackend({ reuseSchema = false }: BackendOptions = {}): Backend | null {
   const url = inject('postgresICUURL')
-  return url == null ? null : createPostgresBackend(() => fileDatabase(url, true))
+  const createBackend = reuseSchema ? createSchemaBackend : createPostgresBackend
+  return url == null ? null : createBackend(() => fileDatabase(url, true))
 }
 
 export function serializableBackend(): Backend | null {
@@ -133,11 +138,131 @@ export function createPostgresBackend(
   }
 }
 
-export function backends(): Array<Backend> {
+type FixtureTable = {
+  name: string
+  rows: Array<Record<string, unknown>>
+}
+
+type PostgresFixture = {
+  tablePrefix: string
+  tables: Array<FixtureTable>
+}
+
+function createSchemaBackend(resolveURL: () => Promise<string>): Backend {
+  const fresh = createPostgresBackend(resolveURL)
+  const available: Array<PostgresFixture> = []
+  const leased = new Map<HozonDB, PostgresFixture>()
+  let control: Kysely<unknown> | undefined
+
+  async function connect() {
+    const url = await resolveURL()
+    control ??= new Kysely({
+      dialect: new PostgresAdapter({ url, options: { max: 1, onnotice: () => {} } }).dialect,
+    })
+    return { url, db: control }
+  }
+
+  async function prepare(): Promise<PostgresFixture> {
+    const { url, db } = await connect()
+    const tablePrefix = freshPrefix()
+    const migrated = new HozonDB({
+      adapter: new PostgresAdapter({ url, options: { onnotice: () => {} } }),
+      tablePrefix,
+    })
+    try {
+      migrated.register(createHubStoreDefinition())
+      await migrated.migrate()
+      const { rows } = await sql<{ tablename: string }>`
+        SELECT tablename FROM pg_tables
+        WHERE schemaname = current_schema() AND starts_with(tablename, ${`${tablePrefix}_`})
+        ORDER BY tablename
+      `.execute(db)
+      const tables: Array<FixtureTable> = []
+      for (const { tablename } of rows) {
+        const result = await sql<{ row: Record<string, unknown> }>`
+          SELECT row_to_json(seed) AS row FROM ${sql.id(tablename)} AS seed
+        `.execute(db)
+        tables.push({ name: tablename, rows: result.rows.map(({ row }) => row) })
+      }
+      return { tablePrefix, tables }
+    } finally {
+      await migrated.close()
+    }
+  }
+
+  async function reset(fixture: PostgresFixture): Promise<void> {
+    const { db } = await connect()
+    await db.transaction().execute(async (tx) => {
+      await sql`TRUNCATE ${sql.join(fixture.tables.map(({ name }) => sql.id(name)))} RESTART IDENTITY`.execute(
+        tx,
+      )
+      for (const table of fixture.tables) {
+        if (table.rows.length === 0) continue
+        await sql`
+          INSERT INTO ${sql.id(table.name)}
+          SELECT * FROM json_populate_recordset(NULL::${sql.id(table.name)}, ${JSON.stringify(table.rows)}::text::json)
+        `.execute(tx)
+      }
+      await sql`
+        UPDATE ${sql.id(`${fixture.tablePrefix}_hub_meta`)}
+        SET value = ${randomUUID()} WHERE key = 'storeID'
+      `.execute(tx)
+    })
+  }
+
+  const backend: Backend = {
+    name: 'postgres',
+    async open() {
+      try {
+        const fixture = available.pop() ?? (await prepare())
+        const { url } = await connect()
+        const db = new HozonDB({
+          adapter: new PostgresAdapter({ url, options: { onnotice: () => {} } }),
+          tablePrefix: fixture.tablePrefix,
+        })
+        leased.set(db, fixture)
+        return db
+      } catch (cause) {
+        throw new Error('Failed to prepare a migrated Postgres fixture', { cause })
+      }
+    },
+    createReopenable: fresh.createReopenable,
+    async cleanup() {
+      const current = [...leased]
+      leased.clear()
+      const results = await Promise.allSettled([
+        fresh.cleanup(),
+        ...current.map(async ([db, fixture]) => {
+          await db.close()
+          await reset(fixture)
+          available.push(fixture)
+        }),
+      ])
+      const errors: Array<unknown> = []
+      for (const result of results) {
+        if (result.status === 'rejected') errors.push(result.reason)
+      }
+      if (errors.length > 0) {
+        throw new AggregateError(errors, 'Failed to reset migrated Postgres fixtures')
+      }
+    },
+  }
+  afterAll(async () => {
+    try {
+      await backend.cleanup()
+    } finally {
+      await control?.destroy()
+    }
+  })
+  return backend
+}
+
+export function backends({ reuseSchema = false }: BackendOptions = {}): Array<Backend> {
   const url = postgresURL()
+  const createBackend = reuseSchema ? createSchemaBackend : createPostgresBackend
   return url == null
     ? [createSQLiteBackend()]
-    : [createSQLiteBackend(), createPostgresBackend(() => fileDatabase(url))]
+    : [createSQLiteBackend(), createBackend(() => fileDatabase(url))]
 }
 
 const TABLES_PROBE = 'kumiai-hub-tables-probe'

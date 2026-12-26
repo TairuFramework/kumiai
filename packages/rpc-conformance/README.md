@@ -84,6 +84,16 @@ and a `confirmed` verdict already judged as `authoritative`. The suite then expe
 `onAccepted` to reject with `RECOVERY_CANDIDATE_REFUSED` and the epoch to stay as it is. Without the
 member the case is skipped.
 
+`recoveryInstallState({ commitDigest, epoch, label })` is required. The suite checks absence before installation, the
+captured app secret for a current recovery, and overtaking by later commits and recoveries. `lowerEpochRecovery` states
+whether the access installs lower-epoch recovery (`installs`) or screens replies below its committed floor (`refused`).
+The suite also checks signed `asksEveryone` requests and reuse after an unusable reply.
+
+Pass `confirmBeforeAccept: true` when the implementation requires a counted confirmation. The acceptance cases then apply
+the recovery at the responder, seal a confirmed verdict, open and judge it as authoritative, and only then accept. Run this
+configuration as well as the ordinary suite without a policy. `createRefusedRecovery` must also return a confirmed candidate
+so its refusal checks the installing authority rather than an empty signer list.
+
 `buildHubHandover` is required for indices up to 64. Opt into the index-65 refusal test with
 `overCapHandover: true` and `buildOverCapHandover` - otherwise vitest reports it as skipped.
 
