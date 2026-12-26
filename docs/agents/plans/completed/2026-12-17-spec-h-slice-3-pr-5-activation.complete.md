@@ -1,6 +1,6 @@
 # Spec H slice 3 PR 5: activation
 
-PR 5 of Spec H slice 3 activates the four earlier slice 3 PRs through ordinary `createGroupPeer`. A hub-anchored group now registers its chain, proves every adopted epoch, uses bound topic IDs on all four lanes, signs rotations, retains controller duties across crashes and recovers through delegated commits. It merged as #163 on 2026-12-17. The slice 3 design and its decisions are in `docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md`.
+PR 5 of Spec H slice 3 activates the four earlier slice 3 PRs through ordinary `createGroupPeer`. A hub-anchored group now registers its chain, proves every adopted epoch, uses bound topic IDs on all four lanes, signs rotations, retains controller duties across crashes and recovers through delegated commits. It merged as #163 on 2026-12-17. The slice 3 design and its decisions are in `docs/agents/plans/completed/2026-12-09-spec-h-slice-3-peer-integration.complete.md`.
 
 ## What was built
 

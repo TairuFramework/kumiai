@@ -1,6 +1,6 @@
 # Spec H slice 3 PR 3: durable controller adoption
 
-PR 3 of Spec H slice 3 makes a controller's adoption of a rotation survive restarts. A commit that rotates a hub-anchored group leaves the parent epoch live on the hub until the controller adopts the child. The committer records that duty before it publishes, and a coordinator keeps it until the hub shows that it is settled. The slice 3 design, its decisions and the remaining PRs are in `docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md`.
+PR 3 of Spec H slice 3 makes a controller's adoption of a rotation survive restarts. A commit that rotates a hub-anchored group leaves the parent epoch live on the hub until the controller adopts the child. The committer records that duty before it publishes, and a coordinator keeps it until the hub shows that it is settled. The slice 3 design, its decisions and the remaining PRs are in `docs/agents/plans/completed/2026-12-09-spec-h-slice-3-peer-integration.complete.md`.
 
 ## What was built
 

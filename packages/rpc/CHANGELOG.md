@@ -1,5 +1,382 @@
 # @kumiai/rpc
 
+## 0.14.0
+
+### Minor Changes
+
+- Activate hub-anchored groups through ordinary `createGroupPeer`. `createHubAnchoredGroup` (mls-rpc) creates and registers a controlled hub chain through a host `RegistrationStore`. Anchored peers seal with bound node identity, read only proved epochs, keep controller adoption duties across crashes and recover through delegated commits. `GroupPeer` gains `reconcileAdoptions()`. Unanchored groups keep their behaviour apart from source-qualified cursors.
+
+  Breaking (0.14 band):
+
+  - Every peer requires `logSource`, a stable host-owned log identity of at most 128 printable ASCII characters (`hub:<storeID>` or `loopback:<id>`). App and commit cursors are keyed by source, anchored cursors also by node authority, and a cursor from another source or authority is never reused.
+  - Every saved `AnchorSlot` records its proved position.
+  - Hub stores must implement `storeID()`, returned by authenticated `hub/v1/info`. Restart the hub when its database is replaced.
+  - Hub-client gains `info()` and gates connections on the expected store identity. Subscriptions accept an optional `ownerSignal` that releases a local retain on abort without a wire unsubscribe.
+  - Update custom stores, hubs and doubles against the revised hub and RPC conformance suites.
+
+- Add chain transport fields across hub and group RPC surfaces.
+
+  Carry signed rotation, handover and delegation transitions through storage, delivery and commit journals.
+  Add proof factories for adapter publish, subscribe and fetch requests, including retries and subscription restoration.
+  Define optional chain capability types in hub-tunnel. The hub-client adapter exposes the capability through its authenticatedHub parameter.
+  Expose controller indexes and node status queries.
+  Add hub error retry classification, subscription failure events and bound-fetch pacing hints.
+
+- `CommitJournal.clear` takes `{ publishID, outcome }` instead of a publish ID. `outcome` is `installed`, `rebuilding`, `lost` or `recovered`, so a journal can tell a lost commit from one that is being rebuilt. Every journal implementation must accept the new parameter.
+
+- Close commit lifecycle gaps for hub chain peers.
+
+  Add required `PendingCommit.onDiscarded`, called when this in-memory pending commit will never see `onAccepted`.
+  This is not a hub refusal: a hub-accepted commit may still be discarded and later adopted via journal replay.
+  Never attach durable cleanup to `onDiscarded`.
+  Add required `PendingCommit.hubWitness`, which says whether the commit needs a controller adoption.
+  Add `GroupMLS.hubController()`, returning the verified controller key, index and history.
+  Export `readHubControllerHistory` from `@kumiai/mls`.
+
+  Member removal, lapse removal and proof revocation accept an optional `hubHandover`.
+  A removal that carries a handover still requires an admin committer.
+  `SignedRotation.handover` carries the handover statement.
+
+  `processCommit` accepts an optional `CommitTransition` with rotation, handover and delegation.
+  It verifies the transition before persisting the commit and refuses a mismatch with `refusal: 'transition'`.
+
+- Add the `discovery` option to `createHub` and `createHandlers`. When it is set, only a DID may read its own discovery topic, and others may publish to it only while it is subscribed, within quotas and an optional `allowSender` hook. `HubStore.getDiscoveryOwner` is required and `subscribe` accepts `discovery`: custom stores, and wrappers that list store methods, must add both. `discoveryTopic` moves from `@kumiai/rpc` to `@kumiai/hub-protocol`: import it from there.
+
+- Add `@kumiai/hub-chain`, the hub chain primitives: chain, node and bound-topic identifiers, rendezvous and controller key derivation, and a strict Ed25519 codec for the seven chain statements. Group anchors may carry `hubGenesis` and `hubInitialController` keys, and the current hub controller key lives in a new `0xf104` GroupContext extension that members change only by appending one verified handover in a commit (`commitHubHandover`, `readHubControllerKey`). `CommitPolicyContext` gains `epoch`. `GroupCrypto` gains `hubEpochKey`, `signHubProof` and `signHubDelegation`, `GroupMLS` gains `hubAnchor`, and every mls-rpc pending commit offers `signRotation`. Both mls-rpc crypto paths refuse the `kumiai/hub-epoch-key/v1` exporter label. Hosts that implement `GroupCrypto` or `GroupMLS` themselves must add the new members. `publishRevokeProof` now takes any peer with `commit`. Groups carrying the hub anchor fields cannot include members on earlier versions, which drop the fields and derive a different recovery secret.
+
+- Replace bound member and commit read authority with cumulative exact-node possession. This breaking change to the 0.13.x declared-node and read contracts joins the coordinated 0.14 release: bound member publications must name the node that sealed their bytes, normal fetch supports exact-node or union reads, and fetch/receive envelopes carry stored node tags. Metadata follows the same authority, with permanent per-topic/node removal maxima and revision-checked read snapshots. Binding accepts any live proved node; ordinary publication retries recover their original receipt after node/proof checks and before liveness.
+
+  Retain unproved pending rows without automatic acknowledgement until existing deletion policy removes them. Later proof releases only surviving rows, with no hard recipient storage quota. Mailboxes keep live completion or expiry.
+
+  The hub contracts and caller-node forwarding do not activate bound peers. Peer activation still requires sealing-node capture, log-source-qualified app/commit cursors, anchored node-filtered drains and status-based sibling handling. Unbound traffic, rendezvous authority, explicit-parent rotation CAS, accepted rotation replay, witness eligibility and controller authority retain their existing rules.
+
+  Hub stores must start fresh; there is no migration or old-schema reader. Do not open existing stores with the changed schema. This intent records a minor bump for all 16 public packages without applying versions or publishing.
+
+- Adopt the published Kokuin 0.9 and compatible Enkaku and Teikyo runtime dependencies.
+
+  Keep MLS controller chains in their current generation after resets, preserving deterministic proof references and history budgets.
+  Expose currentChainSegment for hosts constructing controller bindings.
+  Canonicalise authenticated hub DIDs and signed requester and committer fields, including identities with X-Wing keys.
+
+- Let a host close the log of a peer at one commit with the new optional `isLogClosed()`.
+  A closed peer applies no later commit, starts no recovery and keeps logged messages in the outbox. `commit()` and `recover()` reject with `LogClosedError`.
+  `peer.leaveLog({ read })` settles the journals locally and returns lost commits and owed entries.
+  Recovery failures can have the new reason `log-closed`.
+  Typed `GroupPeer` doubles must add `leaveLog()`.
+
+- Add `releaseReenact(tokens)` to `GroupPeer`. A host calls it once it has durably taken over entries from `reenact`. They are then not handed out again, also after a restart. Reads and writes of the stored intent now run one at a time.
+
+- For the upcoming coordinated 0.14 release, move the MLS implementation behind packages/mls/src/engine and replace public ts-mls types with kumiai-owned APIs. This intent supplements the existing 0.14 band intent; no release is published by this change.
+
+  WIRE BREAK: kumiai's DHKEM ExtractAndExpand used extract label 'shared_secret' instead of RFC 9180 'eae_prk' since the 2026-06-21 setup. This is now fixed, and X25519 private keys are clamped at serialisation. Peers on old and new builds cannot open each other's Welcomes or HPKE-sealed recovery replies. All peers must upgrade together. Kumiai now interoperates with stock ts-mls.
+
+  Persisted state uses the v4 engine envelope (engine ID 1, format 1). A v3 row raises UnsupportedStateVersionError. Old persisted groups do not restore: drop affected state and recover or rejoin. There is no legacy reader, compatibility path, rewrap or dual-read, per the no-legacy-data rule. This supersedes the earlier pending 0.14 intent's v3 codec description. GroupStateStore columns remain unchanged.
+
+  Remove GroupHandle.state/context/create, raw-state restoreGroup, ClientState, encodeClientState/decodeClientState, sanitizeRatchetTree and mergeReceiveSecretTree. Use serializeGroupState, restoreGroupState, readGroupStateSummary, mergeReceiveState, clone and the public state accessors. processMessage accepts bytes only; DeserializedGroupState no longer exposes engine state.
+
+  Use members(): TreeView for roster snapshots and recovery sourceTree values, GroupExtension { type, data } and numeric LeafCapabilities in place of vendor tree, extension and capability types. CommitPolicy receives IncomingChange with kind-discriminated proposals; CommitRejectedError.proposals uses IncomingProposal. Remove the vendor Proposal, ProposalWithSender, IncomingMessageCallback, defaultProposalTypes, defaultCapabilities and makeCustomExtension exports. GroupOptions.cryptoProvider, the ciphersuites provider option and the noble provider exports are removed; use the kokuin crypto option. Ciphersuite descriptor exports remain available.
+
+  KeyPackageBundle contains branded publicPackage/privatePackage bytes and ownerDID. Replace the four key-package string codecs with keyPackageBytes/privateKeyPackageBytes, application base64 encoding where needed, and readKeyPackageInfo for identity, leaf signature public key, ciphersuite and lifetime; a non-basic credential throws UnsupportedCredentialError with its credentialType. Welcome inputs and welcomeKeyPackageRefs take bytes. Remove invite side-channel ratchet trees: Welcomes embed the tree, and Add commits require ratchetTreeExtension. GroupInfo retains its tree extension.
+
+  makeMLSCredential returns identity bytes; didFromCredential accepts them. Replace createDIDAuthenticationService and its dependency types with validateMemberCredential. KUMIAI_KEY_RETENTION_CONFIG renames retainKeysForGenerations to retainGenerations (256), retainKeysForEpochs to retainEpochs (1), and maximumForwardRatchetSteps to maxForwardSteps (512).
+
+  Biome restricts ts-mls imports in packages/*/src/** to packages/mls/src/engine/**, with four exact-file exemptions for independent peer fixtures in private testing packages; tests outside mls may use ts-mls only for independent peers, never kumiai engine state.
+
+  Internal test infrastructure: add private unpublished @kumiai/mls-testing and @kumiai/rpc-testing packages, the published @kumiai/mls-rpc-testing package, plus a repo-wide test forbidding cross-package relative test imports.
+
+  RPC conformance hosts must provide createBoundAdmission separately from createBoundRecovery. ConformanceBoundAdmission owns buildAdmission; ConformanceBoundRecovery no longer includes it, preserving independent admission authors and real recovery receivers.
+
+  Self-removal proposal authoring requires a persist callback. It durably reserves and consumes its handshake generation before returning the frame.
+
+  Rename the ciphersuite descriptor types to the stack abbreviation casing: KemDescriptor, KemKeyPair, KemEncapParams, KemEncapResult and KemDecapParams become KEMDescriptor, KEMKeyPair, KEMEncapParams, KEMEncapResult and KEMDecapParams.
+
+  Functions with three or more parameters take one named parameters object. Changed public signatures:
+
+  - `@kumiai/hub-client` publishWithin: `(sent, timeoutMs, peerDID, operation?)` -> `({ sent, timeoutMs, peerDID, operation? }: PublishWithinParams<T>)`, with PublishWithinParams exported.
+
+  Export named type DecodedHandshakeFrame from @kumiai/rpc.
+
+  ## Atomic opened-frame persistence
+
+  Add `GroupStateStore.saveOpened` to atomically save the expected group state and an opened application frame.
+  Extend storage conformance coverage for successful saves, stale versions and duplicate frame IDs.
+  Move `createMemoryGroupStateStore` and `MemoryGroupStateStore` from `@kumiai/rpc-conformance` to the `@kumiai/mls-rpc-testing` package.
+  The memory store supports listing and completing opened frames, with copied payloads.
+
+  ## Group state transaction scopes
+
+  Add the `GroupStateScopes` port and its reusable conformance suite.
+  The private memory world shares the memory store's cells and supports transaction overlays, group write locks and lock timeouts.
+
+  ## Group handle registry
+
+  Add `GroupHandleRegistry` to `@kumiai/mls-rpc` over `GroupStateScopes` and `GroupStateStore`.
+  Expose save, seed and delete hooks, a replacement precondition, and explicit `settled` and `refresh` operations.
+  Preserve sender reservations, receive batching, staged opens and commit-time publication.
+
+  ## Registry handle access and group crypto
+
+  Add `createRegistryHandleAccess` and `createRegistryGroupCrypto` to `@kumiai/mls-rpc`.
+  Support replacement preconditions, custom handle adoption, generic access refusals and a `beforeWrap` hook.
+  Run the crypto, pending-frame and GroupMLS conformance suites over the registry and memory world.
+
+  ## Registry ports and scoped persistence
+
+  `@kumiai/mls-rpc` exports `GroupHandleRegistry<TScope>`, `createRegistryHandleAccess` and `createRegistryGroupCrypto`.
+  The registry errors are `MissingGroupMLSStateError`, `GroupHandleConflictError`, `GroupStateUncertainError` and `NoPublishedAdmissionError`.
+  `DisplacedGroupHandleError` reports crypto access after a handle's lineage changes.
+  The host ports are `GroupStateScopes<TScope>`, `GroupStateHooks<TScope>` and `GroupStatePrecondition<TScope>`.
+  Hook arguments use `GroupStateSaveInfo`, `GroupStateSeedInfo`, `GroupStateSeededInfo` and `GroupStateDeleteInfo`.
+
+  BREAKING: `GroupStateStore` requires `saveOpened`, which atomically saves state and its opened pending record.
+  A known frame ID keeps its first record.
+  BREAKING: `GroupStateStoreConformanceParams<TStore>` is generic over the store and requires `listOpened`.
+  `ConformanceGroupStateStore` requires `saveOpened`.
+  BREAKING: `createMemoryGroupStateStore` and `MemoryGroupStateStore` are available from the `@kumiai/mls-rpc-testing` package instead of `@kumiai/rpc-conformance`.
+  The memory store exposes `listOpened` and `completeOpened`.
+
+  `GroupHandleRegistryParams<TScope>` accepts a `logger` with host context already bound and has no `deviceID` parameter.
+  Registry methods take params objects: `readHandle({ groupID, fn, scope? })`, `withHandle({ groupID, fn, scope? })`,
+  `withHandleReplacing({ groupID, fn, scope? })`, `withHandleReplacingInTransaction({ groupID, scope, fn, options? })`,
+  `replaceHandle({ groupID, handle, scope?, requireNewerEpoch?, precondition?, guard? })`,
+  `deleteHandle({ groupID, scope, expected?, authoritativeHandle? })`, `isPersistedEpoch({ groupID, epoch, scope })`
+  and `seed({ groupID, handle, scope, replace? })`.
+  The access factory's optional `adoptHandle({ handle, guard, precondition? })` callback also takes a params object.
+
+  `@kumiai/rpc-conformance` exports `testGroupStateScopesConformance` with `concurrentBaseReads` and `concurrentTransactions` switches.
+  `@kumiai/mls-rpc` depends on `@kokuin/crypto`, `@sozai/event` and `@sozai/log`.
+
+  Registry final-review fixes:
+
+  - `seed` refuses a handle at the same or an older epoch than the group's tombstone.
+  - Delete preserves the store method receiver and publishes a tombstone only after a successful delete.
+  - A `withReceiveHandle` callback that finishes after disposal starts rejects with the exported `GroupHandleRegistryDisposedError` and does not deliver its decrypt result. Its message is `Group handle registry is disposed`.
+  - The scopes conformance suite requires read-your-writes. A transaction sees its just-written value, and the base scope sees it after commit. Base isolation during the transaction is checked only for stores with concurrent base reads.
+
+  Classify malformed commit companions with MalformedCommitCompanionError and propagate local handle failures without advancing the commit cursor. Export sealCommitCompanion for every commit publisher. External joins always prune the replaced leaf closure, and restored historical token sets reject uncited extras.
+
+- Adopt ts-mls 2.0.0 and move the shared package band from 0.13 to 0.14.
+
+  Persisted state uses codec v3. A v2 row is refused. Drop affected groups and recover or rejoin them.
+
+  Standalone Add and Update proposals raise `StandaloneProposalRefusedError` with code
+  `STANDALONE_PROPOSAL_REFUSED` at receipt, handle construction/restore, commit creation and commit processing.
+  `decodeClientState` returns `undefined` for pending Add/Update proposals, treating the saved row as malformed. Drop that row.
+
+  New `DecryptSenderMismatchError` reports disagreement between the authenticated sender leaf and the decrypted message sender.
+  `readCommitHeader` accepts yield options.
+
+  External recovery commits rejected by full-tree header validation now fail closed without a responder verdict, ending as `unconfirmed` rather than `refused/invalid`.
+
+  `LeafBindingError` now surfaces raw where rc.13 wrapped it in a ts-mls `ValidationError`.
+  Key package lifetime is clamped at the Unix epoch for early clocks.
+
+### Patch Changes
+
+- Send fewer hub requests when an anchored group starts and when it sends on a confirmed topic; a binding the hub loses while connected is now noticed at the next refused read or send, or at the next reconnect. A commit no longer rebuilds the peer twice, which could end a request early.
+
+- Add `peer.catchUpCommits()`, which reads the commit log to its head and says whether every commit the hub held is applied: `current`, `stranded` or `closed`.
+  The log counts as read to its head only when the peer has reached the highest head that the hub named during that read.
+  The commit cursor has a new optional `unproven` field. App outbox stores must keep it.
+  Typed `GroupPeer` doubles must add `catchUpCommits()`.
+
+- Upgrade hubs and all peers together with the matching Enkaku and Kokuin releases.
+
+  ### Hub protocol and server
+
+  In `@kumiai/hub-protocol`, local hub error classes now use `KM` category codes in `.code`. The old `HUB_` names lose their prefix and move to `.reason`. Remote refusals arrive as Enkaku `RequestError` instances with the category in `.code` and the exact reason in `data.reason`.
+
+  Replace `HUB_ERROR_CODES`, `HubErrorCode`, `hubErrorCodeOf`, `hubErrorFromCode` and `HubErrorFromCodeParams` with `HubErrors`, `HubErrorReason` and `getHubErrorReason`. Pass a reason to `hubRetryKind`. For example, `HubErrors.isDirect(error, 'HEAD_MISMATCH')` identifies a publish that needs rebuilding.
+
+  When `@kumiai/hub-server` refuses permission to publish, it now returns `KM04 AUTHORIZATION_DENIED` instead of `EK02`. If a host hook or store throws a public hub error, the caller now sees its message. Keep private details in the cause.
+
+  ### Hub client, chain and tunnel
+
+  `@kumiai/hub-client` exports `HubClientErrors` and `isHubReply(error)`, which is true for a request error that is not a connection or HTTP failure. A request timeout also returns true. Failures to open a connection carry `HUB_UNREACHABLE`, `HUB_OPEN_TIMEOUT` or `HUB_CONNECTION_REPLACED`, all `KM08`: the waiting request was not sent. A request that was sent before its connection was replaced fails with `KM09 HUB_REQUEST_INTERRUPTED`. Replace `rateLimitCode(error)` with the boolean `isRateLimited(error)`. It matches `RATE_LIMITED` and returns false for `EK01`.
+
+  `isAccessDenied` no longer matches `FORBIDDEN` or `UNAUTHORIZED`. It matches `ACCESS_DENIED`, `TOKEN_EXPIRED` and `AUTHORIZATION_DENIED`. It also matches `REPLY_IDENTITY_MISMATCH` on a local `ServerAuthenticationError`.
+
+  `@kumiai/hub-chain` exports `HubChainErrors` and `@kumiai/hub-tunnel` exports `TunnelErrors`. `RetiredFrameError` carries `KM02 FRAME_RETIRED`.
+
+  ### RPC
+
+  `@kumiai/rpc` exports `PeerErrors`. Peer retries count a closed connection as unanswered. When a session closes, pending directed client requests now reject with a `ConnectionError` (`EK09 CONNECTION_LOST`) instead of the string `'TransportDisposed'`.
+
+  Both `@kumiai/rpc` and `@kumiai/hub-client` now treat an HTTP failure from a proxy as no answer. With `verifyReply`, the client receives `EK09 HTTP_OUTCOME_UNKNOWN`. Commit replay retries the same publish ID after an HTTP failure or a request timeout without waiting for a reconnect.
+
+  `SendNotAdmissibleError.reason` now identifies the coded error. Read the previous value from `.detail`.
+
+  `LogClosedError` carries `KM06 LOG_CLOSED`. `leaveLog()` rejects with `KM02 LOG_NOT_CLOSED` while the log is open.
+
+  `CommitDeadlineError` carries `KM08 COMMIT_DEADLINE`. `HubActivationError` carries `KM01 HUB_ACTIVATION_FAILED`, or `KM06 HUB_ACTIVATION_INTERRUPTED` when its connection changed. When its cause shows that the registration may have reached the hub, it carries `KM09 HUB_ACTIVATION_OUTCOME_UNKNOWN`. When the cause is unavailable, it carries `KM08 HUB_ACTIVATION_UNAVAILABLE`. It keeps `.phase` and `.cause`, but registries no longer match the code of its cause.
+
+  `peer.commit()` rejects with `KM09 COMMIT_OUTCOME_UNKNOWN` instead of a `KM08` error while its journal entry can still be replayed. `peer.recover()` rejects with `KM09 RECOVERY_INTERRUPTED` once a recovery that can still take effect exists. The original error is in `cause`.
+
+  ### Device
+
+  `@kumiai/device` exports `DeviceErrors`. Every error it throws has a `KM` code and a reason, and existing classes keep their names and messages.
+
+  - `HubUnavailableError` is `KM08 HUB_UNAVAILABLE` when the call was not made and `KM09 COMMIT_OUTCOME_UNKNOWN` when a commit was already sent.
+  - A commit that fails with an unavailable error while its journal entry is open now rejects with `KM09 COMMIT_OUTCOME_UNKNOWN`, and an interrupted `group.recover()` with `KM09 RECOVERY_INTERRUPTED`. Both are in `PeerErrors` from `@kumiai/rpc`, with the original error in `cause`.
+  - A call made during a rejoin is `KM08 GROUP_REJOINING`. A call that the rejoin cut off is `KM09 GROUP_REJOIN_INTERRUPTED`.
+  - A call on a group that the device was removed from is `KM02 GROUP_NOT_ACTIVE`. A call that the removal stopped is `KM10 GROUP_REMOVED`.
+  - `HubChangingError` is `KM08 HUB_CHANGING` for a refused call and `KM09 HUB_CHANGE_INTERRUPTED` for a call that a hub change cut off.
+  - `GroupForgottenError` is `KM05 GROUP_FORGOTTEN`, or `KM10 GROUP_FORGET_INTERRUPTED` for a call that `forget()` stopped.
+  - A failed settlement hook is `KM01 SETTLEMENT_HOOK_FAILED`. Read the code of the hook's own error from `cause`.
+  - Shutdown failures are a `ShutdownError` (`KM01 SHUTDOWN_FAILED`) instead of an `AggregateError`. Read every failure from `errors`, which is one flat list.
+
+  Settlement no longer retries an error because its text contains `connection` or `transport`. A storage adapter must throw an `08` error when a lost connection means the operation did not run, and an `09` error when it may have run. Settlement retries both. A plain error is not retried, and neither is a `TypeError` that does not come from a network call: the group fails instead. `fetchHubInfo` now rejects with `KM08 HUB_UNREACHABLE` when its request fails, with the original error in `cause`. A failure of storage or of the hub no longer makes the device report an owed ledger entry as lost, and an owed entry that is replayed after a restart is reported only once while its receipt is stored. An attempt to commit an owed entry again no longer adds a second receipt for it. When three settlement passes in a row end at the commit deadline, `group.health().blocked.error` is `KM08 SETTLEMENT_STALLED` and the device logs an error, while it keeps trying. A `hubChanged` listener can now send and commit at once: the event fires when the group has started again, also when only `retryHubs()` starts it. A command whose rebuild cannot read storage rejects with that `08` error instead of `COMMIT_LOST`. After any error at a transaction commit, the device reads the group state from storage again. This fixes groups that stayed one epoch behind, and commits that were applied twice, when the connection was lost while the database applied the transaction. Custom hub registries must pass on the coded errors of `@kumiai/hub-client`.
+
+  ### MLS
+
+  `@kumiai/mls` exports `MLSErrors`. The following errors now carry a `KM` category in `.code` and the old code in `.reason`.
+
+  - `GroupStateMismatchError` and `StandaloneProposalRefusedError`
+  - `UnsupportedStateVersionError` and `UnsupportedCredentialError`
+  - `UnsupportedEngineError` and `UnsupportedCiphersuiteError`
+
+  `ControllerHeadUnavailableError.reason` changes from `'controller-head-unavailable'` to `'CONTROLLER_HEAD_UNAVAILABLE'`.
+
+  For `CommitRejectedError`, `LeafBindingError`, `LeafLapsedError` and `RevokeProofError`, read the previous `.reason` value from `.detail`. The new `.reason` identifies the coded error. Use the new `isCommitRejectionReason` export to validate commit rejection details.
+
+  ### MLS RPC and hub
+
+  `@kumiai/mls-rpc` exports `GroupStateErrors`. On `MissingGroupMLSStateError`, `.code` now holds a `KM` category and `.reason` holds the old code. The check `error.code === 'GROUP_MLS_STATE_MISSING'` still compiles but never matches. Use `GroupStateErrors.isDirect(error, 'GROUP_MLS_STATE_MISSING')` instead. A replacement that its precondition refuses now fails with `GROUP_STATE_PRECONDITION_REFUSED` instead of a plain error with the same message.
+
+  `GroupHandleRegistry` has a new `reload(groupID)`. Call it after a transaction that wrote the group state rejects at its commit, because the write may have been applied. It returns `{ dropped }` at once. The promise resolves when reads take the state from storage. It waits for running receives, for an open transaction of the group, and for received frames to be saved. It rejects if those frames cannot be saved with an error that is neither `08` nor `09`. `@kumiai/device` then fails the group with that error.
+
+  The registry now allocates one sender generation per encryption. This changes the API:
+
+  - `GroupHandleRegistry.encrypt({ groupID, plaintext, aad })` replaces `withSenderHandle`. Call it once for each message.
+  - `HandleAccess` requires `encrypt(params)`. A custom access over a registry calls `registry.encrypt`.
+  - Handles that the registry passes to callbacks, guards, preconditions and hooks cannot encrypt. `encrypt` rejects with `ENCRYPTION_RESTRICTED` of `MLSErrors`. This includes clones, groups built from such a handle by a commit, and handles passed to `seed` or `replaceHandle`.
+  - `withHandle`, `withHandleReplacing` and `withHandleReplacingInTransaction` refuse a callback that moves the sender generation, before its state is saved.
+  - `GroupHandle.restrictEncryption(permit)` in `@kumiai/mls` lets the owner of a handle reserve encryption for itself. `encrypt` then needs the same `permit`.
+  - `withReceiveHandle` passes a `ReceiveHandle`, which cannot encrypt or be cloned. Its callback runs again if the cached state was replaced meanwhile, and can return `{ finish }` for work that must happen once.
+  - `MLSEncryptorRegistry` requires `encrypt` instead of `withSenderHandle`.
+
+  A send whose cached epoch is not the stored one now rejects with `GROUP_STATE_STALE` instead of a plain error, or with `GROUP_MLS_STATE_MISSING` if the group is deleted. `reload(groupID)` recovers the first, also when the cached state came from a transaction that rolled back.
+
+  Instances of `GroupHandleConflictError` now have `.name` set to `'GroupHandleConflictError'` instead of `'Error'`.
+
+  In `@kumiai/mls-hub`, `HubRetryableError` and `HubRefusedError` lose their `code` property. Read the original hub error from `cause`.
+
+  ### Conformance suites
+
+  `@kumiai/hub-conformance` now checks the exact reason. For public reasons it also requires the public marker on local errors. `@kumiai/rpc-conformance` now requires the reason `FRAME_EPOCH_MISMATCH` for frame epoch errors.
+
+  `testGroupStateStoreConformance` and `testGroupStateScopesConformance` now test that racing sender reservations grant a range once, that a reservation stays when an open transaction rolls back, and that a save keeps a reservation made after its read. `@kumiai/device-conformance` runs these tests too. An adapter that passed before can fail them. The `@kumiai/mls-rpc` README lists the rules for a `GroupStateStore`.
+
+- Carry bounded controller chains in the encrypted commit companion and preserve them during commit replay.
+  Validate chains through the operation-local head cache without changing recorded policy.
+  Return verified chain cuts after successful application for host ingestion.
+  The companion format requires a coordinated upgrade.
+
+- Add callback-driven commit recovery, token reissue, result housekeeping and per-group recovery scheduling to RPC. Export the exact forward ratchet window error predicate from MLS.
+
+- Keep the commit cursor correct in two rare cases.
+
+  A commit whose companion data cannot be decoded is now treated like a commit with missing ledger entries: the peer moves on, remembers that it skipped a change, and `catchUpCommits` reports `stranded` until a recovery. Before, it could report `current`.
+
+  After a crash between installing a commit and saving its cursor, the peer can now finish saving the cursor when the anchor store or the commit journal identifies the installed step. The pending record in the anchor store gains an optional `cursor` field. Hosts that validate stored records must accept it.
+
+- Deliver logged events that another member sends right after a commit, before the peer that made or replayed the commit has subscribed to the new topics. The peer reads each new topic once in the background after its subscription is in place, and retries a failed read with backoff. `commit()` does not wait for this read and does not fail because of it. A read that is waiting for its subscription no longer reaches the hub after the log closes or the peer is disposed.
+
+- Export `CONTROLLER_KEY_ALGORITHM` and `ControllerKeyAlgorithm` for hub controller keys. The wire value stays `Ed25519`.
+
+- Support delegated recovery for hub-anchored groups using a short-lived permission from a current member. A rejoiner needs only rendezvous authority to publish its recovery commit. Hosts must prove at the recovered epoch and call `peer.reauthorize()` before resuming bound commit delivery. Delegations tolerate a responder clock up to 300 seconds ahead or 600 seconds behind the hub, less delivery time.
+
+  This patch contains breaking host changes. Every MLS-backed peer now requires a durable `RecoveryJournal`. Replace the former parsed records and intents with opaque byte storage. Persist the envelope's immutable `identity` and `content`, preserve publication markers, and atomically retain abandoned identities when marking a record abandoned. Each write must be durable before it resolves. Positions must sort as plain strings in hub order, and each journal must belong to one hub. An abandoned record remains readable until explicitly cleared or replaced. Hosts may remove a group's rows when leaving that group.
+
+  Custom `GroupMLS` implementations must add `discardRecoveryRequest()`; the existing `hubAnchor()` selects the delegated path. `createRecoveryRequest()` now receives a purpose (`rejoin` or `ledger`) and a key-retention deadline. `PendingRecovery` must expose `delegated` metadata and implement `signRotation()` and `onDiscarded()`; discard and request disposal must erase delegate keys. The supplied MLS adapter implements these changes and uses its injected runtime clock when issuing delegations.
+
+  Custom hub stores must return the node's own `head` in `ChainNodeStatus`. Chain information reveals this head only to callers with a recorded chain or rendezvous proof. Update implementations and doubles against the revised hub and RPC conformance suites.
+
+  Recovery saves the exact signed rotation and delegation before publication, replays accepted operations after restart and expiry, and retains uncertain attempts. Malformed records block recovery without blocking commit catch-up. An accepted but unconfirmed attempt is durably abandoned after its request key expires, allowing a fresh recovery publication while preserving the owed-entry intent.
+
+  Each recovery block reports its error to the host once through `onRecovery`. A requested heal survives
+  the block and resumes automatically after an operation reads the repaired row and lifts the last block.
+
+- Recover groups automatically after lost decrypt state and expose recovery and activation health.
+  Peers report an accepted hub proof through the new optional `onActivated({ epoch })` callback, and `peer.isActivated()` tells whether they may publish now.
+  Typed `GroupPeer` doubles must add `isActivated()`.
+  Keep owed ledger entries and unsent messages across recovery, and cancel recovery when the group stops.
+
+- Use `@sozai/*` packages for timeouts, queues, retry delays, address parsing and byte comparison. The controller signer suite now refuses a key that is only the start of the expected one.
+
+- Add durable controller adoption ports, security notices and a standalone coordinator.
+  Reconcile journal, MLS history and hub evidence before requesting signatures or clearing duties.
+  Keep signing outside the peer lane, revalidate before submission and retry pending work with bounded backoff.
+  Scope obligations to their hub audience and drain started operations safely during disposal.
+  Add reusable adoption store and durable controller signer contract suites.
+
+- Require the Enkaku versions that protect running calls from duplicate request IDs.
+
+- Export shared payload and KeyPackage upload caps. Derive HTTP request and session defaults from those caps, signed token expansion and a five-frame burst allowance. Bound topic-fetch responses with batched store reads and preserve authorisation across changing views. Continue RPC commit and app catch-up through byte-shortened pages without certifying coverage early. Extend store and log-hub paging conformance and signed HTTP boundary regressions. Require @sozai/codec 0.5.1, which decodes long base64 input without exhausting the stack.
+
+- Update group port conformance fixtures to strict three-key device documents.
+
+- Retry a commit that failed to apply in a group without a hub anchor and without `GroupCrypto.pending`. Before, nothing retried until the next commit or host call. An anchored peer without `GroupCrypto.pending` now also reads retained app events at startup and after a recovery rebuilds its runtime, so it receives events published while it was closed. A host without an `appCursorStore` reads the whole retained window on each start, as it already did for groups without an anchor.
+
+- Report a recovery or ledger reply that is too large for one hub message. The member that made it logs the error instead of dropping the reply without a trace.
+
+- `peer.reauthorize()` also covers topics whose subscribe request is still open. If the hub refuses that older request afterwards, the peer asks once more. Before, such a topic stayed refused until the next reconnect or `reauthorize()`.
+
+- Require a per-group `RecoveryJournal` peer port. A recovery commit is recorded before it is published. Its confirmation is retried instead of publishing another. A restart abandons or finishes its own recovery commit. An unconfirmed publication is replaced after its request key expires. Owed re-enact entries survive restarts. Add the `RecoveryJournal` contract suite and a lineage check to the `GroupMLS` suite. The journal keeps the identities of abandoned recovery commits until the durable commit cursor passes them, so a cleared or replaced record never makes the commit walk report them as unmerged own work.
+
+- Recovery no longer brings back a removed device in groups managed by their creator. `GroupMLS` has a new optional method, `trustedResponders()`. When it returns a list, a peer keeps waiting after a refused recovery reply, and it answers or confirms a recovery only when it has applied the whole commit log.
+  Ports without the method behave as before. A host that wraps the port of `@kumiai/mls-rpc` must pass the method through.
+
+- Send a group `request` or `gather` only after the hub acknowledges the caller's own subscription, so replies are no longer dropped right after an epoch change. The wait counts towards the call's timeout, and a call that ends while waiting is never sent. `BroadcastClient` accepts an optional `waitForReplies` hook for this.
+
+- `timeoutMs` on a protocol's `gather` and `request` now counts from the call. Before, the call first waited for the peer to be ready without a limit, so it stayed pending while the hub was unreachable. A `gather` that runs out of time then resolves with `[]`, a `request` rejects with its usual timeout error. A call that ends while it still waits, for the peer or for its own subscription, is not sent. `BroadcastClient.request` accepts a `signal`. Calls without `timeoutMs` wait for readiness as before.
+
+- Retry ahead-of-epoch inbox and ephemeral broadcast frames when the peer applies a commit.
+  On unchanged topics, successful retries free receive credit without a reconnect.
+  Frames still ahead no longer delay current traffic, and the retry limits apply only to unopened frames.
+
+- Keep frames that land while the epoch runtime rebuilds on an unchanged topic.
+  The inbound paths are reused across the rebuild, and frames opened during it are held and delivered to the rebuilt listeners.
+  Before this, such a frame was acked and dropped, so a broadcast event sent right after a commit could be lost.
+
+- Let a group peer recover by itself from a storage read that fails once.
+
+  A failed pass over the commit log is now tried again after a wait that doubles up to one minute, until it works or the peer is disposed. A pass is the whole sequence from the journal replay to the delivery of app messages, and only a pass that completes all of it ends the retry. A missing ledger is asked for by the same retry. Before, a commit that arrived while a journal read failed was left until the next delivery or `replay()`. The same applies to unread messages when the app cursor store fails, and to the end of a rejoin that still waits for its ledger.
+  An unanchored peer whose start fails with an `unavailable` or `outcomeUnknown` error before it opens its commit log starts again after the same kind of wait. Calls made in between still reject with the error of that start.
+  `bootstrapped` is now sent once when the write that ends a rejoin was stored but its reply was lost. That case no longer starts a second rejoin.
+  A peer that does not yet listen on the topics of its installed epoch does so in the next pass.
+  A recovery that ends without the full ledger asks for it again by itself, also when the group is idle. A commit that arrives while a retry is due no longer causes a second ledger request.
+  One failed load of the anchor store no longer blocks later anchor changes of a peer that holds no saved proof.
+  An anchored peer whose `GroupMLS.readEpoch()` rejects with an `unavailable` or `outcomeUnknown` error during genesis verification verifies again after the usual wait of the lifecycle. The group stays blocked until then. Such a `HubActivationError` has `isTemporary` set. Every other genesis failure still stops the group.
+  While a rejoin only misses its ledger, a commit delivery, a refused commit, a queued app message, a dropped app frame or a repaired recovery record starts no second rejoin.
+  A pass no longer waits for a subscription that itself waits for the installed proof. It fails and is tried again, so the lifecycle can verify the group and install the proof.
+  These failures are reported through the `kumiai.rpc` logger. An anchored peer still reports its lifecycle failures through its error handler.
+
+- Update the noble packages (curves, hashes and ciphers 2.5, post-quantum 0.8) and the kokuin, sozai, enkaku and hozon packages.
+
+  Breaking for `@kumiai/hub-http`: it now requires Hono 5, declared as a `hono` peer dependency, and moves to `@sozai/http-server` 0.3 and the matching Teikyo packages.
+
+  `ts-mls` 2.0.0 declares exact peer versions of the older noble releases, so package managers can report a peer warning. To silence it with pnpm, allow the newer versions in `peerDependencyRules.allowedVersions`.
+
+- Add `KM04 TOPIC_DENIED` and `TopicDeniedError`. A subscribe or topic fetch on an unbound topic refused by the `authorize` hook or the discovery rule now uses it, and so does the stores' discovery refusal in `subscribe`. Other refusals keep `KM04 AUTHORIZATION_DENIED`. hub-client drops only the refused topic, without retry, and no longer ends the adapter. rpc and mls-hub treat the reason as a permanent refusal. `retryNow` now also drops a topic refused with `KM02 RETENTION_EXCEEDED`, as open and automatic retry already did. Unsubscribing from a topic the hub never accepted no longer contacts the hub.
+
+- Finish a pending recovery whose place in the commit log the hub has already deleted. Before, the recovery record stayed open forever and the device could neither commit nor recover. The device now completes the recovery if it had already adopted it, and otherwise drops it and can recover again. Anchored groups were not affected.
+
+- Close tunnels on failed writes and retry a failed session-end once on reconnect. Replace closed directed clients on the next lookup.
+
+- Handle and report failures that were silent or unhandled before.
+
+  An `onEvent` or `onSessionEnd` callback that throws or rejects no longer stops a hub tunnel. The error goes to the logger, or to the console if logging is not set up.
+
+  A peer-scoped hub view handles a hub subscription that fails to close.
+
+  When the group lane rejects or throws before an adoption notice is delivered, the peer now passes that error to `onError`, and the original error is kept.
+
+- Updated dependencies:
+  - @kumiai/broadcast@0.14.0
+  - @kumiai/hub-protocol@0.14.0
+  - @kumiai/hub-tunnel@0.14.0
+
 ## 0.13.4
 
 ### Patch Changes

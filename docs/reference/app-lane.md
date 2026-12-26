@@ -176,7 +176,7 @@ ordering. Recovery confirms before installed-child adoption/proof, with no candi
 Guarded reads and recovery-ordering amendments retain their separate pending approval; this hub
 change resolves neither vanished-binding known-success evidence/provenance/lifetime nor missing
 historical topics or durable inbox receipts. The complete handoff and activation matrix are in
-[the persistent slice 3 plan](../agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md).
+[the persistent slice 3 plan](../agents/plans/completed/2026-12-09-spec-h-slice-3-peer-integration.complete.md).
 
 ## The cursor, and why the port has `frameEpoch`
 

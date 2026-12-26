@@ -1,6 +1,6 @@
 # Spec H chain primitives
 
-Status: partial. This is slice 1 of 4 of hub authorization by epoch-key chains, shipped in PR #141. Slices 2-4 remain: hub enforcement, peer integration, and wake, discovery and defaults. The design for those slices is in `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md`.
+Status: partial. This is slice 1 of 4 of hub authorization by epoch-key chains, shipped in PR #141. Slices 2-4 remain: hub enforcement, peer integration, and wake, discovery and defaults. The design for those slices is in `docs/agents/plans/completed/2026-12-08-spec-h-hub-authorization.complete.md`.
 
 ## Goal
 
@@ -37,6 +37,6 @@ The hub must enforce MLS membership without learning the roster. Members derive 
 ## Follow-on work
 
 - Done in later slices: a discard path for rejected commits' rotation signers, a remove commit carrying a handover, and the 1-based handover position.
-- `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md`: the design for slices 2-4.
+- `docs/agents/plans/completed/2026-12-08-spec-h-hub-authorization.complete.md`: the design for slices 2-4.
 - Performance: the mixed-order key check costs about 0.75 ms per key. Re-verifying the controller chain costs more on top of that. A handle with a full 64-entry chain takes about 170 ms to build, so slices 2-4 should cache verified chains.
 - `docs/agents/plans/backlog/2026-12-08-load-sensitive-test-timing.md`.
