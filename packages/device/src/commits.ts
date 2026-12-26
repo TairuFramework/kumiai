@@ -415,7 +415,6 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         if (receipt == null) return lost
         if (losses.some((loss) => loss.publishID === receipt.publishID)) continue
         const record = decodeCommitRecord(receipt.journal)
-        let isSettled = false
         if (
           peer != null &&
           record.kind === 'ledger' &&
@@ -453,17 +452,13 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                   message: 'Ledger settlement made no progress',
                 })
             } catch (error) {
-              if (error instanceof ReceiptSettledError) {
-                isSettled = true
-                break
-              }
+              if (error instanceof ReceiptSettledError) break
               if (PeerErrors.isDirect(error, 'LOG_CLOSED') || isLogClosed()) return lost
               if (!refused) throw error
               break
             }
           }
         }
-        if (isSettled) continue
         if (record.kind === 'ledger') await peer?.releaseReenact(receipt.bodies)
         let missing = false
         let droppedTokens: Array<string> = []
@@ -566,9 +561,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           onLostLedger: async () => {
             await settleCaller()
           },
-          onRefused: async () => {
-            await settleCaller()
-          },
+          onRefused: async () => {},
           onReenact: async (tokens) => {
             recordLoss(await notes.withhold(tokens))
             await settleCaller()
