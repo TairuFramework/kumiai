@@ -201,7 +201,7 @@ export function testRecords<TScope>(
       const s = await open()
       const { groups } = await s.device(s.base)
       const receipts = (['ledger', 'invite', 'remove', 'renew'] as const).flatMap((kind) =>
-        (['rebuilding', 'lost', 'recovered'] as const).map((outcome) => ({
+        (['rebuilding', 'lost', 'recovered', 'refused'] as const).map((outcome) => ({
           publishID: `${kind}-${outcome}`,
           outcome,
           kind,

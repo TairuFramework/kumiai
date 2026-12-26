@@ -1,4 +1,9 @@
-import type { CommitJournal, CommitJournalClearParams, JournalEntry } from '../../src/commit.js'
+import type {
+  CommitJournal,
+  CommitJournalClearParams,
+  CommitReadmission,
+  JournalEntry,
+} from '../../src/commit.js'
 
 export type MemoryCommitJournal = CommitJournal & {
   slot: () => JournalEntry | null
@@ -10,6 +15,7 @@ export type MemoryCommitJournalOptions = {
   trace?: Array<string>
   slot?: JournalEntry | null
   onMarkAccepted?: () => void
+  readmit?: (entry: JournalEntry) => Promise<CommitReadmission>
 }
 
 export function createMemoryCommitJournal(
@@ -40,6 +46,11 @@ export function createMemoryCommitJournal(
       if (entry?.publishID !== publishID) return
       trace?.push(`journal.clear:${publishID}`)
       entry = null
+    },
+    async readmit({ publishID }) {
+      if (entry?.publishID !== publishID) throw new Error('No stored commit with this publish ID')
+      trace?.push(`journal.readmit:${publishID}`)
+      return (await options.readmit?.(structuredClone(entry))) ?? 'admitted'
     },
     slot: () => structuredClone(entry),
     puts: () => puts,

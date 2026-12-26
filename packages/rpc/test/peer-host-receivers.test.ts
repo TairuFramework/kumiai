@@ -5,6 +5,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
+import { HubErrors } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import {
   controlRecoveryClock,
@@ -23,6 +24,8 @@ import type {
   CommitJournal,
   CommitJournalClearParams,
   CommitJournalMarkAcceptedParams,
+  CommitJournalReadmitParams,
+  CommitReadmission,
   JournalEntry,
 } from '../src/commit.js'
 import { encodeCommitFrame } from '../src/commit-frame.js'
@@ -33,6 +36,7 @@ import {
   HANDSHAKE_MAGIC,
   HANDSHAKE_VERSION,
 } from '../src/handshake.js'
+import { createHostBoundary, wrapPeerHost } from '../src/host-boundary.js'
 import type { AppOutboxCleared } from '../src/log-delivery.js'
 import {
   createGroupPeer,
@@ -72,7 +76,13 @@ class Recorder {
 }
 
 class ReceiverCommitJournal extends Recorder implements CommitJournal {
-  #inner = createMemoryCommitJournal()
+  #inner = createMemoryCommitJournal({
+    readmit: async () => {
+      if (this.failure != null) throw this.failure
+      return 'admitted'
+    },
+  })
+  failure: Error | undefined
 
   async put(entry: JournalEntry): Promise<void> {
     this.record('put')
@@ -92,6 +102,11 @@ class ReceiverCommitJournal extends Recorder implements CommitJournal {
   async clear(params: CommitJournalClearParams): Promise<void> {
     this.record('clear')
     await this.#inner.clear(params)
+  }
+
+  async readmit(params: CommitJournalReadmitParams): Promise<CommitReadmission> {
+    this.record('readmit')
+    return this.#inner.readmit(params)
   }
 
   slot(): JournalEntry | null {
@@ -478,6 +493,25 @@ describe('host callbacks and ports keep their own receiver', () => {
     expect(host.recoveryJournal.count('getIntent')).toBeGreaterThan(0)
     expectNoTypeError(host)
     expectNoTypeError(restarted)
+  })
+
+  test("readmit is called on the host's journal object", async () => {
+    const journal = new ReceiverCommitJournal()
+    await journal.put({
+      publishID: 'stored',
+      expectedHead: null,
+      epoch: 1,
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'ledger',
+      journal: new Uint8Array([2]),
+    })
+    const wrapped = wrapPeerHost(createHostBoundary(), { journal }).journal
+    expect(await wrapped.readmit({ publishID: 'stored' })).toBe('admitted')
+    expect(journal.count('readmit')).toBe(1)
+    journal.failure = HubErrors.create('RATE_LIMITED')
+    await expect(wrapped.readmit({ publishID: 'stored' })).rejects.toBe(journal.failure)
   })
 
   test('a consumer recovery reports onRecovery and reaches the recovery journal on the host instances', async () => {

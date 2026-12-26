@@ -41,23 +41,32 @@ export type CommitJournalMarkAcceptedParams = {
   sequenceID: string
 }
 
-export type CommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered'
+export type CommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered' | 'refused'
 
 export type CommitJournalClearParams = {
   publishID: string
   outcome: CommitJournalOutcome
 }
 
-export type CommitJournal = {
+export type CommitJournalStore = {
   put(entry: JournalEntry): Promise<void>
   markAccepted(params: CommitJournalMarkAcceptedParams): Promise<void>
   get(): Promise<JournalEntry | null>
   clear(params: CommitJournalClearParams): Promise<void>
 }
 
+export type CommitReadmission = 'admitted' | 'refused'
+
+export type CommitJournalReadmitParams = { publishID: string }
+
+export type CommitJournal = CommitJournalStore & {
+  readmit(params: CommitJournalReadmitParams): Promise<CommitReadmission>
+}
+
 export type LostCommit =
-  | { kind: 'ledger'; tokens: Array<string>; journal: Uint8Array }
-  | { kind: 'invite' | 'remove' | 'renew'; journal: Uint8Array }
+  | { kind: 'ledger'; tokens: Array<string>; journal: Uint8Array; refused?: never }
+  | { kind: 'invite' | 'remove' | 'renew'; journal: Uint8Array; refused?: never }
+  | { kind: CommitKind; journal: Uint8Array; refused: true }
 
 export type LaneResult = { lost?: LostCommit; reenact?: Array<string> }
 

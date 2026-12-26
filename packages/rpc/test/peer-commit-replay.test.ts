@@ -520,7 +520,7 @@ describe('restart replay closes the crash window', () => {
 
     const startup = async (): Promise<LostCommit | undefined> => {
       const { lost } = await alice.peer.replay()
-      if (lost?.kind === 'ledger') {
+      if (lost?.kind === 'ledger' && lost.refused !== true) {
         await alice.peer.commit({
           build: buildLedgerCommit({ member: alice, tokens: lost.tokens }),
         })

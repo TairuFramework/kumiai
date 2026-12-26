@@ -837,6 +837,183 @@ test('a replay stores only the entries that no stored loss holds', async () => {
   await f.registry.registry.dispose()
 })
 
+async function refusable() {
+  const f = await fixture()
+  const token = await ledgerToken(f, 'refusable')
+  const stored = new Set<string>()
+  const events: Array<string> = []
+  const storage: typeof f.storage = {
+    ...f.storage,
+    device: async (scope) => {
+      const ports = await f.storage.device(scope)
+      return {
+        ...ports,
+        groups: {
+          ...ports.groups,
+          replace: async (record) => {
+            for (const receipt of record.receipts) stored.add(receipt.publishID)
+            return ports.groups.replace(record)
+          },
+        },
+      }
+    },
+  }
+  const receipts = async () =>
+    (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts ?? []
+  const open = () =>
+    createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        runtime: f.runtime,
+        storage,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: {
+          admitCommit: async (_tx, { publishID }) => {
+            events.push(`admit:${publishID}`)
+          },
+          commitLost: async (_tx, { publishID }) => {
+            events.push(`lost:${publishID}`)
+          },
+        },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+  const commits = open()
+  const put = (publishID: string) =>
+    commits.journal.put({
+      publishID,
+      expectedHead: null,
+      epoch: Number(f.group.epoch),
+      commit: new Uint8Array(),
+      tokens: [],
+      bodies: [token],
+      kind: 'ledger',
+      journal: encodeCommitRecord({
+        kind: 'ledger',
+        candidate: serializeGroupState(f.group),
+        added: [],
+        removed: [],
+      }),
+    })
+  const refuse = async () => {
+    await put('older')
+    await commits.journal.clear({ publishID: 'older', outcome: 'lost' })
+    await put('retry')
+    await commits.journal.clear({ publishID: 'retry', outcome: 'refused' })
+    events.length = 0
+  }
+  return { ...f, token, stored, events, receipts, open, commits, put, refuse }
+}
+
+const unexpectedCommit = async (): Promise<never> => {
+  throw new Error('Unexpected reissue')
+}
+
+test('a refused ledger commit is reported once and never sent again', async () => {
+  const f = await refusable()
+  await f.put('stored')
+  await f.commits.journal.clear({ publishID: 'stored', outcome: 'refused' })
+  f.events.length = 0
+  const peer = { releaseReenact, catchUpCommits, commit: vi.fn(unexpectedCommit) }
+  await f.commits.settle(peer)
+  await f.commits.settle(peer)
+  expect(peer.commit).not.toHaveBeenCalled()
+  expect(f.events).toEqual(['lost:stored'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('a refused new attempt settles the older loss', async () => {
+  const f = await refusable()
+  await f.refuse()
+  expect(await f.receipts()).toEqual([
+    expect.objectContaining({ publishID: 'older', outcome: 'refused', bodies: [f.token] }),
+  ])
+  await f.commits.settle({ releaseReenact, catchUpCommits, commit: unexpectedCommit })
+  expect(f.events).toEqual(['lost:older'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('a refused receipt keeps its entries out of new receipts', async () => {
+  const f = await refusable()
+  await f.refuse()
+  await f.open().replay({
+    replay: async () => ({ reenact: [f.token] }),
+    releaseReenact,
+    catchUpCommits,
+    commit: unexpectedCommit,
+  })
+  expect([...f.stored]).toEqual(['older'])
+  expect(f.events).toEqual(['lost:older'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('the entries of a refused receipt are released before its notice', async () => {
+  const f = await refusable()
+  await f.refuse()
+  const failure = new Error('release failed')
+  const held: Array<Array<string>> = []
+  let failing = true
+  const peer = {
+    catchUpCommits,
+    commit: unexpectedCommit,
+    releaseReenact: async (tokens: Array<string>) => {
+      expect(tokens).toEqual([f.token])
+      f.events.push('release')
+      held.push((await f.receipts()).map(({ publishID }) => publishID))
+      if (failing) throw failure
+    },
+  }
+  await expect(f.commits.settle(peer)).rejects.toBe(failure)
+  expect(f.events).toEqual(['release'])
+  expect(await f.receipts()).toHaveLength(1)
+  failing = false
+  await f.commits.settle(peer)
+  expect(f.events).toEqual(['release', 'release', 'lost:older'])
+  expect(held).toEqual([['older'], ['older']])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('a refusal during a settlement build that already started', async () => {
+  const f = await refusable()
+  await f.put('older')
+  await f.commits.journal.clear({ publishID: 'older', outcome: 'lost' })
+  await f.put('retry')
+  f.events.length = 0
+  let commits = 0
+  await f.commits.settle({
+    releaseReenact,
+    catchUpCommits,
+    commit: async ({ build }) => {
+      commits += 1
+      await f.commits.journal.clear({ publishID: 'retry', outcome: 'refused' })
+      const { commit, tokens, bodies, kind, journal } = await build()
+      const epoch = Number(f.group.epoch)
+      await f.commits.journal.put({
+        publishID: 'rebuilt',
+        expectedHead: null,
+        epoch,
+        commit,
+        tokens,
+        bodies,
+        kind,
+        journal,
+      })
+      return {}
+    },
+  })
+  expect(commits).toBe(1)
+  expect(f.events).toEqual(['lost:older'])
+  expect(await f.commits.journal.get()).toBeNull()
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
 async function unreadableOnce() {
   const f = await fixture()
   await f.registry.registry.dispose()

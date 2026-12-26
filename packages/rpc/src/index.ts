@@ -59,6 +59,9 @@ export type {
   CommitJournalClearParams,
   CommitJournalMarkAcceptedParams,
   CommitJournalOutcome,
+  CommitJournalReadmitParams,
+  CommitJournalStore,
+  CommitReadmission,
   RotationTranscript,
   SignedRotation,
 } from './commit.js'

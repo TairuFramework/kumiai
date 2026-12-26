@@ -35,6 +35,7 @@ import type {
   AppOutbox,
   CommitJournal,
   CommitJournalClearParams,
+  CommitReadmission,
   GroupMLS,
   GroupPeer,
   GroupProtocolDefinition,
@@ -123,7 +124,13 @@ export function decodeJournal(bytes: Uint8Array): SerializedGroupState {
 
 export type MemoryCommitJournal = CommitJournal & { slot: () => JournalEntry | null }
 
-export function createMemoryCommitJournal(): MemoryCommitJournal {
+export type MemoryCommitJournalOptions = {
+  readmit?: (entry: JournalEntry) => Promise<CommitReadmission>
+}
+
+export function createMemoryCommitJournal(
+  options: MemoryCommitJournalOptions = {},
+): MemoryCommitJournal {
   let entry: JournalEntry | null = null
   return {
     put: async (next: JournalEntry) => {
@@ -137,6 +144,10 @@ export function createMemoryCommitJournal(): MemoryCommitJournal {
     clear: async ({ publishID }: CommitJournalClearParams) => {
       if (entry?.publishID !== publishID) return
       entry = null
+    },
+    readmit: async ({ publishID }) => {
+      if (entry?.publishID !== publishID) throw new Error('No stored commit with this publish ID')
+      return (await options.readmit?.(structuredClone(entry))) ?? 'admitted'
     },
     slot: () => structuredClone(entry),
   }

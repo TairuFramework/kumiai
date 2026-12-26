@@ -1,5 +1,8 @@
 import { deserialize, serialize } from 'node:v8'
-import { testCommitJournalConformance } from '@kumiai/rpc-conformance'
+import {
+  testCommitJournalConformance,
+  testCommitReadmissionConformance,
+} from '@kumiai/rpc-conformance'
 
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 
@@ -36,4 +39,22 @@ testCommitJournalConformance({
       },
     }
   },
+})
+
+testCommitReadmissionConformance({
+  label: 'rpc host journal',
+  createHarness: ({ decide }) => ({
+    journal: createMemoryCommitJournal({ readmit: decide }),
+    createEntry: ({ publishID }) => ({
+      publishID,
+      expectedHead: null,
+      epoch: 1,
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'ledger',
+      journal: new Uint8Array([2]),
+    }),
+  }),
+  createUndecidedError: () => new Error('The host could not decide'),
 })

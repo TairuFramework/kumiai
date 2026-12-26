@@ -24,7 +24,8 @@ export type ConformanceCommitJournalMarkAcceptedParams = {
   sequenceID: string
 }
 
-export type ConformanceCommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered'
+export type ConformanceCommitJournalOutcome =
+  'installed' | 'rebuilding' | 'lost' | 'recovered' | 'refused'
 
 export type ConformanceCommitJournalClearParams = {
   publishID: string
@@ -36,6 +37,25 @@ export type ConformanceCommitJournal = {
   get(): Promise<ConformanceJournalEntry | null>
   markAccepted(params: ConformanceCommitJournalMarkAcceptedParams): Promise<void>
   clear(params: ConformanceCommitJournalClearParams): Promise<void>
+}
+
+export type ConformanceCommitReadmission = 'admitted' | 'refused'
+
+export type CommitReadmissionHarness = {
+  journal: ConformanceCommitJournal & {
+    readmit(params: { publishID: string }): Promise<ConformanceCommitReadmission>
+  }
+  createEntry(params: {
+    publishID: string
+  }): ConformanceJournalEntry | Promise<ConformanceJournalEntry>
+}
+
+export type CommitReadmissionConformanceParams = {
+  label: string
+  createHarness(params: {
+    decide: () => Promise<ConformanceCommitReadmission>
+  }): CommitReadmissionHarness | Promise<CommitReadmissionHarness>
+  createUndecidedError(): Error
 }
 
 export type CommitJournalConformanceParams = {
@@ -131,7 +151,7 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
       expect(await journal.get()).not.toHaveProperty('transition')
     })
 
-    test.each(['installed', 'rebuilding', 'lost', 'recovered'] as const)(
+    test.each(['installed', 'rebuilding', 'lost', 'recovered', 'refused'] as const)(
       'a flagged entry retains its hold through acceptance and unrelated clears (%s)',
       async (outcome) => {
         const journal = params.createJournal()
@@ -161,5 +181,76 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
         expect((await journal.get())?.holdsLogSends).toBeUndefined()
       },
     )
+  })
+}
+
+export function testCommitReadmissionConformance(params: CommitReadmissionConformanceParams): void {
+  describe(`Commit readmission conformance — ${params.label}`, () => {
+    const store = async (decide: () => Promise<ConformanceCommitReadmission>) => {
+      let asked = 0
+      const { journal, createEntry } = await params.createHarness({
+        decide: async () => {
+          asked += 1
+          return decide()
+        },
+      })
+      const publishID = 'stored-publish'
+      await journal.put(await createEntry({ publishID }))
+      const entry = await journal.get()
+      expect(entry?.publishID).toBe(publishID)
+      asked = 0
+      return { journal, entry, publishID, asked: () => asked }
+    }
+
+    test.each(['admitted', 'refused'] as const)(
+      'a decision leaves the entry unchanged (%s)',
+      async (verdict) => {
+        let next: ConformanceCommitReadmission = 'admitted'
+        const { journal, entry, publishID, asked } = await store(async () => next)
+        next = verdict
+        expect(await journal.readmit({ publishID })).toBe(verdict)
+        expect(asked()).toBe(1)
+        expect(await journal.get()).toStrictEqual(entry)
+      },
+    )
+
+    test('the same entry can be asked about again', async () => {
+      let next: ConformanceCommitReadmission = 'admitted'
+      const { journal, entry, publishID, asked } = await store(async () => next)
+      next = 'refused'
+      expect(await journal.readmit({ publishID })).toBe('refused')
+      next = 'admitted'
+      expect(await journal.readmit({ publishID })).toBe('admitted')
+      expect(asked()).toBe(2)
+      expect(await journal.get()).toStrictEqual(entry)
+    })
+
+    test('a decision that throws is passed on and leaves the entry unchanged', async () => {
+      let failure: Error | undefined
+      const { journal, entry, publishID } = await store(async () => {
+        if (failure != null) throw failure
+        return 'admitted'
+      })
+      failure = params.createUndecidedError()
+      await expect(journal.readmit({ publishID })).rejects.toBe(failure)
+      expect(await journal.get()).toStrictEqual(entry)
+      failure = undefined
+      expect(await journal.readmit({ publishID })).toBe('admitted')
+    })
+
+    test('an unknown publishID or an empty journal rejects and asks nobody', async () => {
+      const { journal, entry, publishID, asked } = await store(async () => 'admitted')
+      await expect(journal.readmit({ publishID: 'other' })).rejects.toThrow()
+      expect(await journal.get()).toStrictEqual(entry)
+      await journal.clear({ publishID, outcome: 'installed' })
+      await expect(journal.readmit({ publishID })).rejects.toThrow()
+      expect(asked()).toBe(0)
+    })
+
+    test('clears an entry as refused', async () => {
+      const { journal, publishID } = await store(async () => 'admitted')
+      await journal.clear({ publishID, outcome: 'refused' })
+      expect(await journal.get()).toBeNull()
+    })
   })
 }

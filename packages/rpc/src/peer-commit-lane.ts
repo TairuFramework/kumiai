@@ -155,6 +155,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           },
           markAccepted: ({ publishID, sequenceID }) =>
             hostJournal.markAccepted({ publishID, sequenceID }),
+          readmit: ({ publishID }) => hostJournal.readmit({ publishID }),
           clear: async (params) => {
             await hostJournal.clear(params)
             if (heldJournalID === params.publishID) heldJournalID = undefined
