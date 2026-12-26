@@ -151,11 +151,39 @@ async function fixture(anchored = false) {
   }
 }
 
+async function refuseCommit(
+  storage: Awaited<ReturnType<typeof fixture>>['storage'],
+  group: GroupHandle,
+) {
+  const { commitJournal } = await storage.group(storage.base, group.groupID)
+  await commitJournal.put({
+    publishID: 'refused',
+    kind: 'ledger',
+    commit: new Uint8Array([6]),
+    expectedHead: null,
+    epoch: Number(group.epoch),
+    tokens: [],
+    bodies: [],
+    journal: new Uint8Array([7]),
+  })
+  await commitJournal.clear({ publishID: 'refused', outcome: 'refused' })
+  return () => commitJournal.listRefused()
+}
+
+test('a recovery at the same epoch forgets the refused commits', async () => {
+  const f = await fixture()
+  const refused = await refuseCommit(f.storage, f.group)
+  await f.device.access(f.group.groupID).replace({ next: f.group.clone(), guard: async () => {} })
+  expect(await refused()).toEqual([])
+  await f.device.registry.dispose()
+})
+
 for (const cause of ['ownCommit', 'recovery'] as const) {
   test(`${cause} installs atomically, rolls back a throwing hook, and retries once`, async () => {
     const f = await fixture()
     const before = await f.device.snapshot(f.group.groupID)
     f.refuse(true)
+    const refused = await refuseCommit(f.storage, f.group)
     const install = () =>
       cause === 'ownCommit'
         ? f.pending.onAccepted()
@@ -165,6 +193,7 @@ for (const cause of ['ownCommit', 'recovery'] as const) {
           })
     await expect(install()).rejects.toThrow('hook refused')
     expect(await f.device.snapshot(f.group.groupID)).toEqual(before)
+    expect(await refused()).toHaveLength(1)
     const row = await (await f.storage.store(f.storage.base)).get(f.group.groupID)
     expect(row?.deleted === false && row.serialized.epoch).toBe(before.epoch)
     expect(
@@ -174,6 +203,7 @@ for (const cause of ['ownCommit', 'recovery'] as const) {
     ).toBeNull()
     f.refuse(false)
     await install()
+    expect(await refused()).toEqual([])
     expect(f.effects).toEqual([cause])
     expect(f.changes[0]?.before).toEqual(before)
     expect(f.changes[0]?.after.epoch).toBe(Number(f.candidate.epoch))
@@ -465,6 +495,7 @@ for (const refuse of [false, true]) {
       tokens: [token],
     })
     const before = await device.snapshot(group.groupID)
+    const refused = await refuseCommit(storage, group)
     const install = () =>
       device
         .access(group.groupID, { resolveLedgerEntries: async () => [token] })
@@ -479,9 +510,11 @@ for (const refuse of [false, true]) {
       await expect(install()).rejects.toThrow('hook refused')
       expect(await device.snapshot(group.groupID)).toEqual(before)
       expect(effects).toEqual([])
+      expect(await refused()).toHaveLength(1)
       rejectHook = false
     }
     await install()
+    expect(await refused()).toEqual([])
     expect(effects).toHaveLength(1)
     expect(effects[0]?.cause).toBe('remoteCommit')
     expect(effects[0]?.before).toEqual(before)

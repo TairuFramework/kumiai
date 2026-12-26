@@ -232,8 +232,8 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
   }
   cleanup.push(stop)
   await peer.resync()
-  const build = async () => {
-    const commit = mls.buildCommit([])
+  const build = async (tokens: Array<string> = []) => {
+    const commit = mls.buildCommit(tokens)
     return withFakeRotationSigner({
       parent: crypto,
       childEpoch: mls.epoch() + 1,
@@ -251,12 +251,12 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
       },
     })
   }
-  if (!isFirst) await peer.commit({ build })
+  if (!isFirst) await peer.commit({ build: () => build() })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   refuse = async () => {
     throw new Error('Crash before publication')
   }
-  await expect(peer.commit({ build })).rejects.toThrow('Crash before publication')
+  await expect(peer.commit({ build: () => build() })).rejects.toThrow('Crash before publication')
   const original = await journal.get()
   if (original == null) throw new Error('Missing journal')
   const stored = attempts.at(-1)
@@ -300,8 +300,12 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
     outcomes,
     recoveries,
     epoch: () => mls.epoch(),
+    build,
     refuseStored: () => {
       readmission = 'refused'
+    },
+    admitStored: () => {
+      readmission = 'admitted'
     },
     readNode: (read: typeof readNode) => {
       readNode = read
@@ -311,7 +315,8 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
       peer = start()
       return peer
     },
-    accept: () => hub.publish(stored),
+    storedPayload: stored.payload,
+    accept: () => hub.publish({ ...stored, proof: undefined }),
     proveOwn: () =>
       proveChild(
         hubKeyPairFromSeed(
@@ -325,7 +330,7 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
     failDutyClear: () => {
       failDutyClear = true
     },
-    supersede: async (isProved = true) => {
+    supersede: async (isProved = true, logged?: Uint8Array) => {
       const transition = original.transition
       if (transition == null) throw new Error('Missing transition')
       const rotation = decodeHubStatement(decodeSignedHubStatement(transition.rotation).statement)
@@ -337,7 +342,7 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
       const request = {
         topicID: rotation.commitTopic,
         senderDID: 'alice',
-        payload: new Uint8Array([71]),
+        payload: logged ?? new Uint8Array([71]),
         retain: 'log' as const,
         expectedHead: rotation.expectedHead,
         publishID: 'winning-publication',
@@ -356,7 +361,8 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
           delegation: null,
         },
       }
-      server.acceptScriptedTransition(request, '000000000001')
+      if (logged == null) server.acceptScriptedTransition(request, '000000000001')
+      else await hub.publish(request)
       if (!isProved) return
       return proveChild(winner)
     },
@@ -611,10 +617,9 @@ test.each(['admitted', 'refused'] as const)(
     expect(lost).toEqual({ kind: 'ledger', journal: f.original.journal, refused: true })
     expect(f.attempts).toEqual([])
     expect(f.outcomes).toEqual(['refused'])
-    expect(f.settlement).toEqual(['journal', 'duty'])
-    expect(await f.obligations.list()).toEqual(
-      f.originalDuties.filter(({ publishID }) => publishID !== f.original.publishID),
-    )
+    expect(f.settlement).toEqual(['journal'])
+    expect(await f.obligations.list()).toEqual(f.originalDuties)
+    expect(await f.journal.listRefused()).toEqual([{ ...f.original, refused: true }])
     expect(f.epoch()).toBe(2)
   },
 )
@@ -724,40 +729,103 @@ test('the host is asked once while the replay refreshes its proof', async () => 
   expect(await f.journal.get()).toBeNull()
 })
 
-test('a crash between the cleared journal and the settled duty', async () => {
-  const f = await replayFixture()
-  f.refuse(async () => {})
-  f.refuseStored()
-  f.failDutyClear()
-  await expect(f.peer.replay()).rejects.toThrow('Duty clear interrupted')
-  expect(await f.journal.get()).toBeNull()
-  expect(await f.obligations.list()).toEqual(f.originalDuties)
-  const peer = await f.restart()
-  expect((await peer.replay()).lost).toBeUndefined()
-  await peer.reconcileAdoptions()
-  expect(await f.obligations.list()).toEqual([])
-  expect(f.attempts).toEqual([])
-  expect(f.outcomes).toEqual(['refused'])
-  expect(f.asked).toHaveLength(1)
-})
-
-test.each([false, true])(
-  'a refused rotation that arrives after its duty was cleared (proved: %s)',
-  async (isProved) => {
+test.each([
+  { isProved: false, isRestarted: false },
+  { isProved: true, isRestarted: false },
+  { isProved: false, isRestarted: true },
+  { isProved: true, isRestarted: true },
+])(
+  'a refused rotation that arrives late is applied (proved: $isProved, restarted: $isRestarted)',
+  async ({ isProved, isRestarted }) => {
     const f = await replayFixture()
     f.refuse(async () => {})
     f.refuseStored()
     expect((await f.peer.replay()).lost).toMatchObject({ refused: true })
-    expect(await f.obligations.list()).toEqual([])
+    expect(await f.journal.listRefused()).toEqual([{ ...f.original, refused: true }])
+    const peer = isRestarted ? await f.restart() : f.peer
+    await peer.resync()
     await f.accept()
     if (isProved) await f.proveOwn()
-    await f.peer.resync()
-    await vi.waitFor(() => expect(f.recoveries.map(({ phase }) => phase)).toContain('started'))
-    expect(f.epoch()).toBe(1)
+    await peer.resync()
+    expect(f.epoch()).toBe(2)
+    expect(await f.journal.get()).toBeNull()
+    expect(await f.journal.listRefused()).toEqual([])
+    expect(f.recoveries).toEqual([])
     expect(f.attempts).toEqual([])
-    expect(f.outcomes).toEqual(['refused'])
+    expect(f.asked).toEqual([f.original.publishID])
+    expect(f.outcomes).toEqual(['refused', 'installed'])
+    expect(await f.obligations.list()).toEqual(isProved ? [] : f.originalDuties)
+    expect(await peer.commit({ build: () => f.build() })).toEqual({})
+    expect(f.epoch()).toBe(3)
+    expect(f.notices.filter(({ kind }) => kind !== 'controllerAdoptionPending')).toEqual([])
   },
 )
+
+test('a refused rotation keeps its duty without a notice or a pending adoption', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.peer.replay()
+  expect(await f.peer.reconcileAdoptions()).toEqual({ state: 'ready', pending: 0 })
+  expect(await f.obligations.list()).toEqual(f.originalDuties)
+  expect(f.notices).toEqual([])
+  expect(await f.peer.commit({ build: () => f.build(['next']) })).toEqual({})
+  expect(f.epoch()).toBe(2)
+  expect(f.outcomes).toEqual(['refused', 'installed'])
+  expect((await f.peer.reconcileAdoptions()).pending).toBe(2)
+})
+
+test('another rotation of the same commit does not apply a refused one', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.peer.replay()
+  await f.supersede(true, f.storedPayload)
+  await f.peer.resync()
+  expect(f.epoch()).toBe(1)
+  expect(await f.journal.get()).toBeNull()
+  expect(await f.journal.listRefused()).toHaveLength(1)
+})
+
+test('a stored rotation is lost to a refused one that arrives late', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.refuseStored()
+  await f.peer.replay()
+  f.refuse(async () => {
+    throw new Error('No answer from the hub')
+  })
+  await expect(f.peer.commit({ build: () => f.build(['next']) })).rejects.toThrow('No answer')
+  const next = await f.journal.get()
+  expect(next?.publishID).not.toBe(f.original.publishID)
+  f.admitStored()
+  f.refuse(async () => {
+    if ((await f.journal.listRefused()).length > 0) await f.accept()
+    throw new StaleEpochError()
+  })
+  const { lost } = await f.peer.replay()
+  expect(lost).toEqual({ kind: 'ledger', tokens: next?.bodies, journal: next?.journal })
+  expect(f.epoch()).toBe(2)
+  expect(await f.journal.get()).toBeNull()
+  expect(await f.journal.listRefused()).toEqual([])
+  expect(f.outcomes).toEqual(['refused', 'lost', 'installed', 'lost'])
+  expect(f.recoveries).toEqual([])
+})
+
+test('matching fetch bytes without acceptance evidence leave a refused rotation unapplied', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {
+    throw new StaleEpochError()
+  })
+  await expect(f.peer.replay()).rejects.toBeInstanceOf(StaleEpochError)
+  f.refuseStored()
+  await f.peer.replay()
+  f.echoUnaccepted()
+  await f.peer.resync()
+  expect(f.epoch()).toBe(1)
+  expect(await f.journal.get()).toBeNull()
+  expect(await f.journal.listRefused()).toHaveLength(1)
+})
 
 test('refresh preserves forward-page validation for accepted journal frames', async () => {
   const f = await replayFixture()

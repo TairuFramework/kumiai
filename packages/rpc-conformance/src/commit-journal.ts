@@ -12,6 +12,7 @@ export type ConformanceJournalEntry = {
     delegation: Uint8Array | null
   }
   acceptedAs?: string
+  refused?: true
   holdsLogSends?: true
   commit: Uint8Array
   tokens: Array<string>
@@ -23,6 +24,8 @@ export type ConformanceCommitJournalMarkAcceptedParams = {
   publishID: string
   sequenceID: string
 }
+
+export type ConformanceCommitJournalAcceptRefusedParams = ConformanceCommitJournalMarkAcceptedParams
 
 export type ConformanceCommitJournalOutcome =
   'installed' | 'rebuilding' | 'lost' | 'recovered' | 'refused'
@@ -37,12 +40,15 @@ export type ConformanceCommitJournal = {
   get(): Promise<ConformanceJournalEntry | null>
   markAccepted(params: ConformanceCommitJournalMarkAcceptedParams): Promise<void>
   clear(params: ConformanceCommitJournalClearParams): Promise<void>
+  listRefused(): Promise<Array<ConformanceJournalEntry>>
+  acceptRefused(params: ConformanceCommitJournalAcceptRefusedParams): Promise<void>
+  forgetRefused(): Promise<void>
 }
 
 export type ConformanceCommitReadmission = 'admitted' | 'refused'
 
 export type CommitReadmissionHarness = {
-  journal: ConformanceCommitJournal & {
+  journal: Omit<ConformanceCommitJournal, 'forgetRefused'> & {
     readmit(params: { publishID: string }): Promise<ConformanceCommitReadmission>
   }
   createEntry(params: {
@@ -151,6 +157,82 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
       expect(await journal.get()).not.toHaveProperty('transition')
     })
 
+    const refuse = async (journal: ConformanceCommitJournal, publishID: string) => {
+      const entry: ConformanceJournalEntry = {
+        publishID,
+        expectedHead: 'head',
+        epoch: 1,
+        commit: new Uint8Array([1]),
+        tokens: ['capability'],
+        bodies: ['entry'],
+        kind: 'ledger',
+        journal: new Uint8Array([2]),
+        transition: { rotation: new Uint8Array([3]), handover: null, delegation: null },
+      }
+      await journal.put(entry)
+      await journal.clear({ publishID, outcome: 'refused' })
+      return { ...entry, refused: true as const }
+    }
+
+    test('keeps every entry that is cleared as refused, and no other', async () => {
+      const journal = params.createJournal()
+      expect(await journal.listRefused()).toEqual([])
+      const kept = [await refuse(journal, 'first'), await refuse(journal, 'second')]
+      expect(await journal.get()).toBeNull()
+      const { refused: _refused, ...entry } = kept[0] as (typeof kept)[number]
+      for (const outcome of ['installed', 'rebuilding', 'lost', 'recovered'] as const) {
+        await journal.put({ ...entry, publishID: outcome })
+        await journal.clear({ publishID: outcome, outcome })
+      }
+      await journal.put({ ...entry, publishID: 'stored' })
+      await journal.clear({ publishID: 'other', outcome: 'refused' })
+      const listed = await journal.listRefused()
+      expect(listed).toHaveLength(2)
+      expect(listed).toEqual(expect.arrayContaining(kept))
+      for (const refused of listed) refused.commit.fill(9)
+      expect(await journal.listRefused()).toEqual(expect.arrayContaining(kept))
+      expect((await journal.get())?.publishID).toBe('stored')
+    })
+
+    test('an accepted refused entry becomes the stored entry', async () => {
+      const journal = params.createJournal()
+      const kept = [await refuse(journal, 'first'), await refuse(journal, 'second')]
+      await journal.acceptRefused({ publishID: 'first', sequenceID: 'late' })
+      expect(await journal.get()).toEqual({ ...kept[0], acceptedAs: 'late' })
+      expect(await journal.listRefused()).toEqual([kept[1]])
+      await journal.clear({ publishID: 'first', outcome: 'installed' })
+      expect(await journal.get()).toBeNull()
+      expect(await journal.listRefused()).toEqual([kept[1]])
+    })
+
+    test('rejects an unknown refused entry and an occupied journal', async () => {
+      const journal = params.createJournal()
+      const kept = await refuse(journal, 'first')
+      const accept = (publishID: string) => journal.acceptRefused({ publishID, sequenceID: 'late' })
+      await expect(accept('other')).rejects.toThrow()
+      expect(await journal.get()).toBeNull()
+      const { refused: _refused, ...entry } = kept
+      const stored = { ...entry, publishID: 'stored' }
+      await journal.put(stored)
+      await expect(accept('first')).rejects.toThrow()
+      expect(await journal.get()).toEqual(stored)
+      expect(await journal.listRefused()).toEqual([kept])
+    })
+
+    test('forgets every refused entry and leaves the stored entry', async () => {
+      const journal = params.createJournal()
+      await refuse(journal, 'first')
+      const { refused: _refused, ...entry } = await refuse(journal, 'second')
+      const stored = { ...entry, publishID: 'stored' }
+      await journal.put(stored)
+      await journal.forgetRefused()
+      expect(await journal.listRefused()).toEqual([])
+      expect(await journal.get()).toEqual(stored)
+      await expect(
+        journal.acceptRefused({ publishID: 'first', sequenceID: 'late' }),
+      ).rejects.toThrow()
+    })
+
     test.each(['installed', 'rebuilding', 'lost', 'recovered', 'refused'] as const)(
       'a flagged entry retains its hold through acceptance and unrelated clears (%s)',
       async (outcome) => {
@@ -247,10 +329,17 @@ export function testCommitReadmissionConformance(params: CommitReadmissionConfor
       expect(asked()).toBe(0)
     })
 
-    test('clears an entry as refused', async () => {
-      const { journal, publishID } = await store(async () => 'admitted')
+    test('keeps a refused entry and does not ask about it again', async () => {
+      const { journal, entry, publishID, asked } = await store(async () => 'admitted')
       await journal.clear({ publishID, outcome: 'refused' })
       expect(await journal.get()).toBeNull()
+      const refused = { ...entry, refused: true }
+      expect(await journal.listRefused()).toEqual([refused])
+      await expect(journal.readmit({ publishID })).rejects.toThrow()
+      await journal.acceptRefused({ publishID, sequenceID: 'late' })
+      expect(await journal.get()).toEqual({ ...refused, acceptedAs: 'late' })
+      expect(await journal.listRefused()).toEqual([])
+      expect(asked()).toBe(0)
     })
   })
 }

@@ -275,6 +275,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
           openEntries: crypto.openEntries,
         })
         await releaseThrownAdvance()
+        const refused = await commitLane.acceptRefused({
+          commit: commitFrame.commit,
+          sequenceID: position,
+          transition: message.transition,
+        })
         const advancing = anchorRotation.advanceHandle({
           port,
           identity: {
@@ -284,6 +289,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           },
           floorPosition: position,
           ratchet: async () => {
+            if (refused != null) return refused.install()
             const applied = await port.processCommit({
               commit: commitFrame.commit,
               ...(message.transition == null
@@ -319,6 +325,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
           throw error
         }
         if (result.advanced) appliedByEpoch.set(epochBefore, { sequenceID: position, digest })
+        await refused?.settle()
         return result
       },
       afterAdvance: prepare,

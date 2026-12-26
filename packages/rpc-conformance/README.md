@@ -136,7 +136,7 @@ which carry the group's whole authority state.
 
 ## Commit journal
 
-- `testCommitJournalConformance({ label, createJournal })` - the single slot, isolated bytes and the outcomes of `clear`. It needs only the storage part of the port.
+- `testCommitJournalConformance({ label, createJournal })` - the single slot, isolated bytes, the outcomes of `clear` and the refused entries. It needs only the storage part of the port.
 - `testCommitReadmissionConformance({ label, createHarness, createUndecidedError })` - the decision about a stored commit.
 
 `createHarness({ decide })` returns `{ journal, createEntry }`. The host's own check must follow `decide`, which resolves with `admitted` or `refused` or rejects.

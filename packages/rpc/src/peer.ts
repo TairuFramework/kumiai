@@ -432,6 +432,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     epochRuntime,
     appliedByEpoch,
     abandoned,
+    acceptRefused: (accepted) => commitLane.acceptRefused(accepted),
     localDID,
     isLogClosed,
     rebuildEpoch,

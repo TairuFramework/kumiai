@@ -64,6 +64,7 @@ async function fixture({ anchored = false, followers = 1 }: FixtureOptions = {})
   }
   const notices: Array<DeviceCommitNotice> = []
   const held = { publishID: '', entered: Promise.withResolvers<void>() }
+  const accepted: Array<string> = []
   const arrival = Promise.withResolvers<void>()
   const store = wire.store.publish.bind(wire.store)
   wire.store.publish = async (params) => {
@@ -71,7 +72,9 @@ async function fixture({ anchored = false, followers = 1 }: FixtureOptions = {})
       held.entered.resolve()
       await arrival.promise
     }
-    return await store(params)
+    const result = await store(params)
+    if (params.publishID != null) accepted.push(params.publishID)
+    return result
   }
   const open = async ({ storage: used = storage, link = 'online', admit }: OpenOptions = {}) => {
     const { adapter } = wire.connect(identity)
@@ -197,6 +200,7 @@ async function fixture({ anchored = false, followers = 1 }: FixtureOptions = {})
     ports,
     open,
     notices,
+    accepted,
     arrive: arrival.resolve,
     readRecord,
     groupOf,
@@ -241,6 +245,7 @@ for (const anchored of [false, true]) {
     })
     expect(reopened.publications).toEqual([])
     expect(await f.epoch(other)).toBe(epoch)
+    expect(await f.ports.commitJournal.listRefused()).toEqual([{ ...entry, refused: true }])
     reopened.hooks.admit = accept
     const next = await f.token('next')
     await f.groupOf(reopened).commitLedger({ tokens: [next] })
@@ -252,6 +257,7 @@ for (const anchored of [false, true]) {
       expect(tokens).not.toContain(stored)
     }, settled)
     expect(f.notices).toHaveLength(1)
+    expect(await f.ports.commitJournal.listRefused()).toEqual([])
   }, 60_000)
 
   test(`an app cannot drop a stored commit that the hub has, anchored ${anchored}`, async () => {
@@ -265,6 +271,98 @@ for (const anchored of [false, true]) {
     expect(reopened.admitted).toEqual([])
     expect(f.notices).toEqual([])
   }, 60_000)
+
+  test(`a sole member applies a refused commit that arrives late, anchored ${anchored}`, async () => {
+    const f = await fixture({ anchored, followers: 0 })
+    const epoch = await f.epoch(f.created)
+    const { stored, entry } = await f.storeCommit('late publication')
+    const reopened = await f.open({ admit: refuse })
+    await f.untilSettled()
+    reopened.hooks.admit = accept
+    await vi.waitFor(() => {
+      expect(f.groupOf(reopened).health()).toMatchObject({ activation: 'active', running: true })
+    }, settled)
+    f.arrive()
+    await vi.waitFor(() => expect(f.accepted).toContain(entry.publishID), settled)
+    const next = await f.token('next')
+    const group = f.groupOf(reopened)
+    await group.commitLedger({ tokens: [next] })
+    const { epoch: reached, ledger } = await group.snapshot()
+    expect(reached).toBe(epoch + 2)
+    const tokens = ledger.map((held) => held.token)
+    expect(tokens.filter((held) => held === stored)).toHaveLength(1)
+    expect(tokens.filter((held) => held === next)).toHaveLength(1)
+    expect(f.notices.map(({ publishID }) => publishID)).toEqual([entry.publishID])
+    expect(reopened.admitted.filter((publishID) => publishID === entry.publishID)).toHaveLength(1)
+    expect(reopened.publications).not.toContain(entry.publishID)
+    expect(reopened.installed[0]).toBe(entry.publishID)
+    expect(await f.ports.commitJournal.listRefused()).toEqual([])
+  }, 60_000)
+
+  test(`a refused commit that arrives late wins over a newer one, anchored ${anchored}`, async () => {
+    const f = await fixture({ anchored, followers: 0 })
+    const epoch = await f.epoch(f.created)
+    const { stored, entry } = await f.storeCommit('late publication')
+    const second = await f.open({ admit: refuse })
+    await f.untilSettled()
+    second.hooks.admit = accept
+    const next = await f.token('next')
+    second.state.link = 'lost publication'
+    await expect(f.groupOf(second).commitLedger({ tokens: [next] })).rejects.toThrow()
+    const newer = await f.ports.commitJournal.get()
+    expect(newer?.bodies).toEqual([next])
+    await second.close()
+    f.arrive()
+    await vi.waitFor(() => expect(f.accepted).toContain(entry.publishID), settled)
+    const reopened = await f.open()
+    await vi.waitFor(async () => {
+      const { epoch: reached, ledger } = await f.groupOf(reopened).snapshot()
+      expect(reached).toBe(epoch + 2)
+      const tokens = ledger.map((held) => held.token)
+      expect(tokens.filter((held) => [stored, next].includes(held))).toEqual([stored, next])
+    }, settled)
+    await f.untilSettled()
+    expect(reopened.installed[0]).toBe(entry.publishID)
+    expect(f.notices.map(({ publishID }) => publishID)).toEqual([entry.publishID])
+    expect(await f.ports.commitJournal.listRefused()).toEqual([])
+  }, 90_000)
+
+  test(`every crash between a late refused commit and its installation, anchored ${anchored}`, async () => {
+    let boundaries = 0
+    for (let boundary = 0; boundary <= boundaries; boundary++) {
+      const f = await fixture({ anchored, followers: 0 })
+      const epoch = await f.epoch(f.created)
+      const { stored, entry } = await f.storeCommit('late publication')
+      const refusing = await f.open({ admit: refuse })
+      await f.untilSettled()
+      await refusing.close()
+      f.arrive()
+      await vi.waitFor(() => expect(f.accepted).toContain(entry.publishID), settled)
+      const crash = createCrashingStorage(await f.world.open())
+      if (boundary > 0) crash.crashAfter(boundary)
+      const isApplied = async () => {
+        expect(await f.ports.commitJournal.listRefused()).toEqual([])
+        expect(await f.ports.commitJournal.get()).toBeNull()
+      }
+      const crashing = await f.open({ storage: crash.storage }).catch(() => undefined)
+      if (boundary === 0) {
+        await vi.waitFor(isApplied, settled)
+        boundaries = crash.writes()
+      } else
+        await vi.waitFor(() => expect(crash.writes()).toBeGreaterThanOrEqual(boundary), settled)
+      await crashing?.close()
+      const reopened = await f.open()
+      await vi.waitFor(isApplied, settled)
+      const { epoch: reached, ledger } = await f.groupOf(reopened).snapshot()
+      expect(reached, `boundary ${boundary}`).toBe(epoch + 1)
+      expect(ledger.filter(({ token }) => token === stored)).toHaveLength(1)
+      expect(f.notices.map(({ publishID }) => publishID)).toEqual([entry.publishID])
+      expect(crashing?.publications ?? []).not.toContain(entry.publishID)
+      expect(reopened.publications).not.toContain(entry.publishID)
+      await reopened.close()
+    }
+    expect(boundaries).toBeGreaterThan(2)
+  }, 180_000)
 
   test(`a refused commit that arrives late does not block the group, anchored ${anchored}`, async () => {
     const f = await fixture({ anchored, followers: 2 })

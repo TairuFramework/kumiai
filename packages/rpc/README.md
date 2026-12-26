@@ -219,9 +219,18 @@ If the log was trimmed behind `expectedHead`, the peer publishes without asking,
 If the read or `readmit` throws, the commit stays in the journal and the next operation starts again from step 1. `readmit` must throw when the host cannot decide, for example because its storage fails, and must not change the entry.
 
 A refused commit is cleared with the outcome `refused`. `LaneResult.lost` is then `{ kind, journal, refused: true }` without tokens, and `commitThroughPeer` and `recoverThroughPeer` call `onRefused` instead of `onLostMembership` or `onLostLedger`. Send nothing of that commit again.
-A publication that was still on its way can reach the hub after the refusal. The peer then recovers as it does for any commit of its own that it did not install.
 
-`CommitJournalStore` is the storage part of the port. `CommitJournal` adds `readmit`.
+A publication that was still on its way can reach the hub after the refusal, so a refused commit can still take effect. The peer then installs it, although `onRefused` was called.
+The journal therefore keeps refused commits next to its single entry:
+
+- `clear` with the outcome `refused` moves the entry to the refused ones and sets `refused: true` on it, in one write.
+- `listRefused()` returns them. The peer never publishes them or asks about them again, and they hold back no other operation. A new commit on the same epoch is allowed.
+- `acceptRefused({ publishID, sequenceID })` makes a refused commit the entry again, with `acceptedAs` set, in one write. It throws if the commit is unknown or the journal holds another entry. The peer calls it when the log or the chain shows exactly that commit as the next one of the installed epoch, and then installs it like any accepted entry. If a newer commit is stored at that moment, the peer first clears that one as `lost`.
+- `forgetRefused()` deletes them all. The peer does not call it. The host must call it, or delete them itself, in the transaction that installs another epoch, a recovery or a rejoin, and when it deletes the group. The peer ignores refused commits of another epoch.
+
+The controller adoption that a refused commit may need stays stored as long as the commit is kept. It causes no notice and does not count as pending.
+
+`CommitJournalStore` is the storage part of the port. `CommitJournal` adds `readmit` and leaves out `forgetRefused`.
 Hosts must pass `testCommitJournalConformance` and `testCommitReadmissionConformance` from `@kumiai/rpc-conformance`.
 
 MLS peers require the per-group `recoveryJournal: RecoveryJournal` peer parameter.

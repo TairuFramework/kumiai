@@ -128,6 +128,33 @@ test('admission names the entries that a rebuild left out', async () => {
   expect(admitted).toEqual([[], ['outdated']])
 })
 
+test.each([true, false])(
+  'a refused commit that is installed later reports its left-out entries once (settled: %s)',
+  async (isSettled) => {
+    const { storage, groupID, entry } = await fixture()
+    const journal = createDeviceCommitJournal({ storage, groupID })
+    const { publishID } = entry
+    const record = { ...decodeCommitRecord(entry.journal), droppedTokens: ['outdated'] }
+    await journal.put({ ...entry, journal: encodeCommitRecord(record) })
+    await journal.clear({ publishID, outcome: 'refused' })
+    const { groups } = await storage.device(storage.base)
+    const update = async (change: { receipts?: Array<never>; installedPublishID?: string }) => {
+      const group = await groups.get(groupID)
+      if (group == null) throw new Error('Missing record')
+      await groups.replace({ ...group, ...change })
+    }
+    if (isSettled) await update({ receipts: [] })
+    await journal.acceptRefused({ publishID, sequenceID: 'late' })
+    await update({ installedPublishID: publishID })
+    await journal.clear({ publishID, outcome: 'installed' })
+    expect(await journal.get()).toBeNull()
+    expect(await journal.listRefused()).toEqual([])
+    expect((await groups.get(groupID))?.receipts).toMatchObject(
+      isSettled ? [] : [{ publishID, outcome: 'lost', bodies: [] }],
+    )
+  },
+)
+
 test('an unreadable journal blocks reads and clears without discarding it', async () => {
   const { storage, groupID, entry } = await fixture()
   const raw = (await storage.group(storage.base, groupID)).commitJournal

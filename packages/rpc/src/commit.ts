@@ -29,6 +29,7 @@ export type JournalEntry = {
   epoch: number
   holdsLogSends?: true
   acceptedAs?: string
+  refused?: true
   commit: Uint8Array
   tokens: Array<string>
   bodies: Array<string>
@@ -40,6 +41,8 @@ export type CommitJournalMarkAcceptedParams = {
   publishID: string
   sequenceID: string
 }
+
+export type CommitJournalAcceptRefusedParams = CommitJournalMarkAcceptedParams
 
 export type CommitJournalOutcome = 'installed' | 'rebuilding' | 'lost' | 'recovered' | 'refused'
 
@@ -53,13 +56,16 @@ export type CommitJournalStore = {
   markAccepted(params: CommitJournalMarkAcceptedParams): Promise<void>
   get(): Promise<JournalEntry | null>
   clear(params: CommitJournalClearParams): Promise<void>
+  listRefused(): Promise<Array<JournalEntry>>
+  acceptRefused(params: CommitJournalAcceptRefusedParams): Promise<void>
+  forgetRefused(): Promise<void>
 }
 
 export type CommitReadmission = 'admitted' | 'refused'
 
 export type CommitJournalReadmitParams = { publishID: string }
 
-export type CommitJournal = CommitJournalStore & {
+export type CommitJournal = Omit<CommitJournalStore, 'forgetRefused'> & {
   readmit(params: CommitJournalReadmitParams): Promise<CommitReadmission>
 }
 

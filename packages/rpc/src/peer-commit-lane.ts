@@ -2,6 +2,8 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { SignedEvent } from '@kokuin/controller'
 import { decodeHubStatement, decodeSignedHubStatement, deriveNodeID } from '@kumiai/hub-chain'
 import { getHubErrorReason } from '@kumiai/hub-protocol'
+import type { HubPublishTransition } from '@kumiai/hub-tunnel'
+import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
 
@@ -19,6 +21,7 @@ import {
   RecoveryRequiredError,
 } from './commit.js'
 import { encodeCommitFrame } from './commit-frame.js'
+import type { ProcessCommitResult } from './crypto.js'
 import { asLogPosition } from './cursor.js'
 import { asDisposed, asUnknownOutcome, HubActivationError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
@@ -98,12 +101,24 @@ export type FrameCommitParams = {
   framedAt: number | null
 }
 
+export type AcceptRefusedParams = {
+  commit: Uint8Array
+  sequenceID: string
+  transition?: HubPublishTransition
+}
+
+export type RefusedAdoption = {
+  install: () => Promise<ProcessCommitResult>
+  settle: () => Promise<void>
+}
+
 export type CommitLane = {
   journal: CommitJournal | undefined
   logSubmissions: Set<Promise<unknown>>
   heldJournalID: () => string | undefined
   logSendsHeld: () => boolean
   frameCommit: (params: FrameCommitParams) => Promise<{ payload: Uint8Array; epoch: number }>
+  acceptRefused: (params: AcceptRefusedParams) => Promise<RefusedAdoption | null>
   replayCommitJournal: () => Promise<boolean>
   commit: (params: GroupPeerCommitParams) => Promise<LaneResult>
   replay: () => Promise<LaneResult>
@@ -160,6 +175,14 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
           markAccepted: ({ publishID, sequenceID }) =>
             hostJournal.markAccepted({ publishID, sequenceID }),
           readmit: ({ publishID }) => hostJournal.readmit({ publishID }),
+          listRefused: async () => {
+            const entries = await hostJournal.listRefused()
+            if (mls == null || entries.length === 0) return []
+            const epoch = await mls.readEpoch()
+            return entries.filter((entry) => entry.epoch === epoch)
+          },
+          acceptRefused: ({ publishID, sequenceID }) =>
+            hostJournal.acceptRefused({ publishID, sequenceID }),
           clear: async (params) => {
             await hostJournal.clear(params)
             if (heldJournalID === params.publishID) heldJournalID = undefined
@@ -196,6 +219,36 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     })
     assertFrameFits(payload)
     return { payload, epoch }
+  }
+
+  const acceptRefused = async ({
+    commit,
+    sequenceID,
+    transition,
+  }: AcceptRefusedParams): Promise<RefusedAdoption | null> => {
+    if (journal == null || adoptJournalled == null) return null
+    const digest = digestAppliedCommit(commit)
+    const entry = (await journal.listRefused()).find(
+      (refused) =>
+        digestAppliedCommit(refused.commit) === digest &&
+        (refused.transition == null
+          ? transition == null
+          : transition != null && equalBytes(refused.transition.rotation, transition.rotation)),
+    )
+    if (entry == null || state.disposed) return null
+    const overtaken = await journal.get()
+    if (overtaken != null) {
+      await journal.clear({ publishID: overtaken.publishID, outcome: 'lost' })
+      state.lostCommit = lostCommitOf(overtaken)
+    }
+    await journal.acceptRefused({ publishID: entry.publishID, sequenceID })
+    return {
+      install: async () => {
+        await adoptJournalled(entry.journal)
+        return { advanced: true, epochBefore: entry.epoch, epochAfter: entry.epoch + 1 }
+      },
+      settle: () => journal.clear({ publishID: entry.publishID, outcome: 'installed' }),
+    }
   }
 
   const replayCommitJournal = async (): Promise<boolean> => {
@@ -683,6 +736,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
     heldJournalID: () => heldJournalID,
     logSendsHeld,
     frameCommit,
+    acceptRefused,
     replayCommitJournal,
     commit,
     replay,

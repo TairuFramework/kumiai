@@ -1,12 +1,12 @@
 import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
+import { RecoveryRequiredError } from '../src/commit.js'
 import { type LaneResultHandlers, settleLaneResult } from '../src/commit-driver.js'
-import type { RecoveryEvent } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
-import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
+import { adoptJournalledBlob, buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 import { storeCommit, storedToken } from './fixtures/stored-commit.js'
 
 const refuse = async () => 'refused' as const
@@ -167,45 +167,183 @@ test('a crash between the refusal and the cleared journal asks again', async () 
   expect(f.publications).toEqual([])
 })
 
-test('a refused commit that arrives late does not block the group', async () => {
+test('a sole member applies a refused commit that arrives late', async () => {
   const f = await storeCommit()
   f.decide(refuse)
-  const members = ['alice', 'bob', 'carol']
-  const recovery = { timeoutMs: 2000, deadlineMs: 10_000, getDelayMs: () => 0 }
-  const others = ['bob', 'carol'].map((localDID) => f.join(localDID, { members, recovery }))
-  for (const { peer } of others) await peer.catchUpCommits()
-  const events: Array<RecoveryEvent> = []
-  const alice = f.restart({
-    recovery,
-    onRecovery: (event) => {
-      events.push(event)
-    },
-  })
-  const lost = [(await alice.peer.replay()).lost]
+  const alice = f.restart()
+  expect((await alice.peer.replay()).lost).toMatchObject({ refused: true })
   await f.arrive()
-  for (const { peer } of others) await peer.catchUpCommits()
-  for (const { mls } of others) expect(mls.ledgerIDs()).toEqual([memoryEntryID(storedToken)])
-  lost.push((await alice.peer.replay()).lost)
   await alice.peer.catchUpCommits()
-  await vi.waitFor(() => expect(events.map(({ phase }) => phase)).toContain('succeeded'), {
-    timeout: 10_000,
-  })
-  lost.push((await alice.peer.replay()).lost)
-  for (const { peer } of others) await peer.catchUpCommits()
+  expect(alice.mls.epoch()).toBe(f.entry.epoch + 1)
+  expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(storedToken)])
   const token = 'signed-token: dave is an admin'
   const build = buildLedgerCommit({ member: alice, tokens: [token] })
   expect(await alice.peer.commit({ build })).toEqual({})
+  expect(alice.mls.ledgerIDs()).toEqual([storedToken, token].map(memoryEntryID))
+  expect(f.asked).toHaveLength(1)
+  expect(f.publications).toEqual([])
+})
+
+const nextToken = 'signed-token: dave is an admin'
+
+test('members apply a refused commit that arrives late', async () => {
+  const f = await storeCommit()
+  f.decide(refuse)
+  const members = ['alice', 'bob', 'carol']
+  const others = ['bob', 'carol'].map((localDID) => f.join(localDID, { members }))
+  const alice = f.restart()
+  expect((await alice.peer.replay()).lost).toMatchObject({ refused: true })
+  await f.arrive()
+  const build = buildLedgerCommit({ member: alice, tokens: [nextToken] })
+  expect(await alice.peer.commit({ build })).toEqual({})
   for (const { peer } of others) await peer.catchUpCommits()
   for (const { mls } of [alice, ...others]) {
-    expect(mls.epoch()).toBe(alice.mls.epoch())
-    expect(mls.ledgerIDs()).toEqual([storedToken, token].map(memoryEntryID))
+    expect(mls.epoch()).toBe(f.entry.epoch + 2)
+    expect(mls.ledgerIDs()).toEqual([storedToken, nextToken].map(memoryEntryID))
   }
-  expect(lost).toEqual([
-    { kind: 'ledger', journal: f.entry.journal, refused: true },
-    undefined,
-    undefined,
-  ])
   expect(f.publications).toEqual([])
+})
+
+test('a restart before the late arrival keeps the refused commit', async () => {
+  const f = await storeCommit()
+  f.decide(refuse)
+  const first = f.restart()
+  await first.peer.replay()
+  await first.peer.dispose()
+  expect(f.journal.kept()).toEqual([{ ...f.entry, refused: true }])
+  const alice = f.restart()
+  expect((await alice.peer.replay()).lost).toBeUndefined()
+  await f.arrive()
+  await alice.peer.catchUpCommits()
+  expect(alice.mls.epoch()).toBe(f.entry.epoch + 1)
+  expect(f.journal.kept()).toEqual([])
+  expect(f.journal.slot()).toBeNull()
+  expect(f.asked).toHaveLength(1)
+  expect(f.publications).toEqual([])
+})
+
+test.each(['accept', 'install', 'clear'] as const)(
+  'a crash at the %s step of a late refused commit is completed after a restart',
+  async (step) => {
+    const f = await storeCommit()
+    f.decide(refuse)
+    const failure = new Error('Crash')
+    let isCrashing = true
+    const first = f.restart({
+      adoptJournalled: (blob) => {
+        if (step === 'install' && isCrashing) throw failure
+        adoptJournalledBlob(first.mls, blob)
+      },
+    })
+    await first.peer.replay()
+    await f.arrive()
+    const crashes = {
+      accept: () => vi.spyOn(f.journal, 'acceptRefused').mockRejectedValue(failure),
+      install: () => undefined,
+      clear: () => vi.spyOn(f.journal, 'clear').mockRejectedValue(failure),
+    }
+    const crash = crashes[step]()
+    await expect(first.peer.catchUpCommits()).rejects.toBe(failure)
+    await first.peer.dispose()
+    crash?.mockRestore()
+    isCrashing = false
+    expect(f.journal.kept()).toHaveLength(step === 'accept' ? 1 : 0)
+    if (step !== 'accept') expect(f.journal.slot()?.acceptedAs).toBeDefined()
+    const alice = f.restart()
+    await alice.peer.replay()
+    await alice.peer.catchUpCommits()
+    expect(alice.mls.epoch()).toBe(f.entry.epoch + 1)
+    expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(storedToken)])
+    expect(f.journal.slot()).toBeNull()
+    expect(f.journal.kept()).toEqual([])
+    const build = buildLedgerCommit({ member: alice, tokens: [nextToken] })
+    expect(await alice.peer.commit({ build })).toEqual({})
+    expect(f.asked).toHaveLength(1)
+    expect(f.publications).toEqual([])
+  },
+)
+
+test('a stored commit is lost to a refused one that arrives late', async () => {
+  const f = await storeCommit()
+  f.decide(refuse)
+  const first = f.restart()
+  await first.peer.replay()
+  const failing = vi.spyOn(f.hub, 'publish').mockRejectedValue(new Error('No answer from the hub'))
+  const build = buildLedgerCommit({ member: first, tokens: [nextToken] })
+  await expect(first.peer.commit({ build })).rejects.toThrow('No answer from the hub')
+  await first.peer.dispose()
+  failing.mockRestore()
+  const next = f.journal.slot()
+  expect(next?.bodies).toEqual([nextToken])
+  await f.arrive()
+  f.decide(async () => 'admitted')
+  const alice = f.restart()
+  expect((await alice.peer.replay()).lost).toMatchObject({ kind: 'ledger', tokens: [nextToken] })
+  await alice.peer.catchUpCommits()
+  expect(alice.mls.epoch()).toBe(f.entry.epoch + 1)
+  expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(storedToken)])
+  expect(f.asked).toEqual([f.entry.publishID])
+  expect(f.journal.putWhileOccupied()).toBe(0)
+})
+
+test('another commit of this member does not apply a refused one', async () => {
+  const f = await storeCommit()
+  const { hub, recoverySecret, entry } = f
+  f.decide(refuse)
+  const alice = f.restart()
+  await alice.peer.replay()
+  await publishCommit({
+    hub,
+    senderDID: 'alice',
+    recoverySecret,
+    epoch: entry.epoch,
+    entries: [nextToken],
+  })
+  await alice.peer.catchUpCommits()
+  expect(alice.mls.epoch()).toBe(entry.epoch)
+  expect(f.journal.slot()).toBeNull()
+  expect(f.journal.kept()).toHaveLength(1)
+  const build = buildLedgerCommit({ member: alice, tokens: [] })
+  await expect(alice.peer.commit({ build })).rejects.toBeInstanceOf(RecoveryRequiredError)
+})
+
+test('a new commit that wins leaves the refused one unapplied', async () => {
+  const f = await storeCommit()
+  f.decide(refuse)
+  const alice = f.restart()
+  await alice.peer.replay()
+  const accept = vi.spyOn(f.journal, 'acceptRefused')
+  const build = buildLedgerCommit({ member: alice, tokens: [nextToken] })
+  expect(await alice.peer.commit({ build })).toEqual({})
+  await expect(f.arrive()).rejects.toThrow()
+  await alice.peer.catchUpCommits()
+  expect(alice.mls.epoch()).toBe(f.entry.epoch + 1)
+  expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(nextToken)])
+  expect(accept).not.toHaveBeenCalled()
+  expect(f.publications).toEqual([])
+})
+
+test('one of several refused commits arrives late', async () => {
+  const f = await storeCommit()
+  f.decide(refuse)
+  const first = f.restart()
+  await first.peer.replay()
+  const failing = vi.spyOn(f.hub, 'publish').mockRejectedValue(new Error('No answer from the hub'))
+  const build = buildLedgerCommit({ member: first, tokens: [nextToken] })
+  await expect(first.peer.commit({ build })).rejects.toThrow('No answer from the hub')
+  await first.peer.dispose()
+  failing.mockRestore()
+  const alice = f.restart()
+  await alice.peer.replay()
+  expect(f.journal.kept()).toHaveLength(2)
+  await f.arrive()
+  await alice.peer.catchUpCommits()
+  expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(storedToken)])
+  expect(f.asked).toHaveLength(2)
+  expect(
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) }),
+  ).toEqual({})
+  expect(alice.mls.epoch()).toBe(f.entry.epoch + 2)
 })
 
 test('an empty journal reads nothing', async () => {

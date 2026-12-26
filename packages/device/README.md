@@ -63,6 +63,7 @@ Builders can run again after an epoch change.
 `admitCommit` can be called again for the same `publishID`, for example after a restart: the device asks again before it publishes a stored commit whose outcome is unknown. The app must accept a repeated call.
 If a repeated call throws, the commit is given up and `commitLost` reports it. An error of the category `unavailable` is the exception: the device keeps the commit and asks again later. An app whose own storage may fail inside the hook should throw such an error.
 A commit that the hub already has is installed without asking.
+A refused commit whose publication was already under way can still reach the hub. The device keeps it until another commit of the same epoch is installed. If it does arrive, the device applies it although `commitLost` was reported, and `stateChanged` carries its `publishID` with cause `ownCommit`.
 `admitCommit` receives the only copy of the encoded invite that survives a crash.
 The app must store it durably and send it only after the commit is installed.
 A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice. A stored commit that is asked about again keeps its publish ID.
@@ -195,7 +196,7 @@ used through the base scope only. One device at a time may use a storage. The po
 | `joins.cancel`, `joins.expire` | Remove pending joins only. `expire` removes those with `expiresAt <= now` |
 | `presence.putAnnouncement` | Refused unless its `clock` is greater than the stored one, compared as strings |
 | `hubs.setServerDID` | Refused unless the stored DID equals `expected` |
-| `clearMembership(tx, groupID)` | Empties every group store and deletes the group's announcements. Keeps the group record, joins and MLS state |
+| `clearMembership(tx, groupID)` | Empties every group store, including the refused commits, and deletes the group's announcements. Keeps the group record, joins and MLS state |
 | `detachSource(tx, groupID)` | Clears what belongs to the old log. Keeps the owed intent, commit journal, anchor, messages waiting to be sent, and messages waiting to be handled |
 
 `clearMembership` and `detachSource` refuse the base scope. `detachSource` refuses a group whose record has no source.

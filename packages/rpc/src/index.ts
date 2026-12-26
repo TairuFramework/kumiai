@@ -56,6 +56,7 @@ export {
   UNKNOWN_FRAME_VERSION,
 } from './classify.js'
 export type {
+  CommitJournalAcceptRefusedParams,
   CommitJournalClearParams,
   CommitJournalMarkAcceptedParams,
   CommitJournalOutcome,

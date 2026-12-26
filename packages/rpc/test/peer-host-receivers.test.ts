@@ -22,6 +22,7 @@ import type { AppCursorKey, AppCursorStore, AppCursorStoreSaveParams } from '../
 import type { AppOutbox, AppOutboxEntry, CommitCursor } from '../src/app-outbox.js'
 import type {
   CommitJournal,
+  CommitJournalAcceptRefusedParams,
   CommitJournalClearParams,
   CommitJournalMarkAcceptedParams,
   CommitJournalReadmitParams,
@@ -113,6 +114,16 @@ class ReceiverCommitJournal extends Recorder implements CommitJournal {
   async readmit(params: CommitJournalReadmitParams): Promise<CommitReadmission> {
     this.record('readmit')
     return this.#inner.readmit(params)
+  }
+
+  async listRefused(): Promise<Array<JournalEntry>> {
+    this.record('listRefused')
+    return this.#inner.listRefused()
+  }
+
+  async acceptRefused(params: CommitJournalAcceptRefusedParams): Promise<void> {
+    this.record('acceptRefused')
+    await this.#inner.acceptRefused(params)
   }
 
   slot(): JournalEntry | null {

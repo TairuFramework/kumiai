@@ -35,6 +35,7 @@ import type {
   AppOutbox,
   CommitJournal,
   CommitJournalClearParams,
+  CommitJournalStore,
   CommitReadmission,
   GroupMLS,
   GroupPeer,
@@ -122,7 +123,8 @@ export function decodeJournal(bytes: Uint8Array): SerializedGroupState {
   return { ...serialized, mlsState: new Uint8Array(serialized.mlsState) }
 }
 
-export type MemoryCommitJournal = CommitJournal & { slot: () => JournalEntry | null }
+export type MemoryCommitJournal = CommitJournal &
+  CommitJournalStore & { slot: () => JournalEntry | null }
 
 export type MemoryCommitJournalOptions = {
   readmit?: (entry: JournalEntry) => Promise<CommitReadmission>
@@ -132,6 +134,7 @@ export function createMemoryCommitJournal(
   options: MemoryCommitJournalOptions = {},
 ): MemoryCommitJournal {
   let entry: JournalEntry | null = null
+  let refused: Array<JournalEntry> = []
   return {
     put: async (next: JournalEntry) => {
       entry = structuredClone(next)
@@ -141,9 +144,21 @@ export function createMemoryCommitJournal(
       entry = { ...entry, acceptedAs: sequenceID }
     },
     get: async () => structuredClone(entry),
-    clear: async ({ publishID }: CommitJournalClearParams) => {
+    clear: async ({ publishID, outcome }: CommitJournalClearParams) => {
       if (entry?.publishID !== publishID) return
+      if (outcome === 'refused') refused.push({ ...entry, refused: true })
       entry = null
+    },
+    listRefused: async () => structuredClone(refused),
+    acceptRefused: async ({ publishID, sequenceID }) => {
+      const accepted = refused.find((kept) => kept.publishID === publishID)
+      if (accepted == null) throw new Error('No refused commit with this publish ID')
+      if (entry != null) throw new Error('Another commit is stored')
+      entry = { ...accepted, acceptedAs: sequenceID }
+      refused = refused.filter((kept) => kept !== accepted)
+    },
+    forgetRefused: async () => {
+      refused = []
     },
     readmit: async ({ publishID }) => {
       if (entry?.publishID !== publishID) throw new Error('No stored commit with this publish ID')

@@ -151,6 +151,13 @@ export function createDeviceCommitJournal<TScope>({
         return 'refused'
       }
     },
+    listRefused: async () => {
+      const refused = await (await storage.group(storage.base, groupID)).commitJournal.listRefused()
+      for (const entry of refused) decodeCommitRecord(entry.journal)
+      return refused
+    },
+    acceptRefused: async (params) =>
+      (await storage.group(storage.base, groupID)).commitJournal.acceptRefused(params),
     markAccepted: async (params) =>
       (await storage.group(storage.base, groupID)).commitJournal.markAccepted(params),
     clear: async (params) => {
@@ -167,11 +174,14 @@ export function createDeviceCommitJournal<TScope>({
         const covering = coveringReceipts({ entry, receipts: others })
         const outcome = group.installedPublishID === entry.publishID ? 'installed' : params.outcome
         const isInstalled = outcome === 'installed'
-        const receipt = createCommitReceipt({
-          entry,
-          outcome: isInstalled ? 'lost' : outcome,
-          isCovered: isInstalled || covering.length > 0,
-        })
+        const isReported = entry.refused === true && others.length === group.receipts.length
+        const receipt = isReported
+          ? null
+          : createCommitReceipt({
+              entry,
+              outcome: isInstalled ? 'lost' : outcome,
+              isCovered: isInstalled || covering.length > 0,
+            })
         const receipts =
           outcome === 'refused'
             ? others.map((other) => (covering.includes(other) ? { ...other, outcome } : other))
