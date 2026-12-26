@@ -77,6 +77,17 @@ function createStores(slot: AnchorSlot | undefined): Stores {
   }
 }
 
+function followRealTime(): () => Promise<void> {
+  const startedAt = performance.now()
+  let advancedMs = 0
+  return async () => {
+    const dueMs = Math.floor(performance.now() - startedAt) - advancedMs
+    if (dueMs <= 0) return
+    advancedMs += dueMs
+    await vi.advanceTimersByTimeAsync(dueMs)
+  }
+}
+
 export async function prepareRefusedRecovery(options: RefusedRecoveryOptions = {}) {
   controlRecoveryClock(5)
   const hub = new FakeHub()
@@ -212,18 +223,21 @@ export async function prepareRefusedRecovery(options: RefusedRecoveryOptions = {
         .mockRejectedValue(new Error('no answer'))
       return () => silenced.mockRestore()
     },
-    untilRecovered: (device: TestPeer) =>
-      drainUntil({
+    untilRecovered: (device: TestPeer) => {
+      const advance = followRealTime()
+      return drainUntil({
         done: async () => {
-          await vi.advanceTimersByTimeAsync(100)
+          await advance()
           return (
             events.at(-1)?.phase === 'succeeded' && device.mls.epoch() === responder.mls.epoch()
           )
         },
         description: 'a recovery succeeds',
-      }),
+      })
+    },
     attempts: () => events.filter((event) => event.phase === 'started').length,
     settle: async <TValue>(attempt: Promise<TValue>): Promise<TValue> => {
+      const advance = followRealTime()
       let settled = false
       const settle = () => {
         settled = true
@@ -231,7 +245,7 @@ export async function prepareRefusedRecovery(options: RefusedRecoveryOptions = {
       void attempt.then(settle, settle)
       await drainUntil({
         done: async () => {
-          if (!settled) await vi.advanceTimersByTimeAsync(20)
+          if (!settled) await advance()
           return settled
         },
         description: 'the recovery attempt settles',
