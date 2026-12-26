@@ -168,7 +168,8 @@ export function createAnchoredRecoveryFlow(
     return true
   }
   const abandon = async (record: OpenRecoveryRecord, next: NextAttempt): Promise<boolean> => {
-    if (candidate?.record.publishID === record.publishID) candidate.abandoning = { next }
+    const isCurrent = candidate?.record.publishID === record.publishID
+    if (isCurrent && candidate != null) candidate.abandoning = { next }
     if (next === 'later') {
       await params.releaseAnchor(record)
       check()
@@ -177,7 +178,7 @@ export function createAnchoredRecoveryFlow(
     if (record.position == null) throw new Error('Missing accepted recovery position')
     await params.journal.markAbandoned({ publishID: record.publishID, position: record.position })
     check()
-    if (next !== 'later') {
+    if (isCurrent && next !== 'later') {
       await params.journal.forgetAbandonedBefore({ position: record.position }).catch(() => {})
       check()
     }

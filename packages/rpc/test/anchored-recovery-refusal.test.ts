@@ -327,11 +327,16 @@ describe('a final refusal with a hub anchor', { concurrent: false }, () => {
       expect((await anchorStore.load())?.pending).toBeUndefined()
       expect(await canSend(s.alice)).toBe(true)
       expect(s.published).toHaveLength(1)
-      await f.pause({ ms: 1000, attempts: 1 })
+      const settledAt = Date.now()
+      await vi.advanceTimersByTimeAsync(999)
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(s.published).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
       await drainUntil({
         done: () => s.alice.mls.epoch() === 2,
         description: 'the attempt after the settled start',
       })
+      expect(Date.now()).toBe(settledAt + 1000)
       expect(s.published).toHaveLength(2)
     },
   )
@@ -340,17 +345,30 @@ describe('a final refusal with a hub anchor', { concurrent: false }, () => {
     const f = await refusedPeers()
     const { s } = f
     s.alice.mls.refuseNextRecoveryAdopt()
-    f.offers(1)
+    f.offers(2)
     await s.alice.peer.recover()
     await f.expectAbandoned(1)
     await s.restart()
     await s.alice.peer.replay()
     await vi.advanceTimersByTimeAsync(120_000)
     await s.alice.peer.replay()
-    expect(s.requests).toHaveLength(1)
     expect(s.published).toHaveLength(1)
+    expect(s.alice.mls.epoch()).toBe(1)
     expect(await canSend(s.alice)).toBe(true)
     await f.expectAbandoned(1)
+  })
+
+  test('a start that settles a refused recovery keeps earlier abandoned publications', async () => {
+    const f = await refusedPeers()
+    const { s } = f
+    f.offers(3)
+    s.alice.mls.refuseNextRecoveryAdopt()
+    await s.alice.peer.recover()
+    await f.expectAbandoned(1)
+    await f.refuseWithFailedSlot(false)
+    await s.restart()
+    await s.alice.peer.replay()
+    await f.expectAbandoned(2)
   })
 
   test('an operation settles a start that failed before the next try', async () => {
