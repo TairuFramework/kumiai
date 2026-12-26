@@ -26,11 +26,20 @@ import {
   createGroupMLS,
   createLedgerEntrySlot,
   createRegistryHandleAccess,
-  type GroupHandleRegistry,
+  GroupHandleRegistry,
+  type GroupStatePrecondition,
+  type GroupStateScopes,
   guardedReplace,
   NoPublishedAdmissionError,
+  type RegistryHandleAccessParams,
 } from '@kumiai/mls-rpc'
-import { independentPeer, type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import {
+  createMemoryGroupStateWorld,
+  independentPeer,
+  type MemoryScope,
+  randomDeviceIdentity,
+} from '@kumiai/mls-rpc-testing'
+import { createRuntime } from '@sozai/runtime'
 import {
   createCommit,
   decode,
@@ -47,6 +56,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { bindingTokens, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createRegistryGroup, type RegistryGroup } from './fixtures/registry-world.js'
+import { type CommitFault, createUnconfirmedScopes } from './fixtures/unconfirmed-scopes.js'
 
 const groups: Array<RegistryGroup> = []
 const registries: Array<GroupHandleRegistry<MemoryScope>> = []
@@ -603,4 +613,363 @@ test('composed adoption refuses a candidate that lost a denial learnt meanwhile'
   await expect(pending.onAccepted()).rejects.toBeInstanceOf(RecoveryKnowledgeError)
   expect(await requester.readEpoch()).toBe(epoch)
   expect(await requester.getLedger()).toEqual(ledger)
+})
+
+type PreconditionSetupParams = Pick<
+  RegistryHandleAccessParams<MemoryScope>,
+  'precondition' | 'adoptHandle'
+>
+
+async function preconditionSetup(params: PreconditionSetupParams = {}) {
+  const { scopes, failCommit } = createUnconfirmedScopes(createMemoryGroupStateWorld().scopes)
+  const registry = new GroupHandleRegistry({ scopes, runtime: createRuntime() })
+  registries.push(registry)
+  const identity = await randomDeviceIdentity()
+  const groupID = 'handle-precondition'
+  const { group } = await createGroup(fixtureOptions({ now: Date.now, identity, groupID }))
+  await registry.seed({ groupID, handle: group, scope: scopes.base })
+  const candidate = async (value: string) => {
+    const token = await signLedgerEntry({
+      identity,
+      entry: { type: 'app.value', groupID, subject: identity.id, value },
+    })
+    return registry.readHandle({
+      groupID,
+      fn: async (live) =>
+        (await commitLedgerEntries({ group: live, identity, tokens: [token] })).newGroup,
+    })
+  }
+  return {
+    scopes,
+    failCommit,
+    registry,
+    groupID,
+    epoch: Number(group.epoch),
+    candidate,
+    access: createRegistryHandleAccess({
+      registry,
+      groupID,
+      scope: scopes.base,
+      initialEpoch: 0,
+      ...params,
+    }),
+    epochs: async () => {
+      const row = await (await scopes.store(scopes.base)).get(groupID)
+      return {
+        stored: row?.deleted === false ? row.serialized.epoch : null,
+        held: await registry.readHandle({ groupID, fn: (live) => Number(live.epoch) }),
+      }
+    },
+  }
+}
+
+const noGuard = async () => {}
+
+test('a precondition runs in the installing transaction, for its handle only', async () => {
+  const f = await preconditionSetup()
+  const [next, other] = [await f.candidate('next'), await f.candidate('other')]
+  const precondition = vi.fn<GroupStatePrecondition<MemoryScope>>(async (tx) => {
+    expect(f.scopes.isTransactionBound(tx)).toBe(true)
+    const row = await (await f.scopes.store(tx)).get(f.groupID)
+    expect(row?.deleted === false && row.serialized.epoch).toBe(f.epoch)
+    return false
+  })
+  f.access.withPrecondition(next, precondition)
+  await expect(f.access.replace({ next, guard: noGuard })).rejects.toMatchObject({
+    reason: 'GROUP_STATE_PRECONDITION_REFUSED',
+  })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(precondition.mock.calls[0]?.[1]).toBe(next)
+  expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+  await f.access.replace({ next: other, guard: noGuard })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+test("the host's own precondition and the added one must both pass", async () => {
+  const calls: Array<string> = []
+  const passes = { host: false, added: true }
+  const f = await preconditionSetup({
+    precondition: () => async () => {
+      calls.push('host')
+      return passes.host
+    },
+  })
+  const next = await f.candidate('next')
+  f.access.withPrecondition(next, async () => {
+    calls.push('added')
+    return passes.added
+  })
+  const replace = () =>
+    f.access.replace({
+      next,
+      guard: async () => {
+        calls.push('guard')
+      },
+    })
+  const refused = { reason: 'GROUP_STATE_PRECONDITION_REFUSED' }
+  await expect(replace()).rejects.toMatchObject(refused)
+  expect(calls.splice(0)).toEqual(['guard', 'host'])
+  passes.host = true
+  passes.added = false
+  await expect(replace()).rejects.toMatchObject(refused)
+  expect(calls.splice(0)).toEqual(['guard', 'host', 'added'])
+  expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+  passes.added = true
+  await replace()
+  expect(calls).toEqual(['guard', 'host', 'added'])
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+test('a throwing precondition changes nothing and surfaces its error', async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const failure = new Error('precondition failed')
+  const release = f.access.withPrecondition(next, async () => {
+    throw failure
+  })
+  await expect(f.access.replace({ next, guard: noGuard })).rejects.toBe(failure)
+  expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+  release()
+  await f.access.replace({ next, guard: noGuard })
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+test('releasing an older registration keeps the newer one', async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const older = vi.fn(async () => true)
+  const newer = vi.fn(async () => false)
+  const releaseOlder = f.access.withPrecondition(next, older)
+  const releaseNewer = f.access.withPrecondition(next, newer)
+  releaseOlder()
+  releaseOlder()
+  await expect(f.access.replace({ next, guard: noGuard })).rejects.toThrow('refused')
+  expect(older).not.toHaveBeenCalled()
+  expect(newer).toHaveBeenCalledTimes(1)
+  releaseNewer()
+  await f.access.replace({ next, guard: noGuard })
+  expect(newer).toHaveBeenCalledTimes(1)
+})
+
+test('a release during a replacement does not stop it, and the next one runs without it', async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const precondition = vi.fn(async () => false)
+  const release = f.access.withPrecondition(next, precondition)
+  const replacing = f.access.replace({
+    next,
+    guard: async () => {
+      entered.resolve()
+      await resume.promise
+    },
+  })
+  await entered.promise
+  release()
+  resume.resolve()
+  await expect(replacing).rejects.toThrow('refused')
+  expect(precondition).toHaveBeenCalledTimes(1)
+  await f.access.replace({ next, guard: noGuard })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+test.each<CommitFault>(['applied', 'rolled back'])(
+  'an unknown commit outcome is readable after the rejection: %s',
+  async (fault) => {
+    const f = await preconditionSetup()
+    const next = await f.candidate('next')
+    const failure = new Error('closed')
+    const reload = f.registry.reload.bind(f.registry)
+    let pending = 0
+    vi.spyOn(f.registry, 'reload').mockImplementation((groupID) => {
+      pending++
+      const dropped = new Promise((resolve) => setTimeout(resolve, 20))
+        .then(() => reload(groupID).dropped)
+        .finally(() => pending--)
+      return { dropped }
+    })
+    f.access.withPrecondition(next, async () => true)
+    f.failCommit(fault, failure)
+    await expect(f.access.replace({ next, guard: noGuard })).rejects.toBe(failure)
+    expect(pending).toBe(0)
+    const epoch = f.epoch + (fault === 'applied' ? 1 : 0)
+    expect(await f.epochs()).toEqual({ stored: epoch, held: epoch })
+  },
+)
+
+test('a failed reload keeps the original error and drops the cached state', async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const failure = new Error('closed')
+  f.access.withPrecondition(next, async () => true)
+  f.failCommit('applied', failure)
+  vi.spyOn(f.registry, 'reload').mockImplementationOnce(() => ({
+    dropped: Promise.reject(new Error('reload failed')),
+  }))
+  await expect(f.access.replace({ next, guard: noGuard })).rejects.toBe(failure)
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+const writtenID = 'written-by-precondition'
+
+function writingPrecondition(scopes: GroupStateScopes<MemoryScope>, result: boolean) {
+  return vi.fn<GroupStatePrecondition<MemoryScope>>(async (tx, next) => {
+    const saved = await (await scopes.store(tx)).save({
+      groupID: writtenID,
+      serialized: serializeGroupState(next),
+      stateVersion: 0,
+      expected: null,
+    })
+    expect(saved).toBe(true)
+    return result
+  })
+}
+
+async function hasWritten(scopes: GroupStateScopes<MemoryScope>): Promise<boolean> {
+  return (await (await scopes.store(scopes.base)).get(writtenID)) != null
+}
+
+test.each(['host', 'added'] as const)(
+  'a refused precondition leaves no writes: %s',
+  async (origin) => {
+    const f = await preconditionSetup({
+      precondition: () => (tx, next) => precondition(tx, next),
+    })
+    const passing = async () => true
+    const refusing = writingPrecondition(f.scopes, false)
+    const precondition = origin === 'host' ? refusing : passing
+    const next = await f.candidate('next')
+    if (origin === 'added') f.access.withPrecondition(next, refusing)
+    await expect(f.access.replace({ next, guard: noGuard })).rejects.toMatchObject({
+      reason: 'GROUP_STATE_PRECONDITION_REFUSED',
+    })
+    expect(refusing).toHaveBeenCalledTimes(1)
+    expect(await hasWritten(f.scopes)).toBe(false)
+    expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+  },
+)
+
+test("in the caller's own transaction the caller decides about a refused precondition", async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const replaceIn = async (tx: MemoryScope) => {
+    const access = createRegistryHandleAccess({
+      registry: f.registry,
+      groupID: f.groupID,
+      scope: tx,
+      initialEpoch: 0,
+    })
+    access.withPrecondition(next, writingPrecondition(f.scopes, false))
+    await access.replace({ next, guard: noGuard })
+  }
+  const refused = { reason: 'GROUP_STATE_PRECONDITION_REFUSED' }
+  await expect(f.scopes.withTransaction(f.scopes.base, replaceIn)).rejects.toMatchObject(refused)
+  expect(await hasWritten(f.scopes)).toBe(false)
+  await f.scopes.withTransaction(f.scopes.base, async (tx) => {
+    await expect(replaceIn(tx)).rejects.toMatchObject(refused)
+  })
+  expect(await hasWritten(f.scopes)).toBe(true)
+  expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+})
+
+test('a handle behind the held one fails with its own reason before the precondition runs', async () => {
+  const f = await preconditionSetup()
+  const behind = await f.registry.readHandle({ groupID: f.groupID, fn: (live) => live.clone() })
+  await f.access.replace({ next: await f.candidate('next'), guard: noGuard })
+  const precondition = writingPrecondition(f.scopes, true)
+  const release = f.access.withPrecondition(behind, precondition)
+  const guard = vi.fn(noGuard)
+  await expect(f.access.replace({ next: behind, guard })).rejects.toMatchObject({
+    reason: 'GROUP_HANDLE_BEHIND',
+    message: expect.stringContaining('behind'),
+  })
+  expect(guard).toHaveBeenCalledTimes(1)
+  expect(precondition).not.toHaveBeenCalled()
+  expect(await hasWritten(f.scopes)).toBe(false)
+  release()
+  await expect(f.access.replace({ next: behind, guard })).resolves.toBeUndefined()
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+test('the added precondition reaches adoptHandle', async () => {
+  const calls: Array<string> = []
+  const adoptHandle = vi.fn()
+  const f = await preconditionSetup({
+    precondition: () => async () => {
+      calls.push('host')
+      return true
+    },
+    adoptHandle,
+  })
+  const next = await f.candidate('next')
+  f.access.withPrecondition(next, async (_tx, handle) => {
+    expect(handle).toBe(next)
+    calls.push('added')
+    return true
+  })
+  adoptHandle.mockImplementationOnce(async ({ handle, guard, precondition }) => {
+    const replaced = await f.registry.replaceHandle({
+      groupID: f.groupID,
+      handle,
+      guard,
+      precondition,
+      scope: f.scopes.base,
+    })
+    expect(replaced).toBe(true)
+  })
+  await f.access.replace({ next, guard: noGuard })
+  expect(calls).toEqual(['host', 'added'])
+  expect(await f.epochs()).toEqual({ stored: f.epoch + 1, held: f.epoch + 1 })
+})
+
+test('a refusal does not reload', async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const reload = vi.spyOn(f.registry, 'reload')
+  f.access.withPrecondition(next, async () => false)
+  await expect(f.access.replace({ next, guard: noGuard })).rejects.toThrow('refused')
+  expect(reload).not.toHaveBeenCalled()
+})
+
+test('a replacement without an added precondition fails as before', async () => {
+  const f = await preconditionSetup({ precondition: () => async () => true })
+  const next = await f.candidate('next')
+  const failure = new Error('closed')
+  const reload = vi.spyOn(f.registry, 'reload')
+  f.failCommit('rolled back', failure)
+  await expect(f.access.replace({ next, guard: noGuard })).rejects.toBe(failure)
+  expect(reload).not.toHaveBeenCalled()
+  expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
+})
+
+test('a failure inside an open outer transaction does not wait for a reload', async () => {
+  const f = await preconditionSetup()
+  const next = await f.candidate('next')
+  const failure = new Error('save failed')
+  const reload = vi.spyOn(f.registry, 'reload')
+  await expect(
+    f.scopes.withTransaction(f.scopes.base, async (tx) => {
+      const store = await f.scopes.store(tx)
+      vi.spyOn(f.scopes, 'store').mockResolvedValue({
+        ...store,
+        save: async () => {
+          throw failure
+        },
+      })
+      const access = createRegistryHandleAccess({
+        registry: f.registry,
+        groupID: f.groupID,
+        scope: tx,
+        initialEpoch: 0,
+      })
+      access.withPrecondition(next, async () => true)
+      await access.replace({ next, guard: noGuard })
+    }),
+  ).rejects.toBe(failure)
+  vi.restoreAllMocks()
+  expect(reload).not.toHaveBeenCalled()
+  expect(await f.epochs()).toEqual({ stored: f.epoch, held: f.epoch })
 })

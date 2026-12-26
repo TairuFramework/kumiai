@@ -19,6 +19,7 @@ import type { ControllerBinding } from './credential.js'
 import {
   type ControllerHeadResolutionOptions,
   createControllerHeadCache,
+  prefixRelation,
   resolveControllerHead,
 } from './embedded-resolver.js'
 import { LeafBindingError, RevokeProofError } from './errors.js'
@@ -497,6 +498,33 @@ export async function memberRootStatus({
     authorityKey: authorityKey.publicKey,
     lease: member.lease,
   }
+}
+
+export type IsUnrecordedMemberParams = MemberRootStatusParams & {
+  prefix: ReadonlyArray<SignedEvent>
+}
+
+export async function isUnrecordedMember({
+  registry,
+  controller,
+  root,
+  prefix,
+  ...options
+}: IsUnrecordedMemberParams): Promise<boolean> {
+  if (root.kind !== 'member') return false
+  const did = normalizeDID(controller)
+  const projection = registry.controllers.get(did)
+  const recorded = projection?.recordedLog
+  if (recorded == null || projection?.removedMembers.has(root.add)) return false
+  if (prefixRelation({ recorded, prefix }) !== 'contained') return false
+  const folded = await projectionFold({ controller: did, projection, options })
+  if (!folded?.ok || folded.head.saturated) return false
+  if (root.gen !== folded.head.gen || root.gen < (projection?.genFloor ?? 0)) return false
+  return (
+    ![folded.head, ...folded.states].some(
+      (state) => state.members.has(root.add) || state.tombstones?.has(root.add) === true,
+    ) && !recorded.events.some((signed) => digestOf(signed.event) === root.add)
+  )
 }
 
 export type LeafRef = { did: string; binding: ControllerBinding; leafKey: Uint8Array }

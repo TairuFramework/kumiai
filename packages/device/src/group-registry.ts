@@ -6,9 +6,9 @@ import {
   GroupHandleRegistry,
   type GroupStateHooks,
   type GroupStatePrecondition,
-  type HandleAccess,
   type HandleCallOptions,
   retainsKnownEffects,
+  type TransactionalHandleAccess,
 } from '@kumiai/mls-rpc'
 import { equalBytes } from '@sozai/bytes'
 import type { Runtime } from '@sozai/runtime'
@@ -89,14 +89,14 @@ export type AdoptJournalledParams<TScope> = {
 export type DeviceHandleAccessOptions<TScope> = HandleCallOptions & {
   precondition?: (next: GroupHandle) => GroupStatePrecondition<TScope> | undefined
 }
-export type DeviceHandleAccess = HandleAccess & {
+export type DeviceHandleAccess<TScope> = TransactionalHandleAccess<TScope> & {
   controllerChains(chains: DeviceControllerChains): void
 }
 export type DeviceGroupRegistry<TScope> = {
   withTransaction: DeviceStorage<TScope>['withTransaction']
   registry: GroupHandleRegistry<TScope>
   stateHooks: GroupStateHooks<TScope>
-  access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): DeviceHandleAccess
+  access(groupID: string, options?: DeviceHandleAccessOptions<TScope>): DeviceHandleAccess<TScope>
   snapshot(groupID: string): Promise<GroupSnapshot>
   retryReload(groupID: string): Promise<void>
   rolesBeforeRecovery(groupID: string): KnownRoles
@@ -413,6 +413,12 @@ export function createDeviceGroupRegistry<TScope>(
         scope: storage.base,
         entrySlot: options?.entrySlot,
         initialEpoch: registry.groupEpoch(groupID) ?? 0,
+        precondition: options?.precondition,
+        adoptHandle: ({ handle, guard, precondition }) =>
+          install({
+            input: { groupID, handle, guard, precondition },
+            source: { cause: 'recovery' },
+          }),
       })
       let activeScope: { tx: TScope } | undefined
       return {
@@ -445,11 +451,6 @@ export function createDeviceGroupRegistry<TScope>(
                 activeScope = undefined
               }
             },
-          }),
-        replace: ({ next, guard }) =>
-          install({
-            input: { groupID, handle: next, guard, precondition: options?.precondition?.(next) },
-            source: { cause: 'recovery' },
           }),
       }
     },

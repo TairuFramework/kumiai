@@ -1,9 +1,22 @@
-import { commitLedgerEntries, HUB_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
+import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import {
+  commitLedgerEntries,
+  encodeGroupAnchor,
+  HUB_ENTRY_TYPE,
+  signLedgerEntry,
+} from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { createRuntime } from '@sozai/runtime'
 import { expect, test } from 'vitest'
 
+import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
 import { compareSnapshots, snapshotOf } from '../src/snapshot.js'
+import {
+  clearControllers,
+  createControlledGroup,
+  recordedChainOf,
+} from './fixtures/controlled-group.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -19,6 +32,74 @@ test('snapshots copy control values and equal snapshots compare to null', async 
   first.members.splice(0)
   expect(second.members.length).toBeGreaterThan(0)
   expect(handle.listMembers().length).toBeGreaterThan(0)
+})
+
+test('a snapshot carries an independent copy of the device registry', async () => {
+  const { group, identity, controllerID } = await createControlledGroup('snapshot-registry')
+  const { groupID } = group
+  const storage = await createMemoryDeviceWorld().open()
+  await (await storage.device(storage.base)).groups.insert({
+    groupID,
+    revision: 0,
+    status: 'active',
+    membership: 0,
+    anchored: false,
+    anchor: encodeGroupAnchor(group.anchor),
+    hubStoreID: null,
+    designatedHubURL: null,
+    source: null,
+    hubChange: null,
+    installedPublishID: null,
+    receipts: [],
+  })
+  const changes: Array<StateChange> = []
+  const device = createDeviceGroupRegistry({
+    storage,
+    runtime: createRuntime(),
+    hooks: {
+      stateChanged: async (_tx, change) => {
+        changes.push(change)
+      },
+    },
+  })
+  await device.seed({ groupID, handle: group, cause: 'create' })
+  const token = await signLedgerEntry({
+    identity,
+    entry: { type: 'app.value', groupID, subject: identity.id, value: 'changed' },
+  })
+  const { newGroup } = await commitLedgerEntries({ group, identity, tokens: [token] })
+  const before = await device.snapshot(groupID)
+  await device.access(groupID).replace({ next: newGroup, guard: async () => {} })
+  const change = changes[0]
+  if (change == null) throw new Error('Missing state change')
+  const registry = structuredClone(newGroup.registry)
+  const copies = [
+    snapshotOf(newGroup),
+    before,
+    await device.snapshot(groupID),
+    change.before,
+    change.after,
+  ]
+  for (const copy of copies) {
+    expect(copy.registry).toEqual(registry)
+    recordedChainOf(copy.registry, controllerID).splice(0)
+    clearControllers(copy.registry)
+  }
+  expect(newGroup.registry).toEqual(registry)
+  expect((await device.snapshot(groupID)).registry).toEqual(registry)
+  expect(await device.registry.readHandle({ groupID, fn: (live) => live.registry })).toEqual(
+    registry,
+  )
+  await device.registry.dispose()
+})
+
+test('a registry change alone reports no state change', async () => {
+  const { group } = await createControlledGroup('snapshot-registry-only')
+  const before = snapshotOf(group)
+  const after = snapshotOf(group)
+  clearControllers(after.registry)
+  expect(after.registry).not.toEqual(before.registry)
+  expect(compareSnapshots({ before, after })).toBeNull()
 })
 
 test('a snapshot carries the recorded hub, apart from the handle', async () => {

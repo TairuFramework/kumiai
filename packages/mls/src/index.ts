@@ -354,10 +354,14 @@ export {
 export type { AttestedTreeTimeParams, LeafExpiryParams } from './lifecycle.js'
 export {
   type AssertRecoveryBindingParams,
+  type AssertSuccessorBindingParams,
   assertRecoveryBinding,
+  assertSuccessorBinding,
   attestedTreeTime,
   isCommitRejectionReason,
   leafExpiry,
+  type RecordedController,
+  recordedController,
 } from './lifecycle.js'
 export type {
   CascadeOfParams,

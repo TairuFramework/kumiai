@@ -16,6 +16,7 @@ Use `anchored: false` for unanchored groups.
 
 `groups()`, `group(id)` and `snapshot()` work before background peer startup completes.
 Snapshots and event data contain copied values, never live MLS handles. Event errors retain their original instances.
+`registry` in a snapshot is the group's device registry with its recorded controller log. A change of the registry alone is not a state change.
 A failing group or handler factory leaves other groups running. A startup load failure remains listed in `failedGroups()`.
 `retryHubs()` retries loading it and starts its peer. Its view remains available through `groups()`.
 
