@@ -314,6 +314,8 @@ A host with its own handle store implements the port instead:
   - If `replace` rejects after the added precondition passed, the registry access first waits for
     `registry.reload(groupID).dropped`, so the next read reports what storage holds. It does not wait when its own scope is
     already a transaction: there the owner of the transaction reloads after it ends.
+  - `adoptHandle` must finish its own transaction before it rejects. An access that works in a caller's transaction must
+    be created with that transaction as its `scope`. Otherwise `replace` can wait for a transaction that cannot end.
 
 ## Renewing a binding for recovery
 
@@ -328,7 +330,8 @@ A host with its own handle store implements the port instead:
 
 The asking group is the own group in `prepareRecovery` and the recovered group in `applyRecovery`.
 The recovered group judges the binding in full. If it does not know the granting member yet, that reply is refused and
-the binding is kept for the next reply. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
+the binding is kept for the next reply. As long as no group knows the membership, attempts repeat with the normal pause
+of up to 60 seconds, and each attempt asks the host once. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
 
 ## Durable logged app delivery
 

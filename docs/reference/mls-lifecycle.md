@@ -202,7 +202,7 @@ It must return promptly without waiting for user interaction.
 `current` is the leaf binding in the own group. `recorded` holds the head and generation of the controller log recorded by the group that asks: the own group while preparing, the recovered group while applying a reply. Its `head` is `null` without a recorded log that folds.
 
 While preparing, the own group judges a fresh binding in full, with one exception: a membership that its recorded log does not name yet is left to the recovered group. This applies only while that log contains the binding's chain prefix and has the same generation.
-While a reply is applied, the recovered group judges the binding in full. It must already hold the revocations and removals that the own group knows. The own group then only checks that the binding keeps the identity and the controller, that it is not older than the own leaf, and that it does not rest on an issuer or a controller key that the own group denies. An older binding may still replace one from a revoked issuer.
+While a reply is applied, the recovered group judges the binding in full. It must already hold the revocations and removals that the own group knows. The own group then only checks that the binding keeps the identity and the controller and is not older than the own leaf. An older binding may still replace one from a revoked issuer.
 
 A reply is refused, and another one can still be accepted, in two cases:
 
@@ -210,6 +210,7 @@ A reply is refused, and another one can still be accepted, in two cases:
 - The tree time of the recovered group with the new leaf is behind the tree time of the own group.
 
 Every other refusal of a fresh binding ends as `renewal-required`, for example when the recovered group has removed the member.
+As long as no group knows the membership, attempts repeat with the normal pause of up to 60 seconds, and each attempt asks the host once.
 A member that was removed after the own state is still accepted as long as the responder does not know the removal either.
 
 `applyRecovery` returns `PendingRecovery | { renewalRequired: true } | null`.
