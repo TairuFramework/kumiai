@@ -6,7 +6,7 @@ import { raceSignal } from '@sozai/async'
 import { createGroupCatchUp } from './catch-up.js'
 import { decodeCommitRecord } from './commit-record.js'
 import { createDeviceGroupCommits, type DeviceGroupCommits } from './commits.js'
-import { isCreatorManaged } from './creator-managed.js'
+import { isControlled, isCreatorManaged } from './creator-managed.js'
 import type {
   CreateDeviceParams,
   DeviceEventMap,
@@ -150,6 +150,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       registry,
       groupID: record.groupID,
       creatorManaged,
+      controlled: isControlled(record),
       onReconcile: (): void => runtime.reconcile(),
       onProof: (state): void => {
         if (state === 'current') runtime.recovery?.caughtUp()

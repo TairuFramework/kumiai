@@ -15,6 +15,7 @@ import { asType, createValidator, type Schema } from '@sozai/schema'
 import { DeviceErrors } from './error-registry.js'
 
 export type InviteBody = {
+  controller?: string
   groupID: string
   anchored: boolean
   hubURL: string
@@ -35,6 +36,7 @@ const inviteBodySchema = {
   type: 'object',
   properties: {
     groupID: { type: 'string' },
+    controller: { type: 'string' },
     anchored: { type: 'boolean' },
     hubURL: { type: 'string' },
     hubServerDID: { type: 'string' },
@@ -138,6 +140,7 @@ function parseBody(raw: Uint8Array): InviteBody {
     throw DeviceErrors.create('ENVELOPE_TOO_LARGE', { message: 'App data exceeds size limit' })
   return {
     groupID: value.groupID,
+    ...(value.controller === undefined ? {} : { controller: value.controller }),
     anchored: value.anchored,
     hubURL: value.hubURL,
     hubServerDID: value.hubServerDID,

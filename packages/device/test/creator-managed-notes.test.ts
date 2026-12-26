@@ -125,7 +125,7 @@ test('a note is kept until its release is saved', async () => {
   const f = await createTeam()
   const note = await noteOf(f)
   const entry = await entryOf(f, 'other')
-  const notes = createRemovalNotes({ creatorManaged: true })
+  const notes = createRemovalNotes({ creatorManaged: true, controlled: false })
   expect(await notes.withhold([note, entry])).toEqual([entry])
   const releaseReenact = vi.fn(async (_tokens: Array<string>) => {})
   releaseReenact.mockRejectedValueOnce(new Error('disk full'))
@@ -133,7 +133,7 @@ test('a note is kept until its release is saved', async () => {
   await notes.release({ releaseReenact })
   await notes.release({ releaseReenact })
   expect(releaseReenact.mock.calls).toEqual([[[note]], [[note]]])
-  const ordinary = createRemovalNotes({ creatorManaged: false })
+  const ordinary = createRemovalNotes({ creatorManaged: false, controlled: false })
   expect(await ordinary.withhold([note, entry])).toEqual([note, entry])
 }, 60_000)
 

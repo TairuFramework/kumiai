@@ -1,7 +1,7 @@
 import type { CommitJournal, CommitKind, JournalEntry } from '@kumiai/rpc'
 import { hasCategory } from '@sozai/error'
 
-import { type DeviceCommitRecord, decodeCommitRecord } from './commit-record.js'
+import { type DeviceCommitRecord, type DeviceRenewal, decodeCommitRecord } from './commit-record.js'
 import { DeviceErrors } from './error-registry.js'
 import { GroupRecordConflictError } from './errors.js'
 import type { CommitReceipt } from './records.js'
@@ -11,6 +11,7 @@ export type DeviceCommitNotice = {
   groupID: string
   publishID: string
   kind: CommitKind
+  renewal?: DeviceRenewal
   appData?: Uint8Array
   invite?: Uint8Array
   added: Array<string>
@@ -55,6 +56,14 @@ function createCommitNotice({
     groupID,
     publishID,
     kind: record.kind,
+    ...(record.renewal == null
+      ? {}
+      : {
+          renewal: {
+            binding: record.renewal.binding,
+            capabilityTokens: record.renewal.capabilityTokens,
+          },
+        }),
     appData: record.appData,
     invite: record.invite,
     added: record.added,
@@ -80,7 +89,7 @@ export function createCommitReceipt({
     publishID: entry.publishID,
     outcome: entry.refused === true ? 'refused' : outcome,
     kind: entry.kind,
-    bodies: isCovered ? [] : entry.bodies,
+    bodies: isCovered || entry.kind === 'renew' ? [] : entry.bodies,
     journal: entry.journal,
   }
 }
@@ -115,12 +124,14 @@ export function createDeviceCommitJournal<TScope>({
         const group = await records.get(groupID)
         if (group == null)
           throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
+        const receipts = group.receipts.filter((receipt) =>
+          receipt.kind === 'renew'
+            ? receipt.publishID !== record.renewal?.replaces
+            : receipt.outcome !== 'rebuilding',
+        )
         if (
-          group.receipts.some((receipt) => receipt.outcome === 'rebuilding') &&
-          !(await records.replace({
-            ...group,
-            receipts: group.receipts.filter((receipt) => receipt.outcome !== 'rebuilding'),
-          }))
+          receipts.length !== group.receipts.length &&
+          !(await records.replace({ ...group, receipts }))
         )
           throw new GroupRecordConflictError(groupID)
         await (await storage.group(tx, groupID)).commitJournal.put(entry)

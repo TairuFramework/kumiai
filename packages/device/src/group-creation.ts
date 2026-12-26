@@ -60,6 +60,27 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
     work.signal.throwIfAborted()
     const localStoreID =
       hubURL == null ? await (await storage.group(storage.base, groupID)).localLog.storeID() : null
+    const creation = {
+      identity: params.identity,
+      groupID,
+      now: params.runtime.now,
+      crypto: params.crypto,
+      runtime: params.runtime,
+    }
+    const controller = input.controller
+    const controlled =
+      controller == null
+        ? null
+        : await createGroup({
+            ...creation,
+            controller: controller.binding,
+            controllerLog: controller.log,
+            capabilityTokens: controller.capabilityTokens ?? [],
+            leafLifetime: controller.leafLifetime,
+            trustedGrantLifetime: controller.trustedGrantLifetime,
+            ...(controller.directGrantsOnly === false ? {} : { directGrantsOnly: true }),
+            resolveControllerChain: storage.resolveControllerChain?.(storage.base),
+          })
     const record = await registry.withTransaction(storage.base, async (tx) => {
       const persist = async (created: CreateGroupResult) => {
         if (input.ledgerEntries != null && !anchored) {
@@ -101,13 +122,6 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
         })
         return (await (await storage.device(tx)).groups.get(groupID)) ?? value
       }
-      const creation = {
-        identity: params.identity,
-        groupID,
-        now: params.runtime.now,
-        crypto: params.crypto,
-        runtime: params.runtime,
-      }
       if (anchored) {
         if (params.controllerSigner == null) throw new ControllerSignerMissingError()
         let saved: GroupRecord | undefined
@@ -139,6 +153,8 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
           })
         return saved
       }
+      if (controlled != null)
+        return await persist({ ...controlled, group: controlled.group.clone() })
       return await persist(
         await createGroup({
           ...creation,

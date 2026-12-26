@@ -33,7 +33,7 @@ import { toB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
 
 import { createDeviceCommitJournal } from './commit-journal.js'
-import { decodeCommitRecord, encodeCommitRecord } from './commit-record.js'
+import { decodeCommitRecord, encodeCommitRecord, isSameBinding } from './commit-record.js'
 import type {
   CreateDeviceParams,
   DeviceCommitParams,
@@ -96,6 +96,7 @@ export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> 
   registry: DeviceGroupRegistry<TScope>
   groupID: string
   creatorManaged?: boolean
+  controlled?: boolean
   onReconcile?(): void
   onProof?(state: CommitCatchUp): void
   isLogClosed?(): boolean
@@ -154,6 +155,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   registry,
   groupID,
   creatorManaged = false,
+  controlled = false,
   onReconcile,
   onProof,
   isLogClosed = () => false,
@@ -161,7 +163,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
 }: DeviceGroupCommitsParams<TScope, Protocols>): DeviceGroupCommits {
   const { storage } = device
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks })
-  const notes = createRemovalNotes({ creatorManaged, crypto: device.crypto })
+  const notes = createRemovalNotes({ creatorManaged, controlled, crypto: device.crypto })
   const proven = createProvenState({ storage, groupID, creatorManaged, onProof })
   const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
@@ -386,6 +388,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   }
   const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
     const record = decodeCommitRecord(receipt.journal)
+    if (record.kind === 'renew')
+      return (
+        record.renewal != null &&
+        isSameBinding(handle.bindingOfDID(device.identity.id), record.renewal.binding)
+      )
     const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
     const tokens = [...receipt.bodies, ...(record.droppedTokens ?? [])]
     return (
@@ -486,6 +493,14 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 groupID,
                 publishID: receipt.publishID,
                 kind: record.kind,
+                ...(record.renewal == null
+                  ? {}
+                  : {
+                      renewal: {
+                        binding: record.renewal.binding,
+                        capabilityTokens: record.renewal.capabilityTokens,
+                      },
+                    }),
                 appData: record.appData,
                 invite: record.invite,
                 added: record.added,
@@ -619,7 +634,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                   message: 'Group record missing',
                 })
               const receipts = current.receipts.filter(
-                (receipt) => receipt.outcome !== 'rebuilding' || !waiting(receipt.journal),
+                (receipt) =>
+                  receipt.kind === 'renew' ||
+                  receipt.outcome !== 'rebuilding' ||
+                  !waiting(receipt.journal),
               )
               if (
                 receipts.length !== current.receipts.length &&
@@ -759,6 +777,18 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     settle,
     commit,
     invite: async (peer, request, input = {}) => {
+      await registry.registry.readHandle({
+        groupID,
+        fn: (handle) => {
+          if (
+            (handle.anchor.controller != null && input.permission != null) ||
+            (handle.anchor.controller == null && input.controllerLog != null)
+          )
+            throw DeviceErrors.create('GROUP_OPERATION_UNSUPPORTED', {
+              message: 'Controller invites accept a controller log and no permission',
+            })
+        },
+      })
       const group = await (await storage.device(storage.base)).groups.get(groupID)
       if (group?.designatedHubURL == null) throw new NoHubError()
       const hubURL = group.designatedHubURL
@@ -784,12 +814,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           group: handle,
           identity: device.identity,
           recipientDID: recipient,
-          permission: input.permission ?? 'member',
+          ...(handle.anchor.controller == null
+            ? { permission: input.permission ?? 'member' }
+            : { entries: input.ledgerEntries, controllerLog: input.controllerLog }),
         })
-        const extendedInvite = {
-          ...invite,
-          ledgerEntries: [...invite.ledgerEntries, ...(input.ledgerEntries ?? [])],
-        }
+        const extendedInvite =
+          handle.anchor.controller != null
+            ? invite
+            : {
+                ...invite,
+                ledgerEntries: [...invite.ledgerEntries, ...(input.ledgerEntries ?? [])],
+              }
         const result = await commitInvite({
           group: handle,
           identity: device.identity,
@@ -805,6 +840,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           crypto: device.crypto,
           body: {
             groupID,
+            controller: handle.anchor.controller,
             anchored: group.anchored,
             hubURL,
             hubServerDID,

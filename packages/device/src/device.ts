@@ -3,6 +3,7 @@ import { createKeyedQueue, createMutex, defer, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
 import type { DeviceGroupCommits } from './commits.js'
+import { assertControllerCreation } from './controller-group.js'
 import type {
   CreateDeviceParams,
   Device,
@@ -501,6 +502,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
     createGroup: (input = {}) =>
       work.run(async () => {
+        assertControllerCreation(input, storage)
         const { groupID } = input
         const user = {}
         if (groupID != null) {
@@ -521,7 +523,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           if (groupID != null) creating.delete(groupID)
         }
       }),
-    prepareJoin: () => work.run(() => joins.prepare()),
+    prepareJoin: (params) => work.run(() => joins.prepare(params)),
     cancelJoin: (requestID) => work.run(() => joins.cancel(requestID)),
     readInvite: (invite) => work.run(() => joins.read(invite)),
     join: (invite) =>
