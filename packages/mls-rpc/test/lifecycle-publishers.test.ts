@@ -147,7 +147,7 @@ test('renewal forwards pending fields and fresh capability tokens, adopting only
     expect(pending.bodies).toEqual(
       result.newGroup.ledgerTokens.filter((token) => !before.ledgerTokens.includes(token)),
     )
-    expect(pending.kind).toBe('ledger')
+    expect(pending.kind).toBe('renew')
     expect(pending.journal).toBe(journal)
     expect(f.access.epoch()).toBe(Number(before.epoch))
     expect(f.replace).not.toHaveBeenCalled()
@@ -167,6 +167,22 @@ test('renewal forwards pending fields and fresh capability tokens, adopting only
   expect(commit).toHaveBeenCalledTimes(1)
   expect(epoch).toBe(Number(before.epoch + 1n))
   expect(f.access.epoch()).toBe(epoch)
+})
+
+test('a published renewal is journalled as renew', async () => {
+  const f = await fixture()
+  const kinds: Array<string> = []
+  await publishLeafRenewal({
+    access: f.access,
+    input: f.input,
+    commit: async (build: CommitBuild) => {
+      const pending = await build()
+      kinds.push(pending.kind)
+      await pending.onAccepted()
+    },
+    options: { serializeJournal: () => journal },
+  })
+  expect(kinds).toEqual(['renew'])
 })
 
 test('renewal diffs new ledger bodies from an updated controller log', async () => {

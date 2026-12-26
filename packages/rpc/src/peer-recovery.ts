@@ -462,13 +462,16 @@ export function createRecovery(params: RecoveryParams): Recovery {
               return pending == null ? null : failed('renewal-required')
             }
 
+            const pendingCommit = state.anchorRecoveryPending
+              ? await commitLane.journal?.get()
+              : null
             state.inFlightEntries = [
               ...new Set([
                 ...(state.inFlightEntries ?? state.awaitingBootstrap?.entries ?? []),
                 ...(await port.getLedger()),
-                ...(state.anchorRecoveryPending
-                  ? ((await commitLane.journal?.get())?.bodies ?? [])
-                  : []),
+                ...(pendingCommit == null || pendingCommit.kind === 'renew'
+                  ? []
+                  : pendingCommit.bodies),
               ]),
             ]
             assertLive()

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest'
 
+export type ConformanceCommitKind = 'ledger' | 'invite' | 'remove' | 'renew'
+
 export type ConformanceJournalEntry = {
   publishID: string
   expectedHead: string | null
@@ -14,7 +16,7 @@ export type ConformanceJournalEntry = {
   commit: Uint8Array
   tokens: Array<string>
   bodies: Array<string>
-  kind: 'ledger' | 'invite' | 'remove'
+  kind: ConformanceCommitKind
   journal: Uint8Array
 }
 export type ConformanceCommitJournalMarkAcceptedParams = {
@@ -86,6 +88,26 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
         expect(await journal.get()).toStrictEqual(expected)
         await journal.markAccepted({ publishID: entry.publishID, sequenceID: 'accepted' })
         expect(await journal.get()).toStrictEqual({ ...expected, acceptedAs: 'accepted' })
+      },
+    )
+
+    test.each(['ledger', 'invite', 'remove', 'renew'] as const)(
+      'keeps the kind of an entry (%s)',
+      async (kind) => {
+        const journal = params.createJournal()
+        await journal.put({
+          publishID: 'kind',
+          expectedHead: null,
+          epoch: 1,
+          commit: new Uint8Array([1]),
+          tokens: [],
+          bodies: [],
+          kind,
+          journal: new Uint8Array([2]),
+        })
+        expect((await journal.get())?.kind).toBe(kind)
+        await journal.markAccepted({ publishID: 'kind', sequenceID: 'accepted' })
+        expect((await journal.get())?.kind).toBe(kind)
       },
     )
 

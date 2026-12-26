@@ -6,7 +6,7 @@ import { CodedError } from '@sozai/error'
 
 import { PeerErrors } from './error-registry.js'
 
-export type CommitKind = 'ledger' | 'invite' | 'remove'
+export type CommitKind = 'ledger' | 'invite' | 'remove' | 'renew'
 
 export type PendingCommit = {
   controllerChains?: Array<Array<SignedEvent>>
@@ -57,7 +57,7 @@ export type CommitJournal = {
 
 export type LostCommit =
   | { kind: 'ledger'; tokens: Array<string>; journal: Uint8Array }
-  | { kind: 'invite' | 'remove'; journal: Uint8Array }
+  | { kind: 'invite' | 'remove' | 'renew'; journal: Uint8Array }
 
 export type LaneResult = { lost?: LostCommit; reenact?: Array<string> }
 

@@ -366,6 +366,14 @@ describe('token reissue and housekeeping', () => {
     },
   )
 
+  test('a lost renewal reaches the membership handler once and no ledger handler', async () => {
+    const lost = { kind: 'renew' as const, journal: new Uint8Array() }
+    const f = fixture({ steps: [{ result: { lost } }] })
+    await commitThroughPeer(f)
+    expect(f.handlers.onLostMembership).toHaveBeenCalledExactlyOnceWith(lost)
+    expect(f.handlers.onLostLedger).not.toHaveBeenCalled()
+  })
+
   test.each(['ledger', 'reenact', 'both'] as const)(
     'reissues %s once without processing nested results',
     async (mode) => {

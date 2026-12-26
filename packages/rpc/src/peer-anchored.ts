@@ -25,7 +25,7 @@ import { createCommitEntryResolvers } from './ledger-entries.js'
 import { createInstalledNodeWatcher } from './node-status.js'
 import type { AnchorRotation } from './peer-anchor-rotation.js'
 import type { AppDelivery } from './peer-app-delivery.js'
-import type { CommitLane } from './peer-commit-lane.js'
+import { type CommitLane, lostCommitOf } from './peer-commit-lane.js'
 import type { PeerLane } from './peer-lane.js'
 import type { OwedIntent } from './peer-owed-intent.js'
 import type { PeerPass } from './peer-pass.js'
@@ -542,10 +542,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     })
     state.anchoredCommit = createAnchoredCommitLane({
       onLost: (entry) => {
-        state.lostCommit =
-          entry.kind === 'ledger'
-            ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
-            : { kind: entry.kind, journal: entry.journal }
+        state.lostCommit = lostCommitOf(entry)
       },
       identity: group,
       localDID,

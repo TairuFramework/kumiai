@@ -15,7 +15,7 @@ import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { SecurityNotice } from '../src/adoption-types.js'
-import type { JournalEntry } from '../src/commit.js'
+import type { CommitKind, JournalEntry } from '../src/commit.js'
 import { createGroupPeer } from '../src/peer.js'
 import type { GroupPeerParams } from '../src/peer-types.js'
 import type { GroupProtocolDefinition } from '../src/protocol.js'
@@ -43,12 +43,13 @@ type ReplayApp<Protocols extends Record<string, GroupProtocolDefinition>> = Pick
   'protocols' | 'handlers'
 >
 
-function replayFixture() {
-  return appReplayFixture({ protocols: {}, handlers: {} })
+function replayFixture(kind: CommitKind = 'ledger') {
+  return appReplayFixture({ protocols: {}, handlers: {} }, kind)
 }
 
 async function appReplayFixture<Protocols extends Record<string, GroupProtocolDefinition>>(
   app: ReplayApp<Protocols>,
+  kind: CommitKind = 'ledger',
 ) {
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const recoverySecret = new Uint8Array(32).fill(0x93)
@@ -215,7 +216,7 @@ async function appReplayFixture<Protocols extends Record<string, GroupProtocolDe
             journal: commit,
             tokens: [],
             bodies: ['opaque ledger body'],
-            kind: 'ledger',
+            kind,
             hubWitness: { needsController: true },
             onAccepted: async () => {
               mls.adopt(commit)
@@ -481,6 +482,18 @@ test.each([false, true])(
     expect(f.proofs).toBe(authenticated ? 1 : 0)
   },
 )
+
+test('an anchored renewal that lost hands back no tokens', async () => {
+  const f = await replayFixture('renew')
+  f.refuse(async () => {
+    throw new SupersededError()
+  })
+  expect(f.original.bodies).toHaveLength(1)
+  expect(await f.peer.replay()).toEqual({
+    lost: { kind: 'renew', journal: f.original.journal },
+  })
+  expect(await f.journal.get()).toBeNull()
+})
 
 test('superseded replay retains lost journal and bodies when post-clear duty reconciliation fails', async () => {
   const f = await replayFixture()

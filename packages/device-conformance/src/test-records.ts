@@ -197,6 +197,22 @@ export function testRecords<TScope>(
       expect(await groups.replace({ ...groupRecord(), revision: 2, hubChange: null })).toBe(true)
       expect((await groups.get('g'))?.hubChange).toBeNull()
     })
+    test('group records keep receipts of every kind and outcome', async () => {
+      const s = await open()
+      const { groups } = await s.device(s.base)
+      const receipts = (['ledger', 'invite', 'remove', 'renew'] as const).flatMap((kind) =>
+        (['rebuilding', 'lost', 'recovered'] as const).map((outcome) => ({
+          publishID: `${kind}-${outcome}`,
+          outcome,
+          kind,
+          bodies: [`${kind}-body`],
+          journal: new Uint8Array([1, 2]),
+        })),
+      )
+      await groups.insert(groupRecord())
+      expect(await groups.replace({ ...groupRecord(), receipts })).toBe(true)
+      expect((await groups.get('g'))?.receipts).toEqual(receipts)
+    })
     test('joins retain consumed identities and enforce expiry boundaries', async () => {
       const s = await open()
       const { joins } = await s.device(s.base)

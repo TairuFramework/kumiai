@@ -23,6 +23,7 @@ export type {
   ConformanceCommitJournalClearParams,
   ConformanceCommitJournalMarkAcceptedParams,
   ConformanceCommitJournalOutcome,
+  ConformanceCommitKind,
 } from './commit-journal.js'
 export {
   type ConformanceCommitJournal,
