@@ -150,7 +150,7 @@ test.each([true, false])(
     expect(await journal.get()).toBeNull()
     expect(await journal.listRefused()).toEqual([])
     expect((await groups.get(groupID))?.receipts).toMatchObject(
-      isSettled ? [] : [{ publishID, outcome: 'lost', bodies: [] }],
+      isSettled ? [] : [{ publishID, outcome: 'refused', bodies: [] }],
     )
   },
 )

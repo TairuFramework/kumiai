@@ -925,6 +925,41 @@ test('a refused ledger commit is reported once and never sent again', async () =
   await f.registry.registry.dispose()
 })
 
+test('a refused ledger commit stays refused after late acceptance, failed installation and recovery', async () => {
+  const f = await refusable()
+  await f.put('stored')
+  await f.commits.journal.clear({ publishID: 'stored', outcome: 'refused' })
+  f.events.length = 0
+  await f.commits.journal.acceptRefused({ publishID: 'stored', sequenceID: 'late' })
+  const candidate = await commitLedgerEntries({
+    group: f.group,
+    identity: f.real.committer.identity,
+    tokens: [f.token],
+  })
+  const installation = vi
+    .spyOn(f.storage, 'withTransaction')
+    .mockRejectedValueOnce(new Error('install failed'))
+  await expect(
+    f.registry.adoptOwn({ groupID: f.groupID, handle: candidate.newGroup, publishID: 'stored' }),
+  ).rejects.toThrow('install failed')
+  installation.mockRestore()
+  const peer = {
+    releaseReenact,
+    catchUpCommits,
+    recover: async () => {
+      await f.commits.journal.clear({ publishID: 'stored', outcome: 'recovered' })
+      return { advanced: true, reenact: [] }
+    },
+    commit: vi.fn(unexpectedCommit),
+  }
+  await f.commits.recover(peer, () => true)
+  await f.open().settle(peer)
+  expect(peer.commit).not.toHaveBeenCalled()
+  expect(f.events).toEqual(['lost:stored'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
 test('a refused new attempt settles the older loss', async () => {
   const f = await refusable()
   await f.refuse()

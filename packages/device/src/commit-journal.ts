@@ -78,7 +78,7 @@ export function createCommitReceipt({
   if (isCovered && droppedTokens.length === 0) return null
   return {
     publishID: entry.publishID,
-    outcome,
+    outcome: entry.refused === true ? 'refused' : outcome,
     kind: entry.kind,
     bodies: isCovered ? [] : entry.bodies,
     journal: entry.journal,

@@ -8,15 +8,22 @@ import {
   type DeviceStorage,
 } from '@kumiai/device'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
-import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import { decodeHubStatement, decodeSignedHubStatement, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { signLedgerEntry } from '@kumiai/mls'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
-import { decodeOwedIntent, encodeOwedIntent } from '@kumiai/rpc'
+import {
+  createAdoptionCoordinator,
+  decodeOwedIntent,
+  encodeOwedIntent,
+  type SecurityNotice,
+} from '@kumiai/rpc'
+import { toB64U } from '@sozai/codec'
 import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { hostileAncestorAdoption } from './fixtures/activation-peer.js'
 import { wireFixture } from './fixtures/delegated-recovery.js'
 import { deviceIdentity, unpacedHubs } from './fixtures/device.js'
 
@@ -35,6 +42,7 @@ type OpenOptions = {
   storage?: Storage
   link?: Link
   admit?: (tx: MemoryScope, notice: DeviceCommitNotice) => Promise<void>
+  installed?: (tx: MemoryScope) => Promise<void>
 }
 type FixtureOptions = { anchored?: boolean; followers?: number }
 
@@ -76,7 +84,12 @@ async function fixture({ anchored = false, followers = 1 }: FixtureOptions = {})
     if (params.publishID != null) accepted.push(params.publishID)
     return result
   }
-  const open = async ({ storage: used = storage, link = 'online', admit }: OpenOptions = {}) => {
+  const open = async ({
+    storage: used = storage,
+    link = 'online',
+    admit,
+    installed: onInstalled,
+  }: OpenOptions = {}) => {
     const { adapter } = wire.connect(identity)
     const state = { link }
     const admitted: Array<string> = []
@@ -131,8 +144,11 @@ async function fixture({ anchored = false, followers = 1 }: FixtureOptions = {})
           ).toBe(true)
           notices.push(notice)
         },
-        stateChanged: async (_tx, { cause, publishID }) => {
-          if (cause === 'ownCommit') installed.push(publishID)
+        stateChanged: async (tx, { cause, publishID }) => {
+          if (cause === 'ownCommit') {
+            installed.push(publishID)
+            await onInstalled?.(tx)
+          }
         },
       },
     }).catch(async (error) => {
@@ -560,4 +576,146 @@ test('a stored retry refused while settlement builds the next one', async () => 
   await expectOneNotice(f)
   expect(new Set(f.retrying.admitted)).toEqual(new Set([entry?.publishID]))
   expect(f.retrying.publications).toEqual([])
+}, 90_000)
+
+for (const crashAfterInstall of [false, true]) {
+  test(`a refused removal duty is settled with its winning sibling, crash ${crashAfterInstall}`, async () => {
+    const f = await fixture({ anchored: true })
+    const other = f.others[0]
+    if (other == null) throw new Error('Missing member')
+    const memberDID = (await other.snapshot()).ownDID
+    if (memberDID == null) throw new Error('Missing member DID')
+    const epoch = await f.epoch(f.created)
+    f.first.state.link = 'lost publication'
+    await expect(f.created.remove(memberDID)).rejects.toThrow()
+    const entry = await f.ports.commitJournal.get()
+    const duty = (await f.ports.adoptionObligations.list()).find(
+      (record) => record.publishID === entry?.publishID,
+    )
+    if (entry == null || duty == null) throw new Error('Missing removal evidence')
+    expect(duty.publishID).toBe(entry.publishID)
+    expect(f.accepted).not.toContain(entry.publishID)
+    await f.first.close()
+    const refusing = await f.open({ admit: refuse })
+    await f.untilSettled()
+    expect(await f.ports.adoptionObligations.list()).toContainEqual(duty)
+    await refusing.close()
+    if (entry.transition == null) throw new Error('Missing refused rotation')
+    const refusedRotation = decodeHubStatement(
+      decodeSignedHubStatement(entry.transition.rotation).statement,
+    )
+    if (refusedRotation.kind !== 'rotation') throw new Error('Missing rotation')
+    const chainID = toB64U(refusedRotation.chainID)
+    const crash = createCrashingStorage(await f.world.open())
+    let installed = false
+    const competing = await f.open({
+      storage: crashAfterInstall ? crash.storage : f.storage,
+      installed: async (tx) => {
+        installed = true
+        await vi.waitFor(async () => {
+          expect((await f.wire.store.getNode({ chainID, nodeID: duty.parentNodeID }))?.state).toBe(
+            'superseded',
+          )
+        }, settled)
+        expect(
+          await (await f.storage.group(tx, f.created.id)).adoptionObligations.list(),
+        ).not.toContainEqual(duty)
+        if (crashAfterInstall) crash.crashAfter(1)
+      },
+    })
+    const token = await f.token('winning sibling')
+    const committing = f.groupOf(competing).commitLedger({ tokens: [token] })
+    if (crashAfterInstall)
+      await committing.catch((error: unknown) => {
+        expect(error).toBeInstanceOf(Error)
+      })
+    else await committing
+    expect(installed).toBe(true)
+    if (crashAfterInstall)
+      await expect(crash.storage.device(crash.storage.base)).rejects.toThrow('crash')
+    await vi.waitFor(async () => expect(await f.epoch(other)).toBe(epoch + 1), settled)
+    const transition = f.wire.publicationAttempts.find(
+      (attempt) =>
+        attempt.publishID !== entry.publishID && attempt.publishID === competing.installed[0],
+    )?.chain
+    expect(transition?.kind).toBe('rotation')
+    if (transition?.kind !== 'rotation') throw new Error('Missing winning rotation')
+    expect(transition.child.key).not.toEqual(refusedRotation.childKey)
+    const parent = await f.wire.store.getNode({ chainID, nodeID: duty.parentNodeID })
+    expect(parent?.state).toBe('superseded')
+    expect(parent?.adoptedChild).not.toBe(duty.childNodeID)
+    expect(await f.wire.store.getNode({ chainID, nodeID: duty.childNodeID })).toBeNull()
+    expect(await f.ports.commitJournal.listRefused()).toEqual([])
+    expect(await f.ports.adoptionObligations.list()).not.toContainEqual(duty)
+    await competing.close()
+    const reopened = await f.open()
+    await f.untilSettled()
+    expect(await f.epoch(f.groupOf(reopened))).toBe(epoch + 1)
+    await vi.waitFor(() => expect(f.groupOf(reopened).health().activation).toBe('active'), settled)
+    expect(await f.ports.adoptionObligations.list()).not.toContainEqual(duty)
+    expect(f.notices.map(({ publishID }) => publishID)).toEqual([entry.publishID])
+  }, 90_000)
+}
+
+test('a published losing child still reports a real fork after a sibling is adopted', async () => {
+  const f = await hostileAncestorAdoption({ variant: 'registry', cleanup })
+  const chain = f.creator.connection.adapter.chain
+  const info = await f.wire.store.getChain({ chainID: f.root.chainID })
+  const child = await f.wire.store.getNode({ chainID: f.root.chainID, nodeID: f.installed.nodeID })
+  if (chain == null || info == null || child?.publishID == null)
+    throw new Error('Missing published fork')
+  expect(child.parentID).toBe(f.root.nodeID)
+  expect(f.winner.nodeID).not.toBe(child.nodeID)
+  await f.creator.peer.dispose()
+  await f.creator.peer.drained()
+  await f.adopt()
+  await f.creator.obligations.put({
+    publishID: child.publishID,
+    audience: chain.audience,
+    parentNodeID: f.root.nodeID,
+    childNodeID: child.nodeID,
+    parentEpoch: f.root.epoch,
+    signerKey: { alg: 'Ed25519', bytes: f.controller.publicKey },
+    signerIndex: 0,
+    handover: null,
+  })
+  const notices: Array<SecurityNotice> = []
+  const coordinator = createAdoptionCoordinator({
+    groupID: info.chain.commitTopicID,
+    genesisKey: { alg: 'Ed25519', bytes: info.chain.genesisKey },
+    obligations: f.creator.obligations,
+    journal: f.creator.journal,
+    mls: {
+      hubController: async () => ({
+        key: f.controller.publicKey,
+        index: 0,
+        history: [f.controller.publicKey],
+      }),
+    },
+    chain: () => chain,
+    runInLane: (run) => run(),
+    replayJournal: async () => {},
+    catchUp: async () => 'complete',
+    readProved: async () => f.installed,
+    onSecurityNotice: (notice) => {
+      notices.push(notice)
+    },
+  })
+  try {
+    await coordinator.reconcile({ trigger: 'hostRequest' })
+    await coordinator.drained()
+    expect(notices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'forkDetected',
+          childNodeID: child.nodeID,
+          adoptedChildNodeID: f.winner.nodeID,
+        }),
+        expect.objectContaining({ kind: 'superseded', nodeID: f.root.nodeID }),
+      ]),
+    )
+  } finally {
+    coordinator.dispose()
+    await coordinator.drained()
+  }
 }, 90_000)

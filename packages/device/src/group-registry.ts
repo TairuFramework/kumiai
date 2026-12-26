@@ -270,8 +270,12 @@ export function createDeviceGroupRegistry<TScope>(
       if (
         before.epoch !== after.epoch ||
         origins.get(tx)?.get(handle.groupID)?.cause === 'recovery'
-      )
-        await (await storage.group(tx, handle.groupID)).commitJournal.forgetRefused()
+      ) {
+        const { commitJournal, adoptionObligations } = await storage.group(tx, handle.groupID)
+        for (const entry of await commitJournal.listRefused())
+          await adoptionObligations.clear(entry.publishID)
+        await commitJournal.forgetRefused()
+      }
       const delta = compareSnapshots({ before, after })
       const source = origins.get(tx)?.get(handle.groupID) ?? {
         cause: before.epoch === after.epoch ? 'ledgerBootstrap' : 'remoteCommit',

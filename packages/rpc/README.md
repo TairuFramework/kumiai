@@ -229,6 +229,8 @@ The journal therefore keeps refused commits next to its single entry:
 - `forgetRefused()` deletes them all. The peer does not call it. The host must call it, or delete them itself, in the transaction that installs another epoch, a recovery or a rejoin, and when it deletes the group. The peer ignores refused commits of another epoch.
 
 The controller adoption that a refused commit may need stays stored as long as the commit is kept. It causes no notice and does not count as pending.
+When installing another epoch, recovery or rejoin, the host clears the duties of kept refused commits in the same transaction that forgets them.
+An interrupted installation retains both the refused commits and their duties, or settles both with the installed state.
 
 `CommitJournalStore` is the storage part of the port. `CommitJournal` adds `readmit` and leaves out `forgetRefused`.
 Hosts must pass `testCommitJournalConformance` and `testCommitReadmissionConformance` from `@kumiai/rpc-conformance`.

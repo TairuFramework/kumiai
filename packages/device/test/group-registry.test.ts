@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { deriveBoundTopicID, deriveChainID } from '@kumiai/hub-chain'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -9,6 +10,7 @@ import {
   encodeGroupAnchor,
   GroupHandle,
   processWelcome,
+  readHubAnchorKeys,
   removeMember,
   restoreGroupState,
   serializeGroupState,
@@ -17,10 +19,12 @@ import {
 import {
   buildLedgerCommit,
   createLedgerEntrySlot,
+  createRotationSigner,
   GroupHandleConflictError,
   type GroupHandleRegistry,
 } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { toB64U } from '@sozai/codec'
 import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
@@ -212,6 +216,49 @@ for (const cause of ['ownCommit', 'recovery'] as const) {
     await f.device.registry.dispose()
   })
 }
+
+test('installing a sibling settles kept refused duties atomically and preserves other duties', async () => {
+  const f = await fixture(true)
+  const anchor = readHubAnchorKeys(f.group.anchor)
+  if (anchor == null) throw new Error('Missing anchor')
+  const signed = await createRotationSigner({ parent: f.group, child: f.candidate }).signRotation({
+    chainID: deriveChainID(anchor.genesisKey),
+    committerDID: f.real.committer.identity.id,
+    commitTopic: deriveBoundTopicID({
+      chainID: deriveChainID(anchor.genesisKey),
+      tag: toB64U(crypto.getRandomValues(new Uint8Array(32))),
+    }),
+    expectedHead: null,
+    publishID: 'refused',
+  })
+  const duty = {
+    publishID: 'refused',
+    audience: f.real.committer.identity.id,
+    parentNodeID: toB64U(signed.parent),
+    childNodeID: toB64U(signed.child),
+    parentEpoch: Number(f.group.epoch),
+    signerKey: null,
+    signerIndex: 0,
+    handover: null,
+  }
+  const { adoptionObligations } = await f.storage.group(f.storage.base, f.group.groupID)
+  const other = { ...duty, publishID: 'other' }
+  await adoptionObligations.put(duty)
+  await adoptionObligations.put(other)
+  const refused = await refuseCommit(f.storage, f.group)
+  try {
+    f.refuse(true)
+    await expect(f.pending.onAccepted()).rejects.toThrow('hook refused')
+    expect(await refused()).toHaveLength(1)
+    expect(await adoptionObligations.list()).toEqual([duty, other])
+    f.refuse(false)
+    await f.pending.onAccepted()
+    expect(await refused()).toEqual([])
+    expect(await adoptionObligations.list()).toEqual([other])
+  } finally {
+    await f.device.registry.dispose()
+  }
+})
 
 test('journal adoption verifies exact bytes, records the installed marker, and skips repeats', async () => {
   const f = await fixture()
