@@ -22,9 +22,10 @@ import type { Runtime } from '@sozai/runtime'
 import { computeBackoff } from './ack-backoff.js'
 import { AckLedger } from './ack-ledger.js'
 import { createChain } from './chain.js'
+import { checkHubCall, checkReceiveMessage } from './checks.js'
 import { HubClient } from './client.js'
 import { HubClientErrors } from './error-registry.js'
-import { HubIdentityChangedError, HubStoreChangedError } from './errors.js'
+import { HubIdentityChangedError, HubProtocolError, HubStoreChangedError } from './errors.js'
 import {
   hubAnswered,
   isAccessDenied,
@@ -813,10 +814,10 @@ class HubLikeAdapter {
       await this.#checkStore(client, connection)
     }
     this.#assertCurrent(client, connection)
-    const channel = client.createChannel('hub/v1/receive', {
+    const channel: ReceiveChannel = client.createChannel('hub/v1/receive', {
       param: {},
       signal: this.#controller.signal,
-    }) as ReceiveChannel
+    })
     this.#channel = channel
     this.#channelFailure = null
     void channel.catch((error) => {
@@ -1030,11 +1031,11 @@ class HubLikeAdapter {
         if (typeof raceResult === 'symbol') {
           break
         }
-        const { done, value } = raceResult
-        if (done) {
+        if (raceResult.done) {
           break
         }
         if (this.#client !== client || this.#connection !== connection) break
+        const value = checkReceiveMessage(raceResult.value)
         this.#pushMessage({
           sequenceID: value.sequenceID,
           senderDID: value.senderDID,
@@ -1363,22 +1364,24 @@ class HubLikeAdapter {
           client,
           connection,
           request: () =>
-            client.request('hub/v1/publish', {
-              param: {
-                topicID,
-                ...(node != null ? { node } : {}),
-                payload: toB64(payload),
-                retain,
-                expectedHead,
-                publishID,
-                ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
-                ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
-                ...(transition?.delegation != null
-                  ? { delegation: toB64(transition.delegation) }
-                  : {}),
-                ...(signedProof != null ? { proof: signedProof } : {}),
-              },
-            }),
+            checkHubCall(
+              client.request('hub/v1/publish', {
+                param: {
+                  topicID,
+                  ...(node != null ? { node } : {}),
+                  payload: toB64(payload),
+                  retain,
+                  expectedHead,
+                  publishID,
+                  ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
+                  ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
+                  ...(transition?.delegation != null
+                    ? { delegation: toB64(transition.delegation) }
+                    : {}),
+                  ...(signedProof != null ? { proof: signedProof } : {}),
+                },
+              }),
+            ),
         })
       },
     }).catch(rethrowRequestProofFailure)
@@ -1407,17 +1410,19 @@ class HubLikeAdapter {
           client,
           connection,
           request: () =>
-            client.request('hub/v1/topic/fetch', {
-              param: {
-                topicID,
-                ...(node != null ? { node } : {}),
-                ...(requireBound != null ? { requireBound } : {}),
-                after,
-                limit,
-                ...(liveHead != null ? { liveHead } : {}),
-                ...(signedProof != null ? { proof: signedProof } : {}),
-              },
-            }),
+            checkHubCall(
+              client.request('hub/v1/topic/fetch', {
+                param: {
+                  topicID,
+                  ...(node != null ? { node } : {}),
+                  ...(requireBound != null ? { requireBound } : {}),
+                  after,
+                  limit,
+                  ...(liveHead != null ? { liveHead } : {}),
+                  ...(signedProof != null ? { proof: signedProof } : {}),
+                },
+              }),
+            ),
         })
       },
       tokens: bound === true || requireBound != null ? 1 : 0,
@@ -1465,7 +1470,7 @@ class HubLikeAdapter {
         const isRetained = options.ownerSignal == null && this.#topics.has(topicID)
         if (
           isReplyAuthenticationFailure(error) ||
-          (isRetained && (isTimeout || isHTTPFailure(error)))
+          (isRetained && (isTimeout || isHTTPFailure(error) || error instanceof HubProtocolError))
         )
           this.#failedTopics.set(topicID, error)
         if (isRetained && isTimeout && this.#client != null)
