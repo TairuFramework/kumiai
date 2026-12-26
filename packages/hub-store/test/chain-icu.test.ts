@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
 import { icuBackend } from './databases.js'
 
-const backend = icuBackend()
+const backend = icuBackend({ reuseSchema: true })
 
 describe.skipIf(backend == null)('chain authority with ICU English collation', () => {
   afterEach(async () => {

@@ -128,7 +128,7 @@ function logHubOver(store: HubStore): ConformanceLogHub {
 beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }))
 afterEach(() => vi.useRealTimers())
 
-describe.each(backends())('$name', (backend) => {
+describe.each(backends({ reuseSchema: true }))('$name', (backend) => {
   afterEach(async () => {
     await backend.cleanup()
   })
