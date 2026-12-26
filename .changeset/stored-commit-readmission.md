@@ -12,7 +12,7 @@ For hosts of `@kumiai/rpc`:
 - `CommitJournal` requires `readmit({ publishID })`, which resolves with `admitted` or `refused`, and throws if the host cannot decide. The entry then stays and the peer asks again later. `CommitJournalStore` is the storage part without it.
 - `LaneResultHandlers` requires `onRefused`. The lost commit it receives has `refused: true` and no tokens.
 - `clear` can receive the outcome `refused`. It then keeps the entry with `refused: true` instead of deleting it.
-- `CommitJournal` requires `listRefused()` and `acceptRefused({ publishID, sequenceID })`, and `CommitJournalStore` also `forgetRefused()`. Delete the refused entries in the transaction that installs another epoch, a recovery or a rejoin.
+- `CommitJournal` requires `listRefused()` and `acceptRefused({ publishID, sequenceID })`, and `CommitJournalStore` also `forgetRefused()`. Delete the refused entries, and clear the adoption duties stored for them, in the transaction that installs another epoch, a recovery or a rejoin.
 - Run the new suite `testCommitReadmissionConformance` next to `testCommitJournalConformance`.
 
 For apps on `@kumiai/device`:
