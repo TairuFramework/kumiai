@@ -65,6 +65,8 @@ export const DeviceErrors = defineErrors('KM', {
   CONTROLLER_CHAINS_MISSING: 'invalid',
   CONTROLLER_LOG_MISSING: 'invalid',
   RENEWAL_LOG_REFUSED: 'unsupported',
+  UNEXPECTED_REMOVALS: 'conflict',
+  CONTROLLER_GRANT_REQUIRED: 'denied',
   COMMIT_DENIED: 'denied',
   COMMIT_CANDIDATE_MISMATCH: 'invalid',
   COMMIT_ADMIN_REMOVAL: 'invalid',

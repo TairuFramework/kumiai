@@ -699,8 +699,6 @@ export async function revokeWithProof({
       const removals = reset
         ? []
         : (params.remove ?? []).map(({ did, add }) => ({ did: normalizeDID(did), add }))
-      if (!reset && requested.length === 0 && removals.length === 0)
-        throw new RevokeProofError('no-rev')
       if (params.log.chain.length === 0) throw new RevokeProofError('no-rev')
       const projection = group.registry.controllers.get(normalizeDID(controller))
       if (params.log.chain.every(({ event }) => event.g < (projection?.genFloor ?? 0)))
@@ -745,8 +743,20 @@ export async function revokeWithProof({
             })
       if (!reset && ingested != null && ingested.after.head.gen !== ingested.before?.head.gen)
         throw new RevokeProofError('needs-reset')
+      const effects =
+        proof == null || ingested == null
+          ? []
+          : await claimsFor({
+              controller,
+              recorded: projection?.recordedLog,
+              removedMembers: projection?.removedMembers,
+              merged: await lifecycleProofLog({ controller, ingested, proof, options }),
+              genFloor: projection?.genFloor ?? 0,
+              ...options,
+            })
+      let requestedClaims: Array<EffectClaim> = []
       if (!reset) {
-        const requestedClaims: Array<EffectClaim> = [
+        requestedClaims = [
           ...(requested.length === 0 || projection?.recordedLog == null
             ? []
             : (
@@ -767,31 +777,17 @@ export async function revokeWithProof({
               : []
           }),
         ]
-        if (
-          requestedClaims.length ===
-            new Set(requested).size + new Set(removals.map(({ add }) => add)).size &&
-          alreadyApplied(group, requestedClaims)
-        )
-          return { status: 'already-revoked' }
       }
-      if (proof == null || ingested == null) throw new RevokeProofError('no-rev')
-      const effects = await claimsFor({
-        controller,
-        recorded: projection?.recordedLog,
-        removedMembers: projection?.removedMembers,
-        merged: await lifecycleProofLog({ controller, ingested, proof, options }),
-        genFloor: projection?.genFloor ?? 0,
-        ...options,
-      })
+      const claims = [...effects, ...requestedClaims]
       if (
         !reset &&
         (requested.some(
           (did) =>
-            !effects.some((claim) => claim.kind === 'deny' && normalizeDID(claim.did) === did),
+            !claims.some((claim) => claim.kind === 'deny' && normalizeDID(claim.did) === did),
         ) ||
           removals.some(
             (member) =>
-              !effects.some(
+              !claims.some(
                 (claim) =>
                   claim.kind === 'remove' &&
                   claim.member.add === member.add &&
@@ -800,6 +796,9 @@ export async function revokeWithProof({
           ))
       )
         throw new RevokeProofError('no-rev')
+      if (!reset && effects.length === 0 && alreadyApplied(group, requestedClaims))
+        return { status: 'already-revoked' }
+      if (proof == null || ingested == null) throw new RevokeProofError('no-rev')
       const value: DeviceValue = {
         op: reset ? 'reset' : 'revoke',
         proof,

@@ -9,6 +9,7 @@ import type {
   ControllerHeadRef,
   CreateGroupParams,
   GroupHandle,
+  RemovalEvidence,
   RemoveMemberParams,
 } from '@kumiai/mls'
 import type { RecoveryBinding, RecoveryPolicy } from '@kumiai/mls-rpc'
@@ -126,6 +127,15 @@ export type DeviceRemovalRequest = {
   alsoRemove: Array<string>
 }
 export type DeviceResetRequest = { generation: number; head: ControllerHeadRef }
+export type ApplyResetParams = { log: ControllerLog }
+export type RevokeParams = {
+  log: ControllerLog
+  deny?: Array<string>
+  remove?: Array<{ did: string; add: string }>
+  survivors?: Array<string>
+  alsoRemove?: Array<string>
+  evidence?: Array<RemovalEvidence>
+}
 export type PublishLogParams = { log: ControllerLog }
 export type RemoveLapsedParams = { dids?: Array<string> }
 export type DeviceCommitResult = (
@@ -185,6 +195,8 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   commit(params: DeviceCommitParams): Promise<void>
   renewBinding(params: RenewBindingParams): Promise<void>
   dependentsOf(add: string): Promise<Array<{ did: string; leafKey: Uint8Array }>>
+  applyReset(params: ApplyResetParams): Promise<void>
+  revoke(params: RevokeParams): Promise<'revoked' | 'already-revoked'>
   publishLog(params: PublishLogParams): Promise<void>
   removeLapsed(params?: RemoveLapsedParams): Promise<void>
   tunnel<Tunnel extends ProtocolDefinition>(

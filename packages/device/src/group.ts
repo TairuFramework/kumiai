@@ -132,6 +132,14 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       check()
       return commits.dependentsOf(add)
     },
+    applyReset: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.applyReset(peer, params))
+    },
+    revoke: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.revoke(peer, params))
+    },
     publishLog: (input) => {
       const params = structuredClone(input)
       return command((peer) => commits.publishLog(peer, params))

@@ -1,3 +1,4 @@
+import { normalizeDID } from '@kokuin/token'
 import type { TunnelRefusalReason } from '@kumiai/mls'
 import { PeerErrors } from '@kumiai/rpc'
 import { CodedError } from '@sozai/error'
@@ -351,5 +352,27 @@ export class TunnelMemberError extends CodedError {
 
   get memberDID(): string {
     return this.#memberDID
+  }
+}
+
+export type UnexpectedRemovalsErrorParams = { dids: Array<string> }
+
+export class UnexpectedRemovalsError extends CodedError {
+  #dids: Array<string>
+
+  constructor({ dids }: UnexpectedRemovalsErrorParams) {
+    const normalised = [...new Set(dids.map(normalizeDID))].sort()
+    super(
+      DeviceErrors.params('UNEXPECTED_REMOVALS', {
+        message: 'Removal requires consent for additional devices',
+        data: { dids: normalised },
+      }),
+    )
+    this.name = 'UnexpectedRemovalsError'
+    this.#dids = normalised
+  }
+
+  get dids(): Array<string> {
+    return [...this.#dids]
   }
 }

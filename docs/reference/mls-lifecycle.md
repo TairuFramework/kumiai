@@ -105,7 +105,7 @@ It remains distinct from a refusal, including management verification. An unavai
 A delta carries an empty chain, a suffix after the recorded head, or a full chain for genesis or reset.
 `publishControllerLog(group, log)` publishes effect-free changes, including leases, added members and settlement.
 A `log` entry cannot introduce denials, member removals or generation changes.
-An unseen add's removal or an already denied manager's removal requires `revokeWithProof` naming the DID and add, including when an intermediate settlement proves it; an already recorded removal is no new effect.
+An unseen add's removal or an already denied manager's removal requires `revokeWithProof`, including when an intermediate settlement proves it; an already recorded removal is no new effect. Proof effects may include unnamed removals. The device wrapper requires consent for every effect, including an offline target.
 Earlier `log` entries containing these effects are dropped on ledger replay.
 A settlement that omits an event-added manager without an `rmv` cannot be accepted; a denial or reset allows progress.
 Newly applied events from authors already removed or ineffective in the recorded head are refused.

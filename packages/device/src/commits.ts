@@ -43,6 +43,7 @@ import {
 } from './commit-record.js'
 import { createControllerLifecycle } from './controller-lifecycle.js'
 import type {
+  ApplyResetParams,
   CreateDeviceParams,
   DeviceCommitParams,
   DeviceLedgerCommitParams,
@@ -54,6 +55,7 @@ import type {
   RemoveLapsedParams,
   RemoveParams,
   RenewBindingParams,
+  RevokeParams,
 } from './device-types.js'
 import { decodeRequest, signInvite } from './envelope.js'
 import { DeviceErrors } from './error-registry.js'
@@ -89,6 +91,8 @@ export type ReplayPeer = Pick<GroupPeer<DeviceProtocols>, 'replay'> & Settlement
 export type DeviceGroupCommits = {
   journal: CommitJournal
   dependentsOf(add: string): Promise<Array<{ did: string; leafKey: Uint8Array }>>
+  applyReset(peer: SettlementPeer, params: ApplyResetParams): Promise<void>
+  revoke(peer: SettlementPeer, params: RevokeParams): Promise<'revoked' | 'already-revoked'>
   publishLog(peer: SettlementPeer, params: PublishLogParams): Promise<void>
   removeLapsed(peer: SettlementPeer, params?: RemoveLapsedParams): Promise<void>
   drained(): Promise<void>
@@ -713,7 +717,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                   claims.fail(input.claim, error)
                   throw error
                 }
-                if (hasCategory(error, 'unavailable')) throw error
+                if (
+                  hasCategory(error, 'unavailable') ||
+                  DeviceErrors.isDirect(error, 'UNEXPECTED_REMOVALS')
+                )
+                  throw error
                 const current = await (await storage.device(storage.base)).groups.get(groupID)
                 if (
                   roles.dropped.size > 0 ||
