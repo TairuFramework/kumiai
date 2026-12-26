@@ -248,6 +248,8 @@ refuses every call, and is never used to connect again. Each opening takes its i
 Anchored groups need a lease acquired with `authenticatedHub`. Leases on one hub must use the same form.
 A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
 
+After a network change or resume, call `checkHubConnection(lease, signal)` to retry a disconnected hub or reconnect one that fails to answer within three seconds.
+
 `createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is checked against the expected store ID when the caller has one.
 Without one, a fresh HTTPS lookup is trusted. The relay must use the dialled origin.
 `readStoreID` receives the stored hub URL and an optional refused `address`. Pass that address to `dialURL` for the store check.
