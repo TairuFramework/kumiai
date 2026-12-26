@@ -12,3 +12,7 @@ export function refuseAnchored(): never {
     message: 'A group managed by its creator cannot be anchored to its hub; use anchored: false',
   })
 }
+
+export function isControlled({ anchor }: Pick<GroupRecord, 'anchor'>): boolean {
+  return decodeGroupAnchor(anchor)?.controller != null
+}

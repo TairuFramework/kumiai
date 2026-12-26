@@ -283,8 +283,8 @@ function observe() {
     observed.fail = (error) => params.onFailure?.(error)
     const { commit, stop } = runtime
     runtime.commit = (fn) =>
-      commit(async (peer) => {
-        const value = await fn(peer)
+      commit(async (peer, signal) => {
+        const value = await fn(peer, signal)
         await observed.afterCommit()
         return value
       })

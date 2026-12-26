@@ -1,0 +1,317 @@
+import { attestTreeTime } from '@kumiai/mls'
+import type { RecoveryBindingResult } from '@kumiai/mls-rpc'
+import { expect, test, vi } from 'vitest'
+
+import * as runtimeModule from '../src/group-runtime.js'
+import { createControllerTeam } from './fixtures/controller-team.js'
+import { active, createTeam, groupOf, together } from './fixtures/team.js'
+
+async function lapsedTeam(directGrantsOnly = true) {
+  const f = await createControllerTeam({
+    kinds: ['membership', 'membership', 'controller'],
+    managers: true,
+    directGrantsOnly,
+  })
+  const now = Math.floor(Date.now() / 1000)
+  for (const index of [0, 1]) {
+    const member = f.members[index]
+    const group = f.groups[index]
+    if (member == null || group == null) throw new Error('Missing manager')
+    await group.commit({
+      build: async ({ group }) => {
+        const result = await attestTreeTime({
+          group,
+          identity: member.identity,
+          now: () => (now + 4000) * 1000,
+        })
+        if (result == null) throw new Error('Missing attestation')
+        return { kind: 'ledger', result }
+      },
+    })
+    await together(...f.groups)
+  }
+  const own = f.members[2]
+  const prior = f.devices[2]
+  if (own == null || prior == null) throw new Error('Missing requester')
+  const binding = await f.bindingFor({
+    member: own,
+    manager: f.first,
+    kind: 'management',
+    expires: now + 7200,
+  })
+  await prior.dispose()
+  return { ...f, own, binding, now }
+}
+
+test('a recovery asks for a new binding and installs it', async () => {
+  const f = await lapsedTeam()
+  let check = async () => {}
+  const renew = vi.fn(async () => {
+    await check()
+    return f.binding
+  })
+  const device = await f.own.open({ controllers: { renew } })
+  const group = groupOf(device, f.groupID)
+  await active(group)
+  check = async () => {
+    await expect(group.catchUp()).rejects.toMatchObject({ reason: 'GROUP_COMMANDS_PENDING' })
+  }
+  expect(await group.recover()).toMatchObject({ advanced: true })
+  expect(renew).toHaveBeenCalledTimes(1)
+  expect(renew.mock.calls[0]).toMatchObject([
+    {
+      groupID: f.groupID,
+      controllerID: f.controllerID,
+      current: f.bindings[2]?.binding,
+      recorded: { head: f.binding.binding.head, generation: 0 },
+    },
+  ])
+  expect((await group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBe(
+    f.binding.binding.capabilityDigest,
+  )
+})
+
+test.each(['renewBinding', 'later answer'] as const)(
+  'without an answer the group reports renewalRequired, then uses %s',
+  async (end) => {
+    const f = await lapsedTeam()
+    let answer: RecoveryBindingResult | null = null
+    const renew = vi.fn(async () => answer)
+    const device = await f.own.open({ controllers: { renew } })
+    const group = groupOf(device, f.groupID)
+    await active(group)
+    await group.recover().catch(() => {})
+    expect(group.health().recovery).toBe('renewalRequired')
+    if (end === 'renewBinding') await group.renewBinding(f.binding)
+    else answer = f.binding
+    expect(await group.recover()).toMatchObject({ advanced: true })
+    expect(group.health().recovery).toBe('idle')
+  },
+)
+
+test.each([true, false])(
+  'a delegated grant from the callback follows directGrantsOnly=%s',
+  async (directGrantsOnly) => {
+    const f = await lapsedTeam(directGrantsOnly)
+    const binding = await f.bindingFor({ member: f.own, kind: 'delegated', expires: f.now + 7200 })
+    const device = await f.own.open({ controllers: { renew: async () => binding } })
+    const group = groupOf(device, f.groupID)
+    await active(group)
+    const result = await group.recover().catch(() => ({ advanced: false }))
+    expect(result.advanced).toBe(!directGrantsOnly)
+    expect(group.health().recovery).toBe(directGrantsOnly ? 'renewalRequired' : 'idle')
+  },
+)
+
+test('groups without a controller never call the renewal callback', async () => {
+  const f = await createTeam({ creatorManaged: false })
+  await f.creator.device.dispose()
+  const renew = vi.fn(async () => null)
+  const device = await f.creator.open({ controllers: { renew } })
+  const group = groupOf(device, f.groupID)
+  await active(group)
+  expect(await group.recover()).toMatchObject({ advanced: true })
+  expect(renew).not.toHaveBeenCalled()
+})
+
+test.each(['answer', 'rejection'] as const)(
+  'dispose ends a recovery callback wait and ignores a late %s',
+  async (late) => {
+    const f = await lapsedTeam()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<RecoveryBindingResult | null>()
+    const device = await f.own.open({
+      controllers: {
+        renew: async () => {
+          entered.resolve()
+          return release.promise
+        },
+      },
+    })
+    const group = groupOf(device, f.groupID)
+    await active(group)
+    const result = group.recover().catch(() => {})
+    await entered.promise
+    let stopped = false
+    const disposing = device.dispose().then(() => {
+      stopped = true
+    })
+    try {
+      await vi.waitFor(() => expect(stopped).toBe(true), { timeout: 5000 })
+    } finally {
+      if (late === 'answer') release.resolve(f.binding)
+      else release.reject(new Error('late callback failure'))
+      await result
+      await disposing
+    }
+  },
+)
+
+test('forget releases a callback wait so another group can catch up before the answer', async () => {
+  const f = await lapsedTeam()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<null>()
+  const device = await f.own.open({
+    controllers: {
+      renew: async () => {
+        entered.resolve()
+        return release.promise
+      },
+    },
+  })
+  const group = groupOf(device, f.groupID)
+  const other = await device.createGroup()
+  await active(group)
+  await active(other)
+  const recovering = group.recover().catch(() => {})
+  await entered.promise
+  await expect(other.catchUp()).rejects.toMatchObject({ reason: 'GROUP_COMMANDS_PENDING' })
+  let forgotten = false
+  const forgetting = group.forget().then(() => {
+    forgotten = true
+  })
+  try {
+    await vi.waitFor(() => expect(forgotten).toBe(true), { timeout: 5000 })
+    expect(await other.catchUp()).toBe('current')
+  } finally {
+    release.resolve(null)
+    await recovering
+    await forgetting
+  }
+})
+
+test('a public rejoin releases a recovery callback wait before its answer', async () => {
+  const f = await lapsedTeam()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<null>()
+  const device = await f.own.open({
+    controllers: {
+      renew: async () => {
+        entered.resolve()
+        return release.promise
+      },
+    },
+  })
+  const group = groupOf(device, f.groupID)
+  const other = await device.createGroup()
+  await active(group)
+  await active(other)
+  const { request } = await device.prepareJoin({
+    controller: { ...f.binding, controllerLog: f.log },
+  })
+  const recovering = group.recover().catch(() => {})
+  await entered.promise
+  const manager = f.groups[0]
+  if (manager == null) throw new Error('Missing manager')
+  f.hub.muted.add(f.own.did)
+  let rejoined = false
+  let checked: Promise<unknown> | undefined
+  try {
+    const invite = await manager.invite(request)
+    const joining = device.join(invite).then(() => {
+      rejoined = true
+    })
+    checked = joining.catch((error: unknown) => error)
+    await vi.waitFor(() => expect(rejoined).toBe(true), { timeout: 5000 })
+    expect(await other.catchUp()).toBe('current')
+  } finally {
+    f.hub.muted.delete(f.own.did)
+    release.resolve(null)
+    await recovering
+    expect(await checked).toBeUndefined()
+  }
+})
+
+test('a runtime failure releases recovery and a restart ignores the still-open earlier answer', async () => {
+  const f = await lapsedTeam()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<RecoveryBindingResult | null>()
+  let fail = (_error: Error) => {}
+  const createRuntime = runtimeModule.createGroupRuntime
+  vi.spyOn(runtimeModule, 'createGroupRuntime').mockImplementation((params) => {
+    if (params.groupID === f.groupID) fail = (error) => params.onFailure?.(error)
+    return createRuntime(params)
+  })
+  const replacement = await f.bindingFor({
+    member: f.own,
+    manager: f.second,
+    kind: 'management',
+    expires: f.now + 7200,
+  })
+  const renew = vi.fn(async () => {
+    if (renew.mock.calls.length > 1) return replacement
+    entered.resolve()
+    return release.promise
+  })
+  const device = await f.own.open({ controllers: { renew } })
+  const group = groupOf(device, f.groupID)
+  const other = await device.createGroup()
+  await active(group, other)
+  let ended = false
+  const recovery = group.recover().catch((error: unknown) => {
+    ended = true
+    return error
+  })
+  await entered.promise
+  const error = new Error('runtime failed')
+  try {
+    fail(error)
+    await vi.waitFor(() => expect(ended).toBe(true))
+    expect(await recovery).toBe(error)
+    expect(device.failedGroups()).toEqual([{ groupID: f.groupID, error }])
+    expect(await other.catchUp()).toBe('current')
+    await device.retryHubs()
+    await active(group)
+    expect(await group.recover()).toMatchObject({ advanced: true })
+    expect(renew).toHaveBeenCalledTimes(2)
+    release.resolve(f.binding)
+    await Promise.resolve()
+    expect((await group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBe(
+      replacement.binding.capabilityDigest,
+    )
+  } finally {
+    release.resolve(null)
+    await recovery
+  }
+})
+
+test('removal by another member waits for the recovery callback to answer', async () => {
+  const f = await lapsedTeam()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<RecoveryBindingResult | null>()
+  const device = await f.own.open({
+    controllers: {
+      renew: async () => {
+        entered.resolve()
+        return release.promise
+      },
+    },
+  })
+  const group = groupOf(device, f.groupID)
+  await active(group)
+  let ended = false
+  const recovery = group
+    .recover()
+    .catch((error: unknown) => error)
+    .finally(() => {
+      ended = true
+    })
+  await entered.promise
+  const manager = f.groups[0]
+  if (manager == null) throw new Error('Missing manager')
+  try {
+    await manager.remove(f.own.did)
+    await new Promise<void>((resolve) => setTimeout(resolve, 500))
+    expect(ended).toBe(false)
+    expect(group.status).toBe('active')
+    expect((await f.own.read(f.groupID)).status).toBe('active')
+    release.resolve(f.binding)
+    await recovery
+    await vi.waitFor(() => expect(group.status).toBe('removed'), { timeout: 5000 })
+    expect((await f.own.read(f.groupID)).status).toBe('removed')
+    expect(group.health().running).toBe(false)
+  } finally {
+    release.resolve(f.binding)
+    await recovery
+  }
+})

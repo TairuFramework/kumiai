@@ -3,6 +3,7 @@ import { createKeyedQueue, createMutex, defer, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
 import type { DeviceGroupCommits } from './commits.js'
+import { assertControllerCreation } from './controller-group.js'
 import type {
   CreateDeviceParams,
   Device,
@@ -46,7 +47,10 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   input: CreateDeviceParams<TScope, Protocols>,
 ): Promise<Device<Protocols>> {
   const hookCalls = createHostCalls()
-  const params = { ...input, hooks: trackHooks({ calls: hookCalls, hooks: input.hooks }) }
+  const params = {
+    ...input,
+    hooks: trackHooks({ calls: hookCalls, hooks: input.hooks }),
+  }
   for (const name of Object.keys(params.protocols)) {
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
       throw DeviceErrors.create('PROTOCOL_RESERVED', { message: `Reserved protocol: ${name}` })
@@ -347,6 +351,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     failures,
     commits,
     isHookRunning: hookCalls.isRunning,
+    controllerCalls: hookCalls,
     forget,
     setHub,
   })
@@ -361,6 +366,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     const runtime = runtimes.get(groupID)
     runtime?.tunnels?.epochChanged(changes)
     runtime?.recovery?.epochChanged()
+    commits.get(groupID)?.changed()
     load.epochChanged(groupID)
     if (runtime?.recovery?.state().recovery === 'stranded') runtime.reconcile()
   })
@@ -501,6 +507,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
     createGroup: (input = {}) =>
       work.run(async () => {
+        assertControllerCreation(input, storage)
         const { groupID } = input
         const user = {}
         if (groupID != null) {
@@ -521,7 +528,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           if (groupID != null) creating.delete(groupID)
         }
       }),
-    prepareJoin: () => work.run(() => joins.prepare()),
+    prepareJoin: (params) => work.run(() => joins.prepare(params)),
     cancelJoin: (requestID) => work.run(() => joins.cancel(requestID)),
     readInvite: (invite) => work.run(() => joins.read(invite)),
     join: (invite) =>

@@ -8,8 +8,13 @@ import type {
   HubPublishParams,
   HubReceiveSubscription,
 } from '@kumiai/hub-tunnel'
-import { type LedgerEntry, restoreGroupState, signLedgerEntry } from '@kumiai/mls'
-import { createGroupCrypto, simpleHandleAccess } from '@kumiai/mls-rpc'
+import {
+  type LedgerEntry,
+  type ResolveControllerChain,
+  restoreGroupState,
+  signLedgerEntry,
+} from '@kumiai/mls'
+import { createGroupCrypto, type RecoveryBinding, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import {
   decodeCommitFrame,
@@ -199,16 +204,24 @@ async function readStored(storage: MemoryStorage, groupID: string) {
 }
 
 export type OpenMemberParams = {
+  controllers?: { renew?: RecoveryBinding }
   storage?: DeviceStorage<MemoryScope>
   hooks?: DeviceHooks<MemoryScope>
   onNote?: () => Promise<void>
   logger?: Logger
 }
-type CreateMemberParams = { hub: TeamHub; next: TeamHub; identity?: MultiKeyIdentity }
+type CreateMemberParams = {
+  hub: TeamHub
+  next: TeamHub
+  identity?: MultiKeyIdentity
+  resolveControllerChain?: ResolveControllerChain
+}
 
-async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
+export async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
   const identity = params.identity ?? (await randomDeviceIdentity())
-  const base = await createMemoryDeviceWorld().open()
+  const base: MemoryStorage & DeviceStorage<MemoryScope> = await createMemoryDeviceWorld().open()
+  const resolver = params.resolveControllerChain
+  if (resolver != null) base.resolveControllerChain = () => resolver
   const did = normalizeDID(identity.id)
   const lost: Array<DeviceCommitNotice> = []
   const ports = (groupID: string) => base.group(base.base, groupID)
@@ -220,13 +233,16 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
   return {
     identity,
     did,
-    base: base as MemoryStorage,
+    base,
     lost,
     read,
     ports,
     stored: (groupID: string) => readStored(base, groupID),
     handle: async (groupID: string) =>
-      restoreGroupState({ serialized: (await readStored(base, groupID)).serialized }),
+      restoreGroupState({
+        serialized: (await readStored(base, groupID)).serialized,
+        resolveControllerChain: params.resolveControllerChain,
+      }),
     cursor: async (groupID: string) => (await ports(groupID)).appOutbox.getCommitCursor(),
     write: async (groupID: string, changes: Partial<GroupRecord>) => {
       const { groups } = await base.device(base.base)
@@ -239,6 +255,7 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
       hooks,
       onNote = async () => {},
       logger,
+      controllers,
     }: OpenMemberParams = {}): Promise<TeamDevice> => {
       const device = await createDevice({
         identity,
@@ -258,6 +275,7 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
           },
         },
         logger,
+        controllers,
         hubs: {
           acquire: ({ hubURL }) => (hubURL === nextURL ? next : hub).lease(did),
         },

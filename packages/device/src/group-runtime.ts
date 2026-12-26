@@ -35,8 +35,10 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
   refusal(): unknown
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
-  reconcile(): void
-  commit<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
+  reconcile(options?: { preserveRetry?: boolean }): void
+  commit<TValue>(
+    fn: (peer: GroupPeer<Protocols>, signal: AbortSignal) => Promise<TValue>,
+  ): Promise<TValue>
   stop(error?: unknown, options?: StopRuntimeOptions): Promise<void>
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
@@ -111,7 +113,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
     return peer
   }
   const call = async <TValue>(
-    fn: (peer: GroupPeer<Protocols>) => Promise<TValue>,
+    fn: (peer: GroupPeer<Protocols>, signal: AbortSignal) => Promise<TValue>,
     prepare?: () => Promise<void>,
   ): Promise<TValue> => {
     if (stopping != null) throw refusal
@@ -124,7 +126,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       } catch (error) {
         throw work.signal.aborted ? refusal : error
       }
-      return await raceSignal(fn(current), work.signal)
+      return await raceSignal(fn(current, work.signal), work.signal)
     })
   }
   const runtime: GroupRuntime<Protocols> = {
@@ -178,7 +180,10 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
           }
           clearTimeout(retryTimer)
           retryTimer = setTimeout(
-            () => runtime.reconcile(),
+            () => {
+              retryTimer = undefined
+              runtime.reconcile()
+            },
             getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++attempt),
           )
         }
@@ -200,13 +205,15 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       )
       return current
     },
-    reconcile: () => {
+    reconcile: (options) => {
       if (stopping != null || (settled && params.isLogClosed?.() === true)) return
+      if (options?.preserveRetry === true && retryTimer != null) return
       if (reconciling) {
         again = true
         return
       }
       clearTimeout(retryTimer)
+      retryTimer = undefined
       starting = undefined
       if (settled) {
         settled = false

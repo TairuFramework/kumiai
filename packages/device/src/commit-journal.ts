@@ -1,16 +1,18 @@
 import type { CommitJournal, CommitKind, JournalEntry } from '@kumiai/rpc'
 import { hasCategory } from '@sozai/error'
 
-import { type DeviceCommitRecord, decodeCommitRecord } from './commit-record.js'
+import { type DeviceCommitRecord, type DeviceRenewal, decodeCommitRecord } from './commit-record.js'
 import { DeviceErrors } from './error-registry.js'
 import { GroupRecordConflictError } from './errors.js'
 import type { CommitReceipt } from './records.js'
+import type { RenewalEvidence } from './renewal-claims.js'
 import type { DeviceStorage } from './storage.js'
 
 export type DeviceCommitNotice = {
   groupID: string
   publishID: string
   kind: CommitKind
+  renewal?: DeviceRenewal
   appData?: Uint8Array
   invite?: Uint8Array
   added: Array<string>
@@ -25,6 +27,7 @@ export type DeviceCommitJournalParams<TScope> = {
   storage: DeviceStorage<TScope>
   groupID: string
   hooks?: CommitHooks<TScope>
+  observe?(params: { record: Uint8Array; evidence: RenewalEvidence }): void
 }
 type CommitNoticeParams = { groupID: string; publishID: string; record: DeviceCommitRecord }
 type OwedEntryParams = {
@@ -55,6 +58,14 @@ function createCommitNotice({
     groupID,
     publishID,
     kind: record.kind,
+    ...(record.renewal == null
+      ? {}
+      : {
+          renewal: {
+            binding: record.renewal.binding,
+            capabilityTokens: record.renewal.capabilityTokens,
+          },
+        }),
     appData: record.appData,
     invite: record.invite,
     added: record.added,
@@ -80,7 +91,7 @@ export function createCommitReceipt({
     publishID: entry.publishID,
     outcome: entry.refused === true ? 'refused' : outcome,
     kind: entry.kind,
-    bodies: isCovered ? [] : entry.bodies,
+    bodies: isCovered || entry.kind === 'renew' ? [] : entry.bodies,
     journal: entry.journal,
   }
 }
@@ -89,6 +100,7 @@ export function createDeviceCommitJournal<TScope>({
   storage,
   groupID,
   hooks,
+  observe,
 }: DeviceCommitJournalParams<TScope>): CommitJournal {
   return {
     get: async () => {
@@ -102,28 +114,45 @@ export function createDeviceCommitJournal<TScope>({
         throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
           message: 'Commit journal kind differs',
         })
-      await storage.withTransaction(storage.base, async (tx) => {
-        const existing = await (await storage.group(tx, groupID)).commitJournal.get()
-        if (existing != null) decodeCommitRecord(existing.journal)
-        const current = await (await storage.device(tx)).groups.get(groupID)
-        for (const receipt of current?.receipts ?? []) decodeCommitRecord(receipt.journal)
-        await hooks?.admitCommit?.(
-          tx,
-          createCommitNotice({ groupID, publishID: entry.publishID, record }),
-        )
-        const records = (await storage.device(tx)).groups
-        const group = await records.get(groupID)
-        if (group == null)
-          throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
-        if (
-          group.receipts.some((receipt) => receipt.outcome === 'rebuilding') &&
-          !(await records.replace({
-            ...group,
-            receipts: group.receipts.filter((receipt) => receipt.outcome !== 'rebuilding'),
-          }))
-        )
-          throw new GroupRecordConflictError(groupID)
-        await (await storage.group(tx, groupID)).commitJournal.put(entry)
+      let completed = false
+      try {
+        await storage.withTransaction(storage.base, async (tx) => {
+          completed = false
+          const existing = await (await storage.group(tx, groupID)).commitJournal.get()
+          if (existing != null) decodeCommitRecord(existing.journal)
+          const current = await (await storage.device(tx)).groups.get(groupID)
+          for (const receipt of current?.receipts ?? []) decodeCommitRecord(receipt.journal)
+          await hooks?.admitCommit?.(
+            tx,
+            createCommitNotice({ groupID, publishID: entry.publishID, record }),
+          )
+          const records = (await storage.device(tx)).groups
+          const group = await records.get(groupID)
+          if (group == null)
+            throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record missing' })
+          const receipts = group.receipts.filter((receipt) =>
+            receipt.kind === 'renew'
+              ? receipt.publishID !== record.renewal?.replaces
+              : receipt.outcome !== 'rebuilding',
+          )
+          if (
+            receipts.length !== group.receipts.length &&
+            !(await records.replace({ ...group, receipts }))
+          )
+            throw new GroupRecordConflictError(groupID)
+          await (await storage.group(tx, groupID)).commitJournal.put(entry)
+          completed = true
+        })
+      } catch (error) {
+        observe?.({
+          record: entry.journal,
+          evidence: { state: completed ? 'uncertain' : 'unstored', error },
+        })
+        throw error
+      }
+      observe?.({
+        record: entry.journal,
+        evidence: { state: 'stored', publishID: entry.publishID },
       })
     },
     readmit: async ({ publishID }) => {
@@ -161,7 +190,9 @@ export function createDeviceCommitJournal<TScope>({
     markAccepted: async (params) =>
       (await storage.group(storage.base, groupID)).commitJournal.markAccepted(params),
     clear: async (params) => {
+      let observed: { record: Uint8Array; evidence: RenewalEvidence } | undefined
       await storage.withTransaction(storage.base, async (tx) => {
+        observed = undefined
         const journal = (await storage.group(tx, groupID)).commitJournal
         const entry = await journal.get()
         if (entry == null || entry.publishID !== params.publishID) return
@@ -174,6 +205,15 @@ export function createDeviceCommitJournal<TScope>({
         const covering = coveringReceipts({ entry, receipts: others })
         const outcome = group.installedPublishID === entry.publishID ? 'installed' : params.outcome
         const isInstalled = outcome === 'installed'
+        if (isInstalled) observe?.({ record: entry.journal, evidence: { state: 'installed' } })
+        else
+          observed = {
+            record: entry.journal,
+            evidence:
+              outcome === 'lost' || outcome === 'rebuilding'
+                ? { state: 'beaten' }
+                : { state: 'ended', outcome },
+          }
         const isReported = entry.refused === true && others.length === group.receipts.length
         const receipt = isReported
           ? null
@@ -193,6 +233,7 @@ export function createDeviceCommitJournal<TScope>({
         }
         await journal.clear(params)
       })
+      if (observed != null) observe?.(observed)
     },
   }
 }

@@ -296,7 +296,14 @@ test.each(['ledger', 'invite', 'remove', 'renew'] as const)(
       ...decodeCommitRecord(entry.journal),
       kind,
       invite: kind === 'invite' ? new Uint8Array([4, 5, 6]) : undefined,
-      droppedTokens: ['dropped'],
+      ...(kind === 'renew'
+        ? {
+            renewal: {
+              binding: { id: 'controller', head: { sequence: 0, digest: 'head' } },
+              capabilityTokens: [],
+            },
+          }
+        : { droppedTokens: ['dropped'] }),
     }
     await journal.put({ ...entry, kind, journal: encodeCommitRecord(record) })
     expect(await journal.readmit({ publishID: entry.publishID })).toBe('admitted')

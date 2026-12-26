@@ -6,7 +6,7 @@ import { raceSignal } from '@sozai/async'
 import { createGroupCatchUp } from './catch-up.js'
 import { decodeCommitRecord } from './commit-record.js'
 import { createDeviceGroupCommits, type DeviceGroupCommits } from './commits.js'
-import { isCreatorManaged } from './creator-managed.js'
+import { isControlled, isCreatorManaged } from './creator-managed.js'
 import type {
   CreateDeviceParams,
   DeviceEventMap,
@@ -22,7 +22,7 @@ import { buildDeviceGroupPeer } from './group-peer.js'
 import type { DeviceGroupRegistry, SavedHubChange } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
 import { equalHealth, groupHealth } from './health.js'
-import { createHostCalls } from './host-calls.js'
+import { createHostCalls, type HostCalls } from './host-calls.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import type { HubMover } from './hub-move.js'
 import { closesLog } from './hub-move-record.js'
@@ -59,6 +59,7 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   commits: Map<string, DeviceGroupCommits>
   mover: HubMover
   tunnelSlots: DeviceTunnelSlots
+  controllerCalls?: HostCalls
   isHookRunning?(): boolean
   forget?(groupID: string): Promise<void>
   setHub?(groupID: string, hub: string): Promise<void>
@@ -92,6 +93,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   failures,
   commits: groupCommits,
   isHookRunning = () => false,
+  controllerCalls = createHostCalls(),
   forget,
   setHub,
 }: GroupLoaderParams<TScope, Protocols>) {
@@ -150,7 +152,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       registry,
       groupID: record.groupID,
       creatorManaged,
-      onReconcile: (): void => runtime.reconcile(),
+      controlled: isControlled(record),
+      onReconcile: (options): void => runtime.reconcile(options),
       onProof: (state): void => {
         if (state === 'current') runtime.recovery?.caughtUp()
         else if (state === 'stranded') load.report(record.groupID, 'unproven')
@@ -346,6 +349,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         build: (source, signal) =>
           buildDeviceGroupPeer({
             device: params,
+            controllerCalls,
             presenceRecords,
             localPresence,
             onPresenceSurface: (surface) => {
