@@ -159,3 +159,18 @@ describe('HubFrame constants', () => {
     expect(HUB_FRAME_VERSION).toBe(1)
   })
 })
+
+test.each(['marker-text', '{"v":1,"groupID":["marker-text"],"sessionID":["marker-text"]}'])(
+  'decodeFrame refuses %s without its text',
+  (text) => {
+    let error: unknown
+    try {
+      decodeFrame(new TextEncoder().encode(text))
+    } catch (thrown) {
+      error = thrown
+    }
+    expect(error).toBeInstanceOf(FrameDecodeError)
+    expect((error as Error).message).not.toContain('marker-text')
+    expect((error as Error).cause).toBeUndefined()
+  },
+)

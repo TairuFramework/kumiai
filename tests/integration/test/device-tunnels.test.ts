@@ -218,6 +218,11 @@ test('messages of the group still work after 2,000 frames in one session', async
 test('opening and closing one tunnel takes a fixed number of hub requests', async () => {
   const f = await createTunnelTeam({ cleanup, anchored: false })
   const [opener, acceptor] = [f.at(0).device.did, f.at(1).device.did]
+  await (await f.connect(0, 1)).dispose()
+  await waitFor(() => {
+    expect(f.closedTopics(opener)).toBe(3)
+    expect(f.closedTopics(acceptor)).toBe(1)
+  })
   f.resetCounts()
   await (await f.connect(0, 1)).dispose()
   await (await f.connect(1, 0)).dispose()

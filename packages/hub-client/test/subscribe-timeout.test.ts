@@ -10,6 +10,7 @@ import { defer, sleep } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { HubProtocolError } from '../src/errors.js'
 import { createHubLike, type HubLikeEvent } from '../src/hub-like.js'
 
 const subscriberDID = 'did:test:device'
@@ -41,6 +42,7 @@ function fixture({ requestTimeoutMs = timeoutMs }: { requestTimeoutMs?: number }
   const held = new Set<string>()
   const refused = new Set<string>()
   const unauthenticated = new Set<string>()
+  const wrong = new Set<string>()
   const sent: Array<string> = []
   const open = new Map<string, number>()
   const events: Array<HubLikeEvent['type']> = []
@@ -86,7 +88,9 @@ function fixture({ requestTimeoutMs = timeoutMs }: { requestTimeoutMs?: number }
                   : {
                       typ: 'result' as const,
                       rid: payload.rid,
-                      val: { subscribed: true, generation: String(++generation) },
+                      val: wrong.has(topicID)
+                        ? JSON.parse('{"subscribed":true,"generation":[]}')
+                        : { subscribed: true, generation: String(++generation) },
                     },
             }),
           )
@@ -140,6 +144,7 @@ function fixture({ requestTimeoutMs = timeoutMs }: { requestTimeoutMs?: number }
     held,
     refused,
     unauthenticated,
+    wrong,
     timedOut,
     answerHeld: async () => {
       for (const answer of unanswered.splice(0)) await answer()
@@ -216,6 +221,57 @@ test('a subscribe that timed out is retried on the live connection until the hub
   expect(f.count(first)).toBe(1)
   expect(f.connections()).toBe(1)
   expect(f.mostOpen()).toBe(1)
+})
+
+test('a subscribe with a wrong reply is retried with backoff until its reply is right', async () => {
+  const f = fixture()
+  await f.adapter.subscribe({ subscriberDID, topicID: first })
+  f.wrong.add(second)
+  await expect(f.adapter.subscribe({ subscriberDID, topicID: second })).rejects.toBeInstanceOf(
+    HubProtocolError,
+  )
+  await advance(backoffMs - 1)
+  expect(f.count(second)).toBe(1)
+  await advance(1)
+  expect(f.count(second)).toBe(2)
+  await advance(3 * backoffMs)
+  expect(f.count(second)).toBe(5)
+  f.wrong.clear()
+  await advance(backoffMs)
+  expect(f.count(second)).toBe(6)
+  await advance(10 * timeoutMs)
+  expect(f.count(second)).toBe(6)
+  expect(f.count(first)).toBe(1)
+  expect(f.connections()).toBe(1)
+})
+
+test('a wrong reply in retryNow is retried until the reply is right', async () => {
+  const f = fixture()
+  await f.adapter.subscribe({ subscriberDID, topicID: first })
+  f.unauthenticated.add(second)
+  await expect(f.adapter.subscribe({ subscriberDID, topicID: second })).rejects.toMatchObject({
+    reason: 'HTTP_DENIED',
+  })
+  f.unauthenticated.clear()
+  f.wrong.add(second)
+  await f.adapter.retryNow()
+  expect(f.count(second)).toBe(2)
+  f.wrong.clear()
+  await advance(backoffMs)
+  expect(f.count(second)).toBe(3)
+  await advance(10 * timeoutMs)
+  expect(f.count(second)).toBe(3)
+})
+
+test('a subscribe with an owner is left to its owner after a wrong reply', async () => {
+  const f = fixture()
+  f.wrong.add(second)
+  const ownerSignal = new AbortController().signal
+  await expect(
+    f.adapter.subscribe({ subscriberDID, topicID: second, ownerSignal }),
+  ).rejects.toBeInstanceOf(HubProtocolError)
+  await advance(10 * timeoutMs)
+  expect(f.count(second)).toBe(1)
 })
 
 test('retryNow retries a subscribe that timed out and ends its backoff', async () => {

@@ -8,6 +8,7 @@ export type {
 export {
   BroadcastClient,
   type BroadcastClientParams,
+  type BroadcastLogger,
   type GatheredReply,
   type GatherOptions,
   type ReplyData,
@@ -41,4 +42,10 @@ export {
   type Unwrap,
   type UnwrapResult,
 } from './transport.js'
-export { defaultJitter, defaultRandomID, defaultSleep, isSuppressible } from './utils.js'
+export {
+  type AcceptReply,
+  defaultJitter,
+  defaultRandomID,
+  defaultSleep,
+  isSuppressible,
+} from './utils.js'

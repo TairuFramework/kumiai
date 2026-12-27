@@ -3,6 +3,7 @@ import { fromUTF, toUTF } from '@sozai/codec'
 
 import type { BroadcastBus } from './bus.js'
 import { isStillWanted } from './send-condition.js'
+import { isRecord } from './utils.js'
 
 export const BROADCAST_VERSION = 2
 
@@ -38,14 +39,33 @@ export function encodeFrame(message: BroadcastMessage): Uint8Array {
   return encode({ ...message, v: BROADCAST_VERSION })
 }
 
-export function decodeFrame(bytes: Uint8Array): BroadcastMessage {
-  const { v, ...message } = JSON.parse(toUTF(bytes)) as BroadcastMessage & { v?: unknown }
-  if (v !== BROADCAST_VERSION) {
-    throw new Error(
-      `Unsupported broadcast frame version ${String(v)}; this build reads v${BROADCAST_VERSION}`,
-    )
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === 'string'
+}
+
+function isPayload(value: unknown): value is BroadcastMessage['payload'] {
+  return isRecord(value) && typeof value.typ === 'string' && isOptionalString(value.prc)
+}
+
+function parseFrame(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(toUTF(bytes))
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the frame.
+    throw new Error('Invalid broadcast frame: not JSON text')
   }
-  return message
+}
+
+export function decodeFrame(bytes: Uint8Array): BroadcastMessage {
+  const frame = parseFrame(bytes)
+  if (!isRecord(frame)) throw new Error('Invalid broadcast frame: not an object')
+  const { v, payload, senderDID, ...rest } = frame
+  if (v !== BROADCAST_VERSION) {
+    throw new Error(`Unsupported broadcast frame version; this build reads v${BROADCAST_VERSION}`)
+  }
+  if (!isPayload(payload)) throw new Error('Invalid broadcast frame: malformed payload')
+  if (!isOptionalString(senderDID)) throw new Error('Invalid broadcast frame: malformed sender')
+  return { ...rest, payload, ...(senderDID === undefined ? {} : { senderDID }) }
 }
 
 function normalizeUnwrap(result: Uint8Array | UnwrapResult): UnwrapResult {

@@ -1,3 +1,4 @@
+import { HubProtocolError } from '@kumiai/hub-client'
 import { HeadMismatchError } from '@kumiai/hub-protocol'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { defineErrors, getErrorDetails, hasCategory } from '@sozai/error'
@@ -8,6 +9,12 @@ import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 const Failures = defineErrors('TT', { CONNECTION_DOWN: 'unavailable' })
+const wrongReply = () =>
+  new HubProtocolError({
+    procedure: 'hub/v1/publish',
+    message: 'Invalid hub/v1/publish response',
+    issues: [],
+  })
 const connectionDown = () => Failures.create('CONNECTION_DOWN', { message: 'offline' })
 
 function setup(fill: number) {
@@ -40,6 +47,57 @@ test('a refused connection after the slot write leaves the commit outcome unknow
     s.publish.mockRestore()
     await s.alice.peer.replay()
     expect(s.alice.mls.epoch()).toBe(2)
+  } finally {
+    await s.alice.peer.dispose()
+  }
+})
+
+test.each([
+  ['the commit', 1],
+  ['a replay', 2],
+] as const)(
+  'a commit stored by %s with a wrong reply is found by the next replay',
+  async (_name, storedBy) => {
+    const s = setup(67)
+    const failure = wrongReply()
+    const store = s.hub.publish.bind(s.hub)
+    s.publish.mockRestore()
+    const publish = vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
+      if (publish.mock.calls.length === storedBy) await store(params)
+      throw failure
+    })
+    try {
+      await expect(s.commit()).rejects.toMatchObject({
+        name: 'CodedError',
+        category: 'outcomeUnknown',
+        reason: 'COMMIT_OUTCOME_UNKNOWN',
+        cause: failure,
+      })
+      expect(await s.journal.get()).not.toBeNull()
+      if (storedBy === 2) await expect(s.alice.peer.replay()).rejects.toBe(failure)
+      expect(s.alice.mls.epoch()).toBe(1)
+      await s.alice.peer.replay()
+      expect(s.alice.mls.epoch()).toBe(2)
+      expect(await s.journal.get()).toBeNull()
+      expect(publish).toHaveBeenCalledTimes(storedBy)
+      expect(new Set(publish.mock.calls.map(([params]) => params.publishID)).size).toBe(1)
+    } finally {
+      await s.alice.peer.dispose()
+    }
+  },
+)
+
+test('a wrong reply before a commit is journalled is reported as it is', async () => {
+  const s = setup(68)
+  const failure = wrongReply()
+  try {
+    const commit = s.alice.peer.commit({
+      build: async () => {
+        throw failure
+      },
+    })
+    await expect(commit).rejects.toBe(failure)
+    expect(await s.journal.get()).toBeNull()
   } finally {
     await s.alice.peer.dispose()
   }

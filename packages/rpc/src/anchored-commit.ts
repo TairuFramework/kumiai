@@ -37,7 +37,11 @@ import type { GroupMLS } from './crypto.js'
 import { HubActivationError } from './errors.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 import type { HubProofManager } from './hub-proof.js'
-import { isPlainError, isReplyAuthenticationFailure } from './unanswered-lookup.js'
+import {
+  isInvalidHubReply,
+  isPlainError,
+  isReplyAuthenticationFailure,
+} from './unanswered-lookup.js'
 
 export type LostOutcome = Extract<CommitJournalOutcome, 'lost' | 'refused'>
 
@@ -278,7 +282,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
       if (reason !== null) return 'blocked'
       if (error instanceof RequestError) return 'same'
       if (isReplyAuthenticationFailure(error)) return 'blocked'
-      if (getErrorDetails(error)?.namespace === 'EK') return 'same'
+      if (isInvalidHubReply(error) || getErrorDetails(error)?.namespace === 'EK') return 'same'
       return isPlainError(error) ? 'same' : 'blocked'
     },
   }

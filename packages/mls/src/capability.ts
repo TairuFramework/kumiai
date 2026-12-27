@@ -21,6 +21,7 @@ import type { Now } from '@sozai/runtime'
 import { MLS_LEAF_KEY_ALGORITHM } from './engine/suites.js'
 import { LeafBindingError } from './errors.js'
 import { authorityIdentity } from './identity.js'
+import { isRecord } from './is-record.js'
 
 export const MLS_LEAF_ACT = 'authenticate'
 export const MLS_LEAF_RES = 'kumiai/mls-leaf'
@@ -35,6 +36,27 @@ type LeafCapabilityPayload = CapabilityPayload & {
   capDigest?: string
 }
 
+export function isMemberClaim(value: unknown): value is { add: string; g: number } {
+  if (!isRecord(value) || Object.keys(value).length !== 2) return false
+  const { add, g } = value
+  return (
+    typeof add === 'string' &&
+    add.length > 0 &&
+    typeof g === 'number' &&
+    Number.isSafeInteger(g) &&
+    g >= 0
+  )
+}
+
+function decodeCapabilityPart(encoded: string): unknown {
+  try {
+    return b64uToJSON<unknown>(encoded)
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the input.
+    throw new Error('Invalid capability encoding')
+  }
+}
+
 export function readCapability(raw: string): SignedToken<LeafCapabilityPayload> {
   const parts = raw.split('.')
   const [header, payload, signature] = parts
@@ -42,13 +64,13 @@ export function readCapability(raw: string): SignedToken<LeafCapabilityPayload> 
     throw new Error('Invalid capability encoding')
   }
   const token = {
-    header: b64uToJSON(header),
-    payload: b64uToJSON(payload),
+    header: decodeCapabilityPart(header),
+    payload: decodeCapabilityPart(payload),
     signature,
     data: `${header}.${payload}`,
   }
   if (!isSignedToken(token)) throw new Error('Invalid signed capability')
-  const claims = token.payload
+  const claims: Record<string, unknown> = token.payload
   if (typeof claims.sub !== 'string' || typeof claims.aud !== 'string') {
     throw new Error('Invalid capability subject or audience')
   }
@@ -59,6 +81,16 @@ export function readCapability(raw: string): SignedToken<LeafCapabilityPayload> 
     ) {
       throw new Error('Invalid capability permission')
     }
+  }
+  const { iat, exp, nbf, capDigest, mbr } = claims
+  if (
+    typeof iat !== 'number' ||
+    typeof exp !== 'number' ||
+    (nbf !== undefined && typeof nbf !== 'number') ||
+    (capDigest !== undefined && typeof capDigest !== 'string') ||
+    (capDigest === undefined && mbr !== undefined && !isMemberClaim(mbr))
+  ) {
+    throw new LeafBindingError('capability-invalid')
   }
   return token as SignedToken<LeafCapabilityPayload>
 }
@@ -102,18 +134,7 @@ export function capabilityKey(payload: CapabilityPayload) {
 
 export function assertControllerGrant(payload: CapabilityPayload, controllerID: string): void {
   const member = payload.mbr
-  if (
-    member !== undefined &&
-    (member == null ||
-      typeof member !== 'object' ||
-      Array.isArray(member) ||
-      Object.keys(member).length !== 2 ||
-      typeof member.add !== 'string' ||
-      member.add.length === 0 ||
-      !Number.isSafeInteger(member.g) ||
-      member.g < 0)
-  )
-    throw new LeafBindingError('issuer-mismatch')
+  if (member !== undefined && !isMemberClaim(member)) throw new LeafBindingError('issuer-mismatch')
   if (member === undefined && normalizeDID(payload.iss) !== normalizeDID(controllerID)) {
     throw new LeafBindingError('issuer-mismatch')
   }

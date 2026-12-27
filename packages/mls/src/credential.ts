@@ -49,17 +49,16 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
-  } catch (cause) {
-    throw new Error('Invalid MLS credential: identity bytes are not valid JSON', { cause })
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the input.
+    throw new Error('Invalid MLS credential: identity bytes are not valid JSON')
   }
   if (parsed == null || typeof parsed !== 'object') {
     throw new Error('Invalid MLS credential: identity must be a JSON object')
   }
   const candidate = parsed as Record<string, unknown>
   if ('v' in candidate && candidate.v !== 1) {
-    const version =
-      candidate.v !== null && typeof candidate.v === 'object' ? 'object' : String(candidate.v)
-    throw new Error(`Invalid MLS credential: unsupported identity version ${version}`)
+    throw new Error('Invalid MLS credential: unsupported identity version')
   }
   if (typeof candidate.id !== 'string') {
     throw new Error('Invalid MLS credential: id must be a string')

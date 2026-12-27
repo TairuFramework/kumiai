@@ -22,9 +22,10 @@ import type { Runtime } from '@sozai/runtime'
 import { computeBackoff } from './ack-backoff.js'
 import { AckLedger } from './ack-ledger.js'
 import { createChain } from './chain.js'
+import { checkHubCall, checkReceiveMessage } from './checks.js'
 import { HubClient } from './client.js'
 import { HubClientErrors } from './error-registry.js'
-import { HubIdentityChangedError, HubStoreChangedError } from './errors.js'
+import { HubIdentityChangedError, HubProtocolError, HubStoreChangedError } from './errors.js'
 import {
   hubAnswered,
   isAccessDenied,
@@ -85,6 +86,10 @@ async function requestProof(proof?: () => Promise<string>): Promise<string | und
   } catch (error) {
     throw new RequestProofFailure('Request proof factory failed', { cause: error })
   }
+}
+
+function isUnsettledSubscribe(error: unknown): boolean {
+  return isRequestTimeout(error) || error instanceof HubProtocolError
 }
 
 function rethrowRequestProofFailure(error: unknown): never {
@@ -148,7 +153,7 @@ class HubLikeAdapter {
   #controller = new AbortController()
   #topics: TopicSubscriptions
   #failedTopics = new Map<string, unknown>()
-  #timeoutRetries = new Map<string, { connection: number; task: Promise<void> }>()
+  #unsettledRetries = new Map<string, { connection: number; task: Promise<void> }>()
   #repairingTopics = new Map<string, number>()
   #pendingSubscribes = new Set<Promise<void>>()
   #reconnectAttempt = 0
@@ -813,10 +818,10 @@ class HubLikeAdapter {
       await this.#checkStore(client, connection)
     }
     this.#assertCurrent(client, connection)
-    const channel = client.createChannel('hub/v1/receive', {
+    const channel: ReceiveChannel = client.createChannel('hub/v1/receive', {
       param: {},
       signal: this.#controller.signal,
-    }) as ReceiveChannel
+    })
     this.#channel = channel
     this.#channelFailure = null
     void channel.catch((error) => {
@@ -930,14 +935,14 @@ class HubLikeAdapter {
     void this.#emit({ type: 'subscriptionFailed', topicID, error })
   }
 
-  #isTimedOut(topicID: string): boolean {
-    return isRequestTimeout(this.#failedTopics.get(topicID))
+  #isUnsettled(topicID: string): boolean {
+    return isUnsettledSubscribe(this.#failedTopics.get(topicID))
   }
 
   #retryTopic(topicID: string): Promise<void> {
-    if (!this.#isTimedOut(topicID)) return this.#topics.resubscribe(topicID)
+    if (!this.#isUnsettled(topicID)) return this.#topics.resubscribe(topicID)
     const connection = this.#connection
-    const current = this.#timeoutRetries.get(topicID)
+    const current = this.#unsettledRetries.get(topicID)
     if (current?.connection === connection) return current.task
     const task = this.#topics
       .resubscribe(topicID)
@@ -945,9 +950,10 @@ class HubLikeAdapter {
         this.#failedTopics.delete(topicID)
       })
       .finally(() => {
-        if (this.#timeoutRetries.get(topicID)?.task === task) this.#timeoutRetries.delete(topicID)
+        if (this.#unsettledRetries.get(topicID)?.task === task)
+          this.#unsettledRetries.delete(topicID)
       })
-    this.#timeoutRetries.set(topicID, { connection, task })
+    this.#unsettledRetries.set(topicID, { connection, task })
     return task
   }
 
@@ -966,14 +972,14 @@ class HubLikeAdapter {
     this.#repairingTopics.set(topicID, connection)
     try {
       for (let attempt = 0; this.#client === client && !this.#disposed; attempt++) {
-        const timedOut = this.#isTimedOut(topicID)
+        const isUnsettled = this.#isUnsettled(topicID)
         try {
           await sleep(this.#backoff(attempt), this.#controller.signal)
         } catch {
           return
         }
         if (this.#client !== client || this.#disposed) return
-        if (timedOut) {
+        if (isUnsettled) {
           if (!this.#failedTopics.has(topicID)) return
           if (this.#topics.isSubscribing(topicID)) continue
         }
@@ -1008,7 +1014,7 @@ class HubLikeAdapter {
     } catch (error) {
       if (connection === this.#connection) {
         this.#subscriptionFailed(topicID, error)
-        if (isRequestTimeout(error) && this.#client != null)
+        if (isUnsettledSubscribe(error) && this.#client != null)
           void this.#repairTopic({ client: this.#client, topicID, connection })
         if (isPermanentSubscribeFailure(error)) {
           this.#topics.forget(topicID)
@@ -1030,11 +1036,11 @@ class HubLikeAdapter {
         if (typeof raceResult === 'symbol') {
           break
         }
-        const { done, value } = raceResult
-        if (done) {
+        if (raceResult.done) {
           break
         }
         if (this.#client !== client || this.#connection !== connection) break
+        const value = checkReceiveMessage(raceResult.value)
         this.#pushMessage({
           sequenceID: value.sequenceID,
           senderDID: value.senderDID,
@@ -1307,7 +1313,7 @@ class HubLikeAdapter {
       const topics = [...this.#failedTopics.keys()].filter(
         (topicID) =>
           this.#topics.has(topicID) &&
-          !(this.#isTimedOut(topicID) && this.#topics.isSubscribing(topicID)),
+          !(this.#isUnsettled(topicID) && this.#topics.isSubscribing(topicID)),
       )
       const results = await Promise.allSettled(
         topics.map((topicID) => this.#retryFailedTopic(topicID)),
@@ -1363,22 +1369,24 @@ class HubLikeAdapter {
           client,
           connection,
           request: () =>
-            client.request('hub/v1/publish', {
-              param: {
-                topicID,
-                ...(node != null ? { node } : {}),
-                payload: toB64(payload),
-                retain,
-                expectedHead,
-                publishID,
-                ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
-                ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
-                ...(transition?.delegation != null
-                  ? { delegation: toB64(transition.delegation) }
-                  : {}),
-                ...(signedProof != null ? { proof: signedProof } : {}),
-              },
-            }),
+            checkHubCall(
+              client.request('hub/v1/publish', {
+                param: {
+                  topicID,
+                  ...(node != null ? { node } : {}),
+                  payload: toB64(payload),
+                  retain,
+                  expectedHead,
+                  publishID,
+                  ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
+                  ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
+                  ...(transition?.delegation != null
+                    ? { delegation: toB64(transition.delegation) }
+                    : {}),
+                  ...(signedProof != null ? { proof: signedProof } : {}),
+                },
+              }),
+            ),
         })
       },
     }).catch(rethrowRequestProofFailure)
@@ -1407,17 +1415,19 @@ class HubLikeAdapter {
           client,
           connection,
           request: () =>
-            client.request('hub/v1/topic/fetch', {
-              param: {
-                topicID,
-                ...(node != null ? { node } : {}),
-                ...(requireBound != null ? { requireBound } : {}),
-                after,
-                limit,
-                ...(liveHead != null ? { liveHead } : {}),
-                ...(signedProof != null ? { proof: signedProof } : {}),
-              },
-            }),
+            checkHubCall(
+              client.request('hub/v1/topic/fetch', {
+                param: {
+                  topicID,
+                  ...(node != null ? { node } : {}),
+                  ...(requireBound != null ? { requireBound } : {}),
+                  after,
+                  limit,
+                  ...(liveHead != null ? { liveHead } : {}),
+                  ...(signedProof != null ? { proof: signedProof } : {}),
+                },
+              }),
+            ),
         })
       },
       tokens: bound === true || requireBound != null ? 1 : 0,
@@ -1461,14 +1471,14 @@ class HubLikeAdapter {
       try {
         accepted = await pending
       } catch (error) {
-        const isTimeout = isRequestTimeout(error)
+        const isUnsettled = isUnsettledSubscribe(error)
         const isRetained = options.ownerSignal == null && this.#topics.has(topicID)
         if (
           isReplyAuthenticationFailure(error) ||
-          (isRetained && (isTimeout || isHTTPFailure(error)))
+          (isRetained && (isUnsettled || isHTTPFailure(error)))
         )
           this.#failedTopics.set(topicID, error)
-        if (isRetained && isTimeout && this.#client != null)
+        if (isRetained && isUnsettled && this.#client != null)
           void this.#repairTopic({ client: this.#client, topicID, connection: this.#connection })
         throw error
       } finally {

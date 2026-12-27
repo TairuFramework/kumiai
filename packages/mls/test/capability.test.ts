@@ -149,6 +149,21 @@ describe('capability issuing', () => {
     ).resolves.toBeUndefined()
   })
 
+  test('ignores a member claim beside a parent digest', async () => {
+    const f = await leafCapabilityFixture({ child: { mbr: 'unread' } })
+    await expect(
+      verifyLeafCredential({
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
+        credential: f.credential(),
+        signaturePublicKey: f.device.writeKey.publicKey,
+      }),
+    ).resolves.toBeUndefined()
+  })
+
   test.each([
     ['leaf', 606801],
     ['trusted', 31538001],

@@ -9,12 +9,12 @@ export type HubProtocolErrorParams = {
   issues: ReadonlyArray<StandardSchemaV1.Issue>
 }
 
-export class HubProtocolError extends Error {
+export class HubProtocolError extends CodedError {
   #procedure: string
   #issues: ReadonlyArray<StandardSchemaV1.Issue>
 
   constructor(params: HubProtocolErrorParams) {
-    super(params.message)
+    super(HubClientErrors.params('HUB_REPLY_INVALID', { message: params.message }))
     this.name = 'HubProtocolError'
     this.#procedure = params.procedure
     this.#issues = params.issues.map(({ message, path }) => ({

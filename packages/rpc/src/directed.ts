@@ -78,7 +78,7 @@ export function createInboxPath(params: InboxPathParams): InboundPath {
 
 export const DEFAULT_DIRECTED_REQUEST_TIMEOUT_MS = 30_000
 
-export type DirectedClientParams = {
+export type DirectedClientParams<Protocol extends ProtocolDefinition = ProtocolDefinition> = {
   mux: HubMux
   localDID: string
   memberDID: string
@@ -89,6 +89,7 @@ export type DirectedClientParams = {
   wrap: GroupCrypto['wrap']
   runtime?: Runtime
   protocol: string
+  definition?: Protocol
   requestTimeoutMs?: number
 }
 
@@ -156,7 +157,7 @@ export type DirectedClient<Protocol extends ProtocolDefinition> = {
 }
 
 export function createDirectedClient<Protocol extends ProtocolDefinition>(
-  params: DirectedClientParams,
+  params: DirectedClientParams<Protocol>,
 ): DirectedClient<Protocol> {
   const { mux, localDID, memberDID, sendTopicID, receiveTopicID, inbound, wrap, protocol } = params
   const requestTimeoutMs = params.requestTimeoutMs ?? DEFAULT_DIRECTED_REQUEST_TIMEOUT_MS
@@ -252,7 +253,12 @@ export function createDirectedClient<Protocol extends ProtocolDefinition>(
       )
     return next
   }
-  const client = new Client<Protocol>({ transport, serverID: memberDID, requestTimeoutMs })
+  const client = new Client<Protocol>({
+    transport,
+    serverID: memberDID,
+    requestTimeoutMs,
+    protocol: params.definition,
+  })
   client.events.on('requestStart', ({ rid }) => {
     const calls = pending.get(rid) ?? []
     calls.push({ ended: false })

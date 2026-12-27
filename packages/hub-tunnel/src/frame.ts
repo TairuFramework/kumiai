@@ -99,13 +99,14 @@ export function decodeFrame(bytes: Uint8Array): HubFrame {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
-  } catch (cause) {
-    throw new FrameDecodeError('Frame is not valid JSON', { cause })
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the frame.
+    throw new FrameDecodeError('Frame is not valid JSON')
   }
 
   const result = validateHubFrame(parsed)
   if ('issues' in result) {
-    throw new FrameDecodeError('Frame failed schema validation', { cause: result })
+    throw new FrameDecodeError('Frame failed schema validation')
   }
   return result.value as HubFrame
 }

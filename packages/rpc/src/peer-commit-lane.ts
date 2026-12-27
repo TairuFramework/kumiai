@@ -5,7 +5,6 @@ import { getHubErrorReason } from '@kumiai/hub-protocol'
 import type { HubPublishTransition } from '@kumiai/hub-tunnel'
 import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
-import { hasCategory } from '@sozai/error'
 
 import type { LostOutcome } from './anchored-commit.js'
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
@@ -23,7 +22,7 @@ import {
 import { encodeCommitFrame } from './commit-frame.js'
 import type { ProcessCommitResult } from './crypto.js'
 import { asLogPosition } from './cursor.js'
-import { asDisposed, asUnknownOutcome, HubActivationError } from './errors.js'
+import { asDisposed, asUnknownOutcome, HubActivationError, leavesOutcomeOpen } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import { type HostBoundary, wrapCommitBuild, wrapPendingCommit } from './host-boundary.js'
@@ -706,7 +705,7 @@ export function createCommitLane(params: CommitLaneParams): CommitLane {
         return await commitInLane(current)
       } catch (error) {
         if (current.accepted) owePass()
-        if (!hasCategory(error, 'unavailable') || !(await mayRun(current))) throw error
+        if (!leavesOutcomeOpen(error) || !(await mayRun(current))) throw error
         throw asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN')
       }
     })
