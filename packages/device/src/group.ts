@@ -59,7 +59,7 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     return runtime()
   }
   const command = async <TValue>(
-    fn: (peer: GroupPeer<Protocols>) => Promise<TValue>,
+    fn: (peer: GroupPeer<Protocols>, signal: AbortSignal) => Promise<TValue>,
   ): Promise<TValue> => {
     const current = active()
     const refused = commits.refusal()
@@ -128,6 +128,10 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
           build: (params) => builders.run(() => input.build(params)),
         }),
       ),
+    renewBinding: (input) => {
+      const params = structuredClone(input)
+      return command((peer, signal) => commits.renew({ peer, params, signal }))
+    },
     commitLedger: (input) => command((peer) => commits.commitLedger(peer, input)),
     remove: (memberDID, input) => command((peer) => commits.remove(peer, memberDID, input)),
     tunnel: async (request) => {

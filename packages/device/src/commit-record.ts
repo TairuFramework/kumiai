@@ -1,4 +1,4 @@
-import type { SerializedGroupState } from '@kumiai/mls'
+import type { ControllerBinding, LeafBinding, SerializedGroupState } from '@kumiai/mls'
 import type { CommitKind } from '@kumiai/rpc'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 import { parse } from '@sozai/json'
@@ -8,7 +8,10 @@ import type { DeviceControllerChains } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import type { KnownRoles } from './role-changes.js'
 
+export type DeviceRenewal = { binding: ControllerBinding; capabilityTokens: Array<string> }
+
 export type DeviceCommitRecord = {
+  renewal?: DeviceRenewal & { replaces?: string }
   controllerChains?: DeviceControllerChains
   kind: CommitKind
   candidate: SerializedGroupState
@@ -39,6 +42,37 @@ const commitRecordSchema = {
   properties: {
     version: { const: 1 },
     kind: { enum: ['ledger', 'invite', 'remove', 'renew'] },
+    renewal: {
+      type: 'object',
+      properties: {
+        binding: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            head: {
+              type: 'object',
+              properties: {
+                sequence: { type: 'integer', minimum: 0 },
+                digest: { type: 'string' },
+              },
+              required: ['sequence', 'digest'],
+            },
+            capabilityDigest: { type: 'string' },
+            holderGrantDigest: { type: 'string' },
+            member: {
+              type: 'object',
+              properties: { add: { type: 'string' }, g: { type: 'integer', minimum: 0 } },
+              required: ['add', 'g'],
+            },
+            iat: { type: 'integer', minimum: 0 },
+          },
+          required: ['id', 'head'],
+        },
+        capabilityTokens: stringsSchema,
+        replaces: { type: 'string' },
+      },
+      required: ['binding', 'capabilityTokens'],
+    },
     added: stringsSchema,
     removed: stringsSchema,
     knownRoles: { type: 'object', additionalProperties: stringsSchema },
@@ -93,6 +127,10 @@ const commitRecordSchema = {
     invite: { type: 'string' },
   },
   required: ['version', 'kind', 'added', 'removed', 'candidate'],
+  oneOf: [
+    { properties: { kind: { const: 'renew' }, droppedTokens: false }, required: ['renewal'] },
+    { properties: { kind: { enum: ['ledger', 'invite', 'remove'] }, renewal: false } },
+  ],
 } as const satisfies Schema
 
 type StoredCommitRecord = Omit<DeviceCommitRecord, 'candidate' | 'appData' | 'invite'> & {
@@ -111,6 +149,7 @@ export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
     const candidate = value.candidate
     return {
       kind: value.kind,
+      ...(value.renewal === undefined ? {} : { renewal: value.renewal }),
       ...(value.controllerChains === undefined ? {} : { controllerChains: value.controllerChains }),
       added: value.added,
       removed: value.removed,
@@ -133,4 +172,18 @@ export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
       cause,
     })
   }
+}
+
+export function isSameBinding(leaf: LeafBinding | undefined, binding: ControllerBinding): boolean {
+  return (
+    leaf != null &&
+    leaf.controller === binding.id &&
+    leaf.head?.sequence === binding.head.sequence &&
+    leaf.head?.digest === binding.head.digest &&
+    leaf.capabilityDigest === binding.capabilityDigest &&
+    leaf.holderGrantDigest === binding.holderGrantDigest &&
+    leaf.member?.add === binding.member?.add &&
+    leaf.member?.g === binding.member?.g &&
+    leaf.iat === binding.iat
+  )
 }
