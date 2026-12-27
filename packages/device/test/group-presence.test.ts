@@ -164,6 +164,7 @@ test.each(['before', 'after'] as const)(
     const start = async () => {
       const projection = await f.project(own.saved)
       const control = createDevicePresence({
+        prepare: async () => {},
         local: projection.get,
         announcedClock: async () => own.saved?.clock ?? null,
         eligible: () => true,
@@ -226,4 +227,13 @@ test('concurrent reservations and updates keep distinct durable clocks and the l
   expect([...written].sort()).toEqual(written)
   expect((await (await device(f.storage.base)).presence.getLocal()).profile?.label).toBe('latest')
   expect(f.local.get()?.profile.label).toBe('latest')
+})
+
+test('removing the selector advances the clock when the announced services change', async () => {
+  const f = await fixture()
+  const filtered = (await f.project(null)).get()
+  const open = (await f.project(filtered, { filterPresence: false })).get()
+  expect(open?.profile).toEqual(profile)
+  expect((open?.clock ?? '') > (filtered?.clock ?? '')).toBe(true)
+  expect((await f.project(open, { filterPresence: false })).get()).toEqual(open)
 })

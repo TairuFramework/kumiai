@@ -304,68 +304,74 @@ test('a crash before the announcement to a new member is repaired after a restar
   await vi.waitFor(async () => expect(await b.members.list()).toHaveLength(1), { timeout: 10_000 })
 }, 25_000)
 
-test('presence storage that fails or hangs does not stop groups or outlive the device', async () => {
-  const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
-  const world = createMemoryDeviceWorld()
-  const identity = await deviceIdentity()
-  let mode: 'ok' | 'fail' | 'hold' = 'ok'
-  const gate = Promise.withResolvers<void>()
-  let reads = 0
-  const open = async () => {
-    const storage = await world.open()
-    const device = await createDevice({
-      hubs: unpacedHubs(),
-      identity,
-      storage: {
-        ...storage,
-        device: async (scope) => {
-          const records = await storage.device(scope)
-          return {
-            ...records,
-            presence: {
-              ...records.presence,
-              listAnnouncements: async (groupID) => {
-                if (mode === 'fail') throw new Error('Presence storage')
-                if (mode === 'hold') await gate.promise
-                reads++
-                return records.presence.listAnnouncements(groupID)
+test.each([false, true])(
+  'presence storage that fails or hangs does not stop groups or outlive the device: selected services=%s',
+  async (selects) => {
+    const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+    const world = createMemoryDeviceWorld()
+    const identity = await deviceIdentity()
+    let mode: 'ok' | 'fail' | 'hold' = 'ok'
+    const gate = Promise.withResolvers<void>()
+    let reads = 0
+    const open = async () => {
+      const storage = await world.open()
+      const device = await createDevice({
+        hubs: unpacedHubs(),
+        identity,
+        storage: {
+          ...storage,
+          device: async (scope) => {
+            const records = await storage.device(scope)
+            return {
+              ...records,
+              presence: {
+                ...records.presence,
+                listAnnouncements: async (groupID) => {
+                  if (mode === 'fail') throw new Error('Presence storage')
+                  if (mode === 'hold') await gate.promise
+                  reads++
+                  return records.presence.listAnnouncements(groupID)
+                },
               },
-            },
-          }
+            }
+          },
         },
-      },
-      runtime: createRuntime({
-        fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
-      }),
-      protocols: {},
-      handlers: () => ({}),
-      createHubTransport: () => wire.openTransport(),
+        runtime: createRuntime({
+          fetch: async () => Response.json({ did: wire.identity.id, protocols: {} }),
+        }),
+        protocols: {},
+        ...(selects ? { servicesFor: () => ({ protocols: [] }) } : {}),
+        presence: { label: 'Phone', availability: 'mobile', capabilities: [] },
+        handlers: () => ({}),
+        createHubTransport: () => wire.openTransport(),
+      })
+      cleanup.push(() => device.dispose())
+      return device
+    }
+    const first = await open()
+    const { id } = await first.createGroup({ hub: 'https://hub.example/', anchored: false })
+    await first.dispose()
+    mode = 'fail'
+    const second = await open()
+    await vi.waitFor(() => expect(second.group(id)?.health().activation).toBe('active'))
+    await second.dispose()
+    mode = 'hold'
+    const third = await open()
+    await vi.waitFor(() => expect(third.group(id)?.health().activation).toBe('active'))
+    let disposed = false
+    const disposing = third.dispose().then(() => {
+      disposed = true
     })
-    cleanup.push(() => device.dispose())
-    return device
-  }
-  const first = await open()
-  const { id } = await first.createGroup({ hub: 'https://hub.example/', anchored: false })
-  await first.dispose()
-  mode = 'fail'
-  const second = await open()
-  await vi.waitFor(() => expect(second.group(id)?.health().activation).toBe('active'))
-  await second.dispose()
-  mode = 'hold'
-  const third = await open()
-  await vi.waitFor(() => expect(third.group(id)?.health().activation).toBe('active'))
-  let disposed = false
-  const disposing = third.dispose().then(() => {
-    disposed = true
-  })
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  expect(disposed).toBe(false)
-  gate.resolve()
-  await disposing
-  const after = reads
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  expect(reads).toBe(after)
-}, 25_000)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(disposed).toBe(false)
+    gate.resolve()
+    await disposing
+    const after = reads
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(reads).toBe(after)
+  },
+  25_000,
+)
 
 test('a member that rejoins is known to those who joined while it was away', async () => {
   const wire = wireFixture(cleanup, { chains: false, authorize: () => true })

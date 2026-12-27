@@ -8,6 +8,7 @@ import {
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createKeyedQueue } from '@sozai/async'
+import { toB64U } from '@sozai/codec'
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceCommitParams, DeviceProtocols } from './device-types.js'
@@ -165,6 +166,9 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
         groupID,
         subject: groupID,
         value: { hubURL, hubStoreID, serverDID },
+        ...(snapshot.anchor?.controller == null
+          ? {}
+          : { ord: toB64U(device.runtime.getRandomValues(new Uint8Array(16))) }),
       },
     })
     const { membership } = record
