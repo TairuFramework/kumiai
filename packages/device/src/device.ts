@@ -562,7 +562,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       changing = (async () => {
         for (let round = 0; round < 2; round++) {
           changeAgain = false
-          const checked = hubs.networkChanged(signal)
+          const checked = hubs.networkChanged(work.signal)
           mover.retry()
           await raceSignal(checked, signal)
           if (signal.aborted) return

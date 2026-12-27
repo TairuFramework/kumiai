@@ -274,6 +274,7 @@ Anchored groups need a lease acquired with `authenticatedHub`. Leases on one hub
 A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
 
 After a network change or resume, call `checkHubConnection(lease, signal)` to retry a disconnected hub or reconnect one that fails to answer within three seconds.
+When an HTTP hub advertises a heartbeat interval, a separate check waits for data or a heartbeat after the latest request and reconnects a silent stream. The returned promise does not wait for this check. Aborting all callers' signals cancels it.
 
 `createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is checked against the expected store ID when the caller has one.
 Without one, a fresh HTTPS lookup is trusted. The relay must use the dialled origin.
