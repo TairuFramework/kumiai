@@ -573,7 +573,7 @@ for (const [state, permission] of [
     const { request } = await device.prepareJoin()
     const { epoch } = await a.snapshot()
     await expect(a.invite(request, { permission })).rejects.toMatchObject({
-      code: 'MEMBER_ALREADY_PRESENT',
+      reason: 'MEMBER_ALREADY_PRESENT',
     })
     expect((await a.snapshot()).epoch).toBe(epoch)
     await a.remove(bob.identity.id)
