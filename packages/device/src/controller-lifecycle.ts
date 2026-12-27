@@ -147,6 +147,7 @@ export function createControllerLifecycle({
               built.reason === 'no-rev' &&
               removal.deny.length === 0 &&
               removal.remove.length === 0 &&
+              removal.alsoRemove.every((did) => group.findMemberLeafIndex(did) == null) &&
               (await controllerLogDelta({ group, log: params.log })) == null
             ) {
               outcome = 'already-revoked'

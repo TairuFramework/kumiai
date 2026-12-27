@@ -12,7 +12,6 @@ import {
   MLSErrors,
   parseMLSCredentialIdentity,
   readKeyPackageInfo,
-  recordedController,
   renewLeaf,
   resolveControllerHead,
   restoreGroupState,
@@ -476,42 +475,13 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     await storeLosses(membership)
     await notes.release(peer)
   }
-  const effective = async (receipt: CommitReceipt, handle: GroupHandle) => {
+  const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
     const record = decodeCommitRecord(receipt.journal)
     if (record.kind === 'renew')
       return (
         record.renewal != null &&
         isSameBinding(handle.bindingOfDID(device.identity.id), record.renewal.binding)
       )
-    if (handle.anchor.controller != null) {
-      if (record.reset != null) {
-        const recorded = await recordedController(handle)
-        return (
-          recorded?.generation === record.reset.generation &&
-          recorded.head?.sequence === record.reset.head.sequence &&
-          recorded.head.digest === record.reset.head.digest
-        )
-      }
-      if (record.removal != null) {
-        const projection = handle.registry.controllers.get(normalizeDID(handle.anchor.controller))
-        const { terminalRevokedDIDs } = snapshotOf(handle)
-        const recorded = new Set([
-          ...terminalRevokedDIDs,
-          ...record.removed,
-          ...[...(projection?.removedMembers.values() ?? [])].map(({ did }) => normalizeDID(did)),
-        ])
-        return (
-          record.removal.deny.every((did) => terminalRevokedDIDs.has(normalizeDID(did))) &&
-          record.removal.remove.every(
-            ({ did, add }) =>
-              normalizeDID(projection?.removedMembers.get(add)?.did ?? '') === normalizeDID(did),
-          ) &&
-          record.removal.alsoRemove.every(
-            (did) => handle.findMemberLeafIndex(did) == null && recorded.has(normalizeDID(did)),
-          )
-        )
-      }
-    }
     const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
     const tokens = [
       ...(record.replay === false ? (record.bodies ?? []) : receipt.bodies),
@@ -616,8 +586,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           await registry.registry.readHandle({
             groupID,
             scope: tx,
-            fn: async (handle) => {
-              missing = !(await effective(receipt, handle))
+            fn: (handle) => {
+              missing = !effective(receipt, handle)
               droppedTokens = withoutHeld({
                 ledger: handle.ledger,
                 tokens:

@@ -506,3 +506,15 @@ test('consent with an offline ban is checked again after a race changes dependen
   expect(f.hub.commits).toHaveLength(count + 1)
   expect(await (await f.phone.ports(f.groupID)).commitJournal.get()).toBeNull()
 })
+
+test('a known log does not count as revoked while a device named in alsoRemove is still a member', async () => {
+  const f = await createControllerTeam({ kinds: ['membership', 'management'], managers: true })
+  const group = f.groups[0]
+  const dependent = f.members[1]
+  if (group == null || dependent == null) throw new Error('Missing member')
+  await expect(group.revoke({ log: f.log, alsoRemove: [dependent.did] })).rejects.toMatchObject({
+    reason: 'REVOKE_PROOF_INVALID',
+    detail: 'no-rev',
+  })
+  await expect(group.revoke({ log: f.log })).resolves.toBe('already-revoked')
+})

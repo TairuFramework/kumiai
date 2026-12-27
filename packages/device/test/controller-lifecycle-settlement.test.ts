@@ -382,7 +382,7 @@ test('a failed no-op storage check falls back to the normal commit path', async 
 })
 
 test.each(['revoke', 'applyReset', 'ban'] as const)(
-  '%s lost over a restart is silent when another member recorded its request',
+  '%s lost over a restart is reported once when another member made the same change',
   async (request) => {
     const operation = request === 'ban' ? 'revoke' : request
     const f = await parked(operation, { helper: true, ban: request === 'ban' })
@@ -400,7 +400,8 @@ test.each(['revoke', 'applyReset', 'ban'] as const)(
     await group.catchUp()
     expect(await f.journal.get()).toBeNull()
     expect((await f.own.read(f.groupID)).receipts).toEqual([])
-    expect(f.own.lost).toEqual([])
+    expect(f.own.lost).toHaveLength(1)
+    expect(f.own.lost[0]).toMatchObject({ publishID: f.entry.publishID, droppedTokens: [] })
     expect(f.hub.commits).toHaveLength(count)
   },
 )

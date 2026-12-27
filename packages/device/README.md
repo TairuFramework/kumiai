@@ -508,7 +508,7 @@ If no helper knows the granting manager, recovery produces no candidate and retr
 `controllers.authorizeRequester({ group, requesterDID })` can refuse recovery disclosure.
 `controllers.openCandidate({ group })` returns an authority with `isSignerAllowed(signer)` and `assertCurrent(tx, signers)`, or null.
 Snapshots and signers are copied. The transaction callback uses the device storage scope and runs on each installation attempt.
-These callbacks can restrict MLS decisions. Requester authorisation has separate tracking and allows `catchUp()` while awaiting an answer.
+These callbacks can restrict MLS decisions. `catchUp()` does not wait for requester authorisation.
 All share renewal's stop behaviour; stopping never waits for a missing answer.
 A database denial after requester authorisation may be missed by that reply. A recorded removed management device gets
 `LeafBindingError` with detail `member-removed`, rather than a request for a new binding.
@@ -555,8 +555,8 @@ A long lease delays lapse; use `revoke` for immediate removal.
 The app chooses whether and when to schedule attestation and lapse removal.
 
 These methods require a controller. Every lifecycle commit passes `admitCommit` before storage or publication; no-ops skip admission.
-Lost stored operations report `commitLost` once, with requested removal or reset details; a revoke or reset already recorded is silent.
-They are not rebuilt automatically; read current state and decide again.
+Lost stored operations report `commitLost` once, with requested removal or reset details.
+They are not rebuilt automatically; read current state and decide again. The state can already match, if another member made the same change.
 An uncertain publication can still be accepted after a refusal or a changed app decision, including after restart; it installs the original change and emits `stateChanged`.
 
 Named lifecycle commits use `replay: false`: entries from their stored commits and receipts are never sent separately.
