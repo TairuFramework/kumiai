@@ -569,11 +569,10 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       changing = (async () => {
         for (let round = 0; round < 2; round++) {
           changeAgain = false
-          const checked = hubs.networkChanged(signal)
+          const checked = hubs.networkChanged(work.signal)
           mover.retry()
           await raceSignal(checked, signal)
           if (signal.aborted) return
-          for (const runtime of runtimes.values()) runtime.retrySubscriptions?.()
           void work.run(prepareRestarts().run).catch((error) => {
             if (!work.signal.aborted) params.logger?.warn('Network restart failed', { error })
           })
@@ -590,7 +589,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
     retryHubs: () =>
       work.run(async () => {
-        for (const runtime of runtimes.values()) runtime.retrySubscriptions?.()
         if (retrying == null) retrying = runRetries()
         else if ([...failures.keys()].some((groupID) => pass?.covers(groupID) !== true))
           retryAgain = true

@@ -1,3 +1,4 @@
+import { HubErrors } from '@kumiai/hub-protocol'
 import type { HubProofFactory } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
@@ -99,25 +100,6 @@ test('a subscription waiting for proof still has a deadline', async () => {
   }
 })
 
-test('releasing a pending subscription cancels its hub owner', async () => {
-  const hub = new FakeHub()
-  let owner: AbortSignal | undefined
-  hub.subscribe = (params) => {
-    owner = params.ownerSignal
-    return new Promise<never>(() => {})
-  }
-  const mux = createHubMux({ hub, localDID: 'alice' })
-  mux.start()
-  const release = mux.onInbound({ topicID: 'released', listener: () => {} })
-  try {
-    expect(owner?.aborted).toBe(false)
-    release()
-    expect(owner?.aborted).toBe(true)
-  } finally {
-    await mux.dispose()
-  }
-})
-
 test('another holder preserves a pending proof upgrade', async () => {
   const hub = new FakeHub()
   const asked: Array<{ proof?: HubProofFactory; resolve(): void }> = []
@@ -155,6 +137,56 @@ test('reopening a held topic with the same proof does not subscribe again', asyn
       await new Promise<void>((resolve) => setImmediate(resolve))
       close()
     }
+    expect(subscribe).toHaveBeenCalledOnce()
+  } finally {
+    await mux.dispose()
+  }
+})
+
+test('a refused topic reopened with a new proof does not use the old one', async () => {
+  const hub = new FakeHub()
+  const proofs: Array<string | undefined> = []
+  hub.subscribe = async (params) => {
+    proofs.push(await params.proof?.())
+    throw HubErrors.create('SUBSCRIPTION_QUOTA')
+  }
+  const mux = createHubMux({ hub, localDID: 'alice', subscribeRetryDelaysMs: [] })
+  mux.start()
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve))
+  try {
+    for (const proof of ['old', 'new']) {
+      const close = mux.onInbound({
+        topicID: 'refused',
+        listener: () => {},
+        options: { proof: async () => proof },
+      })
+      await turn()
+      close()
+    }
+    expect(proofs).toEqual(['old', 'new'])
+  } finally {
+    await mux.dispose()
+  }
+})
+
+test('a proof upgrade released at once does not subscribe without a holder', async () => {
+  const hub = new FakeHub()
+  const subscribe = vi.fn(async () => {})
+  hub.subscribe = subscribe
+  const mux = createHubMux({ hub, localDID: 'alice' })
+  mux.start()
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve))
+  try {
+    const close = mux.onInbound({ topicID: 'held', listener: () => {} })
+    await turn()
+    const closeUpgrade = mux.onInbound({
+      topicID: 'held',
+      listener: () => {},
+      options: { proof: async () => 'proof' },
+    })
+    close()
+    closeUpgrade()
+    await turn()
     expect(subscribe).toHaveBeenCalledOnce()
   } finally {
     await mux.dispose()

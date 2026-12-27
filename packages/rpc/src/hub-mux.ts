@@ -245,8 +245,6 @@ export function createHubMux(params: HubMuxParams): HubMux {
         subscriberDID: localDID,
         topicID,
         ...options,
-        ownerSignal:
-          options?.ownerSignal == null ? signal : AbortSignal.any([signal, options.ownerSignal]),
         ...(proof == null
           ? {}
           : {
@@ -350,7 +348,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
         const retained = retainedOptions
         const ready = state.kind === 'asking' ? state.ready : Promise.resolve()
         void ready.then(() => {
-          if (!disposed && (state.kind !== 'asking' || !state.abort.signal.aborted))
+          if (
+            !disposed &&
+            refcount.has(topicID) &&
+            (state.kind !== 'asking' || !state.abort.signal.aborted)
+          )
             startSubscribe({ topicID, options: retained })
         })
       }
@@ -445,8 +447,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     if (next === 0) {
       refcount.delete(topicID)
       const state = subscriptions.get(topicID)
+      if (state?.kind !== 'held') topicOptions.delete(topicID)
       if (state?.kind === 'asking') {
-        topicOptions.delete(topicID)
         state.abort.abort()
         subscriptions.delete(topicID)
       }

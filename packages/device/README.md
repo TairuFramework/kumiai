@@ -37,7 +37,7 @@ A hub that never authenticates keeps trying indefinitely, including during ancho
 This state is absent from `failedGroups()` and appears in `hubStatus` events.
 
 `failedGroups()` lists failures requiring intervention, including terminal access refusals and a changed hub store.
-`retryHubs()` releases failed connection state and builds fresh runtimes behind existing group and protocol objects. Temporary subscription errors, including rate limits, retry with capped, jittered pauses. After five failures `health().blocked` is `hub` with the error until a subscription succeeds. `retryHubs()`, `networkChanged()` and a new connection reset the pause and try at once.
+`retryHubs()` releases failed connection state and builds fresh runtimes behind existing group and protocol objects.
 It still refuses a different store. Transient connection failures recover without this call.
 The call waits up to 5 seconds for the restarted groups to start or fail again. A group that takes longer keeps starting.
 A call made while another one runs joins it. If a group failed that the running call has not tried, it makes another pass for that group first.

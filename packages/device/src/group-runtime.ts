@@ -29,11 +29,9 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
     replayed: boolean
     activated: boolean
     error?: unknown
-    subscriptionError?: unknown
     stopped: boolean
     closed: boolean
   }
-  retrySubscriptions?(): void
   refusal(): unknown
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
@@ -79,7 +77,6 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let failure: unknown
   let refusal: unknown
   let settlementError: unknown
-  let subscriptionError: unknown
   const drainTunnels = async () => {
     const timer = setTimeout(
       () => params.logger?.warn('Group shutdown waits for tunnels', { groupID: params.groupID }),
@@ -139,27 +136,16 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       replayed,
       activated: peer?.isActivated() ?? false,
       error: failure ?? settlementError,
-      subscriptionError,
       stopped: work.signal.aborted,
       closed: params.isLogClosed?.() === true,
     }),
-    retrySubscriptions: () => hubView?.retry(),
     refusal: () => refusal,
     run: (fn) => call(fn),
     start: () => {
       preparing ??= work.run(async () => {
         const source = await params.source(work.signal)
         work.signal.throwIfAborted()
-        hubView = createGroupHub(source.hub, (error) => {
-          if (work.signal.aborted) return
-          subscriptionError = error ?? undefined
-          if (error != null)
-            params.logger?.warn('Group subscriptions keep failing', {
-              groupID: params.groupID,
-              error,
-            })
-          params.onChange?.()
-        })
+        hubView = createGroupHub(source.hub)
         peer = await params.build({ ...source, hub: hubView.hub }, work.signal)
         work.signal.throwIfAborted()
         runtime.tunnels?.attach(source.hub)

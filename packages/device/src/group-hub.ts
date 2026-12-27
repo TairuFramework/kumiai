@@ -1,5 +1,3 @@
-import { HubClientErrors, isReplyAuthenticationFailure } from '@kumiai/hub-client'
-import { getHubErrorReason, hubRetryKind } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
   HubConnectionGate,
@@ -7,30 +5,16 @@ import type {
   HubReceiveSubscription,
   LogHub,
 } from '@kumiai/hub-tunnel'
-import { getBackoffDelay, raceSignal, sleep } from '@sozai/async'
-import { hasCategory } from '@sozai/error'
+import { raceSignal } from '@sozai/async'
 
 import { DeviceErrors } from './error-registry.js'
 import { DeviceDisposedError } from './errors.js'
 
-const STALLED_AFTER_ATTEMPTS = 5
+export type GroupHub = { hub: LogHub; close(error?: unknown): void }
 
-export type GroupHub = { hub: LogHub; retry(): void; close(error?: unknown): void }
-
-function isTemporary(error: unknown): boolean {
-  const reason = getHubErrorReason(error)
-  if (reason != null) return hubRetryKind(reason) === 'same'
-  return (
-    !isReplyAuthenticationFailure(error) &&
-    !HubClientErrors.is(error, 'HUB_REPLY_INVALID') &&
-    hasCategory(error, 'unavailable', 'outcomeUnknown', 'limited')
-  )
-}
-
-export function createGroupHub(hub: LogHub, onStalled?: (error: unknown | null) => void): GroupHub {
+export function createGroupHub(hub: LogHub): GroupHub {
   const owner = new AbortController()
   const { signal } = owner
-  const retries = new Set<{ attempt: number; stalled: boolean; wake: AbortController }>()
   const subscriptions = new Set<HubReceiveSubscription>()
   const bindings = new Map<string, { original?: AbortSignal; signal: AbortSignal }>()
   const gates = new WeakMap<HubConnectionGate, HubConnectionGate>()
@@ -108,58 +92,13 @@ export function createGroupHub(hub: LogHub, onStalled?: (error: unknown | null) 
         const binding = { original: options.ownerSignal, signal: ownerSignal }
         bindings.set(key, binding)
         try {
-          const factory = proof(options.proof)
-          const retry = { attempt: 0, stalled: false, wake: new AbortController() }
-          retries.add(retry)
-          try {
-            for (;;) {
-              ownerSignal.throwIfAborted()
-              let proofFailed = false
-              try {
-                await raceSignal(
-                  Promise.resolve(
-                    hub.subscribe({
-                      ...options,
-                      subscriberDID,
-                      topicID,
-                      ownerSignal,
-                      proof:
-                        factory == null
-                          ? undefined
-                          : async () => {
-                              try {
-                                return await factory()
-                              } catch (error) {
-                                proofFailed = true
-                                throw error
-                              }
-                            },
-                    }),
-                  ),
-                  ownerSignal,
-                )
-                break
-              } catch (error) {
-                ownerSignal.throwIfAborted()
-                if (proofFailed || !isTemporary(error)) throw error
-                if (retry.attempt + 1 >= STALLED_AFTER_ATTEMPTS && !retry.stalled) {
-                  const first = ![...retries].some(({ stalled }) => stalled)
-                  retry.stalled = true
-                  if (first) onStalled?.(error)
-                }
-                const pause = AbortSignal.any([ownerSignal, retry.wake.signal])
-                const delay = getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++retry.attempt)
-                await sleep(
-                  getBackoffDelay({ initialMs: delay, maxMs: 20_000, jitter: { ratio: 0.2 } }, 1),
-                  pause,
-                ).catch(() => {})
-                retry.wake = new AbortController()
-              }
-            }
-          } finally {
-            retries.delete(retry)
-            if (retry.stalled && ![...retries].some(({ stalled }) => stalled)) onStalled?.(null)
-          }
+          await hub.subscribe({
+            ...options,
+            subscriberDID,
+            topicID,
+            ownerSignal,
+            proof: proof(options.proof),
+          })
         } catch (error) {
           if (bindings.get(key) === binding) bindings.delete(key)
           throw error
@@ -211,12 +150,6 @@ export function createGroupHub(hub: LogHub, onStalled?: (error: unknown | null) 
   if (!('connectionGate' in hub)) delete view.connectionGate
   return {
     hub: view,
-    retry: () => {
-      for (const retry of retries) {
-        retry.attempt = 0
-        retry.wake.abort()
-      }
-    },
     close: (error = new DeviceDisposedError()) => {
       if (signal.aborted) return
       owner.abort(error)
