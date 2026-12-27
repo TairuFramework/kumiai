@@ -214,6 +214,7 @@ export type OpenMemberParams = {
   hooks?: DeviceHooks<MemoryScope>
   onNote?: () => Promise<void>
   logger?: Logger
+  now?: () => number
 }
 type CreateMemberParams = {
   hub: TeamHub
@@ -261,12 +262,14 @@ export async function createTeamMember({ hub, next, ...params }: CreateMemberPar
       onNote = async () => {},
       logger,
       controllers,
+      now,
     }: OpenMemberParams = {}): Promise<TeamDevice> => {
       const device = await createDevice({
         identity,
         storage,
         runtime: createRuntime({
           fetch: async () => Response.json({ did: hub.serverDID, protocols: {} }),
+          ...(now == null ? {} : { now }),
         }),
         protocols: teamProtocols,
         handlers: () => ({ app: { note: onNote } }),

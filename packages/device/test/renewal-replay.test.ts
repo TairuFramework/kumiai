@@ -116,6 +116,7 @@ test('a lost renewal reports its binding and tokens without replacement metadata
   }
   const entry = {
     kind: 'renew' as const,
+    replay: false,
     publishID: 'renewal',
     expectedHead: null,
     epoch: Number(f.group.epoch),
@@ -124,6 +125,8 @@ test('a lost renewal reports its binding and tokens without replacement metadata
     bodies: [f.log],
     journal: encodeCommitRecord({
       kind: 'renew',
+      replay: false,
+      bodies: [f.log],
       candidate: serializeGroupState(f.group),
       added: [],
       removed: [],

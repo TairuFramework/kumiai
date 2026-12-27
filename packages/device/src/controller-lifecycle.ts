@@ -25,8 +25,9 @@ import { UnexpectedRemovalsError } from './errors.js'
 
 export type ControllerLifecycleParams = {
   identity: MultiKeyIdentity
+  now: () => number
   access: HandleAccess
-  commit(peer: SettlementPeer, input: DeviceCommitParams): Promise<void>
+  commit(peer: SettlementPeer, input: DeviceCommitParams & { preview: boolean }): Promise<void>
 }
 
 function assertController(group: GroupHandle): void {
@@ -38,6 +39,7 @@ function assertController(group: GroupHandle): void {
 
 export function createControllerLifecycle({
   identity,
+  now,
   access,
   commit,
 }: ControllerLifecycleParams): Pick<
@@ -54,6 +56,7 @@ export function createControllerLifecycle({
       const params = structuredClone(input)
       await access.read(assertController)
       await commit(peer, {
+        preview: true,
         build: async ({ group }) => {
           assertController(group)
           if (params?.log == null)
@@ -123,6 +126,7 @@ export function createControllerLifecycle({
       ])
       let outcome: 'revoked' | 'already-revoked' = 'already-revoked'
       await commit(peer, {
+        preview: true,
         build: async ({ group }) => {
           assertController(group)
           if (params?.log == null)
@@ -138,24 +142,52 @@ export function createControllerLifecycle({
             survivors: params.survivors,
             evidence: params.evidence,
           })
-          if (built.status === 'not-provable') throw new RevokeProofError(built.reason)
+          if (built.status === 'not-provable') {
+            if (
+              built.reason === 'no-rev' &&
+              removal.deny.length === 0 &&
+              removal.remove.length === 0 &&
+              removal.alsoRemove.every((did) => group.findMemberLeafIndex(did) == null) &&
+              (await controllerLogDelta({ group, log: params.log })) == null
+            ) {
+              outcome = 'already-revoked'
+              return null
+            }
+            throw new RevokeProofError(built.reason)
+          }
           if (built.status === 'self-affected')
             throw DeviceErrors.create('COMMIT_DENIED', { message: 'A device cannot revoke itself' })
           if (built.status === 'already-revoked') {
             outcome = 'already-revoked'
             return null
           }
-          const targets = [
-            ...built.effects.map((effect) =>
-              effect.kind === 'deny' ? effect.did : effect.member.did,
-            ),
+          const bans = built.effects.flatMap((effect) =>
+            effect.kind === 'deny' && !removal.deny.includes(normalizeDID(effect.did))
+              ? [normalizeDID(effect.did)]
+              : [],
+          )
+          const unexpected = built.effects.flatMap((effect) => {
+            if (effect.kind === 'deny')
+              return bans.includes(normalizeDID(effect.did)) ? [effect.did] : []
+            const { did, add } = effect.member
+            return removal.alsoRemove.includes(normalizeDID(did)) ||
+              removal.remove.some(
+                (member) => member.did === normalizeDID(did) && member.add === add,
+              )
+              ? []
+              : [did]
+          })
+          unexpected.push(
             ...group
               .listMembers()
-              .filter(({ id }) => built.result.newGroup.findMemberLeafIndex(id) == null)
+              .filter(
+                ({ id }) =>
+                  built.result.newGroup.findMemberLeafIndex(id) == null &&
+                  !consent.has(normalizeDID(id)),
+              )
               .map(({ id }) => id),
-          ]
-          const unexpected = targets.map(normalizeDID).filter((did) => !consent.has(did))
-          if (unexpected.length > 0) throw new UnexpectedRemovalsError({ dids: unexpected })
+          )
+          if (unexpected.length > 0) throw new UnexpectedRemovalsError({ dids: unexpected, bans })
           outcome = 'revoked'
           return { kind: 'remove', result: built.result, replay: false, removal }
         },
@@ -166,6 +198,7 @@ export function createControllerLifecycle({
       const params = structuredClone(input)
       await access.read(assertController)
       return commit(peer, {
+        preview: true,
         build: async ({ group }) => {
           assertController(group)
           if (params?.log == null)
@@ -186,6 +219,7 @@ export function createControllerLifecycle({
           message: 'Attestation interval must be finite and non-negative',
         })
       return commit(peer, {
+        preview: true,
         build: async ({ group }) => {
           assertController(group)
           const projection = group.registry.controllers.get(
@@ -193,9 +227,9 @@ export function createControllerLifecycle({
           )
           const key = encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' })
           const previous = projection?.attestations.get(key)
-          const now = Date.now()
-          if (previous != null && now - previous * 1000 < interval) return null
-          const result = await attestTreeTime({ group, identity, now: () => now })
+          const time = now()
+          if (previous != null && time - previous * 1000 < interval) return null
+          const result = await attestTreeTime({ group, identity, now: () => time })
           return result == null ? null : { kind: 'ledger', replay: false, result }
         },
       })
@@ -204,6 +238,7 @@ export function createControllerLifecycle({
       const params = structuredClone(input)
       await access.read(assertController)
       return commit(peer, {
+        preview: params.dids?.length === 0,
         build: async ({ group }) => {
           assertController(group)
           const { result } = await removeLapsedLeaves({ group, identity, dids: params.dids })

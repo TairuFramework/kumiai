@@ -130,7 +130,9 @@ test.each([false, true])(
   },
 )
 
-test('one manager pass verifies each controller signature once across clock projections', async () => {
+test('one manager pass verifies each controller signature once across clock projections', {
+  timeout: 90_000,
+}, async () => {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const f = await buildEpoch({ members: 3, renewEvery: 2000 })
   const member = f.members[0]

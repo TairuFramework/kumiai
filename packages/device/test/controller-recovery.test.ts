@@ -45,33 +45,42 @@ async function lapsedTeam(directGrantsOnly = true) {
   return { ...f, own, binding, now }
 }
 
-test('a recovery asks for a new binding and installs it', async () => {
-  const f = await lapsedTeam()
-  let check = async () => {}
-  const renew = vi.fn(async () => {
-    await check()
-    return f.binding
-  })
-  const device = await f.own.open({ controllers: { renew } })
-  const group = groupOf(device, f.groupID)
-  await active(group)
-  check = async () => {
-    await expect(group.catchUp()).rejects.toMatchObject({ reason: 'GROUP_COMMANDS_PENDING' })
-  }
-  expect(await group.recover()).toMatchObject({ advanced: true })
-  expect(renew).toHaveBeenCalledTimes(1)
-  expect(renew.mock.calls[0]).toMatchObject([
-    {
-      groupID: f.groupID,
-      controllerID: f.controllerID,
-      current: f.bindings[2]?.binding,
-      recorded: { head: f.binding.binding.head, generation: 0 },
-    },
-  ])
-  expect((await group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBe(
-    f.binding.binding.capabilityDigest,
-  )
-})
+test.each([false, true])(
+  'recovery installs a known manager binding after log publication=%s',
+  async (published) => {
+    const f = await lapsedTeam()
+    if (published) {
+      const helper = f.groups[0]
+      if (helper == null) throw new Error('Missing helper')
+      await helper.publishLog({ log: (await f.extendLog()).log })
+      await together(...f.groups.slice(0, 2))
+    }
+    let check = async () => {}
+    const renew = vi.fn(async () => {
+      await check()
+      return f.binding
+    })
+    const device = await f.own.open({ controllers: { renew } })
+    const group = groupOf(device, f.groupID)
+    await active(group)
+    check = async () => {
+      await expect(group.catchUp()).rejects.toMatchObject({ reason: 'GROUP_COMMANDS_PENDING' })
+    }
+    expect(await group.recover()).toMatchObject({ advanced: true })
+    expect(renew).toHaveBeenCalledTimes(1)
+    expect(renew.mock.calls[0]).toMatchObject([
+      {
+        groupID: f.groupID,
+        controllerID: f.controllerID,
+        current: f.bindings[2]?.binding,
+        recorded: { head: f.binding.binding.head, generation: 0 },
+      },
+    ])
+    expect((await group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBe(
+      f.binding.binding.capabilityDigest,
+    )
+  },
+)
 
 test.each(['renewBinding', 'later answer'] as const)(
   'without an answer the group reports renewalRequired, then uses %s',
@@ -408,12 +417,11 @@ test('an unknown recovery manager gives no candidate, pauses, and succeeds after
   const device = await f.own.open({ controllers: { renew: async () => unknown } })
   const group = groupOf(device, f.groupID)
   await active(group)
-  const epoch = (await group.snapshot()).epoch
+  const before = await group.snapshot()
   await expect(group.recover()).resolves.toMatchObject({ advanced: false })
-  expect((await group.snapshot()).epoch).toBe(epoch)
-  expect((await group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).not.toBe(
-    unknown.binding.capabilityDigest,
-  )
+  expect((await group.snapshot()).epoch).toBe(before.epoch)
+  expect((await group.snapshot()).bindings.get(f.own.did)).toEqual(before.bindings.get(f.own.did))
+  expect(group.health().recovery).toBe('stranded')
   const requests = f.hub.recoveryRequests.length
   await new Promise<void>((resolve) => setTimeout(resolve, 300))
   expect(f.hub.recoveryRequests).toHaveLength(requests)
@@ -435,3 +443,70 @@ test('an unknown recovery manager gives no candidate, pauses, and succeeds after
   )
   expect(group.health().recovery).toBe('idle')
 })
+
+test('a known removed granting manager retains the renewalRequired outcome', async () => {
+  const f = await lapsedTeam()
+  const helper = f.groups[1]
+  if (helper == null) throw new Error('Missing helper')
+  await helper.revoke(await f.removeManager(f.first))
+  const renew = vi.fn(async () => f.binding)
+  const group = groupOf(await f.own.open({ controllers: { renew } }), f.groupID)
+  await active(group)
+  const before = await group.snapshot()
+  await expect(group.recover()).resolves.toMatchObject({ advanced: false })
+  expect(renew).toHaveBeenCalled()
+  expect(group.health().recovery).toBe('renewalRequired')
+  expect((await group.snapshot()).bindings.get(f.own.did)).toEqual(before.bindings.get(f.own.did))
+})
+
+test.each(['dispose', 'forget', 'stop'] as const)(
+  'an unanswered requester allows catchUp and ends on %s',
+  async (end) => {
+    const f = await createControllerTeam({ kinds: ['controller', 'management'] })
+    const responder = f.members[1]
+    const prior = f.devices[1]
+    const requester = f.groups[0]
+    if (responder == null || prior == null || requester == null) throw new Error('Missing members')
+    await prior.dispose()
+    let fail = (_error: Error) => {}
+    const makeRuntime = runtimeModule.createGroupRuntime
+    vi.spyOn(runtimeModule, 'createGroupRuntime').mockImplementation((params) => {
+      if (params.groupID === f.groupID) fail = (error) => params.onFailure?.(error)
+      return makeRuntime(params)
+    })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<boolean>()
+    const helping = await responder.open({
+      controllers: {
+        authorizeRequester: async () => {
+          entered.resolve()
+          return release.promise
+        },
+      },
+    })
+    const group = groupOf(helping, f.groupID)
+    const other = await helping.createGroup()
+    await active(group, other)
+    const recovering = requester.recover().catch(() => {})
+    await entered.promise
+    try {
+      expect(await other.catchUp()).toBe('current')
+      expect(await group.catchUp()).toBe('current')
+      if (end === 'dispose') await helping.dispose()
+      else if (end === 'forget') await group.forget()
+      else {
+        fail(new Error('stopped'))
+        await vi.waitFor(() => expect(group.health().running).toBe(false))
+      }
+      const before = await responder.stored(f.groupID).catch(() => null)
+      release.resolve(true)
+      await Promise.resolve()
+      expect(await responder.stored(f.groupID).catch(() => null)).toEqual(before)
+    } finally {
+      release.resolve(false)
+      await f.devices[0]?.dispose()
+      await recovering
+      await helping.dispose()
+    }
+  },
+)

@@ -12,6 +12,59 @@ import { active, groupOf, waitFor } from './fixtures/team.js'
 
 const operations = ['revoke', 'applyReset'] as const
 
+test.each(operations)(
+  '%s rolls admission effects and the journal back together',
+  async (operation) => {
+    const f = await createControllerTeam({ kinds: ['membership', 'membership'], managers: true })
+    const member = f.members[0]
+    const original = f.groups[0]
+    const prior = f.devices[0]
+    if (member == null || original == null || prior == null) throw new Error('Missing caller')
+    const params =
+      operation === 'revoke' ? await f.removeManager(f.second) : { log: await f.resetLog(2) }
+    if (operation === 'applyReset')
+      await original.renewBinding(await f.bindingFor({ member, kind: 'controller' }))
+    await prior.dispose()
+    const storage = member.base
+    const before = await member.read(f.groupID)
+    const count = f.hub.commits.length
+    const refusal = new Error('admission rolled back')
+    let effects = 0
+    const device = await member.open({
+      hooks: {
+        admitCommit: async (tx) => {
+          expect(storage.isTransactionBound(tx)).toBe(true)
+          await (await storage.device(tx)).hubs.setAddress({
+            hubURL: 'rolled-back-effect',
+            address: operation,
+          })
+          storage.onCommit(tx, () => {
+            effects++
+          })
+          throw refusal
+        },
+      },
+    })
+    const group = groupOf(device, f.groupID)
+    await active(group)
+    await expect(
+      operation === 'revoke' ? group.revoke(params) : group.applyReset(params),
+    ).rejects.toBe(refusal)
+    expect(
+      await (await storage.device(storage.base)).hubs.getAddress('rolled-back-effect'),
+    ).toBeNull()
+    expect(await (await member.ports(f.groupID)).commitJournal.get()).toBeNull()
+    expect((await member.read(f.groupID)).installedPublishID).toBe(before.installedPublishID)
+    expect(f.hub.commits).toHaveLength(count)
+    expect(effects).toBe(0)
+    await device.dispose()
+    const restarted = await member.open()
+    await active(groupOf(restarted, f.groupID))
+    expect(f.hub.commits).toHaveLength(count)
+    expect(member.lost).toEqual([])
+  },
+)
+
 test.each(operations)('%s survives a crash at every durable write', async (operation) => {
   const boundaries: Array<{ write: number; pending: boolean; installed: boolean }> = []
   for (let write = 1; ; write++) {
@@ -28,6 +81,7 @@ test.each(operations)('%s survives a crash at every durable write', async (opera
     const crash = createCrashingStorage(member.base)
     const storage = { ...crash.storage, resolveControllerChain: member.base.resolveControllerChain }
     let admitted = 0
+    let installedEffects = 0
     const hooks = {
       admitCommit: async (tx: typeof member.base.base) => {
         expect(storage.isTransactionBound(tx)).toBe(true)
@@ -37,6 +91,15 @@ test.each(operations)('%s survives a crash at every durable write', async (opera
         })
         storage.onCommit(tx, () => {
           admitted++
+        })
+      },
+      stateChanged: async (tx: typeof member.base.base) => {
+        await (await storage.device(tx)).hubs.setAddress({
+          hubURL: 'installed-effect',
+          address: operation,
+        })
+        storage.onCommit(tx, () => {
+          installedEffects++
         })
       },
     }
@@ -88,6 +151,15 @@ test.each(operations)('%s survives a crash at every durable write', async (opera
             admitted++
           })
         },
+        stateChanged: async (tx) => {
+          await (await member.base.device(tx)).hubs.setAddress({
+            hubURL: 'installed-effect',
+            address: operation,
+          })
+          member.base.onCommit(tx, () => {
+            installedEffects++
+          })
+        },
       },
     })
     const restored = groupOf(restarted, f.groupID)
@@ -100,14 +172,18 @@ test.each(operations)('%s survives a crash at every durable write', async (opera
     const state = await restored.snapshot()
     expect(state.epoch).toBe(epoch + 1)
     expect(f.hub.commits).toHaveLength(initialPublications + 1)
-    if (publications.length > 1) {
-      expect(publications[1]?.publishID).toBe(publications[0]?.publishID)
-      expect(publications[1]?.payload).toEqual(publications[0]?.payload)
+    for (const publication of publications) {
+      expect(publication.publishID).toBe(publications[0]?.publishID)
+      expect(publication.payload).toEqual(publications[0]?.payload)
     }
     expect(
       await (await member.base.device(member.base.base)).hubs.getAddress('lifecycle-effect'),
     ).toBe(operation)
     expect(admitted).toBeGreaterThan(0)
+    expect(installedEffects).toBe(1)
+    expect(
+      await (await member.base.device(member.base.base)).hubs.getAddress('installed-effect'),
+    ).toBe(operation)
     expect((await member.read(f.groupID)).receipts).toEqual([])
     expect(member.lost).toEqual([])
     if (operation === 'revoke')

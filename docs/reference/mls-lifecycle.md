@@ -293,10 +293,10 @@ Rejoining with the same add requires its inclusion in the reset snapshot; an emp
 
 `attestTime` defaults to a one-day interval, includes the exact threshold and checks it again after races and restart.
 Zero permits any increase; non-finite or negative intervals get `ATTEST_INTERVAL_INVALID`. Scheduling belongs to the app.
-`removeLapsed` uses attested time, optionally selects DIDs and excludes the caller; long leases still require explicit removal.
+`removeLapsed` uses attested time, optionally selects DIDs and excludes the caller; use explicit revocation to remove a member before its lease lapses.
 `publishLog` carries only effect-free new knowledge. Known logs, compatible resets and empty lapse removals succeed without a commit.
 
-Every non-null build runs admission. Named lifecycle commits carry `replay: false` through the journal and receipts, but keep the original commit bytes.
+Every lifecycle commit runs admission before storage or publication; no-ops skip admission. Named lifecycle commits carry `replay: false` through the journal and receipts, but keep the original commit bytes.
 Known loss reports the requested targets or reset head once; an uncertain or refused publication can still arrive late and install the original change.
 Custom builds may return null and choose replay; after installation their entries are ordinary ledger entries.
 Recovery withholds old-only log, revoke, reset and unattested clock entries without reporting them; known effects survive but their original entry authorship does not.

@@ -176,6 +176,7 @@ type InternalCommitResult = (
 ) & { removal?: DeviceRemovalRequest; reset?: DeviceResetRequest }
 type InternalCommitParams = Omit<DeviceCommitParams, 'build'> & {
   claim?: RenewalClaim
+  lifecycle?: boolean
   build: (
     params: Parameters<DeviceCommitParams['build']>[0],
   ) => Promise<InternalCommitResult | null>
@@ -323,6 +324,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         kind: built.kind,
         replay,
         ...(replay === false ? { bodies } : {}),
+        lifecycle: input.lifecycle,
         removal: built.removal,
         reset: built.reset,
         knownRoles: roles.known,
@@ -588,7 +590,19 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               missing = !effective(receipt, handle)
               droppedTokens = withoutHeld({
                 ledger: handle.ledger,
-                tokens: [...receipt.bodies, ...(record.droppedTokens ?? [])],
+                tokens:
+                  record.kind === 'renew' ||
+                  record.lifecycle === true ||
+                  record.removal != null ||
+                  record.reset != null
+                    ? []
+                    : [
+                        ...new Set([
+                          ...receipt.bodies,
+                          ...(record.bodies ?? []),
+                          ...(record.droppedTokens ?? []),
+                        ]),
+                      ],
               })
             },
           })
@@ -640,14 +654,14 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       error: () => new HubUnavailableError(groupID, { outcomeUnknown: published }),
     })
   const isKnownNoOp = async (input: InternalCommitParams): Promise<boolean> => {
-    const { recoveryJournal } = await storage.group(storage.base, groupID)
-    if (
-      (await journal.get()) != null ||
-      (await recoveryJournal.get()) != null ||
-      (await recoveryJournal.getIntent()) != null
-    )
-      return false
     try {
+      const { recoveryJournal } = await storage.group(storage.base, groupID)
+      if (
+        (await journal.get()) != null ||
+        (await recoveryJournal.get()) != null ||
+        (await recoveryJournal.getIntent()) != null
+      )
+        return false
       return (await pending(input, createCommandRoles())) == null
     } catch {
       return false
@@ -752,6 +766,22 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 throw error
               }
               if (built == null) {
+                await storage.withTransaction(storage.base, async (tx) => {
+                  const records = (await storage.device(tx)).groups
+                  const current = await records.get(groupID)
+                  if (current == null)
+                    throw DeviceErrors.create('GROUP_RECORD_MISSING', {
+                      message: 'Group record missing',
+                    })
+                  const receipts = current.receipts.filter(
+                    (receipt) => receipt.outcome !== 'rebuilding' || !waiting(receipt.journal),
+                  )
+                  if (
+                    receipts.length !== current.receipts.length &&
+                    !(await records.replace({ ...current, receipts }))
+                  )
+                    throw new GroupRecordConflictError(groupID)
+                })
                 installed = true
                 return null
               }
@@ -1041,8 +1071,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   }
   const lifecycle = createControllerLifecycle({
     identity: device.identity,
+    now: () => device.runtime.now(),
     access: registry.access(groupID),
-    commit: (peer, input) => commit({ peer, input, preview: true }),
+    commit: (peer, { preview, ...input }) =>
+      commit({ peer, input: { ...input, lifecycle: true }, preview }),
   })
   return {
     ...lifecycle,

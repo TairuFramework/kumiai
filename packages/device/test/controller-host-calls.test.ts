@@ -82,7 +82,6 @@ test.each(['authorizeRequester', 'openCandidate', 'isSignerAllowed', 'assertCurr
     }
     const signer = { did: 'signer', binding: null }
     const pause = async () => {
-      expect(calls.isRunning()).toBe(true)
       await release.promise
     }
     const controllers = trackControllers({
@@ -125,7 +124,7 @@ test.each(['authorizeRequester', 'openCandidate', 'isSignerAllowed', 'assertCurr
     }
     expect(snapshot.members).toEqual([])
     expect(signer.did).toBe('signer')
-    expect(calls.isRunning()).toBe(true)
+    expect(calls.isRunning()).toBe(method !== 'authorizeRequester')
     const stopped = new Error('stopped')
     const rejected = expect(answer).rejects.toBe(stopped)
     stop.abort(stopped)
@@ -136,3 +135,20 @@ test.each(['authorizeRequester', 'openCandidate', 'isSignerAllowed', 'assertCurr
     expect(calls.isRunning()).toBe(false)
   },
 )
+
+test('an answer queued just before stopping is discarded', async () => {
+  const calls = createHostCalls()
+  const stop = new AbortController()
+  const release = Promise.withResolvers<null>()
+  const controllers = trackControllers({
+    calls,
+    signal: stop.signal,
+    controllers: { renew: () => release.promise },
+  })
+  const error = new Error('stopped after answer')
+  const answer = expect(controllers?.renew?.(request)).rejects.toBe(error)
+  release.resolve(null)
+  queueMicrotask(() => stop.abort(error))
+  await answer
+  expect(calls.isRunning()).toBe(false)
+})

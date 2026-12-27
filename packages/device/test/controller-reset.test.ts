@@ -375,7 +375,7 @@ test('reset checks recorded own-manager removal before asking for a controller g
   const group = f.groups[0]
   if (group == null) throw new Error('Missing group')
   const log = await f.resetLog(1)
-  vi.spyOn(mls, 'isRemovedManager').mockResolvedValueOnce(true)
+  vi.spyOn(mls, 'isRemovedManager').mockResolvedValue(true)
   await expect(group.applyReset({ log })).rejects.toMatchObject({
     reason: 'LEAF_BINDING_INVALID',
     detail: 'member-removed',
@@ -389,7 +389,7 @@ test('reset maps a self-affected proof to the preparation error', async () => {
   if (group == null || member == null) throw new Error('Missing group')
   const log = await f.resetLog(1)
   await group.renewBinding(await f.bindingFor({ member, kind: 'controller' }))
-  vi.spyOn(mls, 'revokeWithProof').mockResolvedValueOnce({
+  vi.spyOn(mls, 'revokeWithProof').mockResolvedValue({
     status: 'self-affected',
     subject: member.did,
   })

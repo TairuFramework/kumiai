@@ -56,21 +56,30 @@ test('a lapsed caller cannot publish its own newer log and needs a known manager
     reason: 'RENEWAL_LOG_REFUSED',
   })
   expect(await (await f.own.ports(f.groupID)).commitJournal.get()).toBeNull()
-  await f.group.renewBinding(await f.bindingFor({ member: f.own, kind: 'management' }))
-  await together(...f.groups)
+  const before = (await f.group.snapshot()).bindings.get(f.own.did)
   await f.eligible.publishLog({ log })
   await together(...f.groups)
+  expect((await f.group.snapshot()).bindings.get(f.own.did)).toEqual(before)
   await f.group.renewBinding(unknown)
   await together(...f.groups)
+  expect((await f.group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBe(
+    unknown.binding.capabilityDigest,
+  )
 })
 
-test('a lapsed device renews under a known manager before and after log publication', async () => {
-  const f = await lapsedTeam()
-  await f.group.renewBinding(await f.bindingFor({ member: f.own, kind: 'management' }))
-  await together(...f.groups)
-  const { log } = await f.extendLog()
-  await f.eligible.publishLog({ log })
-  await together(...f.groups)
-  await f.group.renewBinding(await f.bindingFor({ member: f.own, kind: 'management' }))
-  expect((await f.group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBeDefined()
-})
+test.each([false, true])(
+  'a lapsed device renews under a known manager after log publication=%s',
+  async (published) => {
+    const f = await lapsedTeam()
+    if (published) {
+      const { log } = await f.extendLog()
+      await f.eligible.publishLog({ log })
+      await together(...f.groups)
+    }
+    const known = await f.bindingFor({ member: f.own, kind: 'management' })
+    await f.group.renewBinding(known)
+    expect((await f.group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBe(
+      known.binding.capabilityDigest,
+    )
+  },
+)

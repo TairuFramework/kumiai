@@ -6,6 +6,7 @@ import {
   createInception,
   createRemove,
   createReset,
+  createRevoke,
   createRotate,
   didFromInception,
   digestOf,
@@ -161,6 +162,20 @@ export async function controllerFixture({ leaseSeconds = 86_400 }: { leaseSecond
     log.events.push(removal)
     return { log: structuredClone(log), remove: [{ did: manager.member.did, add: manager.add }] }
   }
+  const denyMember = async (target: string) => {
+    const folded = await foldLog({ did: controllerID, input: log })
+    if (!folded.ok) throw new Error(folded.reason)
+    log.events.push(
+      await createRevoke({
+        did: controllerID,
+        head: folded.head,
+        parents: await epochHeads({ did: controllerID, log }),
+        signer: { root: { seed, profile: 0 } },
+        target,
+      }),
+    )
+    return structuredClone(log)
+  }
   const settleLog = async (drop: Array<string> = []) => {
     const folded = await foldLog({ did: controllerID, input: log })
     const prior = log.chain.at(-1)
@@ -209,6 +224,7 @@ export async function controllerFixture({ leaseSeconds = 86_400 }: { leaseSecond
     bindingFor,
     extendLog,
     removeManager,
+    denyMember,
     settleLog,
     resetLog,
   }

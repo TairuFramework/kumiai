@@ -17,6 +17,7 @@ export type DeviceRenewal = { binding: ControllerBinding; capabilityTokens: Arra
 export type DeviceCommitRecord = {
   bodies?: Array<string>
   replay?: boolean
+  lifecycle?: boolean
   removal?: DeviceRemovalRequest
   reset?: DeviceResetRequest
   renewal?: DeviceRenewal & { replaces?: string }
@@ -51,6 +52,7 @@ const commitRecordSchema = {
     version: { const: 1 },
     bodies: stringsSchema,
     replay: { type: 'boolean' },
+    lifecycle: { type: 'boolean' },
     removal: {
       type: 'object',
       properties: {
@@ -191,6 +193,7 @@ export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
       ...(value.removal === undefined ? {} : { removal: value.removal }),
       ...(value.reset === undefined ? {} : { reset: value.reset }),
       ...(value.replay === undefined ? {} : { replay: value.replay }),
+      ...(value.lifecycle === undefined ? {} : { lifecycle: value.lifecycle }),
       ...(value.renewal === undefined ? {} : { renewal: value.renewal }),
       ...(value.controllerChains === undefined ? {} : { controllerChains: value.controllerChains }),
       added: value.added,
