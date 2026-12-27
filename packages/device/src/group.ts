@@ -145,6 +145,8 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
           build: (params) => builders.run(() => input.build(params)),
         }),
       ),
+    leave: () => command((peer) => commits.leave(peer)),
+    removeLeaving: () => command((peer) => commits.removeLeaving(peer)),
     dependentsOf: async (add) => {
       check()
       return commits.dependentsOf(add)

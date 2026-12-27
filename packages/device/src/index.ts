@@ -1,4 +1,4 @@
-export type { DeviceCommitNotice } from './commit-journal.js'
+export type { DeviceCommitKind, DeviceCommitNotice } from './commit-journal.js'
 export type { DeviceRenewal } from './commit-record.js'
 export { createDevice } from './device.js'
 export * from './device-types.js'

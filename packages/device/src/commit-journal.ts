@@ -9,10 +9,12 @@ import type { CommitReceipt } from './records.js'
 import type { RenewalEvidence } from './renewal-claims.js'
 import type { DeviceStorage } from './storage.js'
 
+export type DeviceCommitKind = CommitKind | 'leave'
+
 export type DeviceCommitNotice = {
   groupID: string
   publishID: string
-  kind: CommitKind
+  kind: DeviceCommitKind
   removal?: DeviceRemovalRequest
   reset?: DeviceResetRequest
   renewal?: DeviceRenewal
@@ -60,7 +62,7 @@ function createCommitNotice({
   return {
     groupID,
     publishID,
-    kind: record.kind,
+    kind: record.operation ?? record.kind,
     ...(record.removal == null ? {} : { removal: structuredClone(record.removal) }),
     ...(record.reset == null ? {} : { reset: structuredClone(record.reset) }),
     ...(record.renewal == null

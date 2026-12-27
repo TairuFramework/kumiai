@@ -1,7 +1,9 @@
 import type { CryptoProvider } from '@kokuin/crypto'
+import { normalizeDID } from '@kokuin/token'
 import {
   DEVICE_ENTRY_TYPE,
   HUB_ENTRY_TYPE,
+  isLeaveValue,
   REMOVAL_ENTRY_TYPE,
   verifyLedgerEntry,
 } from '@kumiai/mls'
@@ -13,6 +15,7 @@ export type OwedEntriesPeer = Pick<GroupPeer<DeviceProtocols>, 'releaseReenact'>
 export type RemovalNotesParams = {
   creatorManaged: boolean
   controlled: boolean
+  ownDID?: string
   crypto?: CryptoProvider
 }
 export type RemovalNotes = {
@@ -23,6 +26,7 @@ export type RemovalNotes = {
 export function createRemovalNotes({
   creatorManaged,
   controlled,
+  ownDID,
   crypto,
 }: RemovalNotesParams): RemovalNotes {
   const withheld = new Set<string>()
@@ -45,7 +49,15 @@ export function createRemovalNotes({
             value.op === 'revoke' ||
             value.op === 'reset' ||
             (value.op === 'clock' && (!('attest' in value) || value.attest !== true)))
-        if ((creatorManaged && entry?.type === REMOVAL_ENTRY_TYPE) || controllerNote)
+        if (controlled && entry?.type === DEVICE_ENTRY_TYPE && isLeaveValue(value)) {
+          if (
+            value.op === 'leave' &&
+            ownDID != null &&
+            normalizeDID(verified?.issuer ?? '') === normalizeDID(ownDID)
+          )
+            reported.push(token)
+          else withheld.add(token)
+        } else if ((creatorManaged && entry?.type === REMOVAL_ENTRY_TYPE) || controllerNote)
           withheld.add(token)
         else if (controlled && entry?.type === HUB_ENTRY_TYPE) reported.push(token)
         else resent.push(token)

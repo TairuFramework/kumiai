@@ -121,7 +121,7 @@ An open journal means that the commit may still take effect: the command rejects
 The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
 
 Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
-`group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
+`group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID, last?)` hook.
 `device.forget(groupID)` also works for groups listed in `failedGroups()`.
 A failed hook rolls back deletion and restarts the previous membership. If that restart fails, the group is listed in `failedGroups()` and `retryHubs()` starts it. Calling `forget` again retries deletion.
 Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
@@ -600,6 +600,16 @@ Attested clock entries and replayable ledger receipts keep their usual settlemen
 | `COMMIT_DENIED` | Choose a caller unaffected by the removal |
 
 Shared commit, hook, hub and stop errors follow the [usual commit outcomes](#errors).
+
+### Leaving
+
+`group.leave()` records that this device wants to leave. It stays a full member until another device calls `group.removeLeaving()`; the app decides when, nothing is removed automatically.
+`snapshot.leaving` lists the devices that want to leave, and `stateChanged` reports changes to it. A repeated `leave()` succeeds without a commit. The last member calls `forget()` instead.
+The wish survives a restart, a renewal and a recovery. Inviting the device again closes it. Leaving takes away no management rights and no grants.
+
+A lost request is reported once through `commitLost` with kind `leave`; the app decides whether to ask again.
+`forgotten(tx, groupID, last?)` gets the last snapshot in the same transaction, so that the app can update its records. `last` is missing when no state was stored.
+All members of a controller group must upgrade together before the first leave.
 
 ## Groups managed by their creator
 

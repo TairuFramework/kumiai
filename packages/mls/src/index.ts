@@ -347,10 +347,6 @@ export {
 } from './hub-epoch-key.js'
 export type { AuthorityIdentity, LeafKeyPair, MLSIdentity } from './identity.js'
 export {
-  type ApplyLeaveEntryParams,
-  applyLeaveEntry,
-  type ClosingLeaveEntriesParams,
-  closingLeaveEntries,
   isLeaveValue,
   type LeaveRecord,
   type LeaveValue,

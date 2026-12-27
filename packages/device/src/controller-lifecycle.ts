@@ -7,11 +7,14 @@ import {
   createControllerHeadCache,
   isRemovedManager,
   LeafBindingError,
+  MLSErrors,
   memberRootsOf,
   publishControllerLog,
   RevokeProofError,
   recordedController,
   removeLapsedLeaves,
+  removeLeavingLeaves,
+  requestLeave,
   resolveControllerHead,
   revokeWithProof,
   survivorTargets,
@@ -23,11 +26,16 @@ import type { DeviceCommitParams, DeviceResetRequest } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { UnexpectedRemovalsError } from './errors.js'
 
+export type ControllerLifecycleCommitParams = DeviceCommitParams & {
+  preview: boolean
+  operation?: 'leave'
+}
+
 export type ControllerLifecycleParams = {
   identity: MultiKeyIdentity
   now: () => number
   access: HandleAccess
-  commit(peer: SettlementPeer, input: DeviceCommitParams & { preview: boolean }): Promise<void>
+  commit(peer: SettlementPeer, input: ControllerLifecycleCommitParams): Promise<void>
 }
 
 function assertController(group: GroupHandle): void {
@@ -44,9 +52,55 @@ export function createControllerLifecycle({
   commit,
 }: ControllerLifecycleParams): Pick<
   DeviceGroupCommits,
-  'dependentsOf' | 'publishLog' | 'removeLapsed' | 'revoke' | 'applyReset' | 'attestTime'
+  | 'dependentsOf'
+  | 'publishLog'
+  | 'removeLapsed'
+  | 'revoke'
+  | 'applyReset'
+  | 'attestTime'
+  | 'leave'
+  | 'removeLeaving'
 > {
   return {
+    leave: async (peer) => {
+      await access.read((group) => {
+        assertController(group)
+        const leaving = [...group.registry.leaves.values()].some(
+          (request) => !request.closed && request.did === normalizeDID(identity.id),
+        )
+        if (!leaving && group.listMembers().length === 1)
+          throw MLSErrors.create('LAST_MEMBER_CANNOT_LEAVE', {
+            message: 'The last member must forget the group instead',
+          })
+      })
+      await commit(peer, {
+        preview: true,
+        operation: 'leave',
+        build: async ({ group }) => {
+          assertController(group)
+          const result = await requestLeave({ group, identity }).catch((cause: unknown) => {
+            if (MLSErrors.isDirect(cause, 'LAST_MEMBER_CANNOT_LEAVE'))
+              throw MLSErrors.create('LAST_MEMBER_CANNOT_LEAVE', {
+                message: 'The last member must forget the group instead',
+                cause,
+              })
+            throw cause
+          })
+          return result == null ? null : { kind: 'ledger', replay: false, result }
+        },
+      })
+    },
+    removeLeaving: async (peer) => {
+      await access.read(assertController)
+      await commit(peer, {
+        preview: true,
+        build: async ({ group }) => {
+          assertController(group)
+          const { result } = await removeLeavingLeaves({ group, identity })
+          return result == null ? null : { kind: 'remove', replay: false, result }
+        },
+      })
+    },
     dependentsOf: (add) =>
       access.read(async (group) => {
         assertController(group)

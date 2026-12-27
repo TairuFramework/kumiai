@@ -307,9 +307,9 @@ function observe() {
     const commits = createCommits(params)
     return {
       ...commits,
-      leave: async (params) => {
+      leaveLog: async (params) => {
         observed.leaves++
-        await commits.leave(params)
+        await commits.leaveLog(params)
         await observed.afterLeave()
       },
       hold: (error) => {

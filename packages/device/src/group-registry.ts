@@ -51,6 +51,7 @@ export type DeviceGroupRegistryParams<TScope> = {
   crypto?: CryptoProvider
   hooks?: RegistryDeviceHooks<TScope>
   addresses?: Pick<HubAddresses, 'canonical'>
+  beforeDelete?(tx: TScope, last: GroupSnapshot): void
   onHubChange?(change: SavedHubChange): void
   onUnconfirmedWrite?(groupID: string): void
   onReloadFailed?(groupID: string, error: unknown): void
@@ -360,6 +361,7 @@ export function createDeviceGroupRegistry<TScope>(
     },
     beforeDelete: async (tx, info) => {
       written.get(tx)?.add(info.groupID)
+      params.beforeDelete?.(tx, snapshotOf(info.handle))
     },
   }
   const resolve = storage.resolveControllerChain

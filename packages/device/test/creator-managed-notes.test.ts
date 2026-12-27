@@ -210,7 +210,7 @@ test.each([
     if (path === 'replay') await commits.replay(peer)
     if (path === 'recover') await commits.recover(peer, () => true)
     if (path === 'leave') {
-      await commits.leave({ peer, read: false })
+      await commits.leaveLog({ peer, read: false })
       await commits.settle()
     }
     if (path === 'commit') await commits.commitLedger(peer, { tokens: [await entryOf(f, 'mine')] })

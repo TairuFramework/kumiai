@@ -2029,11 +2029,11 @@ test('entries that a closed log returns after the membership changed are not wri
     },
   })
   const rejoin = async () => groups.replace({ ...(await read()), membership: 1 })
-  await expect(commits.leave({ peer: peer(rejoin), read: true })).rejects.toMatchObject({
+  await expect(commits.leaveLog({ peer: peer(rejoin), read: true })).rejects.toMatchObject({
     name: 'GroupRecordConflictError',
   })
   expect((await read()).receipts).toEqual([])
-  await commits.leave({ peer: peer(async () => {}), read: false })
+  await commits.leaveLog({ peer: peer(async () => {}), read: false })
   expect((await read()).receipts).toMatchObject([{ outcome: 'recovered', bodies: ['owed'] }])
   expect(reads).toEqual([true, false])
   await f.registry.registry.dispose()
@@ -2057,13 +2057,13 @@ test('entries that a closed log returned are kept when saving them fails', async
   vi.spyOn(f.storage, 'withTransaction').mockRejectedValueOnce(new Error('disk full'))
   const reenact = [['owed']]
   const leaveLog = async () => ({ advanced: false, reenact: reenact.shift() })
-  await expect(commits.leave({ peer: { releaseReenact, leaveLog }, read: true })).rejects.toThrow(
-    'disk full',
-  )
+  await expect(
+    commits.leaveLog({ peer: { releaseReenact, leaveLog }, read: true }),
+  ).rejects.toThrow('disk full')
   expect(await receipts()).toEqual([])
-  await commits.leave({ peer: { releaseReenact, leaveLog }, read: true })
+  await commits.leaveLog({ peer: { releaseReenact, leaveLog }, read: true })
   expect(await receipts()).toMatchObject([{ outcome: 'recovered', bodies: ['owed'] }])
-  await commits.leave({ peer: { releaseReenact, leaveLog }, read: true })
+  await commits.leaveLog({ peer: { releaseReenact, leaveLog }, read: true })
   expect(await receipts()).toHaveLength(1)
   await f.registry.registry.dispose()
 })
@@ -2177,7 +2177,7 @@ test.each(['replay', 'commit', 'recover', 'leaveLog'] as const)(
         reason: 'RECOVERY_INTERRUPTED',
       })
     if (path === 'leaveLog') {
-      await first.leave({ peer, read: false })
+      await first.leaveLog({ peer, read: false })
       await expect(first.replay(peer)).rejects.toMatchObject(unavailable)
     }
     expect(new Set(steps)).toEqual(new Set(['release']))

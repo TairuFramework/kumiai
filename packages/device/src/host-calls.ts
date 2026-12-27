@@ -34,7 +34,7 @@ export function trackHooks<TScope>({
     stateChanged: (tx, change) => calls.run(() => hooks?.stateChanged?.(tx, change)),
     admitCommit: (tx, commit) => calls.run(() => hooks?.admitCommit?.(tx, commit)),
     commitLost: (tx, commit) => calls.run(() => hooks?.commitLost?.(tx, commit)),
-    forgotten: (tx, groupID) => calls.run(() => hooks?.forgotten?.(tx, groupID)),
+    forgotten: (tx, groupID, last) => calls.run(() => hooks?.forgotten?.(tx, groupID, last)),
   }
 }
 
