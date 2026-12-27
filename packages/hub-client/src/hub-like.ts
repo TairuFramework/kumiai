@@ -1262,8 +1262,8 @@ class HubLikeAdapter {
     }
     const check = () => {
       if (this.#streamCheck?.stop !== stop) return
-      // After suspension the timer can run before buffered heartbeats are read.
-      if (this.#runtime.now() > deadline + 1000) {
+      const resumedLate = this.#runtime.now() > deadline + 1000
+      if (resumedLate) {
         const owner = owners.values().next().value
         if (owner == null || this.checkStream(owner) == null) stop()
         return

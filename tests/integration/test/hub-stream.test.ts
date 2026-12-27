@@ -47,7 +47,6 @@ async function proxyTo(target: number, ctx: TestContext) {
         link.dead = true
         link.upstream.destroy()
       }
-      // Let bytes already forwarded to the client drain before the wake.
       await wait(100)
     },
     close: () => {
@@ -175,9 +174,9 @@ test.concurrent.for([
     expect(performance.now() - start).toBeLessThan(2000)
     await hub.send('during')
     await ctx.expect.poll(hub.opens, { timeout: 8000 }).toBe(2)
-    // The unacknowledged first frame can be replayed on the new stream.
-    const next = await hub.read()
-    expect(next === 'before' ? await hub.read() : next).toBe('during')
+    const first = await hub.read()
+    const replayed = first === 'before'
+    expect(replayed ? await hub.read() : first).toBe('during')
   },
 )
 
