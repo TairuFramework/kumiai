@@ -13,6 +13,7 @@ export type DevicePresence = {
 }
 export type PresenceMembership = { acceptedAt: number; owed?: boolean }
 export function createDevicePresence(params: {
+  prepare(): Promise<void>
   local(): PresenceEnvelope | null
   announcedClock(): Promise<string | null>
   eligible(): boolean
@@ -61,6 +62,7 @@ export function createDevicePresence(params: {
     sending = true
     const startedRevision = revision
     try {
+      await params.prepare()
       const value = params.local()
       if (value == null) return
       const clock = await params.announcedClock()

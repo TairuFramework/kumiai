@@ -228,6 +228,22 @@ for (const method of ['ledger', 'custom', 'custom-true'] as const) {
   }
 }
 
+test('a management device can move a group back to a hub it chose before', async () => {
+  const f = await team()
+  const [group, other] = f.groups
+  if (group == null || other == null) throw new Error('Missing caller')
+  for (const hub of [nextURL, teamURL, nextURL, teamURL]) {
+    await group.setHub({ hub })
+    await waitFor(() => {
+      for (const item of [group, other]) {
+        expect(item.hubURL).toBe(hub)
+        expect(item.health().move).toBeNull()
+      }
+    })
+    await active(group, other)
+  }
+})
+
 test('a move that loses a race to an ordinary commit is rebuilt without a loss notice', async () => {
   const f = await team()
   const [group, other] = f.groups

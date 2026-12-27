@@ -17,9 +17,9 @@ import type { GroupSource } from './group-runtime.js'
 import type { ResolvedGroupServices } from './group-services.js'
 import { createHostCalls, type HostCalls, trackControllers } from './host-calls.js'
 import { acceptsPresenceClock } from './presence-clock.js'
-import type { LocalPresence } from './presence-local.js'
 import {
   PRESENCE_PROTOCOL,
+  type PresenceEnvelope,
   parsePresence,
   presenceProtocol,
   presenceProtocols,
@@ -29,7 +29,7 @@ import { watchOutbox } from './proven-state.js'
 
 export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols> = {
   presenceRecords: PresenceRecords
-  localPresence: Pick<LocalPresence, 'get'>
+  readPresence(): Promise<PresenceEnvelope | null>
   services: ResolvedGroupServices<Protocols>
   onPresenceSurface?(surface: ProtocolSurface<typeof presenceProtocol>): void
   device: CreateDeviceParams<TScope, Protocols>
@@ -92,8 +92,8 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       })
     },
     'presence/query': async ({ param }) => {
-      const value = params.localPresence.get()
       try {
+        const value = await params.readPresence()
         if (param == null || typeof param !== 'object' || !('protocols' in param))
           throw DeviceErrors.create('PRESENCE_INVALID', { message: 'Invalid query' })
         const protocols = presenceProtocols(param.protocols)

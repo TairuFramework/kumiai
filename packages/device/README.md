@@ -479,7 +479,8 @@ All members of a controller group must upgrade together before a hub entry is us
 A controller hub entry is refused if the same commit removes its signer or their management authority.
 Removing that signer in a later commit preserves the accepted destination.
 Any commit introducing a controller hub entry is non-replayable, including custom builds and entries carried by other operations.
-If it loses, the call rejects; after a restart, `commitLost` reports its entries. Keep the old hub available until every member has followed; `health().move` shows a pending move.
+`setHub` tries again after an ordinary commit won. If another move won, the call rejects; after a restart or a recovery, `commitLost` reports the entries.
+Do not send a `kumiai.hub` token from `droppedTokens` again: it could still move the group. Call `setHub` instead. An app that signs hub entries itself must give each one a new `ord`, because an entry counts only once. Keep the old hub available until every member has followed; `health().move` shows a pending move.
 
 `controller.directGrantsOnly` defaults to `true`. The fixed anchor value admits memberships and grants signed directly by the controller
 or a management device. A grant that rests on another grant is refused with the MLS binding reason `chain-depth`.

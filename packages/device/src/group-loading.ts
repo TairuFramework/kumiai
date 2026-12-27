@@ -200,6 +200,24 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         return selected
       }
       let projectedPresence: Pick<LocalPresence, 'get'> = { get: () => null }
+      let preparing: Promise<void> | undefined
+      const preparePresence = (): Promise<void> => {
+        preparing ??= work
+          .run(async () => {
+            const announced = await presenceRecords.announced(record.groupID)
+            work.signal.throwIfAborted()
+            projectedPresence = await createGroupPresenceProjection({
+              local: localPresence,
+              announced,
+              services: services(),
+            })
+          })
+          .catch((error) => {
+            preparing = undefined
+            throw error
+          })
+        return preparing
+      }
       provedEpoch = undefined
       refused = false
       hubStatus = record.designatedHubURL == null ? 'none' : 'connecting'
@@ -230,13 +248,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           await registry.retryReload(record.groupID)
           await registry.snapshot(record.groupID)
           const selected = services()
-          projectedPresence = await createGroupPresenceProjection({
-            local: localPresence,
-            announced: selected.filterPresence
-              ? await presenceRecords.announced(record.groupID)
-              : null,
-            services: selected,
-          })
+          if (!selected.filterPresence) projectedPresence = localPresence
+          void preparePresence().catch(() => {})
           load.prunePresence(record.groupID)
           await commits.journal.get()
           for (const receipt of record.receipts) decodeCommitRecord(receipt.journal)
@@ -387,7 +400,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             device: params,
             controllerCalls,
             presenceRecords,
-            localPresence: { get: () => projectedPresence.get() },
+            readPresence: async () => {
+              if (services().filterPresence) await preparePresence()
+              return projectedPresence.get()
+            },
             services: services(),
             onPresenceSurface: (surface) => {
               presenceSurface = surface
@@ -458,6 +474,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       const announcing = () => eligible() && hubStatus === 'connected' && created.status().settled
       activating = () => announcing() && !refused && !created.status().activated
       created.presence = createDevicePresence({
+        prepare: preparePresence,
         local: () => projectedPresence.get(),
         announcedClock: () => presenceRecords.announcedClock(record.groupID),
         eligible: () => announcing() && created.status().activated,

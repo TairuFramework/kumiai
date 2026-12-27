@@ -261,3 +261,61 @@ for (const rebuild of ['null', 'throw'] as const) {
     await registry.registry.dispose()
   })
 }
+
+test.each([true, false])(
+  'a hub entry handed back by a recovery is reported and not sent again: manager=%s',
+  async (manager) => {
+    const f = await createControllerTeam({
+      kinds: ['membership', manager ? 'membership' : 'management'],
+      managers: true,
+    })
+    const [signer, own] = f.members
+    if (signer == null || own == null) throw new Error('Missing member')
+    for (const device of f.devices) await device.dispose()
+    const storage = own.base
+    const runtime = createRuntime()
+    const registry = createDeviceGroupRegistry({ storage, runtime })
+    const notices: Array<DeviceCommitNotice> = []
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity: own.identity,
+        storage,
+        runtime,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: {
+          commitLost: async (tx, notice) => {
+            storage.onCommit(tx, () => notices.push(notice))
+          },
+        },
+      },
+      registry,
+      groupID: f.groupID,
+      controlled: true,
+    })
+    const token = await signer.sign(f.groupID, {
+      type: HUB_ENTRY_TYPE,
+      subject: f.groupID,
+      value: { hubURL: nextURL, hubStoreID: f.next.storeID, serverDID: f.next.serverDID },
+    })
+    const releaseReenact = vi.fn(async () => {})
+    const commit = vi.fn(async () => {
+      throw new Error('the hub entry was sent again')
+    })
+    await commits.recover(
+      {
+        releaseReenact,
+        commit,
+        catchUpCommits: async () => 'current' as const,
+        recover: async () => ({ advanced: true, reenact: [token] }),
+      },
+      () => true,
+    )
+    await commits.settle()
+    expect(commit).not.toHaveBeenCalled()
+    expect(notices).toMatchObject([{ droppedTokens: [token] }])
+    expect(releaseReenact).toHaveBeenCalledWith([token])
+    expect((await own.read(f.groupID)).receipts).toEqual([])
+    await registry.registry.dispose()
+  },
+)

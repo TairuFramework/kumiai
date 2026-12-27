@@ -12,7 +12,16 @@ export async function createGroupPresenceProjection<Protocols extends DeviceProt
   services: ResolvedGroupServices<Protocols>
 }): Promise<Pick<LocalPresence, 'get'>> {
   const { local, announced, services } = params
-  if (!services.filterPresence) return local
+  if (!services.filterPresence) {
+    const current = local.get()
+    if (
+      current != null &&
+      current.clock === announced?.clock &&
+      canonicalStringify(current.profile) !== canonicalStringify(announced.profile)
+    )
+      await local.advanceClock()
+    return local
+  }
   const names = new Set([
     ...Object.keys(services.protocols),
     ...Object.entries(services.tunnels)

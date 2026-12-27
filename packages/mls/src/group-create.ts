@@ -94,18 +94,17 @@ export async function createGroup({
       suppliedAnchorData instanceof Uint8Array ? decodeGroupAnchor(suppliedAnchorData) : null
     if (suppliedAnchor != null && anchorApp !== undefined) {
       const original: unknown = JSON.parse(new TextDecoder().decode(suppliedAnchorData))
-      if (
-        isRecord(original) &&
-        original.app !== undefined &&
-        canonicalizeJSON(original.app as JSONValue) !== canonicalizeJSON(anchorApp)
-      )
-        throw MLSErrors.create('ANCHOR_APP_MISMATCH', {
-          message: 'Anchor application data conflicts with the supplied anchor',
-        })
-      const replacement = buildGroupAnchorExtension({ ...suppliedAnchor, app: anchorApp })
-      extensions[extensions.indexOf(suppliedAnchorExtension)] = replacement
-      suppliedAnchorExtension = replacement
-      suppliedAnchorData = replacement.data
+      if (isRecord(original) && original.app !== undefined) {
+        if (canonicalizeJSON(original.app as JSONValue) !== canonicalizeJSON(anchorApp))
+          throw MLSErrors.create('ANCHOR_APP_MISMATCH', {
+            message: 'Anchor application data conflicts with the supplied anchor',
+          })
+      } else {
+        const replacement = buildGroupAnchorExtension({ ...suppliedAnchor, app: anchorApp })
+        extensions[extensions.indexOf(suppliedAnchorExtension)] = replacement
+        suppliedAnchorExtension = replacement
+        suppliedAnchorData = replacement.data
+      }
     }
     if (
       hub !== undefined &&
