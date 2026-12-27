@@ -1,5 +1,17 @@
 # @kumiai/rpc-conformance
 
+## 0.14.0
+
+### Breaking changes
+
+- The suites cover the new required methods of `CommitJournal`, `GroupMLS` and `GroupCrypto`, the kind `renew`, and exact error reasons.
+- Hosts provide `createBoundAdmission` separately from `createBoundRecovery`.
+- `createMemoryGroupStateStore` moved to `@kumiai/mls-rpc-testing`.
+
+### Added
+
+- Suites for `RecoveryJournal`, commit readmission, group state scopes, controller adoption and controller signers.
+
 ## 0.13.1
 
 ### Patch Changes

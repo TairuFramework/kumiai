@@ -1,5 +1,22 @@
 # @kumiai/mls-rpc
 
+## 0.14.0
+
+### Breaking changes
+
+- `GroupStateStore` requires `saveOpened`, which saves the group state and the opened frame together.
+- `HandleAccess` requires `encrypt`. Handles passed to callbacks cannot encrypt.
+- Errors have a `KM` code and a reason in `GroupStateErrors`.
+- Every peer needs the new ports of `@kumiai/rpc`, including a `RecoveryJournal`.
+
+### Added
+
+- `GroupHandleRegistry`, with `createRegistryHandleAccess` and `createRegistryGroupCrypto`: group state in the app's own transactions, with hooks for saving, seeding and deleting.
+- `createHubAnchoredGroup` for groups anchored to a hub chain.
+- Deferred builders for ledger, invite, remove, renew and lapse commits.
+- `onControllerChains`, which stores verified controller chains with the group state.
+- Recovery policies, and recovery for controller and creator-managed groups.
+
 ## 0.13.5
 
 ### Patch Changes

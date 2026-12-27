@@ -1,5 +1,26 @@
 # @kumiai/hub-server
 
+## 0.14.0
+
+### Breaking changes
+
+- Unbound topics are refused without an `authorize` hook. Pass `authorize: () => true` to keep them open.
+- `createHandlers` requires `serverDID`, no longer takes `wake.schedule`, and throws for invalid `keyPackageFetchLimits`.
+- `createWakeDispatcher` requires `canWake`: access is checked before every wake ping.
+- A refused publish returns `KM04 AUTHORIZATION_DENIED` instead of `EK02`.
+
+### Added
+
+- Hub chains: only members with a valid proof can read and write the topics of an anchored group.
+- Signed replies.
+- The `discovery` option, which limits a discovery topic to its owner and lets others publish only while the owner is subscribed.
+- Key package fetch limits that survive restarts and are shared between hubs on one database.
+
+### Fixed
+
+- A frame is no longer delivered twice when it arrives during the backlog.
+- Access is checked again before each delivery that had to wait.
+
 ## 0.13.6
 
 ### Patch Changes

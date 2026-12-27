@@ -1,5 +1,11 @@
 # @kumiai/hub-wake
 
+## 0.14.0
+
+### Changed
+
+- `createExpoSender` checks the push ticket and removes a registration only for `DeviceNotRegistered`.
+
 ## 0.13.1
 
 ### Patch Changes

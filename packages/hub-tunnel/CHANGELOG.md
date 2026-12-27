@@ -1,5 +1,21 @@
 # @kumiai/hub-tunnel
 
+## 0.14.0
+
+### Breaking changes
+
+- Errors have a `KM` code and a reason in `TunnelErrors`.
+
+### Added
+
+- Optional types for hub chains and proofs on publish, subscribe and fetch.
+
+### Fixed
+
+- A tunnel closes when a write fails, and closing no longer waits for a silent hub.
+- Late replies of an ended session are dropped with `RetiredFrameError` instead of being reported as decrypt failures.
+- A callback that throws no longer stops the tunnel.
+
 ## 0.13.4
 
 ### Patch Changes

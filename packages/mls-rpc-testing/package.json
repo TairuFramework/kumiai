@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/mls-rpc-testing",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Real and in-memory MLS group fixtures for testing @kumiai/mls-rpc consumers",
   "keywords": [
     "mls",

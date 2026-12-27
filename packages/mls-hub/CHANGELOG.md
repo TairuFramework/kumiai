@@ -1,5 +1,20 @@
 # @kumiai/mls-hub
 
+## 0.14.0
+
+### Breaking changes
+
+- `ensureStocked` and `ensureProvisioned` return results of `@sozai/result` 0.3: check `ok`, or call `orThrow()`.
+- `HubRetryableError` and `HubRefusedError` have no `code`. Read the hub error from `cause`.
+
+### Added
+
+- Support for device identities with three keys.
+
+### Fixed
+
+- Large key package uploads are split, so a `target` above 50 works.
+
 ## 0.13.3
 
 ### Patch Changes

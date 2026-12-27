@@ -1,5 +1,24 @@
 # @kumiai/hub-protocol
 
+## 0.14.0
+
+### Breaking changes
+
+- Errors have a `KM` code and a reason. `HubErrors`, `HubErrorReason` and `getHubErrorReason` replace `HUB_ERROR_CODES`, `HubErrorCode`, `hubErrorCodeOf` and `hubErrorFromCode`. `hubRetryKind` takes a reason.
+- `HubStore` has new required methods for hub chains, path reads, discovery topics, key package limits and `storeID()`.
+- A refused topic fails with `TOPIC_DENIED`. Other refusals keep `AUTHORIZATION_DENIED`.
+- Empty and non-digit cursors are refused.
+- `openWakeHint` throws `Malformed wake hint` for anything that is not a hint.
+
+### Added
+
+- Hub chains: `hub/v1/chain/*` procedures, and proofs and signed transitions on publish, subscribe and fetch.
+- `discoveryTopic`, moved here from `@kumiai/rpc`.
+
+### Changed
+
+- A published payload can hold 5,471,232 characters and a key package upload 65,536. Upgrade hubs before clients.
+
 ## 0.13.4
 
 ### Patch Changes

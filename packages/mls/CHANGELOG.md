@@ -1,5 +1,33 @@
 # @kumiai/mls
 
+## 0.14.0
+
+### Breaking changes
+
+- All members must upgrade together. Groups stored by 0.13 cannot be opened: delete them and join again.
+- X-Wing (ML-KEM-768 and X25519) with AES-256-GCM is the only ciphersuite.
+- Key derivation now follows RFC 9180, so messages from older versions cannot be opened.
+- Device identities use three keys. Operations that sign ledger entries need an identity with an authority key.
+- `ts-mls` types are no longer public. Use `serializeGroupState`, `restoreGroupState`, `readGroupStateSummary`, `mergeReceiveState`, `members()` and `GroupHandle.clone`. Key packages, Welcomes and messages are bytes.
+- `validateMemberCredential` replaces `createDIDAuthenticationService`, and the `crypto` option replaces `cryptoProvider`.
+- Errors have a `KM` code and a reason in `MLSErrors`. The earlier reason of commit and leaf errors is in `.detail`.
+- Standalone Add and Update proposals are refused.
+- Ledger entries, the anchor and registry records read from a handle are frozen.
+
+### Added
+
+- Groups anchored to a hub chain, with recovery by a short-lived permission from a member.
+- Controller groups: grants from management devices, removals, resets, leave requests and `directGrantsOnly`.
+- Creator-managed groups with `creatorManaged`.
+- `GroupHandle.hub` and the `kumiai.hub` ledger entry, which record the hub of a group.
+- `openTunnel` and `readTunnelOpen` for encrypted sessions between two members.
+- A random salt in the anchor of new groups without hub keys, so their topics cannot be computed from the group ID.
+
+### Changed
+
+- Credentials name the controller head instead of carrying the whole chain.
+- `GroupHandle.clone` no longer copies the ledger and controller history.
+
 ## 0.13.7
 
 ### Patch Changes
