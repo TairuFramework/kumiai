@@ -7,6 +7,7 @@ import {
   createControllerHeadCache,
   createInvite,
   encodeGroupAnchor,
+  HUB_ENTRY_TYPE,
   isGroupCreator,
   ledgerEntryDigest,
   MLSErrors,
@@ -296,7 +297,6 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       const built = await input.build({ group: live.clone(), snapshot: structuredClone(before) })
       assertActive()
       if (built == null) return null
-      const replay = built.kind === 'renew' ? false : built.replay
       const next = built.result.newGroup
       if (
         next.groupID !== groupID ||
@@ -319,6 +319,12 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         })
       const held = new Set(live.ledgerTokens.map(ledgerEntryDigest))
       const bodies = next.ledgerTokens.filter((token) => !held.has(ledgerEntryDigest(token)))
+      const movesController =
+        live.anchor.controller != null &&
+        next.ledger.some(
+          ({ entryID, verified }) => !held.has(entryID) && verified.entry.type === HUB_ENTRY_TYPE,
+        )
+      const replay = built.kind === 'renew' || movesController ? false : built.replay
       roles.known = { ...knownRolesOf({ ledger: next.ledger, tokens: bodies }), ...roles.known }
       const blob = encodeCommitRecord({
         kind: built.kind,

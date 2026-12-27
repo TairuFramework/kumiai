@@ -10,11 +10,9 @@ import type { Device, DeviceGroup, GroupMoveStep } from '../src/device-types.js'
 import {
   AnchoredHubChangeError,
   GroupForgottenError,
-  HubChangeUnsupportedError,
   HubChangingError,
   HubMovePendingError,
 } from '../src/errors.js'
-import * as registryModule from '../src/group-registry.js'
 import { closesLog, nextHubChange } from '../src/hub-move-record.js'
 import type { GroupRecord, HubChange } from '../src/records.js'
 import {
@@ -671,27 +669,6 @@ test('setHub is refused for a member without the admin role', async () => {
   await expect(group.setHub({ hub: otherURL })).rejects.toMatchObject({
     reason: 'HUB_CHANGE_DENIED',
   })
-  expect(f.other.infoCalls).toBe(0)
-}, 60_000)
-
-test('setHub is refused for a group with a controller', async () => {
-  const f = await setup()
-  const createRegistry = registryModule.createDeviceGroupRegistry
-  let controller: string | undefined
-  vi.spyOn(registryModule, 'createDeviceGroupRegistry').mockImplementation((params) => {
-    const registry = createRegistry(params)
-    return {
-      ...registry,
-      snapshot: async (groupID) => {
-        const snapshot = await registry.snapshot(groupID)
-        if (controller == null || snapshot.anchor == null) return snapshot
-        return { ...snapshot, anchor: { ...snapshot.anchor, controller } }
-      },
-    }
-  })
-  const { group } = await openGroup(f)
-  controller = f.identity.id
-  await expect(group.setHub({ hub: otherURL })).rejects.toBeInstanceOf(HubChangeUnsupportedError)
   expect(f.other.infoCalls).toBe(0)
 }, 60_000)
 

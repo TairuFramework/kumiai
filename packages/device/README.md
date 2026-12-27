@@ -62,6 +62,10 @@ With a selector, presence announces and queries include only selected protocols 
 A changed selection reserves a new persisted presence clock; an unchanged profile and clock reuse the saved announcement.
 Without a selector, presence keeps opaque capability names.
 
+When adopting `createDevice`, pass existing anchor JSON unchanged as `anchorApp` and keep its reader.
+Register the union of protocol and tunnel definitions once, then express group-kind rules in `servicesFor`.
+Keep group handlers, controller policy, keys and consent in the app. Existing anchors need no migration or new storage method.
+
 `group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
 Removing an admin also demotes them in the same commit, because other members refuse it otherwise. A custom build must add that role entry itself.
 `group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
@@ -405,7 +409,7 @@ If only the start on the new hub fails, `setHub` still resolves, and the group i
 
 ## Moving a group to another hub
 
-`await group.setHub({ hub })` also moves an unanchored group with members from one hub to another. Only an admin may call it, and in a group managed by its creator only the creator.
+`await group.setHub({ hub })` also moves an unanchored group with members from one hub to another. In a controller group, only a currently recorded management device may call it. Other groups require an admin, or the creator when creator-managed.
 **Every member needs a release with this feature before the first move.** An older device refuses the commit that moves the group and stays behind.
 
 The device checks the new hub, then commits a signed `kumiai.hub` entry with the hub's URL, store ID and server DID on the old hub.
@@ -423,11 +427,10 @@ Members notice this:
 | Error of `setHub` | Meaning |
 | --- | --- |
 | `AnchoredHubChangeError` | The group is anchored |
-| `HubChangeUnsupportedError` | The group has a controller |
 | `HubUnavailableError` | The new hub did not answer in time. Nothing has changed |
 | `HubChangingError` | `HUB_CHANGING`: another move was accepted first, and this one was not. `HUB_CHANGE_INTERRUPTED`: this move was committed, and another one replaced it |
 | `HubMovePendingError` | `HUB_MOVE_PENDING`: the move is committed but not finished, and `cause` has the last failure, which can be a storage read that failed after the commit. The device keeps trying. `HUB_MOVE_ACTIVE`: an earlier move is still under way, and this call did nothing |
-| `HUB_CHANGE_DENIED` | This device is not an admin, or not the creator of a group managed by its creator |
+| `HUB_CHANGE_DENIED` | This device lacks recorded management membership, admin authority or the required creator identity |
 | `GROUP_STATE_UNPROVEN` | Only in groups managed by their creator: this device may have missed a commit and recovers first. Nothing has changed |
 
 An error of category `09` means that the move may still happen. If its commit was accepted, the group moves and `hubChanged` fires.
@@ -470,7 +473,13 @@ const group = await device.createGroup({
 `capabilityTokens` supplies its grant and any holder evidence, and defaults to an empty array. Membership bindings need no grant tokens.
 Creation also accepts `leafLifetime` and `trustedGrantLifetime` in seconds. A controller group with a hub requires `anchored: false` explicitly
 and excludes `creatorManaged`. A controller group can start on the local log and move to a hub while it has only this member.
-That move writes no ledger entry. Moving an existing controller group to another hub is unsupported.
+That move writes no ledger entry. Both movement paths require current recorded management membership; a controller grant alone does not give that authority.
+All members of a controller group must upgrade together before a hub entry is used.
+
+A controller hub entry is refused if the same commit removes its signer or their management authority.
+Removing that signer in a later commit preserves the accepted destination.
+Any commit introducing a controller hub entry is non-replayable, including custom builds and entries carried by other operations.
+If it loses, the call rejects; after a restart, `commitLost` reports its entries. Keep the old hub available until every member has followed; `health().move` shows a pending move.
 
 `controller.directGrantsOnly` defaults to `true`. The fixed anchor value admits memberships and grants signed directly by the controller
 or a management device. A grant that rests on another grant is refused with the MLS binding reason `chain-depth`.

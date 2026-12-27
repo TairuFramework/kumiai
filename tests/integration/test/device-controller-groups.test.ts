@@ -186,7 +186,7 @@ test.each(['invite', 'commitLedger', 'commit', 'remove', 'renewBinding'] as cons
   },
 )
 
-test('ordinary controller-bound hub signers are refused and local switches write none', async () => {
+test('ordinary controller-bound hub signers are refused and management local switches write none', async () => {
   const f = await deviceControllerFixture(cleanup, { initialMembers: 3 })
   const device = await f.open(3)
   const other = await f.open(1)
@@ -227,16 +227,22 @@ test('ordinary controller-bound hub signers are refused and local switches write
     }),
   ).rejects.toThrow()
   await expect(group.setHub({ hub: 'https://other.example/' })).rejects.toMatchObject({
-    reason: 'HUB_CHANGE_UNSUPPORTED',
+    reason: 'HUB_CHANGE_DENIED',
   })
   expect((await group.snapshot()).epoch).toBe(epoch)
   expect(await (await base.group(base.base, group.id)).commitJournal.get()).toBeNull()
   const local = await device.createGroup({
     controller: { ...(await f.bindingFor(3, 'controller')), log: f.log },
   })
-  const ledger = (await local.snapshot()).ledger
-  await local.setHub({ hub: controllerHubURL })
-  expect((await local.snapshot()).ledger).toEqual(ledger)
+  await expect(local.setHub({ hub: controllerHubURL })).rejects.toMatchObject({
+    reason: 'HUB_CHANGE_DENIED',
+  })
+  const managed = await other.createGroup({
+    controller: { ...(await f.bindingFor(1)), log: f.log },
+  })
+  const ledger = (await managed.snapshot()).ledger
+  await managed.setHub({ hub: controllerHubURL })
+  expect((await managed.snapshot()).ledger).toEqual(ledger)
 })
 
 test.each(['create', 'invite', 'join', 'renewal'] as const)(

@@ -1,12 +1,21 @@
 import { Client } from '@enkaku/client'
 import { serve } from '@enkaku/server'
-import { createDevice, type DeviceGroup, type PresenceProfile } from '@kumiai/device'
+import {
+  type CreateDeviceParams,
+  createDevice,
+  type DeviceGroup,
+  type PresenceProfile,
+} from '@kumiai/device'
+import type { MemoryScope } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { wireFixture } from './fixtures/delegated-recovery.js'
 import { unpacedHubs } from './fixtures/device.js'
 import { controllerHubURL, deviceControllerFixture } from './fixtures/device-controllers.js'
 
+const nextURL = 'https://next.example/'
+const thirdURL = 'https://third.example/'
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
@@ -38,8 +47,20 @@ const active = (...groups: Array<DeviceGroup<typeof protocols>>) =>
 
 async function fixture() {
   const f = await deviceControllerFixture(cleanup)
-  const received = Array.from({ length: 2 }, () => ({ chat: 0, files: 0 }))
-  const selectors = Array.from({ length: 2 }, () =>
+  const next = wireFixture(cleanup, {
+    chains: false,
+    authorize: () => true,
+    clock: () => Math.floor(Date.now() / 1000),
+  })
+  const third = wireFixture(cleanup, {
+    chains: false,
+    authorize: () => true,
+    clock: () => Math.floor(Date.now() / 1000),
+  })
+  const wireFor = (url: string) =>
+    url.startsWith(nextURL) ? next : url.startsWith(thirdURL) ? third : f.wire
+  const received = Array.from({ length: 4 }, () => ({ chat: 0, files: 0 }))
+  const selectors = Array.from({ length: 4 }, () =>
     vi.fn(({ anchor }: { anchor: { app?: unknown } }) => {
       const files =
         anchor.app != null &&
@@ -52,7 +73,10 @@ async function fixture() {
       }
     }),
   )
-  const open = async (index: number) => {
+  const open = async (
+    index: number,
+    options: Pick<CreateDeviceParams<MemoryScope, typeof protocols>, 'hooks' | 'controllers'> = {},
+  ) => {
     const identity = f.identities[index]
     const storage = f.storage[index]
     const seen = received[index]
@@ -63,9 +87,14 @@ async function fixture() {
       identity,
       storage,
       runtime: createRuntime({
-        fetch: async () => Response.json({ did: f.wire.identity.id, protocols: {} }),
+        fetch: async (input) =>
+          Response.json({
+            did: wireFor(input instanceof Request ? input.url : String(input)).identity.id,
+            protocols: {},
+          }),
       }),
       protocols,
+      ...options,
       handlers: () => ({
         chat: {
           note: async () => {
@@ -92,15 +121,15 @@ async function fixture() {
         },
       },
       hubs: unpacedHubs(),
-      createHubTransport: () => f.wire.openTransport(),
+      createHubTransport: ({ dialURL }) => wireFor(dialURL).openTransport(),
     })
     cleanup.push(() => device.dispose())
     return device
   }
-  return { ...f, open, received, selectors }
+  return { ...f, open, received, selectors, next, third }
 }
 
-test('two controller groups select different services on a real hub', async () => {
+test('two controller groups retain different services across a real hub move', async () => {
   const f = await fixture()
   const alice = await f.open(0)
   const bob = await f.open(1)
@@ -172,6 +201,25 @@ test('two controller groups select different services on a real hub', async () =
   ).toEqual(['files', 'transfer'])
   expect(f.selectors[0]).toHaveBeenCalledTimes(2)
   expect(f.selectors[1]).toHaveBeenCalledTimes(2)
+  await chat.setHub({ hub: nextURL })
+  await files.setHub({ hub: nextURL })
+  await vi.waitFor(() => {
+    for (const group of [chat, files, bChat, bFiles]) expect(group.hubURL).toBe(nextURL)
+  })
+  await active(chat, files, bChat, bFiles)
+  await chat.protocol('chat').dispatch('note')
+  await files.protocol('files').dispatch('note')
+  await vi.waitFor(() => expect(f.received[1]).toEqual({ chat: 2, files: 2 }))
+  expect(() => bChat.protocol('files')).toThrow()
+  expect(() => bFiles.protocol('chat')).toThrow()
+  const movedClient = new Client<typeof tunnelProtocol>({
+    transport: await files.tunnel<typeof tunnelProtocol>({
+      protocol: 'transfer',
+      memberDID: bob.did,
+    }),
+  })
+  expect(await movedClient.request('size', { param: 'moved' })).toBe(5)
+  await movedClient.dispose()
   await bob.dispose()
   const restored = await f.open(1)
   const restoredChat = restored.group(chat.id)
@@ -182,10 +230,10 @@ test('two controller groups select different services on a real hub', async () =
   expect(() => restoredFiles.protocol('chat')).toThrow()
   await restoredChat.recover()
   await active(restoredChat)
-  expect(f.selectors[1]).toHaveBeenCalledTimes(4)
+  expect(f.selectors[1]).toHaveBeenCalledTimes(6)
 }, 60_000)
 
-test('a joining device sees unchanged anchorApp after a restart', async () => {
+test('a joiner sees unchanged anchorApp after move recovery and restart', async () => {
   const f = await fixture()
   const alice = await f.open(0)
   const bob = await f.open(1)
@@ -202,6 +250,12 @@ test('a joining device sees unchanged anchorApp after a restart', async () => {
         .request,
     ),
   )
+  await active(group, joined)
+  expect((await joined.snapshot()).anchor?.app).toEqual(app)
+  await group.setHub({ hub: nextURL })
+  await vi.waitFor(() => expect(joined.hubURL).toBe(nextURL))
+  await active(group, joined)
+  expect(await joined.recover()).toMatchObject({ advanced: true })
   await active(group, joined)
   expect((await joined.snapshot()).anchor?.app).toEqual(app)
   await bob.dispose()
@@ -238,5 +292,132 @@ test('empty application services still recover over a real hub', async () => {
   )
   expect(await joined.recover()).toMatchObject({ advanced: true })
   await active(group, joined)
-  for (const selector of f.selectors) expect(selector).toHaveBeenCalledTimes(1)
+  for (const selector of f.selectors.slice(0, 2)) expect(selector).toHaveBeenCalledTimes(1)
 }, 40_000)
+
+test('two management devices racing a move converge while an offline member returns', async () => {
+  const f = await fixture()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let armed = false
+  const alice = await f.open(0, {
+    hooks: {
+      admitCommit: async () => {
+        if (!armed) return
+        armed = false
+        entered.resolve()
+        await release.promise
+      },
+    },
+  })
+  const bob = await f.open(1)
+  const carol = await f.open(2)
+  const group = await alice.createGroup({
+    hub: controllerHubURL,
+    anchored: false,
+    anchorApp: { kind: 'chat' },
+    controller: { ...(await f.bindingFor(0)), log: f.log },
+  })
+  const join = async (device: typeof alice, index: number) =>
+    device.join(
+      await group.invite(
+        (
+          await device.prepareJoin({
+            controller: { ...(await f.bindingFor(index)), controllerLog: f.log },
+          })
+        ).request,
+      ),
+    )
+  const b = await join(bob, 1)
+  await join(carol, 2)
+  await active(group, b)
+  await carol.dispose()
+  armed = true
+  const losing = group.setHub({ hub: thirdURL })
+  losing.catch(() => {})
+  await entered.promise
+  try {
+    await b.setHub({ hub: nextURL })
+  } finally {
+    release.resolve()
+  }
+  await expect(losing).rejects.toBeInstanceOf(Error)
+  const returningDevice = await f.open(2)
+  const returning = returningDevice.group(group.id)
+  if (returning == null) throw new Error('Missing returning member')
+  await vi.waitFor(() => {
+    for (const member of [group, b, returning]) expect(member.hubURL).toBe(nextURL)
+  })
+  await active(group, b, returning)
+  const snapshots = await Promise.all([group, b, returning].map((member) => member.snapshot()))
+  for (const snapshot of snapshots) {
+    expect(snapshot.epoch).toBe(snapshots[0]?.epoch)
+    expect(snapshot.hub?.hubURL).toBe(nextURL)
+  }
+  expect(
+    f.third.publicationAttempts.filter((attempt) => attempt.expectedHead !== undefined),
+  ).toEqual([])
+  await returning.protocol('chat').dispatch('note')
+  await vi.waitFor(() => expect(f.received[1]?.chat).toBe(1))
+}, 60_000)
+
+test('recovery during a move retains recorded removals and app policy', async () => {
+  const f = await fixture()
+  const alice = await f.open(0)
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let waiting = true
+  let opened = 0
+  let checked = 0
+  const bob = await f.open(1, {
+    controllers: {
+      openCandidate: async () => {
+        opened++
+        if (waiting) {
+          waiting = false
+          entered.resolve()
+          await release.promise
+        }
+        return {
+          isSignerAllowed: async () => true,
+          assertCurrent: async () => {
+            checked++
+          },
+        }
+      },
+    },
+  })
+  const group = await alice.createGroup({
+    hub: controllerHubURL,
+    anchored: false,
+    anchorApp: { kind: 'chat' },
+    controller: { ...(await f.bindingFor(0)), log: f.log },
+  })
+  const joined = await bob.join(
+    await group.invite(
+      (await bob.prepareJoin({ controller: { ...(await f.bindingFor(1)), controllerLog: f.log } }))
+        .request,
+    ),
+  )
+  await group.revoke(await f.removeManager(3))
+  await vi.waitFor(async () =>
+    expect((await joined.snapshot()).epoch).toBe((await group.snapshot()).epoch),
+  )
+  const recovering = joined.recover().catch(() => null)
+  await entered.promise
+  try {
+    await group.setHub({ hub: nextURL })
+  } finally {
+    release.resolve()
+  }
+  await recovering
+  await vi.waitFor(() => expect(joined.hubURL).toBe(nextURL))
+  await active(group, joined)
+  expect(await joined.recover()).toMatchObject({ advanced: true })
+  await active(group, joined)
+  expect(opened).toBeGreaterThan(0)
+  expect(checked).toBeGreaterThan(0)
+  const controller = (await joined.snapshot()).registry.controllers.get(f.controllerID)
+  expect(controller?.removedMembers.has(f.members[3] ?? '')).toBe(true)
+  expect((await joined.snapshot()).anchor?.app).toEqual({ kind: 'chat' })
+}, 60_000)

@@ -71,7 +71,7 @@ const kindOf = (payload: Uint8Array): number | undefined => {
 }
 type StripParams = { did: string; payload: Uint8Array }
 
-async function createTeamHub(serverDID: string) {
+export async function createTeamHub(serverDID: string) {
   const store = createMemoryStore()
   const log = createLocalLogHub({ store })
   const storeID = await store.storeID()
@@ -93,6 +93,10 @@ async function createTeamHub(serverDID: string) {
       throw new Error('Unknown committer')
     },
     beforeCommit: async (_params: HubPublishParams): Promise<void> => {},
+    beforeInfo: async (_did: string): Promise<void> => {},
+    onReceive: (_did: string) => {},
+    receiving: new Map<string, number>(),
+    targets: new Map<string, { lease(did: string): ReconnectingDeviceHub }>(),
     afterCommit: async (_did: string): Promise<void> => {},
     beforeReply: async (_did: string): Promise<void> => {},
     beforeFetch: async (_did: string, _topicID: string): Promise<void> => {},
@@ -142,6 +146,7 @@ async function createTeamHub(serverDID: string) {
         },
         info: async () => {
           request('info')
+          await hub.beforeInfo(did)
           return { storeID }
         },
         publish: async (params) => {
@@ -175,16 +180,24 @@ async function createTeamHub(serverDID: string) {
           await log.unsubscribe?.(params)
         },
         receive: (params) => {
+          hub.onReceive(did)
+          hub.receiving.set(did, (hub.receiving.get(did) ?? 0) + 1)
           const subscription = log.receive(params)
-          subscriptions.add(subscription)
-          return {
-            return: () => subscription.return?.(),
+          let closed = false
+          const tracked = {
+            return: () => {
+              if (!closed) hub.receiving.set(did, (hub.receiving.get(did) ?? 1) - 1)
+              closed = true
+              return subscription.return?.()
+            },
             async *[Symbol.asyncIterator]() {
               for await (const message of subscription) {
                 if (!hub.muted.has(did)) yield read(message)
               }
             },
           }
+          subscriptions.add(tracked)
+          return tracked
         },
         pinStoreID: (expectedStoreID) => {
           gate ??= { expectedStoreID, ready: async () => {}, drained: async () => {} }
@@ -285,7 +298,8 @@ export async function createTeamMember({ hub, next, ...params }: CreateMemberPar
         logger,
         controllers,
         hubs: {
-          acquire: ({ hubURL }) => (hubURL === nextURL ? next : hub).lease(did),
+          acquire: ({ hubURL }) =>
+            (hub.targets.get(hubURL) ?? (hubURL === nextURL ? next : hub)).lease(did),
         },
       })
       cleanup.push(() => device.dispose().catch(() => {}))
