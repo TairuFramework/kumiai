@@ -148,6 +148,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     records.set(record.groupID, record)
     locations.set(record.groupID, locationOf(record))
     change(record, {})
+    let selection: ResolvedGroupServices<Protocols> | undefined
     let services!: () => ResolvedGroupServices<Protocols>
     const creatorManaged = isCreatorManaged(record)
     const commits = createDeviceGroupCommits({
@@ -193,6 +194,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         selectionError = error
       }
       work.signal.throwIfAborted()
+      selection = selected
       services = () => {
         if (selected == null) throw selectionError
         return selected
@@ -578,7 +580,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     const builders = createHostCalls()
     const view: DeviceGroup<Protocols> = createDeviceGroupView({
       builders,
-      services: () => services(),
+      services: () => selection,
       catchUp: createGroupCatchUp<Protocols>({
         record: () => record,
         runtime: () => runtime,

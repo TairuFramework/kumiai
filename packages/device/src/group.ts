@@ -23,7 +23,7 @@ import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 
 export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
-  services(): ResolvedGroupServices<Protocols>
+  services(): ResolvedGroupServices<Protocols> | undefined
   members: GroupPresence
   health(): GroupHealth
   recover(): Promise<{ advanced: boolean }>
@@ -119,7 +119,8 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     protocol: (name) => {
       check()
       const selected = () => {
-        if (!Object.hasOwn(services().protocols, name))
+        const current = services()
+        if (current != null && !Object.hasOwn(current.protocols, name))
           throw DeviceErrors.create('PROTOCOL_NOT_IN_GROUP', {
             message: `Protocol not in group: ${String(name)}`,
           })
