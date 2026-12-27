@@ -56,7 +56,6 @@ export function isLeaveValue(value: unknown): value is LeaveValue {
 
 export type ApplyLeaveEntryParams = {
   registry: DeviceRegistry
-  controller: string
   verified: VerifiedLedgerEntry<LeaveValue>
   entryID: string
 }
@@ -150,7 +149,6 @@ export function missingLeaveClosures({
       throw new LeaveEntryError('transition-mismatch')
     registry = applyLeaveEntry({
       registry,
-      controller: group.anchor.controller,
       verified: { ...verified, entry: { ...entry, value } },
       entryID,
     })

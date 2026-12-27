@@ -48,7 +48,7 @@ for (const operation of ['leave', 'left'] as const) {
           expect(pending.replay).toBe(false)
           expect(decodeCommitRecord(pending.journal)).toMatchObject({
             replay: false,
-            bodies: pending.bodies,
+            bodies: operation === 'left' ? [] : pending.bodies,
           })
           expect(pending.bodies).toHaveLength(1)
           const { commit, tokens, bodies, kind, journal, replay } = pending
@@ -267,6 +267,118 @@ test('recovery reports own leave, withholds left and foreign leave, and resends 
   }
 })
 
+test('a stored removal of a leaver is not lost when another member removed it', async () => {
+  const f = await createControllerTeam({ kinds: ['membership', 'membership', 'membership'] })
+  const [own, , other] = f.members
+  if (own == null || other == null) throw new Error('Missing member')
+  await f.groups[1]?.leave()
+  await together(...f.groups)
+  for (const device of f.devices) await device.dispose()
+  const storage = own.base
+  const runtime = createRuntime()
+  const registry = createDeviceGroupRegistry({ storage, runtime })
+  const commitLost = vi.fn(async () => {})
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: own.identity,
+      storage,
+      runtime,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: { commitLost },
+    },
+    registry,
+    groupID: f.groupID,
+    controlled: true,
+  })
+  const build = async (params: Parameters<typeof removeLeavingLeaves>[0]) => {
+    const { result } = await removeLeavingLeaves(params)
+    if (result == null) throw new Error('Missing removal')
+    return result
+  }
+  const peer = {
+    catchUpCommits: async () => 'current' as const,
+    releaseReenact: async () => {},
+    commit: async (params: GroupPeerCommitParams) => {
+      const { commit, tokens, bodies, kind, journal, replay } = await buildRequiredCommit(
+        params.build,
+      )
+      expect(bodies).toHaveLength(1)
+      await commits.journal.put({
+        commit,
+        tokens,
+        bodies,
+        kind,
+        journal,
+        replay,
+        publishID: 'overtaken',
+        expectedHead: null,
+        epoch: 0,
+      })
+      const winner = await build({
+        group: await other.handle(f.groupID),
+        identity: other.identity,
+      })
+      const handle = (await own.handle(f.groupID)).clone({
+        resolveLedgerEntries: async (ids) =>
+          winner.newGroup.ledgerTokens.filter((token) => ids.includes(ledgerEntryDigest(token))),
+      })
+      await handle.processMessage({ message: winner.commitMessage })
+      expect(handle.ledgerTokens).not.toContain(bodies[0])
+      await registry.adoptOwn({ groupID: f.groupID, handle, publishID: 'other' })
+      throw new Error('restart')
+    },
+  }
+  try {
+    await expect(
+      commits.commit(peer, {
+        build: async ({ group }) => ({
+          kind: 'remove',
+          result: await build({ group, identity: own.identity }),
+        }),
+      }),
+    ).rejects.toThrow('restart')
+    await commits.journal.clear({ publishID: 'overtaken', outcome: 'lost' })
+    await commits.settle()
+    expect((await own.read(f.groupID)).receipts).toEqual([])
+    expect(commitLost).not.toHaveBeenCalled()
+  } finally {
+    await registry.registry.dispose()
+  }
+})
+
+test('two members remove a leaver at once and the loser gets back only its own entry', async () => {
+  const f = await createControllerTeam({ kinds: ['membership', 'membership', 'membership'] })
+  const leaver = f.members[2]
+  if (leaver == null) throw new Error('Missing member')
+  await f.groups[2]?.leave()
+  await together(...f.groups)
+  const callers = [0, 1].map((index) => {
+    const member = f.members[index]
+    const group = f.groups[index]
+    if (member == null || group == null) throw new Error('Missing caller')
+    return { member, group }
+  })
+  const entries = await Promise.all(
+    callers.map(({ member }) =>
+      member.sign(f.groupID, { type: 'app.note', subject: member.did, value: member.did }),
+    ),
+  )
+  const settled = await Promise.allSettled(
+    callers.map(({ group }, index) =>
+      group.remove(leaver.did, { ledgerEntries: [entries[index] ?? ''] }),
+    ),
+  )
+  const lost = settled.flatMap((result, index) =>
+    result.status === 'rejected' ? [{ reason: result.reason, entry: entries[index] }] : [],
+  )
+  expect(lost).toHaveLength(1)
+  expect(lost[0]?.reason).toMatchObject({
+    name: 'CommitLostError',
+    droppedTokens: [lost[0]?.entry],
+  })
+})
+
 for (const builder of ['invite', 'retained-proposal'] as const) {
   test(`${builder} with an automatic closure is never replayable`, async () => {
     const f = await createControllerTeam()
@@ -304,7 +416,7 @@ for (const builder of ['invite', 'retained-proposal'] as const) {
         expect(pending.replay).toBe(false)
         expect(decodeCommitRecord(pending.journal).replay).toBe(false)
         const record = decodeCommitRecord(pending.journal)
-        expect(record.bodies?.length).toBeGreaterThan(0)
+        expect(pending.bodies.length).toBe((record.bodies?.length ?? 0) + 1)
         const { commit, tokens, bodies, kind, journal, replay } = pending
         await commits.journal.put({
           commit,

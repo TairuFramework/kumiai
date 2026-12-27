@@ -147,6 +147,18 @@ test('request is idempotent and a leaving caller removes another leaver', async 
   ).toBe(false)
 })
 
+test('a leaver that became the last member is told to forget the group', async () => {
+  const f = await leaveWorld()
+  const wish = await requestLeave({ group: f.group, identity: f.identity })
+  if (wish == null) throw new Error('Missing wish')
+  vi.spyOn(wish.newGroup, 'listMembers').mockReturnValue(
+    wish.newGroup.listMembers().filter(({ id }) => id === f.identity.id),
+  )
+  await expect(requestLeave({ group: wish.newGroup, identity: f.identity })).rejects.toSatisfy(
+    (error: unknown) => MLSErrors.isDirect(error, 'LAST_MEMBER_CANNOT_LEAVE'),
+  )
+})
+
 test('a sole member cannot request leave', async () => {
   const f = await lifecycleGroup()
   await expect(requestLeave({ group: f.group, identity: f.identity })).rejects.toSatisfy(

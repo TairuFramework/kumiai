@@ -889,10 +889,10 @@ export async function requestLeave({
   return mutexFor(group).run(async () => {
     const head = assertLeaveHistory(group)
     const did = normalizeDID(group.credential.id)
-    if ([...group.registry.leaves.values()].some((record) => record.did === did && !record.closed))
-      return null
     if (group.listMembers().length === 1)
       throw new CodedError(MLSErrors.params('LAST_MEMBER_CANNOT_LEAVE'))
+    if ([...group.registry.leaves.values()].some((record) => record.did === did && !record.closed))
+      return null
     const token = await signLedgerEntry({
       identity,
       yield: options.yield,

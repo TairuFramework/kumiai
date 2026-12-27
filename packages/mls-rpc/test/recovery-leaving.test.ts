@@ -8,39 +8,35 @@ import { agent, buildEpoch, timedBinding } from './fixtures/controller.js'
 
 afterEach(() => vi.restoreAllMocks())
 
-test.each(['dropped', 'wrong-did', 'reopened', 'later-closure', 'equivalent-closures'])(
-  'recovery retains leave knowledge: %s',
-  async (kind) => {
+test.each([
+  { kind: 'unknown wish', known: false, candidate: undefined },
+  { kind: 'unknown closed wish', known: true, candidate: undefined },
+  { kind: 'later closure', known: false, candidate: true },
+  { kind: 'equivalent closures', known: true, candidate: true },
+  { kind: 'reopened wish', known: true, candidate: false },
+])(
+  'recovery compares leave knowledge: $kind',
+  async ({ kind, known: knownClosed, candidate: candidateClosed }) => {
     const id = mls.ledgerEntryDigest('request')
     const known = {
       ...mls.registrySeed(),
-      leaves: new Map([
-        [id, { did: 'did:key:zAlice', closed: kind !== 'dropped' && kind !== 'later-closure' }],
-      ]),
+      leaves: new Map([[id, { did: 'did:key:zAlice', closed: knownClosed }]]),
     }
     const candidate = {
       ...mls.registrySeed(),
       leaves:
-        kind === 'dropped'
+        candidateClosed === undefined
           ? new Map()
-          : new Map([
-              [
-                id,
-                {
-                  did: kind === 'wrong-did' ? 'did:key:zBob' : 'did:key:zAlice',
-                  closed: kind !== 'reopened',
-                },
-              ],
-            ]),
+          : new Map([[id, { did: 'did:key:zAlice', closed: candidateClosed }]]),
     }
     const check = mls.assertRetainsKnownEffects({
       controller: 'did:key:zController',
       known,
       candidate,
     })
-    if (kind === 'later-closure' || kind === 'equivalent-closures')
-      await expect(check).resolves.toBeUndefined()
-    else await expect(check).rejects.toThrow(new mls.RecoveryKnowledgeError('leave'))
+    if (kind === 'reopened wish')
+      await expect(check).rejects.toThrow(new mls.RecoveryKnowledgeError('leave'))
+    else await expect(check).resolves.toBeUndefined()
   },
 )
 
@@ -186,14 +182,13 @@ test('already removed leaver cannot recover the old leaf', async () => {
   await expect(f.recover()).rejects.toThrow()
 })
 
-test('a recovery candidate dropping an open wish is refused through the adapter', async () => {
+test('a branch that never saw an open wish can be recovered into', async () => {
   const f = await world()
   f.adoptHelper(f.withoutWish)
-  const retention = vi.spyOn(mls, 'assertRetainsKnownEffects')
-  await expect(f.recover()).resolves.toBeNull()
-  expect(retention.mock.settledResults).toContainEqual({
-    type: 'rejected',
-    value: new mls.RecoveryKnowledgeError('leave'),
-  })
   expect(f.own().registry.leaves.size).toBe(1)
+  const pending = await f.recover()
+  if (pending == null || 'renewalRequired' in pending)
+    throw new Error('Expected recovery candidate')
+  await pending.onAccepted()
+  expect(f.own().registry.leaves.size).toBe(0)
 })

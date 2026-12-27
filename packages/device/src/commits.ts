@@ -19,7 +19,6 @@ import {
   resolveControllerHead,
   restoreGroupState,
   serializeGroupState,
-  verifyLedgerEntry,
 } from '@kumiai/mls'
 import { withRotationSigner } from '@kumiai/mls-rpc'
 import type {
@@ -333,20 +332,24 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         })
       const held = new Set(live.ledgerTokens.map(ledgerEntryDigest))
       const bodies = next.ledgerTokens.filter((token) => !held.has(ledgerEntryDigest(token)))
-      const changesController =
-        live.anchor.controller != null &&
-        next.ledger.some(
-          ({ entryID, verified }) =>
-            !held.has(entryID) &&
-            (verified.entry.type === HUB_ENTRY_TYPE ||
-              (verified.entry.type === DEVICE_ENTRY_TYPE && isLeaveValue(verified.entry.value))),
-        )
+      const closures = new Set<string>()
+      let changesController = false
+      if (live.anchor.controller != null)
+        for (const { entryID, verified } of next.ledger) {
+          if (held.has(entryID)) continue
+          const { type, value } = verified.entry
+          const leaves = type === DEVICE_ENTRY_TYPE && isLeaveValue(value)
+          if (leaves && value.op === 'left') closures.add(entryID)
+          changesController ||= leaves || type === HUB_ENTRY_TYPE
+        }
       const replay = built.kind === 'renew' || changesController ? false : built.replay
       roles.known = { ...knownRolesOf({ ledger: next.ledger, tokens: bodies }), ...roles.known }
       const blob = encodeCommitRecord({
         kind: built.kind,
         replay,
-        ...(replay === false ? { bodies } : {}),
+        ...(replay === false
+          ? { bodies: bodies.filter((token) => !closures.has(ledgerEntryDigest(token))) }
+          : {}),
         lifecycle: input.lifecycle,
         operation: input.operation,
         removal: built.removal,
@@ -437,7 +440,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     })
   const losses: Array<LedgerLoss> = []
   const recordLoss = async (reenact: Array<string>) => {
-    const { resent, reported } = await notes.withhold(reenact)
+    const { resent, hubs, leaves } = await notes.withhold(reenact)
     const recorded = new Set(losses.flatMap((loss) => loss.bodies))
     const record = (tokens: Array<string>, options: Pick<LedgerLoss, 'replay' | 'operation'>) => {
       const bodies = [...new Set(tokens)].filter((body) => !recorded.has(body))
@@ -449,15 +452,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         })
     }
     record(resent, {})
-    const leaves: Array<string> = []
-    const other: Array<string> = []
-    for (const token of reported) {
-      const verified = await verifyLedgerEntry({ token, crypto: device.crypto })
-      if (verified?.entry.type === DEVICE_ENTRY_TYPE && isLeaveValue(verified.entry.value))
-        leaves.push(token)
-      else other.push(token)
-    }
-    record(other, { replay: false })
+    record(hubs, { replay: false })
     record(leaves, { replay: false, operation: 'leave' })
   }
   const storing = createMutex()
@@ -834,7 +829,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 return null
               }
               callerRecords.add(toB64U(built.journal))
-              for (const body of built.bodies) attempted.add(body)
+              for (const body of decodeCommitRecord(built.journal).bodies ?? built.bodies)
+                attempted.add(body)
               const accept = built.onAccepted
               return {
                 ...built,

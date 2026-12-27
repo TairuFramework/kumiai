@@ -300,7 +300,6 @@ export async function registryApply({
     if (entryID == null || !isLeaveValue(value)) throw new LeaveEntryError('malformed')
     return applyLeaveEntry({
       registry: state,
-      controller: controllerID,
       verified: { ...verified, entry: { ...verified.entry, value } },
       entryID,
     })
@@ -594,8 +593,7 @@ export async function assertRetainsKnownEffects({
   ...options
 }: AssertRetainsKnownEffectsParams): Promise<void> {
   for (const [entryID, record] of known.leaves) {
-    const retained = candidate.leaves.get(entryID)
-    if (retained?.did !== record.did || (record.closed && !retained.closed))
+    if (record.closed && candidate.leaves.get(entryID)?.closed === false)
       throw new RecoveryKnowledgeError('leave')
   }
   options.controllerHeadCache ??= createControllerHeadCache()
@@ -810,7 +808,7 @@ export async function foldControl({
   let registry = registrySeed()
   let hub: HubValue | null = null
   const removed = new Set<string>()
-  const seenHubs = new Set<string>()
+  const seen = new Set<string>()
   for (const [position, { verified, entryID }] of entries.entries()) {
     const { entry, issuer } = verified
     if (
@@ -818,8 +816,8 @@ export async function foldControl({
       (entry.type === HUB_ENTRY_TYPE ||
         (entry.type === DEVICE_ENTRY_TYPE && (entry.value as DeviceValue)?.op === 'leave'))
     ) {
-      if (seenHubs.has(entryID)) continue
-      seenHubs.add(entryID)
+      if (seen.has(entryID)) continue
+      seen.add(entryID)
     }
     if (entry.groupID !== groupID) {
       onDrop?.({ entryID, type: entry.type, reason: `cross-group entry for '${groupID}'` })

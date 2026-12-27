@@ -76,7 +76,7 @@ test('ordinary group refuses leave and removeLeaving before storage', async () =
   }
 })
 
-test('two leavers remove the other, retain their own wish and repeat while alone', async () => {
+test('two leavers remove the other, retain their own wish and the last one must forget', async () => {
   const f = await createControllerTeam({ kinds: ['membership', 'membership'], managers: true })
   const [first, second] = f.groups
   const own = f.members[0]
@@ -92,7 +92,7 @@ test('two leavers remove the other, retain their own wish and repeat while alone
   await vi.waitFor(() => expect(second.status).toBe('removed'))
   expect((await first.snapshot()).leaving).toEqual([own.did])
   const after = f.hub.count(own.did)
-  await first.leave()
+  await expect(first.leave()).rejects.toMatchObject({ reason: 'LAST_MEMBER_CANNOT_LEAVE' })
   await first.removeLeaving()
   expect(f.hub.count(own.did)).toBe(after)
 })

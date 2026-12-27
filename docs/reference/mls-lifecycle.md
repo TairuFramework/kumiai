@@ -313,6 +313,6 @@ A missing renewal answer or a known ineligible manager retains the renewal-requi
 
 - Every receiver checks that issuer, subject and committer of a `leave` entry are the same bound device.
 - A Remove or Add of a leaving device closes its wish with a `left` entry that names it. The builder adds the entry; receivers refuse a commit without it, and an entry without such a change.
-- A renewal, an update and an external recovery keep the wish open. A closed wish never opens again, and a recovery must keep all known wishes and closures.
+- A renewal, an update and an external recovery keep the wish open. A closed wish never opens again, and a recovery refuses a state in which a wish known to be closed is open. A branch that never saw a wish can be recovered into; the wish is then lost, and the app of its device learns it.
 - Leaving changes no management membership, grant or dependant.
 - The ledger proves the order of wishes and closures, not that a leaf was in the tree at that time.

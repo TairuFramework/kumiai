@@ -15,11 +15,16 @@ export type OwedEntriesPeer = Pick<GroupPeer<DeviceProtocols>, 'releaseReenact'>
 export type RemovalNotesParams = {
   creatorManaged: boolean
   controlled: boolean
-  ownDID?: string
+  ownDID: string
   crypto?: CryptoProvider
 }
+export type WithheldEntries = {
+  resent: Array<string>
+  hubs: Array<string>
+  leaves: Array<string>
+}
 export type RemovalNotes = {
-  withhold(tokens: Array<string>): Promise<{ resent: Array<string>; reported: Array<string> }>
+  withhold(tokens: Array<string>): Promise<WithheldEntries>
   release(peer: OwedEntriesPeer): Promise<void>
 }
 
@@ -32,9 +37,10 @@ export function createRemovalNotes({
   const withheld = new Set<string>()
   return {
     withhold: async (tokens) => {
-      if (!creatorManaged && !controlled) return { resent: tokens, reported: [] }
+      if (!creatorManaged && !controlled) return { resent: tokens, hubs: [], leaves: [] }
       const resent: Array<string> = []
-      const reported: Array<string> = []
+      const hubs: Array<string> = []
+      const leaves: Array<string> = []
       for (const token of tokens) {
         const verified = await verifyLedgerEntry({ token, crypto })
         const entry = verified?.entry
@@ -50,19 +56,15 @@ export function createRemovalNotes({
             value.op === 'reset' ||
             (value.op === 'clock' && (!('attest' in value) || value.attest !== true)))
         if (controlled && entry?.type === DEVICE_ENTRY_TYPE && isLeaveValue(value)) {
-          if (
-            value.op === 'leave' &&
-            ownDID != null &&
-            normalizeDID(verified?.issuer ?? '') === normalizeDID(ownDID)
-          )
-            reported.push(token)
+          if (value.op === 'leave' && normalizeDID(entry.subject) === normalizeDID(ownDID))
+            leaves.push(token)
           else withheld.add(token)
         } else if ((creatorManaged && entry?.type === REMOVAL_ENTRY_TYPE) || controllerNote)
           withheld.add(token)
-        else if (controlled && entry?.type === HUB_ENTRY_TYPE) reported.push(token)
+        else if (controlled && entry?.type === HUB_ENTRY_TYPE) hubs.push(token)
         else resent.push(token)
       }
-      return { resent, reported }
+      return { resent, hubs, leaves }
     },
     release: async (peer) => {
       const notes = [...withheld]

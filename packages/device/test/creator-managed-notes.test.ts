@@ -126,16 +126,28 @@ test('a note is kept until its release is saved', async () => {
   const f = await createTeam()
   const note = await noteOf(f)
   const entry = await entryOf(f, 'other')
-  const notes = createRemovalNotes({ creatorManaged: true, controlled: false })
-  expect(await notes.withhold([note, entry])).toEqual({ resent: [entry], reported: [] })
+  const notes = createRemovalNotes({
+    creatorManaged: true,
+    controlled: false,
+    ownDID: f.manager.identity.id,
+  })
+  expect(await notes.withhold([note, entry])).toEqual({ resent: [entry], hubs: [], leaves: [] })
   const releaseReenact = vi.fn(async (_tokens: Array<string>) => {})
   releaseReenact.mockRejectedValueOnce(new Error('disk full'))
   await expect(notes.release({ releaseReenact })).rejects.toThrow('disk full')
   await notes.release({ releaseReenact })
   await notes.release({ releaseReenact })
   expect(releaseReenact.mock.calls).toEqual([[[note]], [[note]]])
-  const ordinary = createRemovalNotes({ creatorManaged: false, controlled: false })
-  expect(await ordinary.withhold([note, entry])).toEqual({ resent: [note, entry], reported: [] })
+  const ordinary = createRemovalNotes({
+    creatorManaged: false,
+    controlled: false,
+    ownDID: f.manager.identity.id,
+  })
+  expect(await ordinary.withhold([note, entry])).toEqual({
+    resent: [note, entry],
+    hubs: [],
+    leaves: [],
+  })
 }, 60_000)
 
 async function openCommits(f: Team, creatorManaged: boolean) {

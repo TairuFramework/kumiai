@@ -26,7 +26,7 @@ import type { DeviceCommitParams, DeviceResetRequest } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { UnexpectedRemovalsError } from './errors.js'
 
-export type ControllerLifecycleCommitParams = DeviceCommitParams & {
+type ControllerLifecycleCommitParams = DeviceCommitParams & {
   preview: boolean
   operation?: 'leave'
 }
@@ -65,10 +65,7 @@ export function createControllerLifecycle({
     leave: async (peer) => {
       await access.read((group) => {
         assertController(group)
-        const leaving = [...group.registry.leaves.values()].some(
-          (request) => !request.closed && request.did === normalizeDID(identity.id),
-        )
-        if (!leaving && group.listMembers().length === 1)
+        if (group.listMembers().length === 1)
           throw MLSErrors.create('LAST_MEMBER_CANNOT_LEAVE', {
             message: 'The last member must forget the group instead',
           })
