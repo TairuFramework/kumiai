@@ -155,19 +155,32 @@ test.each([{ op: 'log' }, { op: 'clock', time: 123 }])(
       identity,
       entry: { groupID: 'renewal', type: 'app', subject: identity.id, value: 'app' },
     })
-    const notes = createRemovalNotes({ creatorManaged: false, controlled: true })
-    expect(await notes.withhold([token, app])).toEqual({ resent: [app], reported: [] })
+    const notes = createRemovalNotes({
+      creatorManaged: false,
+      controlled: true,
+      ownDID: identity.id,
+    })
+    expect(await notes.withhold([token, app])).toEqual({ resent: [app], hubs: [], leaves: [] })
     const releaseReenact = vi.fn(async (_tokens: Array<string>) => {})
     releaseReenact.mockRejectedValueOnce(new Error('crash before release'))
     await expect(notes.release({ releaseReenact })).rejects.toThrow('crash before release')
-    const restarted = createRemovalNotes({ creatorManaged: false, controlled: true })
-    expect(await restarted.withhold([token])).toEqual({ resent: [], reported: [] })
+    const restarted = createRemovalNotes({
+      creatorManaged: false,
+      controlled: true,
+      ownDID: identity.id,
+    })
+    expect(await restarted.withhold([token])).toEqual({ resent: [], hubs: [], leaves: [] })
     await restarted.release({ releaseReenact })
     expect(releaseReenact.mock.calls).toEqual([[[token]], [[token]]])
-    const ordinary = createRemovalNotes({ creatorManaged: false, controlled: false })
+    const ordinary = createRemovalNotes({
+      creatorManaged: false,
+      controlled: false,
+      ownDID: identity.id,
+    })
     expect(await ordinary.withhold([token, app])).toEqual({
       resent: [token, app],
-      reported: [],
+      hubs: [],
+      leaves: [],
     })
   },
 )
@@ -184,6 +197,10 @@ test('an attested clock entry is not withheld', async () => {
     },
   })
   expect(
-    await createRemovalNotes({ creatorManaged: false, controlled: true }).withhold([token]),
-  ).toEqual({ resent: [token], reported: [] })
+    await createRemovalNotes({
+      creatorManaged: false,
+      controlled: true,
+      ownDID: identity.id,
+    }).withhold([token]),
+  ).toEqual({ resent: [token], hubs: [], leaves: [] })
 })

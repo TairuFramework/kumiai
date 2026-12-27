@@ -70,7 +70,7 @@ test.each(['authorizeRequester', 'openCandidate', 'isSignerAllowed', 'assertCurr
       epoch: 0,
       anchor: { controller: 'controller', creatorDID: 'creator', version: 1 },
       members: [],
-      registry: { controllers: new Map(), devices: new Map() },
+      registry: { controllers: new Map(), devices: new Map(), leaves: new Map() },
       bindings: new Map(),
       capabilityTokens: new Map(),
       revokedDIDs: new Set<string>(),

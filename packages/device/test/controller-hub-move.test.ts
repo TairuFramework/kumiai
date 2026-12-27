@@ -441,3 +441,83 @@ for (const removeSigner of [false, true]) {
     }
   })
 }
+
+test('a leaving manager moves hubs and a returning offline leaver keeps its wish', async () => {
+  const f = await createControllerTeam({
+    kinds: ['membership', 'membership', 'management'],
+    managers: true,
+  })
+  const [manager, other, child] = f.groups
+  const own = f.members[0]
+  if (manager == null || other == null || child == null || own == null)
+    throw new Error('Missing members')
+  await manager.leave()
+  await together(...f.groups)
+  await f.devices[0]?.dispose()
+  await other.setHub({ hub: nextURL })
+  await arrived(other, child)
+  const returning = groupOf(await own.open(), f.groupID)
+  await arrived(returning)
+  await active(returning)
+  expect((await returning.snapshot()).leaving).toEqual([own.did])
+  const thirdURL = 'https://third.example/'
+  const third = await createTeamHub(f.hub.serverDID)
+  f.hub.targets.set(thirdURL, third)
+  await returning.setHub({ hub: thirdURL })
+  await waitFor(() => expect(returning.hubURL).toBe(thirdURL))
+  await active(returning, other, child)
+  await other.removeLeaving()
+  await waitFor(() => expect(returning.status).toBe('removed'))
+  expect((await child.snapshot()).members.map(({ id }) => id)).toContain(f.members[2]?.did)
+  expect((await other.snapshot()).leaving).toEqual([])
+  expect(other.hubURL).toBe(thirdURL)
+  expect(
+    await isManagementDevice({
+      registry: (await other.snapshot()).registry,
+      controller: f.controllerID,
+      did: own.did,
+    }),
+  ).toBe(true)
+})
+
+test('a leaving ordinary device cannot sign a hub entry', async () => {
+  const f = await createControllerTeam({
+    kinds: ['membership', 'membership', 'management'],
+    managers: true,
+  })
+  const group = f.groups[2]
+  if (group == null) throw new Error('Missing member')
+  await group.leave()
+  await together(...f.groups)
+  await expect(group.setHub({ hub: nextURL })).rejects.toMatchObject({
+    reason: 'HUB_CHANGE_DENIED',
+  })
+})
+
+test('concurrent leave, removal and move preserve the winning hub and wish', async () => {
+  const f = await createControllerTeam({
+    kinds: ['membership', 'membership', 'management'],
+    managers: true,
+  })
+  const [first, second, child] = f.groups
+  const own = f.members[0]
+  if (first == null || second == null || child == null || own == null)
+    throw new Error('Missing members')
+  await child.leave()
+  await together(...f.groups)
+  const outcomes = await Promise.allSettled([
+    first.leave(),
+    first.removeLeaving(),
+    second.setHub({ hub: nextURL }),
+  ])
+  expect(outcomes[2]?.status).toBe('fulfilled')
+  await arrived(first, second)
+  await active(first, second)
+  await together(first, second)
+  await first.leave()
+  await first.removeLeaving()
+  await together(first, second)
+  expect((await first.snapshot()).leaving).toEqual([own.did])
+  expect((await second.snapshot()).members).toHaveLength(2)
+  expect(f.members.flatMap(({ lost }) => lost)).toEqual([])
+})

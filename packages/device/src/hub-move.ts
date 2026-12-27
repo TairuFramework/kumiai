@@ -197,7 +197,7 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
         runtime = rebuilt.runtime
       }
       await raceSignal(
-        runtime.run((peer) => groupCommits.leave({ peer, read: move.readOwed })),
+        runtime.run((peer) => groupCommits.leaveLog({ peer, read: move.readOwed })),
         signal,
       )
       if (move.readOwed) {

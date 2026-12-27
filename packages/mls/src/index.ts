@@ -134,6 +134,8 @@ export {
   type LeafBindingReason,
   LeafLapsedError,
   type LeafLapsedReason,
+  LeaveEntryError,
+  type LeaveEntryReason,
   RecoveryKnowledgeError,
   type RecoveryKnowledgeReason,
   RemovedMemberError,
@@ -344,6 +346,18 @@ export {
   type HubEpochKeyPair,
 } from './hub-epoch-key.js'
 export type { AuthorityIdentity, LeafKeyPair, MLSIdentity } from './identity.js'
+export {
+  isLeaveValue,
+  type LeaveRecord,
+  type LeaveValue,
+  type LeavingOfParams,
+  leavingOf,
+  type RemoveLeavingLeavesParams,
+  type RemoveLeavingLeavesResult,
+  type RequestLeaveParams,
+  removeLeavingLeaves,
+  requestLeave,
+} from './leaving.js'
 export type { SignLedgerEntryParams, VerifyLedgerEntryParams } from './ledger.js'
 export {
   type LedgerEntry,

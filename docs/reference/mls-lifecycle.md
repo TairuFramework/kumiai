@@ -306,3 +306,13 @@ Device controller policy callbacks can restrict disclosure, signers and installa
 Unknown-manager renewal without a log fails; a lapsed caller cannot carry its newer log. During recovery an unknown manager gives no candidate,
 so attempts retain their usual pauses until a helper has recorded the log; a helper that knows the manager can succeed after one that does not.
 A missing renewal answer or a known ineligible manager retains the renewal-required outcome.
+
+## Controller leave requests
+
+`requestLeave({ group, identity })` records the wish of the committing device to leave. `removeLeavingLeaves({ group, identity })` removes the other devices that want to leave, and `leavingOf({ registry, members })` lists them.
+
+- Every receiver checks that issuer, subject and committer of a `leave` entry are the same bound device.
+- A Remove or Add of a leaving device closes its wish with a `left` entry that names it. The builder adds the entry; receivers refuse a commit without it, and an entry without such a change.
+- A renewal, an update and an external recovery keep the wish open. A closed wish never opens again, and a recovery refuses a state in which a wish known to be closed is open. A member of a branch where the wish is still open must call `removeLeavingLeaves` first. A branch that never saw a wish can be recovered into; the wish is then lost. A device that recovers with its own open wish learns of the loss; a device that was already removed on the other branch does not.
+- Leaving changes no management membership, grant or dependant.
+- The ledger proves the order of wishes and closures, not that a leaf was in the tree at that time.

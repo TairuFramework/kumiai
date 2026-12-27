@@ -295,6 +295,7 @@ test.each([
       break
     case 'saturated':
       registry = {
+        leaves: new Map(),
         devices: new Map(),
         controllers: new Map([[f.did, { ...controllerProjection(), recordedLog: saturated }]]),
       }

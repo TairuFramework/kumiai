@@ -253,6 +253,7 @@ test('reset readmission never clears an existing management block', async () => 
   const held = known.controllers.get(f.did)
   if (projection == null || held == null) throw new Error('Missing projection')
   const registry = {
+    leaves: new Map(),
     controllers: new Map([[f.did, { ...projection, removedMembers: held.removedMembers }]]),
     devices: new Map([
       [

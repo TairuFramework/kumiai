@@ -121,7 +121,7 @@ An open journal means that the commit may still take effect: the command rejects
 The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
 
 Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
-`group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
+`group.forget()` stops and drains its peer, deletes MLS state, and clears membership stores with the `forgotten(tx, groupID, last?)` hook.
 `device.forget(groupID)` also works for groups listed in `failedGroups()`.
 A failed hook rolls back deletion and restarts the previous membership. If that restart fails, the group is listed in `failedGroups()` and `retryHubs()` starts it. Calling `forget` again retries deletion.
 Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
@@ -478,7 +478,7 @@ All members of a controller group must upgrade together before a hub entry is us
 
 A controller hub entry is refused if the same commit removes its signer or their management authority.
 Removing that signer in a later commit preserves the accepted destination.
-Any commit introducing a controller hub entry is non-replayable, including custom builds and entries carried by other operations.
+Any commit introducing a hub entry, or a `leave` or `left` entry, is non-replayable, including custom builds and entries carried by other operations.
 `setHub` tries again after an ordinary commit won. If another move won, the call rejects; after a restart or a recovery, `commitLost` reports the entries.
 Do not send a `kumiai.hub` token from `droppedTokens` again: it could still move the group. Call `setHub` instead. An app that signs hub entries itself must give each one a new `ord`, because an entry counts only once. Keep the old hub available until every member has followed; `health().move` shows a pending move.
 
@@ -581,12 +581,14 @@ An uncertain publication can still be accepted after a refusal or a changed app 
 
 Named lifecycle commits use `replay: false`: entries from their stored commits and receipts are never sent separately.
 Custom `commit({ build })` may return null for success without a commit; `replay` defaults to true, and false has the same stored-commit scope.
-After installation, custom entries are ordinary ledger entries. Recovery withholds old-only `log`, `revoke`, `reset` and unattested `clock` entries,
+After installation, custom entries are ordinary ledger entries. Recovery withholds old-only `log`, `revoke`, `reset` and unattested `clock` entries, `left` entries and other devices' `leave` entries,
 without a notice; their original authorship disappears from history while known effects remain. Resupplying known log content does not restore that history.
 Attested clock entries and replayable ledger receipts keep their usual settlement behaviour.
 
 | Error reason | Action |
 | --- | --- |
+| `LAST_MEMBER_CANNOT_LEAVE` (`MLSErrors`) | Call `forget()` instead |
+| `LEAVE_ENTRY_INVALID` (`MLSErrors`) | A `leave` or `left` entry breaks the rules. Use `leave()` and `removeLeaving()` |
 | `GROUP_OPERATION_UNSUPPORTED` | Use a controller group |
 | `CONTROLLER_CHAINS_MISSING` | Configure `storage.resolveControllerChain` |
 | `CONTROLLER_LOG_MISSING` | Supply the log before retrying |
@@ -600,6 +602,17 @@ Attested clock entries and replayable ledger receipts keep their usual settlemen
 | `COMMIT_DENIED` | Choose a caller unaffected by the removal |
 
 Shared commit, hook, hub and stop errors follow the [usual commit outcomes](#errors).
+
+### Leaving
+
+`group.leave()` records that this device wants to leave. It stays a full member until another device calls `group.removeLeaving()`; the app decides when, nothing is removed automatically.
+`snapshot.leaving` lists the devices that want to leave, and `stateChanged` reports changes to it. A repeated `leave()` succeeds without a commit. The last member calls `forget()` instead.
+The wish survives a restart and a renewal. It also survives a recovery, unless the group recovers into a branch that never saw it. Inviting the device again closes it. Leaving takes away no management rights and no grants.
+
+A waiting call rejects when its request is lost. A stored request that is lost after a restart, or an open wish that is lost in a recovery, is reported once through `commitLost`: kind `leave` for `leave()`, `remove` for `removeLeaving()`. The app decides whether to ask again, and does so with these methods, never by sending `leave` tokens from `droppedTokens`.
+`admitCommit` gets the same kinds, so an app that decides by kind must allow `leave`.
+`forgotten(tx, groupID, last?)` gets the last snapshot in the same transaction, so that the app can update its records. `last` is missing when no state was stored.
+All members of a controller group must upgrade together before the first leave.
 
 ## Groups managed by their creator
 

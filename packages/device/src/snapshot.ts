@@ -1,8 +1,10 @@
 import { normalizeDID } from '@kokuin/token'
 import type { GroupHandle, GroupMember, GroupPermission, VerifiedLedgerEntry } from '@kumiai/mls'
+import { leavingOf } from '@kumiai/mls'
 import { type RecoverySnapshot, recoverySnapshotOf } from '@kumiai/mls-rpc'
 
 export type GroupSnapshot = RecoverySnapshot & {
+  leaving: Array<string>
   ownDID: string | null
   removedDIDs: Set<string>
 }
@@ -23,6 +25,7 @@ export function snapshotOf(handle: GroupHandle): GroupSnapshot {
   const snapshot = recoverySnapshotOf(handle)
   return {
     ...snapshot,
+    leaving: leavingOf({ registry: snapshot.registry, members: snapshot.members }),
     ownDID: snapshot.members.find((member) => member.leafIndex === handle.ownLeafIndex)?.id ?? null,
     removedDIDs: new Set(handle.removedDIDs),
   }
@@ -56,6 +59,8 @@ export function compareSnapshots({ before, after }: CompareSnapshotsParams): Sna
     before.epoch === after.epoch &&
     !ledgerChanged &&
     !rolesChanged &&
+    before.leaving.length === after.leaving.length &&
+    before.leaving.every((did, index) => did === after.leaving[index]) &&
     added.length === 0 &&
     removed.length === 0
   )

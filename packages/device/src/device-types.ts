@@ -54,7 +54,7 @@ export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
 }
 export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> &
   CommitHooks<TScope> & {
-    forgotten?(tx: TScope, groupID: string): Promise<void>
+    forgotten?(tx: TScope, groupID: string, last?: GroupSnapshot): Promise<void>
   }
 export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   presence?: PresenceProfile
@@ -213,6 +213,8 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   publishLog(params: PublishLogParams): Promise<void>
   attestTime(params?: AttestTimeParams): Promise<void>
   removeLapsed(params?: RemoveLapsedParams): Promise<void>
+  leave(): Promise<void>
+  removeLeaving(): Promise<void>
   tunnel<Tunnel extends ProtocolDefinition>(
     params: OpenTunnelRequest,
   ): Promise<ClientTransportOf<Tunnel>>

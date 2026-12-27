@@ -33,6 +33,7 @@ import { createDeviceJoins } from './joins.js'
 import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
+import type { GroupSnapshot } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
 import { checkRequestTimeout } from './timeout.js'
 import { createDeviceTunnelSlots } from './tunnel-limits.js'
@@ -80,8 +81,14 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
   }
+  const lastSnapshots = new Map<TScope, GroupSnapshot>()
   const registry = createDeviceGroupRegistry({
     ...params,
+    beforeDelete: (tx, last) => {
+      lastSnapshots.set(tx, last)
+      storage.onCommit(tx, () => lastSnapshots.delete(tx))
+      storage.onRollback(tx, () => lastSnapshots.delete(tx))
+    },
     onHubChange: (change): void => load.hubChanged(change),
     onUnconfirmedWrite: (groupID): void => {
       if (runtimes.has(groupID)) mover.wake(groupID)
@@ -255,8 +262,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           const records = (await storage.device(tx)).groups
           const record = await records.get(groupID)
           if (record == null) throw new GroupForgottenError()
-          await storage.clearMembership(tx, groupID)
           await registry.registry.deleteHandle({ groupID, scope: tx })
+          await storage.clearMembership(tx, groupID)
           if (
             !(await records.replace({
               ...record,
@@ -267,7 +274,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             }))
           )
             throw new GroupRecordConflictError(groupID)
-          await params.hooks?.forgotten?.(tx, groupID)
+          await params.hooks?.forgotten?.(tx, groupID, lastSnapshots.get(tx))
           storage.onCommit(tx, () => {
             load.update(groupID, { status: 'forgotten', hubChange: null })
             mover.drop(groupID, new GroupForgottenError({ interrupted: true }))

@@ -53,7 +53,7 @@ export class LeafBindingError extends CodedError {
 export type LeafLapsedReason = 'lapsed'
 
 export type RecoveryKnowledgeReason =
-  'revocation' | 'removal' | 'epoch-event' | 'attestation' | 'floor' | 'forked'
+  'leave' | 'revocation' | 'removal' | 'epoch-event' | 'attestation' | 'floor' | 'forked'
 
 export class RecoveryKnowledgeError extends Error {
   #reason: RecoveryKnowledgeReason
@@ -286,5 +286,35 @@ export class RemovedMemberError extends CodedError {
 
   get memberDID(): string {
     return this.#memberDID
+  }
+}
+
+export type LeaveEntryReason =
+  | 'controller-required'
+  | 'malformed'
+  | 'subject-mismatch'
+  | 'issuer-unbound'
+  | 'already-leaving'
+  | 'unknown-leave'
+  | 'closed-leave'
+  | 'transition-mismatch'
+
+export class LeaveEntryError extends CodedError {
+  #detail: LeaveEntryReason
+
+  constructor(reason: LeaveEntryReason, options?: ErrorOptions) {
+    super(
+      MLSErrors.params('LEAVE_ENTRY_INVALID', {
+        ...options,
+        message: `Invalid leave entry: ${reason}`,
+        data: { detail: reason },
+      }),
+    )
+    this.name = 'LeaveEntryError'
+    this.#detail = reason
+  }
+
+  get detail(): LeaveEntryReason {
+    return this.#detail
   }
 }

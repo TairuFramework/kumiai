@@ -50,7 +50,7 @@ import {
   stateRemoved,
 } from './engine/state-access.js'
 import { type TreeView, treeView } from './engine/tree.js'
-import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
+import { LeafBindingError, LeafLapsedError, LeaveEntryError, RevokeProofError } from './errors.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import { engineStateFor, type GroupHandle, registryAt } from './group-handle.js'
 import { decodeLedgerHead } from './head.js'
@@ -58,6 +58,7 @@ import { HISTORY_HORIZON, historySize } from './history.js'
 import { HUB_ENTRY_TYPE } from './hub-entry.js'
 import { assertHubEntrySignersRetained } from './hub-entry-signers.js'
 import type { MLSIdentity } from './identity.js'
+import { leavingOf, missingLeaveClosures } from './leaving.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { isEvidencedChild, verifyLifecycleProof } from './lifecycle-proof.js'
 import {
@@ -860,6 +861,13 @@ export async function prepareLifecycleGate(
           registry: group.registry,
           options,
         })
+  const leaving = new Set(leavingOf({ registry: group.registry, members: group.listMembers() }))
+  const leavingIndices = new Set(
+    group
+      .listMembers()
+      .filter(({ id }) => leaving.has(normalizeDID(id)))
+      .map(({ leafIndex }) => leafIndex),
+  )
   const lapsed = new Set<number>()
   if (controller != null) {
     for (let index = 0; index < before.leaves.length; index++) {
@@ -888,7 +896,11 @@ export async function prepareLifecycleGate(
     entries.length !==
       proofs.length +
         clocks.length +
-        entries.filter(({ entry }) => entry.type === HUB_ENTRY_TYPE).length
+        entries.filter(
+          ({ entry }) =>
+            entry.type === HUB_ENTRY_TYPE ||
+            (entry.type === DEVICE_ENTRY_TYPE && (entry.value as DeviceValue).op === 'left'),
+        ).length
   if (
     controller != null &&
     (proofs.length > 1 ||
@@ -985,6 +997,18 @@ export async function prepareLifecycleGate(
     }
   }
   const check = async (incoming: IncomingFacts): Promise<void> => {
+    if (
+      incoming.kind === 'commit' &&
+      missingLeaveClosures({
+        group,
+        change: incoming,
+        entries: entries.map((verified, index) => ({
+          verified,
+          entryID: params.entryIDs?.[index] ?? '',
+        })),
+      }).length > 0
+    )
+      throw new LeaveEntryError('transition-mismatch')
     const proposals = incoming.kind === 'commit' ? incoming.proposals : [incoming.proposal]
     if (incoming.kind === 'commit') incomingCommit = incoming
     const committerIndex =
@@ -1091,7 +1115,11 @@ export async function prepareLifecycleGate(
           const old = leafAt(before, target)
           const selfRemoval =
             proposalSender === target && (incoming.kind === 'proposal' || committerIndex !== target)
-          const authorised = proofs.length > 0 || lapsed.has(target) || selfRemoval
+          const authorised =
+            proofs.length > 0 ||
+            lapsed.has(target) ||
+            selfRemoval ||
+            (incoming.kind === 'commit' && leavingIndices.has(target))
           const replacement =
             controller == null ||
             authorised ||

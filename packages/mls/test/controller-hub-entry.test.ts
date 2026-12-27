@@ -26,6 +26,7 @@ import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { joinGroupExternal } from '../src/group-welcome.js'
 import { HUB_ENTRY_TYPE, type HubValue } from '../src/hub-entry.js'
 import { assertHubEntrySignersRetained } from '../src/hub-entry-signers.js'
+import { removeLeavingLeaves, requestLeave } from '../src/leaving.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { isManagementDevice } from '../src/manager-authority.js'
 import { managerEntries } from '../src/manager-entries.js'
@@ -692,4 +693,62 @@ test('failed receive and bootstrap persistence keep the preceding controller hub
   expect(pending.hub).toBeNull()
   await pending.bootstrapLedger({ tokens: result.newGroup.ledgerTokens })
   expect(pending.hub).toEqual(HUB)
+})
+
+test('leave and a hub entry retain the manager signer and later left keeps the hub', async () => {
+  const f = await world()
+  const signer = f.receivers[0]
+  if (signer == null) throw new Error('Missing signer')
+  const leave = await requestLeave({ group: signer, identity: f.first.identity })
+  if (leave == null) throw new Error('Missing leave')
+  const wish = leave.newGroup.ledgerTokens.at(-1)
+  if (wish == null) throw new Error('Missing wish')
+  const hub = await hubToken({ group: signer, identity: f.first.identity })
+  publish(f.tokens, [wish, hub])
+  const built = await commitLedgerEntries({
+    group: signer,
+    identity: f.first.identity,
+    tokens: [wish, hub],
+  })
+  await f.group.processMessage({ message: built.commitMessage })
+  const other = f.receivers[1]
+  if (other == null) throw new Error('Missing receiver')
+  await other.processMessage({ message: built.commitMessage })
+  expect(other.hub).toEqual(HUB)
+  const removed = await removeLeavingLeaves({ group: f.group, identity: f.identity })
+  if (removed.result == null) throw new Error('Missing removal')
+  publish(f.tokens, removed.result.newGroup.ledgerTokens)
+  await other.processMessage({ message: removed.result.commitMessage })
+  expect(other.hub).toEqual(HUB)
+  expect(other.findMemberLeafIndex(f.first.identity.id)).toBeUndefined()
+})
+
+test('every receiver refuses removal of a leaving fresh hub signer', async () => {
+  const f = await world()
+  const signer = f.receivers[0]
+  const other = f.receivers[1]
+  if (signer == null || other == null) throw new Error('Missing receivers')
+  const leave = await requestLeave({ group: signer, identity: f.first.identity })
+  if (leave == null) throw new Error('Missing leave')
+  publish(f.tokens, leave.newGroup.ledgerTokens)
+  await f.group.processMessage({ message: leave.commitMessage })
+  await other.processMessage({ message: leave.commitMessage })
+  const removed = f.group.findMemberLeafIndex(f.first.identity.id)
+  const wish = [...f.group.registry.leaves.keys()][0]
+  if (removed == null || wish == null) throw new Error('Missing wish')
+  const left = await signLedgerEntry({
+    identity: f.identity,
+    entry: {
+      groupID: f.group.groupID,
+      type: DEVICE_ENTRY_TYPE,
+      subject: f.first.identity.id,
+      value: { op: 'left', leave: wish },
+    },
+  })
+  f.receivers[0] = leave.newGroup
+  await assertRefused({
+    f,
+    tokens: [await hubToken({ group: f.group, identity: f.first.identity }), left],
+    proposals: [{ kind: 'remove', removed }],
+  })
 })

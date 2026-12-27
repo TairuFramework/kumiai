@@ -4,7 +4,7 @@ import type { GroupAnchor } from './anchor.js'
 import type { TokenLookup } from './capability-tokens.js'
 import { checkCreatorRule } from './creator-rule.js'
 import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
-import { RevokeProofError } from './errors.js'
+import { LeaveEntryError, RevokeProofError } from './errors.js'
 import type { FoldInput } from './fold.js'
 import { checkHubEntry, HUB_ENTRY_TYPE, type HubValue } from './hub-entry.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -38,7 +38,7 @@ export type EnvelopeFoldResult =
       removed: ReadonlySet<string>
       surfaced: Array<VerifiedLedgerEntry>
     }
-  | { ok: false; reason: string; entryID: string; error?: RevokeProofError }
+  | { ok: false; reason: string; entryID: string; error?: RevokeProofError | LeaveEntryError }
 
 export const GROUP_TYPE_PREFIX = 'kumiai.'
 
@@ -66,6 +66,7 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
   const { anchor, baseRoster, baseRegistry, entries, groupID, context, crypto } = params
   let workingRoster: RosterState = { roles: new Map(baseRoster.roles) }
   let workingRegistry: DeviceRegistry = {
+    leaves: new Map(baseRegistry.leaves),
     devices: new Map(baseRegistry.devices),
     controllers: new Map(baseRegistry.controllers),
   }
@@ -76,7 +77,11 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
 
   for (const { verified, entryID } of entries) {
     const { entry, issuer } = verified
-    if (anchor.controller != null && entry.type === HUB_ENTRY_TYPE) {
+    if (
+      anchor.controller != null &&
+      (entry.type === HUB_ENTRY_TYPE ||
+        (entry.type === DEVICE_ENTRY_TYPE && (entry.value as DeviceValue)?.op === 'leave'))
+    ) {
       if (seen.has(entryID)) continue
       seen.add(entryID)
     }
@@ -115,13 +120,23 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
 
     if (entry.type === DEVICE_ENTRY_TYPE) {
       if (!isDeviceValue(entry.value)) {
-        return { ok: false, reason: 'malformed kumiai.device value', entryID }
+        const op = (entry.value as DeviceValue | null)?.op
+        return {
+          ok: false,
+          reason: 'malformed kumiai.device value',
+          entryID,
+          ...(op === 'leave' || op === 'left' ? { error: new LeaveEntryError('malformed') } : {}),
+        }
       }
       const value: DeviceValue = entry.value
       if (
         context != null
           ? !isLifecycleDeviceValue(value)
-          : value.op === 'reset' || value.op === 'clock' || value.proof !== undefined
+          : value.op === 'leave' ||
+            value.op === 'left' ||
+            value.op === 'reset' ||
+            value.op === 'clock' ||
+            value.proof !== undefined
       ) {
         return { ok: false, reason: 'device operation is not allowed in this group', entryID }
       }
@@ -130,6 +145,7 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
           tokens: params.tokens,
           verified: { issuer, entry: { ...entry, value } },
           state: workingRegistry,
+          entryID,
           controllerID: context?.controllerID,
           options: { crypto, yield: params.yield, controllerHeadCache: params.controllerHeadCache },
         })
@@ -138,7 +154,9 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
           ok: false,
           reason: 'invalid lifecycle proof',
           entryID,
-          ...(error instanceof RevokeProofError ? { error } : {}),
+          ...(error instanceof RevokeProofError || error instanceof LeaveEntryError
+            ? { error }
+            : {}),
         }
       }
       continue

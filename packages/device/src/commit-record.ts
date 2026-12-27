@@ -18,6 +18,7 @@ export type DeviceCommitRecord = {
   bodies?: Array<string>
   replay?: boolean
   lifecycle?: boolean
+  operation?: 'leave'
   removal?: DeviceRemovalRequest
   reset?: DeviceResetRequest
   renewal?: DeviceRenewal & { replaces?: string }
@@ -53,6 +54,7 @@ const commitRecordSchema = {
     bodies: stringsSchema,
     replay: { type: 'boolean' },
     lifecycle: { type: 'boolean' },
+    operation: { const: 'leave' },
     removal: {
       type: 'object',
       properties: {
@@ -186,9 +188,17 @@ const validateCommitRecord = createValidator<typeof commitRecordSchema, StoredCo
 export function decodeCommitRecord(blob: Uint8Array): DeviceCommitRecord {
   try {
     const value = asType(validateCommitRecord, parse(toUTF(blob)))
+    if (
+      value.operation != null &&
+      (value.kind !== 'ledger' || value.lifecycle !== true || value.replay !== false)
+    )
+      throw DeviceErrors.create('COMMIT_RECORD_UNREADABLE', {
+        message: 'Invalid leave operation marker',
+      })
     const candidate = value.candidate
     return {
       kind: value.kind,
+      ...(value.operation === undefined ? {} : { operation: value.operation }),
       ...(value.bodies === undefined ? {} : { bodies: value.bodies }),
       ...(value.removal === undefined ? {} : { removal: value.removal }),
       ...(value.reset === undefined ? {} : { reset: value.reset }),

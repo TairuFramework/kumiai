@@ -9,6 +9,8 @@ import {
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import type { SignedHubStatement } from '@kumiai/hub-chain'
+import { toB64U } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 import type { Now } from '@sozai/runtime'
 
 import { type TokenLookup, tokenSetOf } from './capability-tokens.js'
@@ -30,6 +32,7 @@ import type { EngineState } from './engine/state.js'
 import { hasPendingProposals, stateLeaf } from './engine/state-access.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { foldEnvelope } from './envelope-fold.js'
+import { MLSErrors } from './error-registry.js'
 import { LeafBindingError, RevokeProofError, type RevokeProofReason } from './errors.js'
 import { commitWithEntries } from './group-commit.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -37,6 +40,7 @@ import type { DeviceWriteResult } from './group-device.js'
 import { deriveGroup, engineStateFor, type GroupHandle, mutexFor } from './group-handle.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
 import { type AuthorityIdentity, assertGroupAuthority } from './identity.js'
+import { assertLeaveHistory, leavingOf } from './leaving.js'
 import {
   ledgerEntryDigest,
   signLedgerEntry,
@@ -870,6 +874,65 @@ export async function revokeWithProof({
       if (error instanceof LeafBindingError && error.detail === 'history-horizon')
         return { status: 'not-provable', reason: 'too-large' }
       throw error
+    }
+  })
+}
+
+export type RequestLeaveParams = YieldOptions & { group: GroupHandle; identity: AuthorityIdentity }
+
+export async function requestLeave({
+  group,
+  identity,
+  ...options
+}: RequestLeaveParams): Promise<DeviceWriteResult | null> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
+  return mutexFor(group).run(async () => {
+    const head = assertLeaveHistory(group)
+    const did = normalizeDID(group.credential.id)
+    if (group.listMembers().length === 1)
+      throw new CodedError(MLSErrors.params('LAST_MEMBER_CANNOT_LEAVE'))
+    if ([...group.registry.leaves.values()].some((record) => record.did === did && !record.closed))
+      return null
+    const token = await signLedgerEntry({
+      identity,
+      yield: options.yield,
+      entry: {
+        type: DEVICE_ENTRY_TYPE,
+        groupID: group.groupID,
+        subject: did,
+        value: { op: 'leave' },
+        ord: toB64U(head.head),
+      },
+    })
+    return buildResult({ group, identity, proposals: [], tokens: [token], ...options })
+  })
+}
+
+export type RemoveLeavingLeavesParams = YieldOptions & {
+  group: GroupHandle
+  identity: AuthorityIdentity
+}
+export type RemoveLeavingLeavesResult = { removed: Array<string>; result?: DeviceWriteResult }
+
+export async function removeLeavingLeaves({
+  group,
+  identity,
+  ...options
+}: RemoveLeavingLeavesParams): Promise<RemoveLeavingLeavesResult> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
+  return mutexFor(group).run(async () => {
+    assertLeaveHistory(group)
+    const removed = leavingOf({ registry: group.registry, members: group.listMembers() }).filter(
+      (did) => did !== normalizeDID(group.credential.id),
+    )
+    if (removed.length === 0) return { removed }
+    const proposals = group
+      .listMembers()
+      .filter(({ id }) => removed.includes(normalizeDID(id)))
+      .map(({ leafIndex }) => removeProposal(leafIndex))
+    return {
+      removed,
+      result: await buildResult({ group, identity, proposals, tokens: [], ...options }),
     }
   })
 }
