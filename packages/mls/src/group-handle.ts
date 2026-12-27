@@ -104,6 +104,7 @@ import { MLSErrors } from './error-registry.js'
 import {
   LeafBindingError,
   LeafLapsedError,
+  LeaveEntryError,
   RevokeProofError,
   StandaloneProposalRefusedError,
 } from './errors.js'
@@ -345,7 +346,7 @@ type RejectedCommit = { proposals: Array<IncomingProposal>; senderLeafIndex?: nu
 
 type CommitCapture = {
   rejected?: RejectedCommit
-  proofError?: RevokeProofError
+  proofError?: RevokeProofError | LeaveEntryError
   bindingError?: LeafBindingError
   ruleError?: Error
   reason?: CommitRejectionReason
@@ -1773,7 +1774,8 @@ export class GroupHandle {
       if (error instanceof ControllerHeadUnavailableError) throw error
       precomputedReject = true
       capture.reason = rejectionReason(error)
-      if (error instanceof RevokeProofError) capture.proofError = error
+      if (error instanceof RevokeProofError || error instanceof LeaveEntryError)
+        capture.proofError = error
       if (error instanceof LeafBindingError) capture.bindingError = error
     }
     let judged: IncomingFacts | undefined
@@ -1821,7 +1823,8 @@ export class GroupHandle {
       if (gateRejection != null) {
         const { error } = gateRejection
         capture.reason = rejectionReason(error)
-        if (error instanceof RevokeProofError) capture.proofError = error
+        if (error instanceof RevokeProofError || error instanceof LeaveEntryError)
+          capture.proofError = error
         if (error instanceof LeafBindingError) capture.bindingError = error
         return 'reject'
       }

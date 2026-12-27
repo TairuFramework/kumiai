@@ -66,6 +66,7 @@ import {
   HUB_CONTROLLER_EXTENSION_TYPE,
 } from './hub-controller.js'
 import { type AuthorityIdentity, assertGroupAuthority } from './identity.js'
+import { closingLeaveEntries } from './leaving.js'
 import {
   ledgerEntryDigest,
   signLedgerEntry,
@@ -288,6 +289,23 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     if (verified == null) {
       throw new Error('cannot enact a ledger entry whose signature does not verify')
     }
+    inputs.push({ verified, entryID: ledgerEntryDigest(token) })
+  }
+  const membershipChange = commitFacts({
+    state: stateWithPending(params.commitState ?? engineStateFor(group), params.pendingState),
+    proposals: extraProposals,
+  })
+  if (membershipChange.kind !== 'commit') throw new Error('Expected commit facts')
+  for (const token of await closingLeaveEntries({
+    group,
+    identity,
+    entries: inputs,
+    change: membershipChange,
+    yield: params.yield,
+  })) {
+    const verified = await verifyLedgerEntry({ token, crypto: group.crypto, yield: params.yield })
+    if (verified == null) throw new Error('Invalid authored leave closure')
+    enacted.push(token)
     inputs.push({ verified, entryID: ledgerEntryDigest(token) })
   }
   const foldEntries = async () =>

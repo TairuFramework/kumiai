@@ -287,6 +287,10 @@ The rule applies to every binding form, including controller grants, holder evid
 
 `removeLapsedLeaves({ group, identity, dids? })` optionally selects normalised DIDs and always keeps the caller. An empty selection or no lapsed target produces no commit. Expiry still uses attested tree time.
 
+For hosts using `mls` directly, `requestLeave({ group, identity })` records the caller's wish to leave a controller group. It returns `null` when the wish is already open and refuses a sole member; that member must forget its local group instead. `leavingOf({ registry, members })` lists current leavers. Gather missing ledger bodies before interpreting that list. A wish survives renewal, restart and external recovery, and leaves messaging and management authority unchanged.
+
+The host chooses when another member calls `removeLeavingLeaves({ group, identity })`. It removes current leavers except the caller and returns no commit when there are none. Without that call, the leaver remains a member. Every ordinary Remove or Add affecting an open wish carries an automatic `left` closure. Re-inviting a leaver can reuse its binding and closes its old wish. Receivers require the matching transition and the bound committer's signature; a new wish must come from its own committer. Later joins and restores check authenticated ledger order and references, but the ledger alone cannot prove historical MLS transitions. Publish the returned commit and adopt its `newGroup` through the usual host persistence path.
+
 The [lifecycle reference](../../docs/reference/mls-lifecycle.md) defines binding, proof, time and recovery contracts.
 
 ## External rejoin (stale device recovery)

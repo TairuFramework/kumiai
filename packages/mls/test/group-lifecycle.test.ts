@@ -15,7 +15,7 @@ import type { MultiKeyIdentity } from '@kokuin/token'
 import { encodePublicKey } from '@kokuin/token'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { mintTrustedGrant } from '../src/capability.js'
+import { mintLeafCapability, mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
 import { commitInvite, createInvite } from '../src/group-commit.js'
@@ -31,13 +31,17 @@ import {
 } from '../src/group-lifecycle.js'
 import { joinGroupExternal, processWelcome } from '../src/group-welcome.js'
 import { controllerLogSize, HISTORY_HORIZON, historySize } from '../src/history.js'
+import { removeLeavingLeaves, requestLeave } from '../src/leaving.js'
 import { isLapsed, leafAt, treeTime } from '../src/lifecycle.js'
 import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
+import { isManagementDevice } from '../src/manager-authority.js'
 import { revocationOf } from '../src/registry.js'
+import { isRemovedManager } from '../src/removed-manager.js'
 import {
   fixtureCarriedTokens,
   fixtureOptions,
   rememberRawToken,
+  rememberToken,
 } from './fixtures/capability-tokens.js'
 import { revokeChain, rotateChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
@@ -1545,4 +1549,127 @@ test('removing an attestor keeps tree time', async () => {
     message: built.result.commitMessage,
   })
   expect(second.newGroup.registry).toEqual(built.result.newGroup.registry)
+})
+
+test('lapse removal closes a wish', async () => {
+  const { group, identity, tokens } = await pipelineGroup()
+  const bob = await agent(51)
+  const peer = await lowLevelWelcome({
+    group,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp: 110 }),
+  })
+  const wish = await requestLeave({ group: peer.joined, identity: bob })
+  if (wish == null) throw new Error('Missing wish')
+  rememberClocks(wish.newGroup, tokens)
+  await peer.author.processMessage({ message: wish.commitMessage })
+  const renewed = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      group: peer.author,
+      binding: await timedBinding({ identity, iat: 150, exp: 250 }),
+    }),
+  )
+  const removed = await removeLapsedLeaves({ group: renewed.newGroup, identity })
+  expect([...(removed.result?.newGroup.registry.leaves.values() ?? [])]).toEqual([
+    { did: bob.id, closed: true },
+  ])
+})
+
+test.each(['revoke', 'reset'] as const)(
+  '%s closes affected wishes with exact proof removals',
+  async (op) => {
+    const { group, identity, tokens } = await pipelineGroup()
+    const bob = await agent(51)
+    const peer = await lowLevelWelcome({
+      group,
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 190 }),
+    })
+    const wish = await requestLeave({ group: peer.joined, identity: bob })
+    if (wish == null) throw new Error('Missing wish')
+    rememberClocks(wish.newGroup, tokens)
+    await peer.author.processMessage({ message: wish.commitMessage })
+    const next =
+      op === 'reset'
+        ? await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
+        : await revoke([inception], bob.id)
+    let author = peer.author
+    if (op === 'reset') {
+      author = (
+        await renewLeaf(
+          fixtureOptions({
+            now: Date.now,
+            group: author,
+            identity,
+            binding: await timedBinding({
+              identity,
+              iat: 150,
+              exp: 250,
+              prefix: [inception, next],
+            }),
+          }),
+        )
+      ).newGroup
+    }
+    const built = await revokeWithProof({
+      group: author,
+      identity,
+      ...(op === 'reset'
+        ? { reset: true, log: asControllerLog([inception, next]) }
+        : { deny: [bob.id], log: asControllerLog([inception, next]) }),
+    })
+    if (built.status !== 'built') throw new Error(`Missing proof: ${built.status}`)
+    expect([...built.result.newGroup.registry.leaves.values()]).toEqual([
+      { did: bob.id, closed: true },
+    ])
+    expect(built.result.newGroup.listMembers().map(({ id }) => id)).toEqual([identity.id])
+    expect(
+      built.result.newGroup.ledger.some(
+        ({ verified }) => (verified.entry.value as { op?: string }).op === 'left',
+      ),
+    ).toBe(true)
+  },
+)
+
+test('removing a manager by leave preserves authority, dependants and tree time', async () => {
+  const f = await clockGroup(2)
+  const child = await agent(83)
+  const capability = await mintLeafCapability({
+    now: () => 100_000,
+    signer: f.a.identity,
+    controllerID: f.did,
+    audience: child.id,
+    leafKey: child.writeKey.publicKey,
+    exp: 1000,
+    member: { add: f.a.add, g: 0 },
+  })
+  const peer = await belowGateWelcome({
+    group: f.group,
+    identity: child,
+    binding: {
+      id: f.did,
+      head: fixtureHead(f.log.chain),
+      capabilityDigest: rememberToken(capability),
+    },
+  })
+  const wish = await requestLeave({ group: peer.author, identity: f.a.identity })
+  if (wish == null) throw new Error('Missing wish')
+  rememberClocks(wish.newGroup, f.tokens)
+  await peer.joined.processMessage({ message: wish.commitMessage })
+  const before = await treeTime({ group: peer.joined, controllerID: f.did })
+  const removed = await removeLeavingLeaves({ group: peer.joined, identity: child })
+  if (removed.result == null) throw new Error('Missing removal')
+  const after = removed.result.newGroup
+  expect(after.listMembers().map(({ id }) => id)).toEqual([child.id])
+  expect(
+    await isManagementDevice({ registry: after.registry, controller: f.did, did: f.a.did }),
+  ).toBe(true)
+  expect(
+    await isRemovedManager({ registry: after.registry, controller: f.did, did: f.a.did }),
+  ).toBe(false)
+  expect(after.registry.controllers.get(f.did)?.removedMembers.size).toBe(0)
+  expect(await treeTime({ group: after, controllerID: f.did })).toBeGreaterThanOrEqual(before)
+  await expect(after.encrypt({ plaintext: new Uint8Array([1]) })).resolves.toBeDefined()
 })

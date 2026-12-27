@@ -26,10 +26,11 @@ import {
   createControllerHeadCache,
   resolveControllerHead,
 } from './embedded-resolver.js'
-import { RecoveryKnowledgeError, RevokeProofError } from './errors.js'
+import { LeaveEntryError, RecoveryKnowledgeError, RevokeProofError } from './errors.js'
 import type { FoldDrop, FoldInput } from './fold.js'
 import type { GroupHandle } from './group-handle.js'
 import { checkHubEntry, HUB_ENTRY_TYPE, type HubValue } from './hub-entry.js'
+import { applyLeaveEntry, isLeaveValue, type LeaveRecord } from './leaving.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { authenticateLifecycleProof } from './lifecycle-proof.js'
 import {
@@ -53,10 +54,21 @@ import type { YieldOptions } from './types.js'
 export const DEVICE_ENTRY_TYPE = 'kumiai.device'
 
 export type DeviceOp =
-  'register' | 'add' | 'revoke' | 'label' | 'beacon' | 'reset' | 'clock' | 'log' | 'seed'
+  | 'register'
+  | 'add'
+  | 'revoke'
+  | 'label'
+  | 'beacon'
+  | 'reset'
+  | 'clock'
+  | 'log'
+  | 'seed'
+  | 'leave'
+  | 'left'
 
 export type DeviceValue = {
   op: DeviceOp
+  leave?: string
   controller?: string
   label?: string
   capability?: string
@@ -112,17 +124,19 @@ export function controllerProjection(): ControllerProjection {
 export type ControllerBeacon = { logLength: number; headDigest: string }
 
 export type DeviceRegistry = {
+  leaves: ReadonlyMap<string, LeaveRecord>
   devices: ReadonlyMap<string, DeviceRecord>
   controllers: ReadonlyMap<string, ControllerProjection>
 }
 
 export function registrySeed(): DeviceRegistry {
-  return { devices: new Map(), controllers: new Map() }
+  return { devices: new Map(), controllers: new Map(), leaves: new Map() }
 }
 
 export function isDeviceValue(value: unknown): value is DeviceValue {
   if (value == null || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
+  if (v.op === 'leave' || v.op === 'left') return isLeaveValue(value)
   if (
     v.op !== 'register' &&
     v.op !== 'add' &&
@@ -243,8 +257,10 @@ export function isDeviceValue(value: unknown): value is DeviceValue {
 }
 
 export function isLifecycleDeviceValue(value: DeviceValue): boolean {
-  if (!isDeviceValue(value)) return false
+  if (!isDeviceValue(value) || ('leave' in value && value.op !== 'left')) return false
   return (
+    value.op === 'leave' ||
+    value.op === 'left' ||
     value.op === 'beacon' ||
     value.op === 'clock' ||
     value.op === 'log' ||
@@ -261,6 +277,7 @@ export type RegistryApplyParams = {
   verified: VerifiedLedgerEntry<DeviceValue>
   state: DeviceRegistry
   controllerID?: string
+  entryID?: string
   options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
@@ -269,6 +286,7 @@ export async function registryApply({
   verified,
   state,
   controllerID,
+  entryID,
   options,
 }: RegistryApplyParams): Promise<DeviceRegistry> {
   options = {
@@ -277,6 +295,16 @@ export async function registryApply({
   }
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
+  if (value.op === 'leave' || value.op === 'left') {
+    if (controllerID == null) throw new LeaveEntryError('controller-required')
+    if (entryID == null || !isLeaveValue(value)) throw new LeaveEntryError('malformed')
+    return applyLeaveEntry({
+      registry: state,
+      controller: controllerID,
+      verified: { ...verified, entry: { ...verified.entry, value } },
+      entryID,
+    })
+  }
   const devices = new Map(state.devices)
   const controllers = new Map(state.controllers)
   const existing = devices.get(subject)
@@ -404,13 +432,13 @@ export async function registryApply({
         if (index != null) devices.set(did, { ...held, proofRef: { chainIndex: index } })
       }
     }
-    return { devices, controllers }
+    return { devices, controllers, leaves: state.leaves }
   }
   switch (value.op) {
     case 'register':
     case 'add': {
       if (existing?.status === 'revoked' && !isResetOnly(existing)) {
-        return { devices, controllers }
+        return { devices, controllers, leaves: state.leaves }
       }
       const controller = normalizeDID(value.controller as string)
       devices.set(subject, {
@@ -422,26 +450,26 @@ export async function registryApply({
             ? { label: existing.label }
             : {}),
       })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
     case 'revoke': {
-      if (existing == null) return { devices, controllers }
+      if (existing == null) return { devices, controllers, leaves: state.leaves }
       const { reason: _reason, ...terminal } = existing
       devices.set(subject, { ...terminal, status: 'revoked' })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
     case 'reset':
     case 'clock':
     case 'log':
     case 'seed':
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     case 'label': {
-      if (existing == null) return { devices, controllers }
+      if (existing == null) return { devices, controllers, leaves: state.leaves }
       devices.set(subject, {
         ...existing,
         ...(value.label !== undefined ? { label: value.label } : {}),
       })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
     case 'beacon': {
       const previous = controllers.get(subject) ?? controllerProjection()
@@ -449,7 +477,7 @@ export async function registryApply({
         ...previous,
         beacon: { logLength: value.logLength as number, headDigest: value.headDigest as string },
       })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
   }
 }
@@ -565,6 +593,11 @@ export async function assertRetainsKnownEffects({
   candidate,
   ...options
 }: AssertRetainsKnownEffectsParams): Promise<void> {
+  for (const [entryID, record] of known.leaves) {
+    const retained = candidate.leaves.get(entryID)
+    if (retained?.did !== record.did || (record.closed && !retained.closed))
+      throw new RecoveryKnowledgeError('leave')
+  }
   options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   const held = known.controllers.get(did)
@@ -678,6 +711,7 @@ export async function registryForLog({
   })
   return {
     devices,
+    leaves: new Map(),
     controllers: new Map([[normalizeDID(controller), projection]]),
   }
 }
@@ -779,7 +813,11 @@ export async function foldControl({
   const seenHubs = new Set<string>()
   for (const [position, { verified, entryID }] of entries.entries()) {
     const { entry, issuer } = verified
-    if (anchor.controller != null && entry.type === HUB_ENTRY_TYPE) {
+    if (
+      anchor.controller != null &&
+      (entry.type === HUB_ENTRY_TYPE ||
+        (entry.type === DEVICE_ENTRY_TYPE && (entry.value as DeviceValue)?.op === 'leave'))
+    ) {
       if (seenHubs.has(entryID)) continue
       seenHubs.add(entryID)
     }
@@ -824,6 +862,7 @@ export async function foldControl({
           tokens,
           verified: { issuer, entry: { ...entry, value: entry.value } },
           state: registry,
+          entryID,
           controllerID: anchor.controller,
           options,
         })
