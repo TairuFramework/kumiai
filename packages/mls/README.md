@@ -64,27 +64,38 @@ Mutating returned maps, sets, proposal arrays or extension bytes does not change
 
 Use `MLSErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
 
-`readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID` and `treeHash` bytes, plus a bigint `epoch`.
-It decodes v3 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
+`readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID`, `treeHash` and `recoveryReceipts` bytes, plus a bigint `epoch`.
+It decodes v4 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
 
 `mergeReceiveState(durable, volatile)` merges receive ratchets for the same member, group, epoch and tree hash.
 Differences throw `GroupStateMismatchError`, as does a reservation ahead of its own side's handshake ratchet.
-The durable credential and ledger pass through unchanged.
+The durable credential, ledger and recovery receipts pass through unchanged.
 Reservation evidence is monotonic: a consumed reservation never reverts to unconsumed.
 The higher reservation generation wins, and equal generations combine consumed status.
 Stale-epoch reservations and reservations behind the merged handshake ratchet are dropped.
 
-`encodeClientState` and `decodeClientState` support only format v3. Other versions throw an unsupported-version error.
-Malformed or truncated v3 blobs return `undefined`, as does empty input.
+`encodeClientState` and `decodeClientState` support only format v4. Other versions throw an unsupported-version error.
+Malformed or truncated v4 blobs return `undefined`, as does empty input.
 There is no migration path from another client-state format.
 
-The layout is a version byte (`3`), flags byte (`0` or `1`), optional reservation, and body.
-Flag `1` includes a uint64 epoch, uint32 generation, and consumed byte (`0` or `1`).
+The layout is a version byte (`4`), uint16 engine ID, uint16 engine format, flags byte, optional reservation, optional receipts, and body.
+Bit 0 includes a uint64 epoch, uint32 generation, and consumed byte (`0` or `1`). Bit 1 includes a count byte (1 to 16) and that many 32-byte receipts. Other bits, duplicate receipts and truncated lists are invalid; an empty list leaves bit 1 unset.
 The ts-mls body has a uint32 byte length and a 64,000,000-byte decoding limit.
 All integers are big-endian. Invalid flags, consumed bytes, or trailing bytes make the blob malformed.
 Decoding copies the body so ratcheting cannot zero secrets in stored bytes.
 Decoding requires the body's canonical re-encoding to match its stored bytes.
 `encodeClientState` throws `ClientStateReservationError` unless the reservation epoch is a uint64 bigint and its generation a uint32 integer.
+
+`recoveryReceipts` returns copied recovery commit digests, newest first. In stored state they record the newest 16 installed
+recoveries. Encoding rejects longer lists, digests that are not 32 bytes and duplicates. An external join starts with
+its own commit digest, also returned by `joinReceipt`. At installation, `retainRecoveryReceipts(held)` keeps its own join
+receipt followed by the stored row's receipts, trimmed to 16; each call recomputes from `held`. A non-recovery handle takes
+exactly the held list. The host stores it with the state in one save. Commits, sends, staged opens, clone and restore keep
+receipts; deletion removes them. After 16 further recoveries, an older install cannot be distinguished from an attempt that
+never installed. Retrying its entries does not guarantee a single application effect for raw hosts.
+
+Recovery requests can carry the optional signed field `asksEveryone: true`. It asks online helpers to reply even when
+another helper answered first, for recovery after an unusable reply.
 
 ## Capabilities
 

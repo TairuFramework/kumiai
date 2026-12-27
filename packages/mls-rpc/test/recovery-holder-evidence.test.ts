@@ -341,10 +341,13 @@ test('recovery binding state carries a membership binding', async () => {
       controller: binding,
       capabilityTokens: [],
     })
-    const pending = await state.join(group, {
-      groupInfo: new Uint8Array(),
-      ledger: [],
-      signer: identity.id,
+    const pending = await state.join({
+      group: group,
+      reply: {
+        groupInfo: new Uint8Array(),
+        ledger: [],
+        signer: identity.id,
+      },
     })
     if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
     pending.markBindingUnusable()

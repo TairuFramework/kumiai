@@ -423,6 +423,7 @@ export function createDeviceGroupRegistry<TScope>(
         entrySlot: options?.entrySlot,
         initialEpoch: registry.groupEpoch(groupID) ?? 0,
         precondition: options?.precondition,
+        settlesAdoption: true,
         adoptHandle: ({ handle, guard, precondition }) =>
           install({
             input: { groupID, handle, guard, precondition },

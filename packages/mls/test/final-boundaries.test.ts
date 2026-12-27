@@ -42,6 +42,7 @@ test('restore refuses a reservation without its own handshake leaf', async () =>
   const state = structuredClone(engineState(group))
   delete state.secretTree.leafNodes[state.privatePath.leafIndex * 2]
   const bytes = encodeEnvelope({
+    recoveryReceipts: [],
     state: state as EngineState,
     reservation: { epoch: group.epoch, generation: 0, consumed: false },
   })

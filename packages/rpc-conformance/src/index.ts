@@ -68,9 +68,11 @@ export type {
   ConformanceGroupMLSOpenRecoveryVerdictParams,
   ConformanceGroupMLSOpenSealedLedgerParams,
   ConformanceGroupMLSProcessCommitParams,
+  ConformanceGroupMLSRecoveryInstallStateParams,
   ConformanceGroupMLSSealRecoveryVerdictParams,
   ConformanceHubAnchorKeys,
   ConformanceMLSGroupSealVerdictPayloadParams,
+  ConformanceRecoveryInstallState,
   GroupMLSConformanceParamsCreateGroupParams,
 } from './group-mls.js'
 export {

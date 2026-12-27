@@ -127,6 +127,26 @@ export type GroupCryptoParams = {
   }
 }
 
+export async function exportSecretForHandle({
+  handle,
+  label,
+  length = SECRET_LENGTH,
+  entryLabel = ENTRY_SEAL_LABEL,
+}: {
+  handle: GroupHandle
+  label: string
+  length?: number
+  entryLabel?: string
+}): Promise<{ secret: Uint8Array; epoch: number }> {
+  assertExportLabel(label)
+  if (label === entryLabel)
+    throw new Error(`exportSecret: label '${label}' is reserved for the ledger-entry seal`)
+  return {
+    secret: await handle.exportSecret({ label, context: EXPORT_CONTEXT, length }),
+    epoch: Number(handle.epoch),
+  }
+}
+
 export function createGroupCrypto(
   params: GroupCryptoParams & { pending: NonNullable<GroupCryptoParams['pending']> },
 ): GroupCrypto & { pending: PendingAppFrames }
@@ -148,16 +168,11 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
         signHubDelegationForHandle({ handle, chainID, delegateKey, requesterDID, notAfter, nonce }),
       ),
     epoch: () => access.epoch(),
-    exportSecret: ({ label, length = SECRET_LENGTH }) => {
+    exportSecret: ({ label, length }) => {
       assertExportLabel(label)
-
-      if (label === entryLabel) {
+      if (label === entryLabel)
         throw new Error(`exportSecret: label '${label}' is reserved for the ledger-entry seal`)
-      }
-      return access.read(async (group) => ({
-        secret: await group.exportSecret({ label, context: EXPORT_CONTEXT, length }),
-        epoch: Number(group.epoch),
-      }))
+      return access.read((handle) => exportSecretForHandle({ handle, label, length, entryLabel }))
     },
     wrap: ({ bytes, aad }) => access.encrypt({ plaintext: bytes, aad }),
     sealEntries: async (bytes) => {

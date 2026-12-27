@@ -297,7 +297,7 @@ describe('a final refusal with a hub anchor', { concurrent: false }, () => {
     },
   )
 
-  test.each(['get', 'fingerprint', 'slot'] as const)(
+  test.each(['get', 'receipt', 'slot'] as const)(
     'a start that settles a refused recovery is tried again after a failed %s',
     async (step) => {
       const f = await refusedPeers()
@@ -313,8 +313,8 @@ describe('a final refusal with a hub anchor', { concurrent: false }, () => {
       if (step === 'slot')
         vi.spyOn(anchorStore, 'save').mockRejectedValueOnce(new Error(storageError))
       const { mls } = await s.restart()
-      const readKey = vi.spyOn(mls, 'confirmationKey')
-      if (step === 'fingerprint') readKey.mockRejectedValueOnce(new Error(storageError))
+      const readKey = vi.spyOn(mls, 'recoveryInstallState')
+      if (step === 'receipt') readKey.mockRejectedValueOnce(new Error(storageError))
       expect(await canSend(s.alice)).toBe(false)
       expect((await anchorStore.load())?.pending).toEqual(pending)
       expect(f.record()?.abandoned).toBe(false)

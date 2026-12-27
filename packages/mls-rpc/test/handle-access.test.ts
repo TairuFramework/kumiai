@@ -23,6 +23,7 @@ test('admission stays synchronous at the old epoch through awaited adoption', as
       expect(confirm).not.toHaveBeenCalled()
     },
   })
+  expect(access.settlesReplace).toBeUndefined()
   const mls = createGroupMLS({ access, identity: member.identity, entrySlot: member.slot })
   expect(access.admission()).toEqual({ epoch: epochBefore, admissible: true })
   await buildRealCommit(group)
@@ -255,4 +256,30 @@ test('guardedReplace refuses an access implementation that skips the guard', asy
   await expect(guardedReplace({ access: skipping, next: group.committer.handle })).rejects.toThrow(
     'HandleAccess.replace did not run its guard',
   )
+})
+
+test('the simple access keeps earlier receipts without a committed reader', async () => {
+  const group = await createRealGroup(1, 'simple-receipts')
+  const member = group.members[0]
+  if (member == null) throw new Error('missing member')
+  const receipts = [new Uint8Array(32).fill(7)]
+  member.handle.retainRecoveryReceipts(receipts)
+  const access = simpleHandleAccess({
+    handle: () => member.handle,
+    adopt: (next) => {
+      member.handle = next
+    },
+    persist: (handle) => {
+      expect(handle.recoveryReceipts).toEqual(receipts)
+    },
+  })
+  expect(access.readCommitted).toBeUndefined()
+  const replacement = group.committer.handle.clone()
+  await access.replace({ next: replacement, guard: async () => {} })
+  expect(member.handle.recoveryReceipts).toEqual(receipts)
+  await access.mutate(async (held, persist) => {
+    const next = held.clone()
+    next.retainRecoveryReceipts([])
+    await persist(next)
+  })
 })

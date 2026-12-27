@@ -8,6 +8,7 @@ import {
   type GroupStateHooks,
   type GroupStateSaveInfo,
   MissingGroupMLSStateError,
+  type RegistryHandleAccessParams,
 } from '@kumiai/mls-rpc'
 import { buildRealCommit, type MemoryScope } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
@@ -452,9 +453,21 @@ test('registry access forwards its precondition and refuses when it fails', asyn
   await expect(access.replace({ next, guard })).rejects.toSatisfy((error) =>
     GroupStateErrors.isDirect(error, 'GROUP_STATE_PRECONDITION_REFUSED'),
   )
-  const adoptHandle = vi.fn(async () => {})
+  const adoptHandle = vi.fn<NonNullable<RegistryHandleAccessParams<MemoryScope>['adoptHandle']>>(
+    async () => {},
+  )
   await createRegistryHandleAccess({ ...params, adoptHandle }).replace({ next, guard })
-  expect(adoptHandle).toHaveBeenCalledExactlyOnceWith({ handle: next, guard, precondition })
+  expect(adoptHandle).toHaveBeenCalledExactlyOnceWith({
+    handle: next,
+    guard: expect.any(Function),
+    precondition: expect.any(Function),
+  })
+  const forwarded = adoptHandle.mock.calls[0]?.[0]
+  if (forwarded == null) throw new Error('Missing adoption')
+  guard.mockClear()
+  await forwarded.guard(next)
+  expect(guard).toHaveBeenCalledExactlyOnceWith(next)
+  expect(await forwarded.precondition?.(params.scope, next)).toBe(false)
 })
 
 test('settled waits for an open transaction intent', async () => {

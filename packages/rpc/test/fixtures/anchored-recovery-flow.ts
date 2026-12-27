@@ -398,6 +398,23 @@ export async function recoveryFlowFixture(
       signal: controller.signal,
     })
     const params = {
+      isAnchorRecoveryNeeded: () => slot.pending?.recovery === true,
+      requireAnchorRecovery: async (record: OpenRecoveryRecord) => {
+        await slots.mutate({
+          kind: 'anchor',
+          update: (held) => ({
+            anchor: held?.anchor ?? slot.anchor,
+            pending: {
+              epochBefore: record.attempt.epoch,
+              epochAfter: record.attempt.epoch,
+              forced: true,
+              recovery: true,
+              advance: toB64U(record.identity),
+              rosterBefore: [],
+            },
+          }),
+        })
+      },
       mls,
       journal,
       proofs,
@@ -862,6 +879,7 @@ export async function recoveryFlowFixture(
     publicByteCandidateBuilds,
     controller,
     savedProof: () => slot.proved,
+    savedSlot: () => structuredClone(slot),
     savedMLS: () => structuredClone(durableMLS),
     losePublishReply: () => {
       publishReplyLost = true

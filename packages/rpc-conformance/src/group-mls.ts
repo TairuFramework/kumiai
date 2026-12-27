@@ -1,3 +1,4 @@
+import { encodeMultibase } from '@kokuin/token'
 import {
   decodeHubStatement,
   decodeSignedHubStatement,
@@ -10,6 +11,9 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 export type ConformanceCommitHeader = {
@@ -41,6 +45,7 @@ export type ConformanceOpenedRecoveryVerdict = {
   verdict: ConformanceRecoveryVerdict
 }
 export type ConformanceVerifiedRecoveryRequest = {
+  asksEveryone?: true
   groupID: string
   requestID: string
   requesterDID: string
@@ -147,6 +152,7 @@ export type ConformanceGroupMLSProcessCommitParams = {
 }
 
 export type ConformanceGroupMLSCreateRecoveryRequestParams = {
+  asksEveryone?: true
   purpose: 'rejoin' | 'ledger'
   requestID: string
   deadlineMs?: number
@@ -173,7 +179,19 @@ export type ConformanceHubController = {
   history: Array<Uint8Array>
 }
 
+export type ConformanceRecoveryInstallState =
+  | { kind: 'absent'; isCertain: boolean }
+  | { kind: 'overtaken' }
+  | { kind: 'current'; exported: { secret: Uint8Array; epoch: number } }
+export type ConformanceGroupMLSRecoveryInstallStateParams = {
+  commitDigest: string
+  epoch: number
+  label: string
+}
 export type ConformanceGroupMLS = {
+  recoveryInstallState: (
+    params: ConformanceGroupMLSRecoveryInstallStateParams,
+  ) => Promise<ConformanceRecoveryInstallState>
   hubController: () => Promise<ConformanceHubController | null>
   hubAnchor: () => Promise<ConformanceHubAnchorKeys | null>
   verifyRecoveryRequest: (request: Uint8Array) => Promise<ConformanceVerifiedRecoveryRequest | null>
@@ -271,7 +289,9 @@ export type ConformanceRefusedRecovery = {
 }
 
 export type GroupMLSConformanceParams = {
+  confirmBeforeAccept?: true
   label: string
+  lowerEpochRecovery?: 'installs' | 'refused'
   overCapHandover?: true
   createGroup: (params: GroupMLSConformanceParamsCreateGroupParams) => Promise<ConformanceMLSGroup>
   createBoundAdmission: (
@@ -315,6 +335,61 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       await run(group)
     } finally {
       await group.dispose?.()
+    }
+  }
+
+  const confirm = async ({
+    requester,
+    responder,
+    pending,
+    request,
+    requestID,
+    applied = false,
+    position = 'policy-confirmation',
+    commitDigest = toB64U(sha256(pending.commit)),
+    transition,
+  }: {
+    requester: ConformanceGroupMLS
+    responder: ConformanceGroupMLS
+    pending: ConformancePendingRecovery
+    request: Uint8Array
+    requestID: string
+    applied?: boolean
+    position?: string
+    commitDigest?: string
+    transition?: ConformanceGroupMLSProcessCommitParams['transition']
+  }): Promise<void> => {
+    if (params.confirmBeforeAccept !== true) return
+    const verified = await responder.verifyRecoveryRequest(request)
+    if (verified == null) throw new Error('Missing recovery request')
+    await pending.confirmationKey({ position, commitDigest })
+    if (!applied)
+      expect(
+        await responder.processCommit({
+          commit: pending.commit,
+          context: { senderDID: verified.requesterDID },
+          ...(transition == null ? {} : { transition }),
+        }),
+      ).toMatchObject({ advanced: true })
+    const confirmed = await responder.confirmationKey({ position, commitDigest })
+    try {
+      const sealed = await responder.sealRecoveryVerdict({
+        request,
+        verdict: {
+          groupID: verified.groupID,
+          requestID,
+          position,
+          commitDigest,
+          verdict: 'confirmed',
+          epoch: pending.epoch,
+          tag: encodeMultibase(hmac(sha256, confirmed.key, new TextEncoder().encode(requestID))),
+        },
+      })
+      const opened = await requester.openRecoveryVerdict({ sealed, requestID })
+      if (opened == null) throw new Error('Missing recovery confirmation')
+      expect(await pending.judgeVerdict(opened)).toBe('authoritative')
+    } finally {
+      confirmed.key.fill(0)
     }
   }
 
@@ -479,6 +554,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
               },
             }),
           ).toMatchObject({ advanced: true })
+          await confirm({
+            requester: lagging,
+            responder,
+            pending,
+            request,
+            requestID,
+            applied: true,
+          })
           await pending.onAccepted()
           expect(await lagging.readEpoch()).toBe(await responder.readEpoch())
           expect(await lagging.hubController()).toEqual(expected)
@@ -1225,7 +1308,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         'a recovery exposes its delegated parent and child',
         'a delegated rotation verifies under the delegate key',
         'a delegated rotation signs once',
-        'a consumed delegated request refuses every later reply',
+        'an unusable delegated reply keeps the request until a candidate is built',
         'a delegated signer isolates exposed arrays',
         'a delegated signer refuses a wrong chain',
         'a delegated signer refuses a wrong DID',
@@ -1255,12 +1338,19 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
               expect(await bob.mls.applyRecovery({ sealed, requestID })).toBeNull()
               return
             }
-            if (scenario === 'a consumed delegated request refuses every later reply') {
+            if (
+              scenario ===
+              'an unusable delegated reply keeps the request until a candidate is built'
+            ) {
               const plain = await alice.mls.sealGroupInfo(await group.withoutDelegate(request))
               expect(
                 await bob.mls.applyRecovery({ sealed: new Uint8Array([0]), requestID }),
               ).toBeNull()
               expect(await bob.mls.applyRecovery({ sealed: plain, requestID })).toBeNull()
+              const usable = await bob.mls.applyRecovery({ sealed, requestID })
+              if (usable == null || 'renewalRequired' in usable)
+                throw new Error('Missing usable candidate')
+              usable.onDiscarded()
               expect(await bob.mls.applyRecovery({ sealed, requestID })).toBeNull()
               const verdict = {
                 groupID: group.groupID,
@@ -1379,6 +1469,19 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
                 }),
               ).toEqual(statement)
               await expect(pending.signRotation(transcript)).rejects.toThrow()
+              await confirm({
+                requester: bob.mls,
+                responder: alice.mls,
+                pending,
+                request,
+                requestID,
+                transition: {
+                  topicID: expectedTranscript.commitTopic,
+                  rotation: encodeSignedHubStatement(rotation.signed),
+                  handover: null,
+                  delegation: original.delegation,
+                },
+              })
               await pending.onAccepted()
               const candidateKey = await bob.hubEpochKey()
               expect(original.childKey).toEqual(candidateKey.publicKey)
@@ -1463,6 +1566,173 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         30_000,
       )
 
+      if (params.lowerEpochRecovery != null)
+        test.each(['below', 'at'] as const)(
+          'a recovery reply is screened at the access floor: %s',
+          async (where) => {
+            const { requester, responder, ratchet } = await params.createBoundRecovery()
+            const helperEpoch = await responder.readEpoch()
+            const floor = helperEpoch + (where === 'below' ? 2 : 1)
+            while ((await requester.readEpoch()) < floor) await ratchet()
+            const requestID = 'epoch-floor'
+            const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+            const pending = await requester.applyRecovery({
+              requestID,
+              sealed: await responder.sealGroupInfo(request),
+            })
+            if (where === 'below' && params.lowerEpochRecovery === 'refused') {
+              expect(pending).toBeNull()
+              return
+            }
+            if (pending == null || 'renewalRequired' in pending)
+              throw new Error('Missing floor candidate')
+            expect(pending.epoch).toBe(helperEpoch + 1)
+            const commitDigest = toB64U(sha256(pending.commit))
+            await pending.confirmationKey({ position: 'floor', commitDigest })
+            await responder.processCommit({ commit: pending.commit, context: {} })
+            const confirmed = await responder.confirmationKey({ position: 'floor', commitDigest })
+            const verified = await responder.verifyRecoveryRequest(request)
+            if (verified == null) throw new Error('Missing verified request')
+            const sealed = await responder.sealRecoveryVerdict({
+              request,
+              verdict: {
+                groupID: verified.groupID,
+                requestID,
+                position: 'floor',
+                commitDigest,
+                verdict: 'confirmed',
+                epoch: pending.epoch,
+                tag: encodeMultibase(
+                  hmac(sha256, confirmed.key, new TextEncoder().encode(requestID)),
+                ),
+              },
+            })
+            confirmed.key.fill(0)
+            const opened = await requester.openRecoveryVerdict({ sealed, requestID })
+            if (opened == null) throw new Error('Missing confirmation')
+            expect(await pending.judgeVerdict(opened)).toBe('authoritative')
+            await pending.onAccepted()
+            const installed = await requester.recoveryInstallState({
+              commitDigest,
+              epoch: pending.epoch,
+              label: 'epoch-floor',
+            })
+            expect(installed.kind).toBe('current')
+            if (installed.kind === 'current') installed.exported.secret.fill(0)
+          },
+        )
+
+      test.each([false, true])('a request that asks everyone says so: %s', async (asksEveryone) => {
+        const { requester, responder } = await params.createBoundRecovery()
+        const request = await requester.createRecoveryRequest({
+          purpose: 'rejoin',
+          requestID: 'everyone',
+          ...(asksEveryone ? { asksEveryone: true as const } : {}),
+        })
+        const verified = await responder.verifyRecoveryRequest(request)
+        expect(verified?.asksEveryone).toBe(asksEveryone ? true : undefined)
+      })
+
+      test.each([false, true])(
+        'an unusable reply does not use up the request: anchored %s',
+        async (anchored) => {
+          const hub = anchored
+            ? {
+                genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(19)).publicKey,
+                initialControllerKey: null,
+              }
+            : undefined
+          const { requester, responder } = await params.createBoundRecovery('root', hub)
+          const requestID = 'multiple-replies'
+          const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+          expect(
+            await requester.applyRecovery({ requestID, sealed: new Uint8Array([0]) }),
+          ).toBeNull()
+          const pending = await requester.applyRecovery({
+            requestID,
+            sealed: await responder.sealGroupInfo(request),
+          })
+          expect(pending).not.toBeNull()
+          if (pending == null || 'renewalRequired' in pending)
+            throw new Error('Missing second reply candidate')
+          expect(pending.delegated != null).toBe(anchored)
+          pending.onDiscarded()
+        },
+      )
+
+      test.each(['installed', 'later commit', 'another recovery'] as const)(
+        'an installed recovery is recognised: %s',
+        async (after) => {
+          const { requester, responder, buildManagementCommit } = await params.createBoundRecovery()
+          const requestID = 'install-receipt'
+          const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+          const pending = await requester.applyRecovery({
+            requestID,
+            sealed: await responder.sealGroupInfo(request),
+          })
+          if (pending == null || 'renewalRequired' in pending)
+            throw new Error('No recovery candidate')
+          const query = {
+            commitDigest: toB64U(sha256(pending.commit)),
+            epoch: pending.epoch,
+            label: 'app-receipt',
+          }
+          expect(await requester.recoveryInstallState(query)).toEqual({
+            kind: 'absent',
+            isCertain: true,
+          })
+          await responder.processCommit({ commit: pending.commit, context: {} })
+          await confirm({ requester, responder, pending, request, requestID, applied: true })
+          await pending.onAccepted()
+          const current = await requester.recoveryInstallState(query)
+          expect(current.kind).toBe('current')
+          if (current.kind === 'current') {
+            expect(current.exported.epoch).toBe(pending.epoch)
+            expect(current.exported.secret).toHaveLength(32)
+            current.exported.secret.fill(0)
+          }
+          expect(
+            await requester.recoveryInstallState({
+              ...query,
+              commitDigest: toB64U(new Uint8Array(32)),
+            }),
+          ).toEqual({ kind: 'absent', isCertain: true })
+          if (after === 'later commit') {
+            const built = await buildManagementCommit('log')
+            await requester.processCommit({ commit: built.commit, context: built.context })
+          } else if (after === 'another recovery') {
+            const secondID = 'install-receipt-next'
+            const secondRequest = await requester.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: secondID,
+            })
+            const second = await requester.applyRecovery({
+              requestID: secondID,
+              sealed: await responder.sealGroupInfo(secondRequest),
+            })
+            if (second == null || 'renewalRequired' in second)
+              throw new Error('No second candidate')
+            await confirm({
+              requester,
+              responder,
+              pending: second,
+              request: secondRequest,
+              requestID: secondID,
+            })
+            await second.onAccepted()
+            const result = await requester.recoveryInstallState({
+              ...query,
+              epoch: second.epoch,
+              commitDigest: toB64U(sha256(second.commit)),
+            })
+            expect(result.kind).toBe('current')
+            if (result.kind === 'current') result.exported.secret.fill(0)
+          }
+          if (after !== 'installed')
+            expect(await requester.recoveryInstallState(query)).toEqual({ kind: 'overtaken' })
+        },
+      )
+
       test.each(['mbr', 'membership'] as const)(
         'an admitted %s leaf recovers with its binding',
         async (binding) => {
@@ -1482,6 +1752,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             await responder.processCommit({ commit: pending.commit, context: {} }),
           ).toMatchObject({
             advanced: true,
+          })
+          await confirm({
+            requester,
+            responder,
+            pending,
+            request,
+            requestID: 'member-binding',
+            applied: true,
           })
           await pending.onAccepted()
           expect(await requester.readEpoch()).toBe(await responder.readEpoch())
@@ -1772,6 +2050,16 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             expect(
               (await alice.mls.confirmationKey({ position: 'other', commitDigest: 'digest' })).key,
             ).not.toEqual(key)
+            await confirm({
+              requester: bob.mls,
+              responder: alice.mls,
+              pending,
+              request,
+              requestID: 'confirm',
+              applied: true,
+              position: 'position',
+              commitDigest: 'digest',
+            })
             await pending.onAccepted()
             await pending.onAccepted()
             expect(await bob.mls.readEpoch()).toBe(pending.epoch)

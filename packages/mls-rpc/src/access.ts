@@ -20,6 +20,9 @@ export type HandleAccessOpenParams<TValue> = {
 }
 
 export type HandleAccess<TScope = unknown> = {
+  settlesReplace?: true
+  readLowestEpoch?: () => Promise<number>
+  readCommitted?: <TValue>(fn: (handle: GroupHandle) => TValue | Promise<TValue>) => Promise<TValue>
   epoch(): number
   admission(): SendAdmission
   read<TValue>(fn: (handle: GroupHandle) => TValue | Promise<TValue>): Promise<TValue>
@@ -101,6 +104,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): HandleAcce
         const handle = params.handle()
         let saved = false
         const persist = async (current: GroupHandle): Promise<void> => {
+          if (current !== handle) current.retainRecoveryReceipts(handle.recoveryReceipts)
           await save(current)
           saved = true
         }
@@ -113,6 +117,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): HandleAcce
     replace: ({ next, guard }) =>
       serialise(async () => {
         await guard(params.handle())
+        next.retainRecoveryReceipts(params.handle().recoveryReceipts)
         await save(next)
         await params.adopt(next)
         publishedAdmission = next.sendAdmission()

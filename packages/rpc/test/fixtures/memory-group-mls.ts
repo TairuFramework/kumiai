@@ -33,7 +33,7 @@ import type {
   RecoveryVerdict,
   RosterEntry,
 } from '../../src/crypto.js'
-import { fakeEpochSecret } from './fake-crypto.js'
+import { fakeEpochSecret } from './fake-epoch-secret.js'
 
 export type MemoryGroupMLS = GroupMLS & {
   snapshot: () => MemoryGroupMLSSnapshot
@@ -138,6 +138,8 @@ function projectControllerLog(log: MemoryControllerLog | undefined, tokens: Arra
 export type MemoryGroupMLSSnapshot = {
   groupID: string
   recoverySecret: Uint8Array
+  appSecret: Uint8Array
+  recoveryReceipts: Array<string>
   localDID?: string
   signatureKey?: string
   epoch: number
@@ -163,6 +165,8 @@ export type MemoryGroupMLSRestartOverrides = {
 }
 
 export type MemoryGroupMLSOptions = {
+  refusesLowerEpochs?: true
+  appSecret?: Uint8Array
   hubEpochSeed?: (params: { epoch: number; lineage: string }) => Uint8Array
   recoveryDelegateKey?: () => HubKeyPair
   hubAnchor?: HubAnchorKeys | null
@@ -317,6 +321,7 @@ type MemoryGroupInfo = {
 }
 
 type MemoryRecoveryRequest = {
+  asksEveryone?: true
   delegateKey?: string
   groupID: string
   requestID: string
@@ -480,6 +485,8 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
               ? null
               : new Uint8Array(options.hubAnchor.initialControllerKey),
         }
+  let recoveryReceipts = [...(restored?.recoveryReceipts ?? [])]
+  const appSecret = options.appSecret ?? restored?.appSecret
   const recoverySecret = options.recoverySecret ?? new Uint8Array(32).fill(0x33)
   let controllerLog =
     options.controllerLog == null ? undefined : structuredClone(options.controllerLog)
@@ -705,6 +712,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     }
     if (
       parsed?.groupID !== groupID ||
+      (parsed?.asksEveryone !== undefined && parsed.asksEveryone !== true) ||
       typeof parsed?.requesterDID !== 'string' ||
       typeof parsed?.requestID !== 'string' ||
       typeof parsed?.ephemeralKey !== 'string'
@@ -845,7 +853,8 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
   const removals = (tokens: Array<string>): Array<string> =>
     [...fold(tokens).keys()].filter((key) => key.startsWith('removed:'))
 
-  const refusesReply = ({ attested }: MemoryGroupInfo): boolean => {
+  const refusesReply = ({ attested, epoch: offeredEpoch }: MemoryGroupInfo): boolean => {
+    if (options.refusesLowerEpochs === true && offeredEpoch + 1 < epoch) return true
     const trusted = trustedResponders()
     if (trusted == null) return false
     if (attested == null || !trusted.includes(attested.signer)) return true
@@ -857,6 +866,8 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     return structuredClone({
       groupID,
       recoverySecret,
+      appSecret: appSecret ?? new Uint8Array(32).fill(0xab),
+      recoveryReceipts,
       localDID,
       signatureKey: options.signatureKey,
       epoch,
@@ -878,6 +889,15 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
   }
 
   return {
+    recoveryInstallState: async ({ commitDigest, epoch: at, label }) => {
+      if (!recoveryReceipts.includes(commitDigest))
+        return { kind: 'absent', isCertain: recoveryReceipts.length < 16 }
+      if (recoveryReceipts[0] !== commitDigest || epoch !== at) return { kind: 'overtaken' }
+      return {
+        kind: 'current',
+        exported: { secret: fakeEpochSecret({ epoch, label, base: appSecret }), epoch },
+      }
+    },
     snapshot,
     restart: (overrides = {}) => {
       return createMemoryGroupMLS({
@@ -952,7 +972,12 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           label: 'verifyRecoveryRequest',
           requireMember: false,
         })
-        return { groupID, requestID: verified.requestID, requesterDID: verified.requesterDID }
+        return {
+          groupID,
+          requestID: verified.requestID,
+          requesterDID: verified.requesterDID,
+          ...(verified.asksEveryone === true ? { asksEveryone: true as const } : {}),
+        }
       } catch {
         return null
       }
@@ -1139,7 +1164,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       held?.delegate?.secretKey.fill(0)
       ephemeralKeys.delete(requestID)
     },
-    async createRecoveryRequest({ requestID, purpose, deadlineMs }) {
+    async createRecoveryRequest({ requestID, purpose, deadlineMs, asksEveryone }) {
       const requesterDID = localDID ?? ''
       const privateKey = randomBytes(XWING_KEM.privateKeyLength)
       sweepRecoveryKeys()
@@ -1173,6 +1198,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           groupID,
           requestID,
           requesterDID,
+          ...(asksEveryone === true ? { asksEveryone: true as const } : {}),
           ...(delegate == null ? {} : { delegateKey: toB64U(delegate.publicKey) }),
           ephemeralKey: toB64U(await XWING_KEM.publicKeyFromPrivate(privateKey)),
         } satisfies MemoryRecoveryRequest),
@@ -1292,6 +1318,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       const delegate = held?.delegate ?? null
       if (held != null) held.delegate = null
       let transferred = false
+      let returnsDelegate = true
       try {
         const info = await open(sealed, requestID)
         if (info == null || refusesReply(info)) return null
@@ -1348,7 +1375,10 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           !usable(preparedBinding, info.controllerLog)
         ) {
           preparedBinding = await askBinding()
-          if (!usable(preparedBinding, info.controllerLog)) return { renewalRequired: true }
+          if (!usable(preparedBinding, info.controllerLog)) {
+            returnsDelegate = false
+            return { renewalRequired: true }
+          }
         }
         const candidateBinding =
           preparedBinding == null ? undefined : structuredClone(preparedBinding)
@@ -1388,6 +1418,12 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
             }),
             childKey: child.publicKey,
           }
+        }
+        sweepRecoveryKeys()
+        if (ephemeralKeys.get(requestID) !== held) {
+          returnsDelegate = false
+          close()
+          return null
         }
         transferred = true
         return {
@@ -1511,11 +1547,22 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
             binding = candidateBinding
             controllerLog = structuredClone(info.controllerLog)
             hubControllerHistory = info.hubControllerHistory.map((key) => fromB64U(key))
+            const digest = toB64U(sha256(commit))
+            recoveryReceipts = [
+              digest,
+              ...recoveryReceipts.filter((held) => held !== digest),
+            ].slice(0, 16)
             accepted = true
           },
         }
       } finally {
-        if (!transferred) delegate?.secretKey.fill(0)
+        if (!transferred && delegate != null) {
+          sweepRecoveryKeys()
+          const current = ephemeralKeys.get(requestID)
+          if (returnsDelegate && current?.requiresDelegate && current.delegate == null)
+            current.delegate = delegate
+          else delegate.secretKey.fill(0)
+        }
       }
     },
     async hubController() {

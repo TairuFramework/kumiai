@@ -222,6 +222,7 @@ export async function createGroup({
     crypto: options?.crypto,
     yield: options.yield,
     state,
+    recoveryReceipts: [],
     capabilityTokens: tokenSetOf(options.capabilityTokens ?? []),
     resolveCarriedTokens: options.resolveCarriedTokens,
     credential,

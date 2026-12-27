@@ -20,6 +20,7 @@ import {
   type PendingAppFrames,
   sortPendingAppFrames,
 } from '../../src/crypto.js'
+import { FAKE_BASE_SECRET, fakeEpochSecret } from './fake-epoch-secret.js'
 import { decodeMemoryCommit } from './memory-group-mls.js'
 
 export type FakeCryptoOptions = {
@@ -49,7 +50,7 @@ export type FakeCrypto = GroupCrypto & {
   forceUnnamedSender: () => () => void
 }
 
-export const FAKE_BASE_SECRET = new Uint8Array(32).fill(0xab)
+export { FAKE_BASE_SECRET, fakeEpochSecret } from './fake-epoch-secret.js'
 
 const GENERATION_BYTES = 4
 const FRAMED_HEADER_BYTES = GENERATION_BYTES + 2
@@ -74,30 +75,6 @@ function frameTag({ epoch, body, key, secret }: FrameTagParams): Uint8Array {
 }
 
 const FAKE_ENTRY_LABEL = 'kumiai/fake-entries/v1'
-
-export type FakeEpochSecretParams = {
-  epoch: number
-  label: string
-  length?: number
-  base?: Uint8Array
-}
-
-export function fakeEpochSecret({
-  epoch,
-  label,
-  length = FAKE_BASE_SECRET.length,
-  base = FAKE_BASE_SECRET,
-}: FakeEpochSecretParams): Uint8Array {
-  const epochKey = hmac(sha256, base, fromUTF(`epoch:${epoch}`))
-  const out = new Uint8Array(length)
-  for (let offset = 0, block = 0; offset < length; offset += 32, block++) {
-    out.set(
-      hmac(sha256, epochKey, fromUTF(`${label}:${length}:${block}`)).subarray(0, length - offset),
-      offset,
-    )
-  }
-  return out
-}
 
 const HUB_EPOCH_KEY_LABEL = 'kumiai/hub-epoch-key/v1'
 

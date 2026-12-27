@@ -23,32 +23,37 @@ import {
   createGroupMLSWithKeySource,
   createLedgerEntrySlot,
 } from '../../src/mls.js'
+import type { RecoveryPolicy } from '../../src/recovery-policy.js'
 import { bindingTokens, fixtureOptions, fixtureToken } from './capability-tokens.js'
 import * as fixture from './controller.js'
 import { fixtureResolveControllerChain } from './controller-head.js'
 import { withoutRecoveryDelegate } from './recovery-request.js'
 
-export type CreateRealBoundRecoveryParams = {
+export type CreateRealBoundRecoveryParams<TScope = unknown> = {
+  recoveryPolicy?: RecoveryPolicy<TScope>
   hub?: HubAnchorKeys
   recoveryDelegateKey?: () => HubKeyPair
-  makeAccess?: (member: RealMember) => Promise<HandleAccess>
+  makeAccess?: (member: RealMember) => Promise<HandleAccess<TScope>>
   options?: { replaceStaleLeaf?: boolean }
   bindingKind?: 'root' | 'mbr' | 'membership'
 }
 
-export async function createRealBoundRecovery({
+export async function createRealBoundRecovery<TScope = unknown>({
   hub,
+  recoveryPolicy,
   recoveryDelegateKey,
-  makeAccess = async (member) =>
-    simpleHandleAccess({
+  makeAccess = async (member) => ({
+    ...simpleHandleAccess({
       handle: () => member.handle,
       adopt: (next) => {
         member.handle = next
       },
     }),
+    withPrecondition: undefined,
+  }),
   options = {},
   bindingKind = 'root',
-}: CreateRealBoundRecoveryParams) {
+}: CreateRealBoundRecoveryParams<TScope>) {
   const now = Math.floor(Date.now() / 1000)
   const management = await fixture.managementFixture(bindingKind)
   const { alice, bob, creatorBinding } = management
@@ -130,6 +135,7 @@ export async function createRealBoundRecovery({
     keySource: recoveryDelegateKey,
     params: {
       identity: bob,
+      recoveryPolicy,
       access,
       entrySlot: member.slot,
       recoveryBinding: async () => ({ binding: offered, capabilityTokens: bindingTokens(offered) }),
