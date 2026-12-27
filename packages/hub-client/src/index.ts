@@ -8,6 +8,7 @@ export {
   type BufferedPeerHubViewParams,
   createBufferedPeerHubView,
 } from './buffered-peer-hub-view.js'
+export { checkHubCall, checkHubReceive, type ReceiveMessage } from './checks.js'
 export {
   type BindChainParams,
   type BindChainResult,
@@ -24,7 +25,6 @@ export {
   type ProveChainParams,
   type ProveChainResult,
   type PublishParams,
-  type ReceiveMessage,
   type ReceiveOptions,
   type RegisterChainParams,
   type RegisterChainResult,

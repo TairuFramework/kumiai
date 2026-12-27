@@ -256,4 +256,32 @@ describe('openWakeHint', () => {
     const body = sealRecord({ record, recordSize: WAKE_RECORD_SIZE, recipient })
     expect(() => openWakeHint({ body, opener: recipient })).toThrow(/version/)
   })
+
+  test.each([
+    ['not JSON', 'marker-text'],
+    ['null', 'null'],
+    ['a number', '7'],
+    ['an array', '["marker-text"]'],
+    ['another version', '{"v":"marker-text"}'],
+    ['no topic', `{"v":${WAKE_HINT_VERSION},"sequenceID":"marker-text","count":1}`],
+    [
+      'a count that is text',
+      `{"v":${WAKE_HINT_VERSION},"topicID":"a","sequenceID":"1","count":"marker-text"}`,
+    ],
+  ])('refuses %s without its text', (_name, text) => {
+    const recipient = createRecipient()
+    const record = buildRecord(new TextEncoder().encode(text))
+    const body = sealRecord({ record, recordSize: WAKE_RECORD_SIZE, recipient })
+    let error: unknown
+    try {
+      openWakeHint({ body, opener: recipient })
+    } catch (thrown) {
+      error = thrown
+    }
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toMatch(
+      /^(Malformed wake hint|Unsupported wake hint version)$/,
+    )
+    expect((error as Error).cause).toBeUndefined()
+  })
 })

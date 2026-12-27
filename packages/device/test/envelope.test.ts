@@ -12,6 +12,7 @@ import {
   signInvite,
   verifyInvite,
 } from '../src/envelope.js'
+import { DeviceErrors } from '../src/error-registry.js'
 
 async function identity() {
   return createMultiKeyIdentity({
@@ -244,4 +245,47 @@ test('a new verifier process reads a second invite with its embedded document', 
     { encoding: 'utf8' },
   )
   expect(result).toBe('second')
+})
+
+test('a signed invite whose body has a wrong shape is malformed, without its text', async () => {
+  const inviter = await identity()
+  const recipient = await identity()
+  const size = (length: number) => {
+    const bytes = new Uint8Array(4)
+    new DataView(bytes.buffer).setUint32(0, length)
+    return bytes
+  }
+  for (const text of [
+    'marker-text',
+    'null',
+    '["marker-text"]',
+    '{"groupID":"marker-text"}',
+    `${'['.repeat(200)}${']'.repeat(200)}`,
+  ]) {
+    const body = new TextEncoder().encode(text)
+    const signed = await inviter.signToken({
+      embedLongForm: true,
+      payload: {
+        type: 'kumiai.device.invite.v1',
+        recipient: recipient.id,
+        requestDigest: 'digest',
+        bodyDigest: await blake3B64U({ input: body }),
+      },
+    })
+    const token = new TextEncoder().encode(stringifyToken(signed))
+    const bytes = new Uint8Array([
+      1,
+      ...size(token.length),
+      ...token,
+      ...size(body.length),
+      ...body,
+    ])
+    const error = await verifyInvite({ bytes, recipient: recipient.id }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    )
+    expect(DeviceErrors.isDirect(error, 'ENVELOPE_MALFORMED')).toBe(true)
+    expect((error as Error).message).toBe('Invalid invite body')
+    expect((error as Error).cause).toBeUndefined()
+  }
 })

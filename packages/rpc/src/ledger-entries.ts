@@ -142,6 +142,15 @@ export function decodeLedgerEntries(bytes: Uint8Array): LedgerEntries {
   }
 }
 
+function parseEvidence(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the input.
+    throw new Error('controller evidence is not valid JSON')
+  }
+}
+
 function decodeCompanionPayload(bytes: Uint8Array): LedgerEntries {
   if (bytes.length < HEADER_BYTES) {
     throw new Error('ledger entry blob is too short')
@@ -173,9 +182,7 @@ function decodeCompanionPayload(bytes: Uint8Array): LedgerEntries {
   if (length > COMMIT_CONTROLLER_CHAIN_BYTES)
     throw new Error('controller evidence exceeds bytes limit')
   if (offset + length !== bytes.length) throw new Error('controller evidence has invalid length')
-  const controllerChains: unknown = JSON.parse(
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(offset)),
-  )
+  const controllerChains = parseEvidence(bytes.subarray(offset))
   validateControllerChains(controllerChains)
   return {
     entries: tokens.slice(0, entryCount),

@@ -7,6 +7,11 @@ export function isPlainError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'Error' || error.name === 'CodedError')
 }
 
+export function isInvalidHubReply(error: unknown): boolean {
+  const details = getErrorDetails(error)
+  return details?.namespace === 'KM' && details.reason === 'HUB_REPLY_INVALID'
+}
+
 export function isReplyAuthenticationFailure(error: unknown): boolean {
   return EnkakuErrors.isDirect(
     error,
@@ -37,7 +42,7 @@ export function isUnansweredLookup(error: unknown): boolean {
     EnkakuErrors.isDirect(error, 'REPLAY_DETECTED', 'INVALID_ERROR_REPLY')
   )
     return false
-  if (isHTTPFailure(error)) return true
+  if (isHTTPFailure(error) || isInvalidHubReply(error)) return true
   const details = getErrorDetails(error)
   if (details?.namespace === 'EK')
     return EnkakuErrors.hasCategory(

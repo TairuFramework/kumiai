@@ -894,8 +894,8 @@ export function createPolicyHandlers(
         )
       }
 
-      let resolveDone: () => void = () => {}
-      const done = new Promise<void>((resolve) => {
+      let resolveDone: (result: Record<string, never>) => void = () => {}
+      const done = new Promise<Record<string, never>>((resolve) => {
         resolveDone = resolve
       })
 
@@ -923,7 +923,7 @@ export function createPolicyHandlers(
         registry.unregisterIfIdle(clientDID)
         reader.cancel().catch(() => {})
         writer.abort(new Error('receive channel torn down')).catch(() => {})
-        resolveDone()
+        resolveDone({})
       }
 
       function pushWrite({

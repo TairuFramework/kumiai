@@ -1,51 +1,10 @@
 import { type ChannelCall, Client, type ClientParams, type RequestCall } from '@enkaku/client'
 import { ClientTransport, type ClientTransportParams } from '@enkaku/http-fetch'
 import type { DataOf } from '@enkaku/protocol'
-import { type HubProtocol, hubProtocol } from '@kumiai/hub-protocol'
+import type { HubProtocol } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
-import { createValidator } from '@sozai/schema'
-import { transform } from '@sozai/stream'
 
-import { HubProtocolError } from './errors.js'
-
-const resultValidators = new Map(
-  Object.entries(hubProtocol).map(([procedure, definition]) => [
-    procedure,
-    createValidator(definition.result),
-  ]),
-)
-const validateReceive = createValidator(hubProtocol['hub/v1/receive'].receive)
-
-function validateCall<Result>(call: RequestCall<Result>): RequestCall<Result> {
-  const validate = resultValidators.get(call.procedure)
-  return Object.assign(
-    call.then((result) => {
-      if (validate == null) throw new Error(`Unknown hub procedure: ${call.procedure}`)
-      const validation = validate(result)
-      if (validation.issues != null) {
-        const label =
-          call.procedure === 'hub/v1/topic/fetch'
-            ? 'topic fetch'
-            : call.procedure === 'hub/v1/keypackage/fetch'
-              ? 'key package fetch'
-              : call.procedure
-        throw new HubProtocolError({
-          procedure: call.procedure,
-          message: `Invalid ${label} response`,
-          issues: validation.issues,
-        })
-      }
-      return result
-    }),
-    {
-      id: call.id,
-      abort: call.abort,
-      signal: call.signal,
-      type: call.type,
-      procedure: call.procedure,
-    },
-  )
-}
+import { checkHubCall, checkHubReceive, type ReceiveMessage } from './checks.js'
 
 export type HubHTTPClientParams = Pick<
   ClientTransportParams,
@@ -116,8 +75,6 @@ export type RegisterWakeParams = {
   expiresAt?: number
 }
 
-export type ReceiveMessage = DataOf<HubProtocol['hub/v1/receive']['receive']>
-
 export type WireTransition = NonNullable<ReceiveMessage['transition']>
 
 type ReceiveAck = {
@@ -150,31 +107,31 @@ export class HubClient {
   }
 
   info(): RequestCall<{ storeID: string }> {
-    return validateCall(this.#client.request('hub/v1/info', { param: {} }))
+    return checkHubCall(this.#client.request('hub/v1/info', { param: {} }))
   }
 
   registerChain(params: RegisterChainParams): RequestCall<RegisterChainResult> {
-    return validateCall(this.#client.request('hub/v1/chain/register', { param: params }))
+    return checkHubCall(this.#client.request('hub/v1/chain/register', { param: params }))
   }
 
   bindChain(params: BindChainParams): RequestCall<BindChainResult> {
-    return validateCall(this.#client.request('hub/v1/chain/bind', { param: params }))
+    return checkHubCall(this.#client.request('hub/v1/chain/bind', { param: params }))
   }
 
   proveChain(params: ProveChainParams): RequestCall<ProveChainResult> {
-    return validateCall(this.#client.request('hub/v1/chain/prove', { param: params }))
+    return checkHubCall(this.#client.request('hub/v1/chain/prove', { param: params }))
   }
 
   chainInfo(params: ChainInfoParams): RequestCall<ChainInfoResult> {
-    return validateCall(this.#client.request('hub/v1/chain/info', { param: params }))
+    return checkHubCall(this.#client.request('hub/v1/chain/info', { param: params }))
   }
 
   controlChain(params: ControlChainParams): RequestCall<ControlChainResult> {
-    return validateCall(this.#client.request('hub/v1/chain/control', { param: params }))
+    return checkHubCall(this.#client.request('hub/v1/chain/control', { param: params }))
   }
 
   publish(params: PublishParams): RequestCall<{ sequenceID: string }> {
-    return validateCall(
+    return checkHubCall(
       this.#client.request('hub/v1/publish', {
         param: {
           topicID: params.topicID,
@@ -193,7 +150,7 @@ export class HubClient {
   }
 
   subscribe(params: SubscribeParams): RequestCall<{ subscribed: boolean; generation: string }> {
-    return validateCall(
+    return checkHubCall(
       this.#client.request('hub/v1/subscribe', {
         param: {
           topicID: params.topicID,
@@ -217,11 +174,11 @@ export class HubClient {
         liveHead: params.liveHead,
       },
     })
-    return validateCall(call)
+    return checkHubCall(call)
   }
 
   unsubscribe(params: UnsubscribeParams): RequestCall<{ unsubscribed: boolean }> {
-    return validateCall(
+    return checkHubCall(
       this.#client.request('hub/v1/unsubscribe', {
         param: { topicID: params.topicID, expectedGeneration: params.expectedGeneration },
       }),
@@ -231,37 +188,13 @@ export class HubClient {
   receive(
     options?: ReceiveOptions,
   ): ChannelCall<ReceiveMessage, ReceiveAck, Record<string, never>> {
-    const channel = this.#client.createChannel('hub/v1/receive', {
-      param: {
-        after: options?.after,
-      },
-    })
-    const readable = channel.readable.pipeThrough(
-      transform<ReceiveMessage, ReceiveMessage>(
-        (frame: ReceiveMessage, controller: { enqueue(value: ReceiveMessage): void }) => {
-          const validation = validateReceive(frame)
-          if (validation.issues != null) {
-            throw new HubProtocolError({
-              procedure: channel.procedure,
-              message: 'Invalid receive frame',
-              issues: validation.issues,
-            })
-          }
-          controller.enqueue(frame)
-        },
-      ),
+    return checkHubReceive(
+      this.#client.createChannel('hub/v1/receive', { param: { after: options?.after } }),
     )
-    return Object.assign(validateCall(channel), {
-      readable,
-      writable: channel.writable,
-      send: channel.send,
-      close: channel.close,
-      dispose: channel.dispose,
-    })
   }
 
   uploadKeyPackages(params: UploadKeyPackagesParams): RequestCall<{ stored: number }> {
-    return validateCall(
+    return checkHubCall(
       this.#client.request('hub/v1/keypackage/upload', {
         param: {
           keyPackages: params.keyPackages,
@@ -274,7 +207,7 @@ export class HubClient {
   uploadLastResortKeyPackage(
     params: UploadLastResortKeyPackageParams,
   ): RequestCall<{ stored: number }> {
-    return validateCall(
+    return checkHubCall(
       this.#client.request('hub/v1/keypackage/upload', {
         param: { keyPackages: [params.keyPackage], lastResort: true },
       }),
@@ -282,18 +215,18 @@ export class HubClient {
   }
 
   keyPackageStatus(): RequestCall<{ count: number; lastResort: string | null }> {
-    return validateCall(this.#client.request('hub/v1/keypackage/status', { param: {} }))
+    return checkHubCall(this.#client.request('hub/v1/keypackage/status', { param: {} }))
   }
 
   fetchKeyPackages(params: FetchKeyPackagesParams): RequestCall<{ keyPackages: Array<string> }> {
     const call = this.#client.request('hub/v1/keypackage/fetch', {
       param: { did: params.did, count: params.count },
     })
-    return validateCall(call)
+    return checkHubCall(call)
   }
 
   registerWake(params: RegisterWakeParams): RequestCall<{ registered: boolean }> {
-    return validateCall(
+    return checkHubCall(
       this.#client.request('hub/v1/wake/register', {
         param: {
           kind: params.kind,
@@ -307,6 +240,6 @@ export class HubClient {
   }
 
   unregisterWake(): RequestCall<{ unregistered: boolean }> {
-    return validateCall(this.#client.request('hub/v1/wake/unregister', { param: {} }))
+    return checkHubCall(this.#client.request('hub/v1/wake/unregister', { param: {} }))
   }
 }

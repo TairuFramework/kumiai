@@ -230,9 +230,9 @@ describe('broadcast wire version', () => {
     expect(decodeFrame(bytes)).toEqual({ payload: { typ: 'event', prc: 'x', data: { n: 1 } } })
   })
 
-  test('rejects an unknown version with a message naming it', () => {
+  test('rejects an unknown version and names the one it reads', () => {
     const bytes = fromUTF(JSON.stringify({ v: 99, payload: { typ: 'event', prc: 'x' } }))
-    expect(() => decodeFrame(bytes)).toThrow(/version 99/)
+    expect(() => decodeFrame(bytes)).toThrow(`this build reads v${BROADCAST_VERSION}`)
   })
 
   test('rejects a frame carrying no version at all', () => {

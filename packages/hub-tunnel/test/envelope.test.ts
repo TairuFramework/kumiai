@@ -59,3 +59,18 @@ describe('TunnelEnvelope codec', () => {
     expect(() => decodeEnvelope(bytes)).toThrow(EnvelopeDecodeError)
   })
 })
+
+test.each(['marker-text', '{"v":1,"groupID":["marker-text"],"sessionID":["marker-text"]}'])(
+  'decodeEnvelope refuses %s without its text',
+  (text) => {
+    let error: unknown
+    try {
+      decodeEnvelope(new TextEncoder().encode(text))
+    } catch (thrown) {
+      error = thrown
+    }
+    expect(error).toBeInstanceOf(EnvelopeDecodeError)
+    expect((error as Error).message).not.toContain('marker-text')
+    expect((error as Error).cause).toBeUndefined()
+  },
+)

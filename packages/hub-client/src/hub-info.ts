@@ -33,22 +33,27 @@ function isTemporary(status: number): boolean {
   return (status >= 500 && status < 600) || status === 408 || status === 429
 }
 
-function parseHubInfo(text: string, infoURL: string): HubInfo {
-  let body: unknown
+function parseJSON(text: string): { value: unknown } | undefined {
   try {
-    body = JSON.parse(text)
-  } catch (cause) {
+    return { value: JSON.parse(text) }
+  } catch {
+    return undefined
+  }
+}
+
+function parseHubInfo(text: string, infoURL: string): HubInfo {
+  const parsed = parseJSON(text)
+  if (parsed === undefined) {
     throw HubClientErrors.create('HUB_INFO_INVALID', {
       message: `hub /info at ${infoURL} returned invalid JSON`,
-      cause,
     })
   }
-  if (!isHubInfo(body)) {
+  if (!isHubInfo(parsed.value)) {
     throw HubClientErrors.create('HUB_INFO_INVALID', {
       message: `hub /info at ${infoURL} returned an unexpected shape`,
     })
   }
-  return body
+  return parsed.value
 }
 
 export async function fetchHubInfo(params: FetchHubInfoParams): Promise<HubInfo> {

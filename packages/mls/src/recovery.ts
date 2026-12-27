@@ -4,7 +4,6 @@ import {
   encodeMultibase,
   isVerifiedToken,
   normalizeDID,
-  type SignedPayload,
   type SigningIdentity,
   signingKeysOf,
   stringifyToken,
@@ -268,6 +267,15 @@ function recoveryAAD({ kind, groupID, requesterDID, requestID }: RecoveryAADPara
   ])
 }
 
+function decodeKeyText(text: string): Uint8Array {
+  try {
+    return decodeMultibase(text)
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the decoder's error quotes the key text.
+    throw new Error('Key is not multibase text')
+  }
+}
+
 export type VerifyRecoveryRequestParams = {
   token: string
 } & CryptoOptions
@@ -276,9 +284,9 @@ export async function verifyRecoveryRequest({
   token,
   ...options
 }: VerifyRecoveryRequestParams): Promise<VerifiedRecoveryRequest> {
-  let verified: Token<RecoveryRequest>
+  let verified: Token
   try {
-    verified = await verifyToken<RecoveryRequest>({
+    verified = await verifyToken({
       keyPurpose: 'authority',
       ...options,
       token: token,
@@ -291,14 +299,21 @@ export async function verifyRecoveryRequest({
       cause,
     })
   }
-  if (!isVerifiedToken<SignedPayload & RecoveryRequest>(verified)) {
+  if (!isVerifiedToken(verified)) {
     throw new RecoveryRequestError({
       reason: 'unverified',
       message: 'recovery request is not signed',
     })
   }
 
-  const { iss, type, groupID, requestID, ephemeralKey } = verified.payload
+  const {
+    iss,
+    type,
+    groupID,
+    requestID,
+    ephemeralKey,
+    delegateKey: requestedKey,
+  } = verified.payload
   if (
     (verified.payload.asksEveryone !== undefined && verified.payload.asksEveryone !== true) ||
     type !== RECOVERY_REQUEST_TYPE ||
@@ -314,7 +329,7 @@ export async function verifyRecoveryRequest({
 
   let ephemeralPublicKey: Uint8Array
   try {
-    ephemeralPublicKey = decodeMultibase(ephemeralKey)
+    ephemeralPublicKey = decodeKeyText(ephemeralKey)
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
     throw new RecoveryRequestError({
@@ -332,8 +347,9 @@ export async function verifyRecoveryRequest({
 
   let delegateKey: Uint8Array | null = null
   try {
-    if (verified.payload.delegateKey !== undefined) {
-      delegateKey = decodeMultibase(verified.payload.delegateKey)
+    if (requestedKey !== undefined) {
+      if (typeof requestedKey !== 'string') throw new Error('Delegate key is not text')
+      delegateKey = decodeKeyText(requestedKey)
       assertHubPublicKey(delegateKey)
     }
   } catch (cause) {
@@ -589,11 +605,11 @@ type AssertResponderIsMemberParams = {
 
 async function assertResponderIsMember(
   params: AssertResponderIsMemberParams,
-): Promise<{ signer: string; payload: ResponderAttestation }> {
+): Promise<{ signer: string; payload: DelegationClaims }> {
   const { attestation, group, requestID, groupInfo, signature, ledger } = params
-  let verified: Token<ResponderAttestation>
+  let verified: Token
   try {
-    verified = await verifyToken<ResponderAttestation>({
+    verified = await verifyToken({
       keyPurpose: 'authority',
       crypto: group.crypto,
       token: attestation,
@@ -606,7 +622,7 @@ async function assertResponderIsMember(
       cause,
     })
   }
-  if (!isVerifiedToken<SignedPayload & ResponderAttestation>(verified)) {
+  if (!isVerifiedToken(verified)) {
     throw new SealedGroupInfoError({
       reason: 'unauthenticated',
       message: 'responder attestation is not signed',
@@ -620,6 +636,8 @@ async function assertResponderIsMember(
     requestID: attestedRequestID,
     groupInfoDigest,
     ledgerDigest,
+    delegation,
+    parentKey,
   } = verified.payload
   if (
     type !== RECOVERY_GROUPINFO_TYPE ||
@@ -663,7 +681,7 @@ async function assertResponderIsMember(
       message: "responder holds no leaf in the requester's last-known ratchet tree",
     })
   }
-  return { signer: normalizeDID(iss), payload: verified.payload }
+  return { signer: normalizeDID(iss), payload: { delegation, parentKey } }
 }
 
 function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: GroupHandle): void {
@@ -688,8 +706,10 @@ function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: GroupHandle):
   }
 }
 
+type DelegationClaims = { delegation?: unknown; parentKey?: unknown }
+
 type OpenDelegationParams = {
-  payload: ResponderAttestation
+  payload: DelegationClaims
   group: GroupHandle
   delegateKey?: Uint8Array
 }
@@ -713,7 +733,7 @@ function openDelegation({
     const anchor = readHubAnchorKeys(group.anchor)
     if (anchor == null) throw new Error('Delegation requires a hub anchor')
     const chainID = deriveChainID(anchor.genesisKey)
-    const parentKey = decodeMultibase(payload.parentKey)
+    const parentKey = decodeKeyText(payload.parentKey)
     const parent = deriveNodeID({ chainID, publicKey: parentKey })
     const delegation = fromB64U(payload.delegation)
     const statement = verifyHubStatement({

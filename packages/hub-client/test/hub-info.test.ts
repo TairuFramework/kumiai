@@ -72,11 +72,15 @@ describe('fetchHubInfo', () => {
   ])('reports %s as an invalid answer', async (_label, response, message) => {
     const { fetch } = routedFetch(() => response)
 
-    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toMatchObject({
+    const error = await fetchHubInfo({ hubURL: 'http://h.example', fetch }).catch(
+      (cause: unknown) => cause,
+    )
+    expect(error).toMatchObject({
       reason: 'HUB_INFO_INVALID',
       category: 'invalid',
       message: `hub /info at http://h.example/info ${message}`,
     })
+    expect((error as Error).cause).toBeUndefined()
   })
 
   test("aborts on the caller's signal", async () => {
