@@ -14,6 +14,7 @@ import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-
 import { DeviceErrors } from './error-registry.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
+import type { ResolvedGroupServices } from './group-services.js'
 import { createHostCalls, type HostCalls, trackControllers } from './host-calls.js'
 import { acceptsPresenceClock } from './presence-clock.js'
 import type { LocalPresence } from './presence-local.js'
@@ -28,7 +29,8 @@ import { watchOutbox } from './proven-state.js'
 
 export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols> = {
   presenceRecords: PresenceRecords
-  localPresence: LocalPresence
+  localPresence: Pick<LocalPresence, 'get'>
+  services: ResolvedGroupServices<Protocols>
   onPresenceSurface?(surface: ProtocolSurface<typeof presenceProtocol>): void
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
@@ -115,13 +117,20 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
         signal: params.signal,
       })
     : undefined
+  const handlers = device.handlers({ group, signal: params.signal })
+  const selectedHandlers = Object.fromEntries(
+    Object.keys(params.services.protocols).map((name) => [name, handlers[name]]),
+  ) as ReturnType<typeof device.handlers>
   const peer = createGroupPeer({
     ...source,
     crypto,
     localDID: device.identity.id,
-    protocols: { ...device.protocols, [PRESENCE_PROTOCOL]: presenceProtocol },
+    protocols: {
+      ...(params.services.protocols as Protocols),
+      [PRESENCE_PROTOCOL]: presenceProtocol,
+    },
     handlers: {
-      ...device.handlers({ group, signal: params.signal }),
+      ...selectedHandlers,
       [PRESENCE_PROTOCOL]: presenceHandlers,
     },
     controllerSigner: device.controllerSigner,

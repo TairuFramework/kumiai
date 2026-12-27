@@ -8,6 +8,7 @@ import type {
   ControllerBinding,
   ControllerHeadRef,
   CreateGroupParams,
+  GroupAnchor,
   GroupHandle,
   RemovalEvidence,
   RemoveMemberParams,
@@ -37,6 +38,14 @@ import type { OpenTunnelRequest, TunnelDefinitions } from './tunnel-types.js'
 type ControllerLog = NonNullable<CreateGroupParams['controllerLog']>
 
 export type DeviceProtocols = Record<string, GroupProtocolDefinition>
+export type GroupServiceSelection<Protocols extends DeviceProtocols> = {
+  protocols?: Array<keyof Protocols>
+  tunnels?: Array<string>
+}
+export type ServicesFor<Protocols extends DeviceProtocols> = (group: {
+  groupID: string
+  anchor: GroupAnchor
+}) => GroupServiceSelection<Protocols>
 export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
   group: DeviceGroup<Protocols>
   signal: AbortSignal
@@ -63,6 +72,7 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
   runtime: Runtime
   crypto?: CryptoProvider
   protocols: Protocols
+  servicesFor?: ServicesFor<Protocols>
   handlers: DeviceHandlers<Protocols>
   tunnels?: TunnelDefinitions<Protocols>
   hooks?: DeviceHooks<TScope>

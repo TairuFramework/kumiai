@@ -12,6 +12,7 @@ await device.dispose()
 
 Pass `hub` to create a hub group. Hub groups default to anchored and require a `controllerSigner`.
 Use `anchored: false` for unanchored groups.
+`anchorApp` supplies immutable, member-visible JSON in `snapshot().anchor.app`; it is copied and validated before creation.
 `ledgerEntries(snapshot)` supplies initial signed ledger tokens before persistence and, for anchored groups, before genesis signing.
 
 `groups()`, `group(id)` and `snapshot()` work before background peer startup completes.
@@ -51,6 +52,15 @@ Events run after commit and are not durable. Listener failures are isolated.
 running handlers and hooks without a limit, so a handler that waits for something must stop on that signal.
 
 A handler must not await `group.forget()` for its own group, because forgetting waits for that handler to finish.
+
+`servicesFor({ groupID, anchor })` synchronously selects `{ protocols, tunnels }` once per runtime start from a copied anchor.
+Omitted lists select all registered definitions; `[]` selects none. Members must choose the same services for a group.
+Register the union of definitions once; the existing handler factory still returns all handlers.
+Invalid names, invalid results or a throw fail that group; `retryHubs()` reevaluates the selector.
+Excluded outgoing services reject with `PROTOCOL_NOT_IN_GROUP`, including saved protocol surfaces after a restart.
+With a selector, presence announces and queries include only selected protocols and serving tunnels.
+A changed selection reserves a new persisted presence clock; an unchanged profile and clock reuse the saved announcement.
+Without a selector, presence keeps opaque capability names.
 
 `group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
 Removing an admin also demotes them in the same commit, because other members refuse it otherwise. A custom build must add that role entry itself.

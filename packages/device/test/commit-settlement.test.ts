@@ -1669,7 +1669,7 @@ async function loadGroup() {
       emit: () => {},
       run: async (fn) => fn(),
     }),
-    localPresence: { get: () => null, set: async () => {} },
+    localPresence: { get: () => null, set: async () => {}, advanceClock: async () => {} },
   })
   const record = await (await f.storage.device(f.storage.base)).groups.get(f.groupID)
   if (record == null) throw new Error('Missing record')

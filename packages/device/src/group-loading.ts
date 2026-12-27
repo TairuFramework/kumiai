@@ -19,8 +19,10 @@ import { GroupRecordConflictError, NoHubError } from './errors.js'
 import { createDeviceGroupView } from './group.js'
 import { createGroupPresence } from './group-members.js'
 import { buildDeviceGroupPeer } from './group-peer.js'
+import { createGroupPresenceProjection } from './group-presence.js'
 import type { DeviceGroupRegistry, SavedHubChange } from './group-registry.js'
 import { createGroupRuntime, type GroupRuntime } from './group-runtime.js'
+import { type ResolvedGroupServices, resolveGroupServices } from './group-services.js'
 import { equalHealth, groupHealth } from './health.js'
 import { createHostCalls, type HostCalls } from './host-calls.js'
 import type { DeviceHubConnections } from './hub-connections.js'
@@ -146,6 +148,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     records.set(record.groupID, record)
     locations.set(record.groupID, locationOf(record))
     change(record, {})
+    let services!: () => ResolvedGroupServices<Protocols>
     const creatorManaged = isCreatorManaged(record)
     const commits = createDeviceGroupCommits({
       device: params,
@@ -171,7 +174,30 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     let notify = () => {}
     let activating = () => false
     const stalled = new Map<string, AppDeliveryStalled>()
-    const buildRuntime = () => {
+    const buildRuntime = async () => {
+      let selected: ResolvedGroupServices<Protocols> | undefined
+      let selectionError: unknown
+      try {
+        const { anchor } = await registry.snapshot(record.groupID)
+        work.signal.throwIfAborted()
+        if (anchor == null)
+          throw DeviceErrors.create('GROUP_SNAPSHOT_MISSING', { message: 'Group anchor missing' })
+        selected = resolveGroupServices({
+          groupID: record.groupID,
+          anchor,
+          protocols: params.protocols,
+          tunnels: params.tunnels ?? {},
+          servicesFor: params.servicesFor,
+        })
+      } catch (error) {
+        selectionError = error
+      }
+      work.signal.throwIfAborted()
+      services = () => {
+        if (selected == null) throw selectionError
+        return selected
+      }
+      let projectedPresence: Pick<LocalPresence, 'get'> = { get: () => null }
       provedEpoch = undefined
       refused = false
       hubStatus = record.designatedHubURL == null ? 'none' : 'connecting'
@@ -201,6 +227,14 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         source: async (signal) => {
           await registry.retryReload(record.groupID)
           await registry.snapshot(record.groupID)
+          const selected = services()
+          projectedPresence = await createGroupPresenceProjection({
+            local: localPresence,
+            announced: selected.filterPresence
+              ? await presenceRecords.announced(record.groupID)
+              : null,
+            services: selected,
+          })
           load.prunePresence(record.groupID)
           await commits.journal.get()
           for (const receipt of record.receipts) decodeCommitRecord(receipt.journal)
@@ -351,7 +385,8 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
             device: params,
             controllerCalls,
             presenceRecords,
-            localPresence,
+            localPresence: { get: () => projectedPresence.get() },
+            services: services(),
             onPresenceSurface: (surface) => {
               presenceSurface = surface
             },
@@ -421,7 +456,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       const announcing = () => eligible() && hubStatus === 'connected' && created.status().settled
       activating = () => announcing() && !refused && !created.status().activated
       created.presence = createDevicePresence({
-        local: () => localPresence.get(),
+        local: () => projectedPresence.get(),
         announcedClock: () => presenceRecords.announcedClock(record.groupID),
         eligible: () => announcing() && created.status().activated,
         activating,
@@ -439,20 +474,22 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         now: () => params.runtime.monotonicNow(),
         logger: params.logger,
       })
-      created.tunnels = createGroupTunnels<Protocols>({
-        groupID: record.groupID,
-        localDID: params.identity.id,
-        hasHub: record.designatedHubURL != null,
-        definitions: params.tunnels ?? {},
-        slots: tunnelSlots,
-        runtime: params.runtime,
-        logger: params.logger,
-        group: () => view,
-        groupEpoch: () => registry.registry.groupEpoch(record.groupID),
-        readHandle: (fn) => registry.registry.readHandle({ groupID: record.groupID, fn }),
-        isMoving: isLogClosed,
-        refusal: () => created.refusal(),
-      })
+      if (selected != null)
+        created.tunnels = createGroupTunnels<Protocols>({
+          groupID: record.groupID,
+          localDID: params.identity.id,
+          hasHub: record.designatedHubURL != null,
+          definitions: selected.tunnels,
+          allDefinitions: params.tunnels ?? {},
+          slots: tunnelSlots,
+          runtime: params.runtime,
+          logger: params.logger,
+          group: () => view,
+          groupEpoch: () => registry.registry.groupEpoch(record.groupID),
+          readHandle: (fn) => registry.registry.readHandle({ groupID: record.groupID, fn }),
+          isMoving: isLogClosed,
+          refusal: () => created.refusal(),
+        })
       created.recovery = createDeviceRecovery({
         groupID: record.groupID,
         runtime: params.runtime,
@@ -475,7 +512,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       })
       return created
     }
-    let runtime = buildRuntime()
+    let runtime = await buildRuntime()
     groupCommits.set(record.groupID, commits)
     const restart = async () => {
       const current = await raceSignal(
@@ -498,7 +535,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       work.signal.throwIfAborted()
       lifetime = new AbortController()
       stalled.clear()
-      runtime = buildRuntime()
+      runtime = await buildRuntime()
       runtimes.set(record.groupID, runtime)
       failures.delete(record.groupID)
       notify()
@@ -541,6 +578,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     const builders = createHostCalls()
     const view: DeviceGroup<Protocols> = createDeviceGroupView({
       builders,
+      services: () => services(),
       catchUp: createGroupCatchUp<Protocols>({
         record: () => record,
         runtime: () => runtime,
@@ -600,7 +638,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
     })
     runtimes.set(record.groupID, runtime)
     views.set(record.groupID, view)
-    if (!background) await registry.snapshot(record.groupID)
+    if (!background) {
+      await registry.snapshot(record.groupID)
+      services()
+    }
     if (record.status === 'removed') {
       load.prunePresence(record.groupID)
       try {
