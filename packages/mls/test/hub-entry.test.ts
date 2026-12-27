@@ -531,7 +531,9 @@ describe('GroupHandle.hub', () => {
     read.hubURL = HUB_B.hubURL
     const value = aliceGroup.ledger.at(-1)?.verified.entry.value as HubValue
     expect(value).toEqual(HUB_A)
-    value.hubURL = HUB_B.hubURL
+    expect(() => {
+      value.hubURL = HUB_B.hubURL
+    }).toThrow(TypeError)
     expect(aliceGroup.hub).toEqual(HUB_A)
   })
 

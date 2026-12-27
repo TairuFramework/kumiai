@@ -128,8 +128,8 @@ Retained group and protocol objects reject calls with `GroupForgottenError` afte
 A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
 The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
 
-To bring back a member that the group still lists, an admin first calls `group.remove(did)`, which also demotes an admin, and then `group.invite(request, …)` with the role the member should have.
-Without the removal, `invite` rejects with `signature keys not unique` and changes nothing.
+In a group without a controller, an admin brings back a listed member by first calling `group.remove(did)`, which also demotes an admin, and then `group.invite(request, …)` with the role the member should have.
+Without the removal, `invite` rejects with `MEMBER_ALREADY_PRESENT` and changes nothing. Controller groups can replace a listed leaf with a newer binding in the same commit.
 In a group managed by its creator, only the creator can do both steps, and a member removed by a manager cannot come back: see "Groups managed by their creator".
 A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
 The transaction consumes the request, clears membership stores, retains ledger loss receipts, drops renewal journals and receipts without a notice, and runs `joined` with `cause: 'rejoin'`.

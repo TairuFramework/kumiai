@@ -154,7 +154,7 @@ describe('GroupHandle.clone', () => {
       roster: clone.roster,
       registry: clone.registry,
     }))
-      expect(originalObjects.has(object)).toBe(false)
+      expect(originalObjects.has(object) && !Object.isFrozen(object)).toBe(false)
   })
 
   test.each(['original', 'clone'])(
@@ -449,7 +449,9 @@ describe('GroupHandle.clone', () => {
     const held = clone.ledger[0]
     if (held == null) throw new Error('Missing entry')
     const originalSubject = held.verified.entry.subject
-    held.verified.entry.subject = 'did:example:tampered'
+    expect(() => {
+      held.verified.entry.subject = 'did:example:tampered'
+    }).toThrow(TypeError)
     expect(receiver.ledger[0]?.verified.entry.subject).toBe(originalSubject)
     const tokens = clone.ledgerTokens
     const reverify = vi.spyOn(ledgerModule, 'verifyLedgerEntry')

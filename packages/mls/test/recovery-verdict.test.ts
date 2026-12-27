@@ -429,7 +429,7 @@ test('retained revocation knowledge rejects a signer without changing its tree o
       proofRef: { chainIndex: 1 },
     }),
   }
-  expect(known.controllers).toBe(author.registry.controllers)
+  expect(known.controllers).toEqual(author.registry.controllers)
   await expect(
     assertRetainsKnownEffects({ controller, known, candidate: author.registry }),
   ).rejects.toThrow(new RecoveryKnowledgeError('revocation'))

@@ -383,6 +383,8 @@ test('encrypt reuses only unchanged recorded projections between operations', as
     capabilityTokens: [token],
     resolveControllerChain: async () => structuredClone(f.chain),
   })
+  const registry = structuredClone(group.registry)
+  vi.spyOn(group, 'registry', 'get').mockReturnValue(registry)
   const projection = group.registry.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')
   if (!(group.registry.controllers instanceof Map)) throw new Error('Missing mutable registry')

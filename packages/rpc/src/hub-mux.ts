@@ -173,6 +173,7 @@ type WhenAskedParams = {
   asking: AskingSubscription
   signals?: Array<AbortSignal>
   waitsForProof?: boolean
+  timeoutMs?: number
 }
 
 function isPermanentSubscribeFailure(error: unknown): boolean {
@@ -347,7 +348,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
         const retained = retainedOptions
         const ready = state.kind === 'asking' ? state.ready : Promise.resolve()
         void ready.then(() => {
-          if (!disposed) startSubscribe({ topicID, options: retained })
+          if (
+            !disposed &&
+            refcount.has(topicID) &&
+            (state.kind !== 'asking' || !state.abort.signal.aborted)
+          )
+            startSubscribe({ topicID, options: retained })
         })
       }
       return
@@ -386,6 +392,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     asking,
     signals = [],
     waitsForProof = false,
+    timeoutMs = waitsForProof ? undefined : answerTimeoutMs,
   }: WhenAskedParams): Promise<void> => {
     if (!waitsForProof && asking.proofWait?.isPending()) throw asking.proofWait
     const { promise, resolve, reject } = defer<void>()
@@ -394,12 +401,13 @@ export function createHubMux(params: HubMuxParams): HubMux {
       proofUnavailable: waitsForProof ? () => {} : reject,
     }
     asking.waiters.add(waiter)
-    const timer = waitsForProof
-      ? undefined
-      : setTimeout(
-          () => reject(new RequestTimeoutError('hub/v1/subscribe', answerTimeoutMs)),
-          answerTimeoutMs,
-        )
+    const timer =
+      timeoutMs == null
+        ? undefined
+        : setTimeout(
+            () => reject(new RequestTimeoutError('hub/v1/subscribe', timeoutMs)),
+            timeoutMs,
+          )
     const detach = signals.map((signal) => onAbort(signal, () => reject(signal.reason)))
     try {
       await promise
@@ -413,7 +421,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const waitForSubscription = (topicID: string): Promise<void> | undefined => {
     const state = subscriptions.get(topicID)
     if (disposed || state?.kind !== 'asking') return
-    return state.ready.then(() => waitForSubscription(topicID))
+    return whenAsked({
+      asking: state,
+      signals: [suspended.signal],
+      waitsForProof: true,
+      timeoutMs: answerTimeoutMs,
+    }).then(() => waitForSubscription(topicID))
   }
 
   const waitForAnswer = (topicID: string): Promise<void> | undefined => {
@@ -434,6 +447,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     if (next === 0) {
       refcount.delete(topicID)
       const state = subscriptions.get(topicID)
+      if (state?.kind !== 'held') topicOptions.delete(topicID)
       if (state?.kind === 'asking') {
         state.abort.abort()
         subscriptions.delete(topicID)

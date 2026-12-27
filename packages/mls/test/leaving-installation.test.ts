@@ -52,13 +52,24 @@ test('clone detaches open and closed leave records', async () => {
   const clone = wish.newGroup.clone()
   const record = clone.registry.leaves.values().next().value
   if (record == null) throw new Error('Missing cloned record')
-  record.closed = true
+  expect(() => {
+    record.closed = true
+  }).toThrow(TypeError)
   expect(wish.newGroup.registry.leaves.values().next().value?.closed).toBe(false)
-  const closedClone = clone.clone()
+  publish(f.tokens, wish.newGroup.ledgerTokens)
+  const remover = f.receivers[0]
+  if (remover == null) throw new Error('Missing remover')
+  await remover.processMessage({ message: wish.commitMessage })
+  const removed = await removeLeavingLeaves({ group: remover, identity: f.bob })
+  if (removed.result == null) throw new Error('Missing removal')
+  const closedSource = removed.result.newGroup
+  const closedClone = closedSource.clone()
   const closedRecord = closedClone.registry.leaves.values().next().value
   if (closedRecord == null) throw new Error('Missing closed record')
-  closedRecord.closed = false
-  expect(clone.registry.leaves.values().next().value?.closed).toBe(true)
+  expect(() => {
+    closedRecord.closed = false
+  }).toThrow(TypeError)
+  expect(closedSource.registry.leaves.values().next().value?.closed).toBe(true)
 })
 
 test('legacy stored groups have no leavers', async () => {

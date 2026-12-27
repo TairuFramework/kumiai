@@ -161,6 +161,7 @@ import {
 import { type EnactedRemoval, enactedRemovalsIn } from './removal-entry.js'
 import { assertRetainedManagers, isRemovedManager } from './removed-manager.js'
 import type { RosterState } from './roster.js'
+import { freezeSnapshot, immutableSnapshot } from './snapshot.js'
 import type {
   CommitPolicy,
   GroupExtension,
@@ -260,8 +261,9 @@ export async function registryAt({
       },
     })
   ).registry
-  cache.set(key, registry)
-  return registry
+  const snapshot = copyRegistry(registry)
+  cache.set(key, snapshot)
+  return snapshot
 }
 
 export function mutexFor(handle: GroupHandle): Mutex {
@@ -421,7 +423,7 @@ function cachedLedgerEntry(
   if (verified == null) return undefined
   try {
     assertTimeClaimsValid({ payload: decodeSignedToken(token).payload })
-    return structuredClone(verified)
+    return immutableSnapshot(verified)
   } catch {
     return null
   }
@@ -435,7 +437,7 @@ type CacheLedgerEntryParams = {
 
 function cacheLedgerEntry({ token, verified, options }: CacheLedgerEntryParams): void {
   const cache = ledgerTokenCache(options)
-  cache.set(token, structuredClone(verified))
+  cache.set(token, immutableSnapshot(verified))
 }
 
 async function verifyCachedLedgerEntry(
@@ -456,9 +458,50 @@ type LedgerLogEntryParams = {
 }
 
 function ledgerLogEntry({ entryID, token, verified }: LedgerLogEntryParams): LedgerLogEntry {
-  const held = { entryID, token, verified }
-  VERIFIED_LEDGER_ENTRIES.set(verified, { token, verified: structuredClone(verified) })
+  verified = immutableSnapshot(verified)
+  const held = freezeSnapshot({ entryID, token, verified })
+  VERIFIED_LEDGER_ENTRIES.set(verified, held)
   return held
+}
+
+function snapshotLedgerEntry(entry: LedgerLogEntry): LedgerLogEntry {
+  const copied = immutableSnapshot(entry)
+  const remembered = VERIFIED_LEDGER_ENTRIES.get(entry.verified)
+  if (remembered != null) VERIFIED_LEDGER_ENTRIES.set(copied.verified, remembered)
+  return copied
+}
+
+function copyTokenHistory(history: ReadonlyMap<bigint, TokenSet>): ReadonlyMap<bigint, TokenSet> {
+  return new Map([...history].map(([epoch, tokens]) => [epoch, new Map(tokens)]))
+}
+
+function copyRecords<T>(records: ReadonlyMap<string, T>): ReadonlyMap<string, T> {
+  return new Map([...records].map(([key, record]) => [key, immutableSnapshot(record)]))
+}
+
+function copyRoster(roster: RosterState): RosterState {
+  return Object.freeze({ roles: new Map(roster.roles) })
+}
+
+function copyRegistry(registry: DeviceRegistry): DeviceRegistry {
+  const controllers = new Map(
+    [...registry.controllers].map(([did, projection]) => [
+      did,
+      Object.freeze({
+        ...projection,
+        recordedLog: immutableSnapshot(projection.recordedLog),
+        beacon: immutableSnapshot(projection.beacon),
+        attestations: new Map(projection.attestations),
+        removedMembers: copyRecords(projection.removedMembers),
+        survivorGrants: new Map(projection.survivorGrants),
+      }),
+    ]),
+  )
+  return Object.freeze({
+    devices: copyRecords(registry.devices),
+    leaves: copyRecords(registry.leaves),
+    controllers,
+  })
 }
 
 type RegistryWithTreeBindingsParams = {
@@ -643,8 +686,8 @@ export class GroupHandle {
       context: () => this.#context,
       encryptionPermit: () => this.#encryptionPermit,
     })
-    this.#capabilityTokenHistory = params.capabilityTokenHistory ?? new Map()
-    this.#capabilityTokens = params.capabilityTokens ?? new Map()
+    this.#capabilityTokenHistory = copyTokenHistory(params.capabilityTokenHistory ?? new Map())
+    this.#capabilityTokens = new Map(params.capabilityTokens)
     this.#resolveCarriedTokens = params.resolveCarriedTokens
     this.#credential = params.credential
     this.#context = params.context
@@ -659,42 +702,25 @@ export class GroupHandle {
     const source = (params as Partial<CloneGroupHandleParams>)[CLONE_SOURCE]
     if (source != null) {
       this.#capabilityTokens = new Map(source.#capabilityTokens)
-      this.#capabilityTokenHistory = structuredClone(source.#capabilityTokenHistory)
-      const snapshot = structuredClone({
-        anchor: source.#anchor,
-        ledger: source.#ledger,
-        entryBodies: source.#entryBodies,
-        roster: source.#roster,
-        registry: source.#registry,
-        hub: source.#hub,
-        removed: source.#removed,
-        admission: source.#admission,
-      })
-      this.#anchor = snapshot.anchor
-      this.#ledger = snapshot.ledger
-      this.#entryBodies = snapshot.entryBodies
-      this.#roster = snapshot.roster
-      this.#registry = snapshot.registry
-      this.#hub = snapshot.hub
-      this.#removed = snapshot.removed
-      this.#admission = Object.freeze(snapshot.admission)
-      for (const [index, held] of source.#ledger.entries()) {
-        const copied = this.#ledger[index]
-        const verified = VERIFIED_LEDGER_ENTRIES.get(held.verified)
-        if (copied != null && verified != null) {
-          VERIFIED_LEDGER_ENTRIES.set(copied.verified, structuredClone(verified))
-        }
-      }
+      this.#capabilityTokenHistory = copyTokenHistory(source.#capabilityTokenHistory)
+      this.#anchor = immutableSnapshot(source.#anchor)
+      this.#ledger = immutableSnapshot(source.#ledger)
+      this.#entryBodies = new Map(source.#entryBodies)
+      this.#roster = copyRoster(source.#roster)
+      this.#registry = copyRegistry(source.#registry)
+      this.#hub = immutableSnapshot(source.#hub)
+      this.#removed = new Set(source.#removed)
+      this.#admission = source.#admission
     } else {
       const control = (params as FoldedGroupHandleParams)[FOLDED_CONTROL]
-      this.#anchor = control.anchor
-      this.#ledger = [...(params.ledger ?? [])]
+      this.#anchor = immutableSnapshot(control.anchor)
+      this.#ledger = freezeSnapshot([...(params.ledger ?? [])])
       this.#entryBodies = new Map(
         this.#ledger.map(({ entryID, token, verified }) => [entryID, { token, verified }]),
       )
-      this.#roster = control.roster
-      this.#registry = control.registry
-      this.#hub = control.hub
+      this.#roster = copyRoster(control.roster)
+      this.#registry = copyRegistry(control.registry)
+      this.#hub = immutableSnapshot(control.hub)
       this.#removed = control.removed
       this.#admission = control.admission
     }
@@ -851,7 +877,7 @@ export class GroupHandle {
   }
 
   get capabilityTokenHistory(): ReadonlyMap<bigint, TokenSet> {
-    return structuredClone(this.#capabilityTokenHistory)
+    return copyTokenHistory(this.#capabilityTokenHistory)
   }
 
   tokenLookup(epoch = this.epoch): TokenLookup {
@@ -890,11 +916,11 @@ export class GroupHandle {
   }
 
   get anchor(): GroupAnchor {
-    return structuredClone(this.#anchor)
+    return immutableSnapshot(this.#anchor)
   }
 
   get ledger(): ReadonlyArray<LedgerLogEntry> {
-    return this.#ledger
+    return Object.isFrozen(this.#ledger) ? this.#ledger : structuredClone(this.#ledger)
   }
 
   get ledgerTokens(): Array<string> {
@@ -1048,7 +1074,7 @@ export class GroupHandle {
           } catch {
             continue
           }
-          verified = structuredClone(held.verified)
+          verified = immutableSnapshot(held.verified)
         } else {
           verified = await verifyCachedLedgerEntry(token, {
             crypto: this.#crypto,
@@ -1109,14 +1135,14 @@ export class GroupHandle {
           ledger,
         }),
       })
-      this.#ledger = ledger
+      this.#ledger = freezeSnapshot(ledger)
       for (const { entryID, token, verified } of candidates) {
         this.#entryBodies.set(entryID, { token, verified })
       }
       VERIFIED_LEDGER_TOKENS.set(tokens, { crypto: this.#crypto, held: nextMemo })
-      this.#roster = folded.roster
-      this.#registry = registry
-      this.#hub = folded.hub
+      this.#roster = copyRoster(folded.roster)
+      this.#registry = copyRegistry(registry)
+      this.#hub = immutableSnapshot(folded.hub)
       this.#removed = folded.removed
       this.#admission = admission
       if (this.#pendingControlEvents != null) {
@@ -1276,13 +1302,13 @@ export class GroupHandle {
           ledger: log,
         }),
       })
-      this.#ledger = log
+      this.#ledger = freezeSnapshot(log)
       this.#entryBodies = new Map(
         log.map(({ entryID, token, verified }) => [entryID, { token, verified }]),
       )
-      this.#roster = folded.roster
-      this.#registry = registry
-      this.#hub = folded.hub
+      this.#roster = copyRoster(folded.roster)
+      this.#registry = copyRegistry(registry)
+      this.#hub = immutableSnapshot(folded.hub)
       this.#removed = folded.removed
       this.#admission = admission
       try {
@@ -1842,7 +1868,7 @@ export class GroupHandle {
     const applyOnAccept = async (notify = true): Promise<() => void> => {
       const ledger = [...this.#ledger]
       for (const { token, verified, entryID } of acceptedEntries) {
-        ledger.push({ entryID, token, verified })
+        ledger.push(ledgerLogEntry({ entryID, token, verified }))
       }
       const folded = await foldLedgerControl({
         ledger,
@@ -1885,13 +1911,13 @@ export class GroupHandle {
           ledger,
         }),
       })
-      this.#ledger = ledger
+      this.#ledger = freezeSnapshot(ledger)
       for (const { token, verified, entryID } of acceptedEntries) {
         this.#entryBodies.set(entryID, { token, verified })
       }
-      this.#roster = candidateRoster
-      this.#registry = registry
-      this.#hub = candidateHub
+      this.#roster = copyRoster(candidateRoster)
+      this.#registry = copyRegistry(registry)
+      this.#hub = immutableSnapshot(candidateHub)
       this.#removed = candidateRemoved
       this.#admission = admission
       const emit = () => {
@@ -2141,7 +2167,7 @@ export class GroupHandle {
           before: previousState,
           after: result.newState,
         }) ?? previousTransition
-      this.#ledger = [...previousLedger]
+      this.#ledger = previousLedger
       this.#entryBodies = new Map(previousEntryBodies)
       let notify: () => void
       try {
@@ -2313,6 +2339,10 @@ async function createGroupHandleWithControl({
   recordedControlOnly: boolean
 }): Promise<GroupHandle> {
   assertStateHasNoPendingLeafProposals(params.state)
+  params = {
+    ...params,
+    ledger: params.ledger?.map(snapshotLedgerEntry),
+  }
   const anchor = readGroupAnchor({ extensions: () => fromEngineExtensions(params.state) })
   if (anchor == null) {
     throw new Error('group has no anchor extension; cannot seed a control roster')

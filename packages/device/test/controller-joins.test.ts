@@ -350,3 +350,23 @@ test.each(['renew', 'ledger'] as const)(
     await registry.registry.dispose()
   },
 )
+
+test('a listed member invite rejects before admission and removal allows another invite', async () => {
+  const f = await createTeam({ creatorManaged: false })
+  const admit = vi.fn(async () => {})
+  await f.creator.device.dispose()
+  const creator = await f.creator.open({ hooks: { admitCommit: admit } })
+  const group = creator.group(f.groupID)
+  if (group == null) throw new Error('Missing group')
+  await active(group)
+  const { request } = await f.member.device.prepareJoin()
+  const before = await group.snapshot()
+  const commits = f.hub.commits.length
+  await expect(group.invite(request)).rejects.toMatchObject({ reason: 'MEMBER_ALREADY_PRESENT' })
+  expect(admit).not.toHaveBeenCalled()
+  expect(f.hub.commits).toHaveLength(commits)
+  expect(await group.snapshot()).toEqual(before)
+  expect(await (await f.creator.ports(f.groupID)).commitJournal.get()).toBeNull()
+  await group.remove(f.member.did)
+  await expect(group.invite(request)).resolves.toBeInstanceOf(Uint8Array)
+})
