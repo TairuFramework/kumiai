@@ -4,7 +4,7 @@
 
 ### Changed
 
-- `createExpoSender` checks the push ticket and removes a registration only for `DeviceNotRegistered`.
+- `createExpoSender` also reads a push ticket that Expo returns as a single object.
 
 ## 0.13.1
 

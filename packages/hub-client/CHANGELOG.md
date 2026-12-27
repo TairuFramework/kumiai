@@ -4,28 +4,27 @@
 
 ### Breaking changes
 
-- Errors have a `KM` code and a reason in `HubClientErrors`. `isRateLimited(error)` replaces `rateLimitCode(error)`.
-- `isAccessDenied` matches `ACCESS_DENIED`, `TOKEN_EXPIRED`, `AUTHORIZATION_DENIED` and a hub identity mismatch. These end the connection.
-- `onAccessDenied` returns `Promise<boolean>`. `true` reconnects with updated credentials.
+- Hub refusals are no longer rebuilt as error classes: use `HubErrors.isDirect` instead of `instanceof`. Local errors are in `HubClientErrors`. `isRateLimited(error)` replaces `rateLimitCode(error)`.
+- `ACCESS_DENIED`, `TOKEN_EXPIRED`, `AUTHORIZATION_DENIED` and a hub identity mismatch now end the connection. The new `isAccessDenied` matches them.
+- `onAccessDenied` returns `Promise<boolean>`. Update the credentials, then return `true` to reconnect.
 - `publishWithin` takes one params object.
-- An opening in which the hub answers no subscribe fails and reconnects with backoff.
 
 ### Added
 
 - `authenticatedHub` on `createHubLike` verifies hub replies and gives access to hub chains. It can look up an unknown hub DID with `resolveHubDID`.
-- Connections can try several addresses for one hub.
+- `authenticatedHub` accepts `candidates`: several addresses for one hub.
 - `info()` and pinning of the hub's store identity.
 - `fetchTopic` accepts `liveHead`, and subscriptions accept `ownerSignal`.
+- `checkStream(signal)` reconnects a silent HTTP receive stream.
 - `checkHubCall` and `checkHubReceive` check the answers of a hub called through a plain Enkaku client.
 - The HTTP client accepts a crypto provider.
 
 ### Fixed
 
-- Invalid hub replies are refused with `HubProtocolError`.
+- `createHubLike` refuses invalid hub replies with `HubProtocolError`.
 - Subscription options survive a reconnect.
-- A refused topic no longer ends the whole connection.
-- A subscribe that times out is sent again.
-- A silent HTTP receive stream is detected and reconnected.
+- A topic that the hub refuses is dropped instead of being retried forever.
+- A subscribe that times out is sent again, and an opening in which every subscribe times out reconnects.
 
 ## 0.13.3
 

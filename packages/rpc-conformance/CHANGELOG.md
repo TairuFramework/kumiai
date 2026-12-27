@@ -4,7 +4,7 @@
 
 ### Breaking changes
 
-- The suites cover the new required methods of `CommitJournal`, `GroupMLS` and `GroupCrypto`, the kind `renew`, and exact error reasons.
+- The suites cover the new required methods of `CommitJournal`, `GroupMLS` and `GroupCrypto`, and the kind `renew`.
 - Hosts provide `createBoundAdmission` separately from `createBoundRecovery`.
 - `createMemoryGroupStateStore` moved to `@kumiai/mls-rpc-testing`.
 

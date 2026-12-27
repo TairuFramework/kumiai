@@ -4,11 +4,11 @@
 
 ### Breaking changes
 
-- Errors have a `KM` code and a reason. `HubErrors`, `HubErrorReason` and `getHubErrorReason` replace `HUB_ERROR_CODES`, `HubErrorCode`, `hubErrorCodeOf` and `hubErrorFromCode`. `hubRetryKind` takes a reason.
-- `HubStore` has new required methods for hub chains, path reads, discovery topics, key package limits and `storeID()`.
-- A refused topic fails with `TOPIC_DENIED`. Other refusals keep `AUTHORIZATION_DENIED`.
+- Upgrade hubs and clients together: the error codes on the wire changed.
+- Errors have a `KM` code and a reason. `HubErrors`, `HubErrorReason` and `getHubErrorReason` replace `HUB_ERROR_CODES`, `HubErrorCode`, `hubErrorCodeOf` and `hubErrorFromCode`.
+- `HubStore` has new required methods for hub chains, path reads, discovery topics and key package limits, and `storeID()` is now required.
+- A refused subscribe or topic fetch fails with `TOPIC_DENIED`. Other refusals keep `AUTHORIZATION_DENIED`.
 - Empty and non-digit cursors are refused.
-- `openWakeHint` throws `Malformed wake hint` for anything that is not a hint.
 
 ### Added
 
@@ -17,7 +17,7 @@
 
 ### Changed
 
-- A published payload can hold 5,471,232 characters and a key package upload 65,536. Upgrade hubs before clients.
+- A published payload can hold 5,471,232 characters and a key package upload 65,536.
 
 ## 0.13.4
 

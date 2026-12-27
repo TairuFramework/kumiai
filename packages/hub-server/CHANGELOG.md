@@ -4,8 +4,8 @@
 
 ### Breaking changes
 
-- Unbound topics are refused without an `authorize` hook. Pass `authorize: () => true` to keep them open.
-- `createHandlers` requires `serverDID`, no longer takes `wake.schedule`, and throws for invalid `keyPackageFetchLimits`.
+- Topics that are not bound to a hub chain are refused without an `authorize` hook. Pass `authorize: () => true` to keep them open.
+- `createHandlers` requires `serverDID` and throws for invalid `keyPackageFetchLimits`.
 - `createWakeDispatcher` requires `canWake`: access is checked before every wake ping.
 - A refused publish returns `KM04 AUTHORIZATION_DENIED` instead of `EK02`.
 

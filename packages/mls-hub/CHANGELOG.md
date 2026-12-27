@@ -4,6 +4,7 @@
 
 ### Breaking changes
 
+- Delete key packages stored by 0.13: they use the old ciphersuite and are not replaced.
 - `ensureStocked` and `ensureProvisioned` return results of `@sozai/result` 0.3: check `ok`, or call `orThrow()`.
 - `HubRetryableError` and `HubRefusedError` have no `code`. Read the hub error from `cause`.
 

@@ -4,8 +4,9 @@
 
 ### Breaking changes
 
+- Start with a new database. Databases from 0.13 cannot be used, and there is no migration.
 - Requires Hono 5 as a peer dependency.
-- Unbound topics are refused without an `authorize` hook. Pass `authorize: () => true` to keep them open.
+- Topics that are not bound to a hub chain are refused without an `authorize` hook. Pass `authorize: () => true` to keep them open.
 
 ### Changed
 

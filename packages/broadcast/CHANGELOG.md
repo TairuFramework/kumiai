@@ -5,11 +5,10 @@
 ### Breaking changes
 
 - `decodeFrame` refuses a frame that is not an object with a typed payload. The transport drops and acknowledges it.
-- `timeoutMs` on `request` and `gather` counts from the call, including the wait for the subscription.
 
 ### Added
 
-- `BroadcastClient` accepts `waitForReplies` and `logger`.
+- `BroadcastClient` accepts `waitForReplies`, which counts towards `timeoutMs`, and `logger`.
 - `request` and `gather` accept `acceptReply`, which ignores unsuitable replies. `request` also accepts `signal`.
 
 ### Fixed

@@ -2,13 +2,13 @@
 
 ## 0.14.0
 
-### Breaking changes
-
-- Errors have a `KM` code and a reason in `TunnelErrors`.
-
 ### Added
 
 - Optional types for hub chains and proofs on publish, subscribe and fetch.
+
+### Changed
+
+- `ExpiredFrameError`, `DuplicateFrameError` and `RetiredFrameError` have a reason in `TunnelErrors`.
 
 ### Fixed
 

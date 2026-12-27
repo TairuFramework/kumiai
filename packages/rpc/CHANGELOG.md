@@ -4,8 +4,9 @@
 
 ### Breaking changes
 
-- Peers require `logSource`, which names the log they read, and a durable `RecoveryJournal`.
-- `CommitJournal` requires `readmit`, `listRefused` and `acceptRefused`, and `clear` takes `{ publishID, outcome }`. `LaneResultHandlers` requires `onRefused`.
+- Peers require `logSource`, which names the log they read. Peers with `mls` also require a durable `RecoveryJournal`.
+- `CommitJournal` requires `readmit`, `listRefused` and `acceptRefused`, and `clear` takes `{ publishID, outcome }`.
+- `PendingCommit` requires `tokens`, `hubWitness` and `onDiscarded`. `AppCursorStore` is keyed by `{ source, topicID }`.
 - Custom `GroupMLS` and `GroupCrypto` ports have new required methods. Run the suites of `@kumiai/rpc-conformance`.
 - Commits can have the kind `renew`.
 - Errors have a `KM` code and a reason in `PeerErrors`. A commit that may have reached the hub rejects with `COMMIT_OUTCOME_UNKNOWN`.
@@ -16,8 +17,8 @@
 - Groups anchored to a hub chain through the normal `createGroupPeer`.
 - `catchUpCommits()`, which says whether every commit on the hub is applied.
 - `isLogClosed` and `leaveLog()`, to stop at one commit when a group moves to another hub.
-- `releaseReenact()`, `reauthorize()`, `reconcileAdoptions()` and `isActivated()`.
-- Recovery policies: a host can refuse a recovery for good.
+- `releaseReenact()`, `reconcileAdoptions()` and `isActivated()`.
+- A `GroupMLS` port can refuse a recovery for good with `RECOVERY_CANDIDATE_REFUSED`.
 
 ### Fixed
 
