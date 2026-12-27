@@ -1,6 +1,6 @@
 # Spec H activation follow-ups
 
-Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/completed/2026-12-17-spec-h-slice-3-pr-5-activation.complete.md`.
+Work deferred from PR 5 (#163). The completed summary is `docs/agents/plans/completed/2026-12-22-hub-authorization.complete.md`.
 
 ## Accepted limits
 

@@ -10,8 +10,8 @@ Eighteen published packages share one version band, now 0.14. Releases are manua
 
 0.14 adds two larger parts:
 
-- **Hub authorisation.** A hub can verify which members may read and write a group's topics, without learning the member list. See the [design](./completed/2026-12-08-spec-h-hub-authorization.complete.md).
-- **The device layer.** `@kumiai/device` runs a device's groups, hub connections, joining, recovery, presence and tunnels, including groups managed by their creator or by a controller, with storage from the host app. See its [README](../../../packages/device/README.md).
+- **Hub authorisation.** A hub can verify which members may read and write a group's topics, without learning the member list. See the [summary](./completed/2026-12-22-hub-authorization.complete.md).
+- **The device layer.** `@kumiai/device` runs a device's groups, hub connections, joining, recovery, presence and tunnels, including groups managed by their creator or by a controller, with storage from the host app. See its [README](../../../packages/device/README.md) and the [summary](./completed/2026-12-27-device-layer.complete.md).
 
 0.14 needs new hub, anchor and cursor stores. Older data is not migrated.
 

@@ -156,33 +156,10 @@ can create one delivery row per recipient DID; a mailbox payload remains while a
 There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
 inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
 
-## Bound-peer activation prerequisites
-
-Bound-peer activation remains PR 5 work: prove every installed epoch and durably record
-`proved: {audience, chainID, nodeID, epoch}` before relying on it or clearing its journal. Capture
-the node with the handle sealing each protocol, inbox, reply and durable-outbox publication; keep
-it with those exact bytes on retry. A rebuild captures a new node; an inline proof cannot choose it.
-App anchors span MLS epochs and cannot stand in for sealing identity. Qualify app and commit cursors
-by log source for every group, including unanchored groups; anchored groups also require audience,
-chain and installed node. Use `node = installedNode` on every anchored drain, drain before advance,
-stop parent pages on handle advance and use only exact-key durable coverage as `after`.
-Hub/loopback and distinct-hub switches never reuse another source's position. Source identity
-must be settled with the Kubun adoption session; no format is chosen here. Keep durable pending
-records, delivery deduplication, at-least-once delivery and the commit strand flag.
-
-PR 5 also owns authenticated status-based sibling handling and the continuous installed-node
-watcher, including silent controller adoption; it must not infer loss from sequence or epoch
-ordering. Recovery confirms before installed-child adoption/proof, with no candidate proof.
-Guarded reads and recovery-ordering amendments retain their separate pending approval; this hub
-change resolves neither vanished-binding known-success evidence/provenance/lifetime nor missing
-historical topics or durable inbox receipts. The complete handoff and activation matrix are in
-[the persistent slice 3 plan](../agents/plans/completed/2026-12-09-spec-h-slice-3-peer-integration.complete.md).
-
 ## The cursor, and why the port has `frameEpoch`
 
-The shipped unbound drain holds a **durable read position per topic** (`AppCursorStore`). PR 5
-must replace this topic-only key with the source/authority-qualified key above before bound
-activation. Without one it re-reads a
+The drain holds a **durable read position per log source and topic** (`AppCursorStore`). Anchored groups also
+qualify it by [audience, chain and node](#anchored-reads-and-cursor-ownership). Without one it re-reads a
 topic from the hub's oldest retained frame on every restart - for a roster-stable group, that is its
 entire history, every time - and it has no place to notice the retention floor passing it.
 

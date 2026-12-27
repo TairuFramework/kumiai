@@ -72,10 +72,6 @@
     - device-suite-locking
     - recorded-manager-authority
     - stored-commit-readmission
-"@kumiai/device-testing@0.0.1":
-  dir: packages/device-testing
-  intents:
-    - device-address-lists
 "@kumiai/device@0.14.0":
   dir: packages/device
   intents:
