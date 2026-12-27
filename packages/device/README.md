@@ -607,9 +607,9 @@ Shared commit, hook, hub and stop errors follow the [usual commit outcomes](#err
 
 `group.leave()` records that this device wants to leave. It stays a full member until another device calls `group.removeLeaving()`; the app decides when, nothing is removed automatically.
 `snapshot.leaving` lists the devices that want to leave, and `stateChanged` reports changes to it. A repeated `leave()` succeeds without a commit. The last member calls `forget()` instead.
-The wish survives a restart, a renewal and a recovery. Inviting the device again closes it. Leaving takes away no management rights and no grants.
+The wish survives a restart and a renewal. It also survives a recovery, unless the group recovers into a branch that never saw it. Inviting the device again closes it. Leaving takes away no management rights and no grants.
 
-A waiting call rejects when its request is lost. A stored request that is lost after a restart is reported once through `commitLost`: kind `leave` for `leave()`, `remove` for `removeLeaving()`. The app decides whether to ask again.
+A waiting call rejects when its request is lost. A stored request that is lost after a restart, or an open wish that is lost in a recovery, is reported once through `commitLost`: kind `leave` for `leave()`, `remove` for `removeLeaving()`. The app decides whether to ask again, and does so with these methods, never by sending `leave` tokens from `droppedTokens`.
 `admitCommit` gets the same kinds, so an app that decides by kind must allow `leave`.
 `forgotten(tx, groupID, last?)` gets the last snapshot in the same transaction, so that the app can update its records. `last` is missing when no state was stored.
 All members of a controller group must upgrade together before the first leave.

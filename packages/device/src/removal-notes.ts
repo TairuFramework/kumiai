@@ -4,6 +4,7 @@ import {
   DEVICE_ENTRY_TYPE,
   HUB_ENTRY_TYPE,
   isLeaveValue,
+  ledgerEntryDigest,
   REMOVAL_ENTRY_TYPE,
   verifyLedgerEntry,
 } from '@kumiai/mls'
@@ -41,9 +42,19 @@ export function createRemovalNotes({
       const resent: Array<string> = []
       const hubs: Array<string> = []
       const leaves: Array<string> = []
+      const entries = []
+      const closed = new Set<string>()
       for (const token of tokens) {
-        const verified = await verifyLedgerEntry({ token, crypto })
-        const entry = verified?.entry
+        const entry = (await verifyLedgerEntry({ token, crypto }))?.entry
+        entries.push({ token, entry })
+        if (
+          entry?.type === DEVICE_ENTRY_TYPE &&
+          isLeaveValue(entry.value) &&
+          entry.value.op === 'left'
+        )
+          closed.add(entry.value.leave)
+      }
+      for (const { token, entry } of entries) {
         const value = entry?.value
         const controllerNote =
           controlled &&
@@ -56,7 +67,11 @@ export function createRemovalNotes({
             value.op === 'reset' ||
             (value.op === 'clock' && (!('attest' in value) || value.attest !== true)))
         if (controlled && entry?.type === DEVICE_ENTRY_TYPE && isLeaveValue(value)) {
-          if (value.op === 'leave' && normalizeDID(entry.subject) === normalizeDID(ownDID))
+          if (
+            value.op === 'leave' &&
+            normalizeDID(entry.subject) === normalizeDID(ownDID) &&
+            !closed.has(ledgerEntryDigest(token))
+          )
             leaves.push(token)
           else withheld.add(token)
         } else if ((creatorManaged && entry?.type === REMOVAL_ENTRY_TYPE) || controllerNote)

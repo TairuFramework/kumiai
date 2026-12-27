@@ -3,7 +3,7 @@
 '@kumiai/device': minor
 ---
 
-Record controller group leave requests and close them with membership changes. Expose `leave`, `removeLeaving` and `snapshot.leaving`, and pass the final group snapshot to `forgotten` in the deletion transaction. Preserve leave history through recovery and report lost requests without replaying lifecycle entries alone.
+Record controller group leave requests and close them with membership changes. Expose `leave`, `removeLeaving` and `snapshot.leaving`, and pass the final group snapshot to `forgotten` in the deletion transaction. Keep a closed wish closed through recovery, and report lost requests without replaying lifecycle entries alone.
 
 `GroupSnapshot.leaving` and `DeviceRegistry.leaves` are required fields, and `DeviceCommitNotice.kind` can be `leave`. `forget` deletes MLS state before it clears the membership stores.
 

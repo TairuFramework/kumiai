@@ -180,7 +180,7 @@ for (const operation of ['leave', 'removeLeaving'] as const) {
   }
 }
 
-test('recovery reports own leave, withholds left and foreign leave, and resends app entries', async () => {
+test('recovery reports only an open own leave and resends app entries', async () => {
   const f = await createControllerTeam()
   const [own, other] = f.members
   if (own == null || other == null) throw new Error('Missing member')
@@ -211,6 +211,13 @@ test('recovery reports own leave, withholds left and foreign leave, and resends 
     subject: own.did,
     value: { op: 'leave' },
   })
+  const closed = await own.sign(f.groupID, {
+    type: DEVICE_ENTRY_TYPE,
+    subject: own.did,
+    ord: 'earlier',
+    value: { op: 'leave' },
+  })
+  expect(ledgerEntryDigest(closed)).not.toBe(ledgerEntryDigest(leave))
   const foreign = await other.sign(f.groupID, {
     type: DEVICE_ENTRY_TYPE,
     subject: other.did,
@@ -219,7 +226,7 @@ test('recovery reports own leave, withholds left and foreign leave, and resends 
   const left = await other.sign(f.groupID, {
     type: DEVICE_ENTRY_TYPE,
     subject: own.did,
-    value: { op: 'left', leave: ledgerEntryDigest(leave) },
+    value: { op: 'left', leave: ledgerEntryDigest(closed) },
   })
   const app = await own.sign(f.groupID, { type: 'app.value', subject: own.did, value: 'keep' })
   const released: Array<string> = []
@@ -228,7 +235,7 @@ test('recovery reports own leave, withholds left and foreign leave, and resends 
     releaseReenact: async (tokens: Array<string>) => {
       released.push(...tokens)
     },
-    recover: async () => ({ advanced: true, reenact: [leave, foreign, left, app] }),
+    recover: async () => ({ advanced: true, reenact: [closed, leave, foreign, left, app] }),
     commit: vi.fn(async ({ build }: GroupPeerCommitParams) => {
       const pending = await buildRequiredCommit(build)
       expect(pending.bodies).toEqual([app])
@@ -251,7 +258,7 @@ test('recovery reports own leave, withholds left and foreign leave, and resends 
   }
   try {
     await commits.recover(
-      { ...peer, recover: async () => ({ advanced: true, reenact: [left, foreign] }) },
+      { ...peer, recover: async () => ({ advanced: true, reenact: [closed, left, foreign] }) },
       () => true,
     )
     expect(notices).toEqual([])
@@ -261,7 +268,7 @@ test('recovery reports own leave, withholds left and foreign leave, and resends 
     expect(peer.commit).toHaveBeenCalledOnce()
     expect(notices).toMatchObject([{ kind: 'leave', droppedTokens: [] }])
     expect(notices).toHaveLength(1)
-    expect(new Set(released)).toEqual(new Set([leave, foreign, left, app]))
+    expect(new Set(released)).toEqual(new Set([closed, leave, foreign, left, app]))
   } finally {
     await registry.registry.dispose()
   }
