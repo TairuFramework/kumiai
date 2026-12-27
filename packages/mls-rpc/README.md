@@ -404,7 +404,7 @@ starts at once.
 The asking group is the own group in `prepareRecovery` and the recovered group in `applyRecovery`.
 The recovered group judges the binding in full. If it does not know the granting member yet, that reply is refused and
 the binding is kept for the next reply. As long as no group knows the membership, attempts repeat with the normal pause
-of up to 60 seconds, and each attempt asks the host once. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
+of up to 60 seconds, and each attempt asks the host once; another member must publish the log before that manager can qualify, and a later helper is still tried after an unknown-manager reply. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
 
 ## Durable logged app delivery
 

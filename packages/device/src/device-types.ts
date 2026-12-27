@@ -137,6 +137,7 @@ export type RevokeParams = {
   evidence?: Array<RemovalEvidence>
 }
 export type PublishLogParams = { log: ControllerLog }
+export type AttestTimeParams = { ifOlderThanMs?: number }
 export type RemoveLapsedParams = { dids?: Array<string> }
 export type DeviceCommitResult = (
   | { kind: 'ledger' | 'remove'; result: CommitLedgerEntriesResult }
@@ -198,6 +199,7 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   applyReset(params: ApplyResetParams): Promise<void>
   revoke(params: RevokeParams): Promise<'revoked' | 'already-revoked'>
   publishLog(params: PublishLogParams): Promise<void>
+  attestTime(params?: AttestTimeParams): Promise<void>
   removeLapsed(params?: RemoveLapsedParams): Promise<void>
   tunnel<Tunnel extends ProtocolDefinition>(
     params: OpenTunnelRequest,

@@ -67,6 +67,7 @@ export const DeviceErrors = defineErrors('KM', {
   RENEWAL_LOG_REFUSED: 'unsupported',
   UNEXPECTED_REMOVALS: 'conflict',
   CONTROLLER_GRANT_REQUIRED: 'denied',
+  ATTEST_INTERVAL_INVALID: 'invalid',
   COMMIT_DENIED: 'denied',
   COMMIT_CANDIDATE_MISMATCH: 'invalid',
   COMMIT_ADMIN_REMOVAL: 'invalid',

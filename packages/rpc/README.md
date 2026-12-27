@@ -215,6 +215,12 @@ A journal that does not need these outcomes may ignore them.
 A pending commit has the kind `invite`, `remove`, `ledger` or `renew`. A `renew` commit replaces this device's own leaf.
 A lost renewal reaches `onLostMembership`, like a lost invite or removal, and hands back no tokens.
 
+A commit build may return `null` to finish without admission, storage or publication, including after a race.
+`PendingCommit.replay` and `JournalEntry.replay` default to true; false suppresses standalone entry reissue from losses,
+receipts and recovery intent while preserving the original commit bytes. Renewals always suppress standalone reissue.
+The host must round-trip false in its journal and opaque record. Once installed and cleared, custom entries are ordinary ledger entries;
+hosts decide how lifecycle operations are recognised when filtering recovery history.
+
 ### Stored commits
 
 A commit whose publication has no known outcome stays in the journal. Before the peer publishes it again, it takes these steps in order:

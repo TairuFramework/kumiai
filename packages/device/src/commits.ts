@@ -44,6 +44,7 @@ import {
 import { createControllerLifecycle } from './controller-lifecycle.js'
 import type {
   ApplyResetParams,
+  AttestTimeParams,
   CreateDeviceParams,
   DeviceCommitParams,
   DeviceLedgerCommitParams,
@@ -94,6 +95,7 @@ export type DeviceGroupCommits = {
   applyReset(peer: SettlementPeer, params: ApplyResetParams): Promise<void>
   revoke(peer: SettlementPeer, params: RevokeParams): Promise<'revoked' | 'already-revoked'>
   publishLog(peer: SettlementPeer, params: PublishLogParams): Promise<void>
+  attestTime(peer: SettlementPeer, params?: AttestTimeParams): Promise<void>
   removeLapsed(peer: SettlementPeer, params?: RemoveLapsedParams): Promise<void>
   drained(): Promise<void>
   changed(): void
@@ -637,14 +639,30 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       delay: 30_000,
       error: () => new HubUnavailableError(groupID, { outcomeUnknown: published }),
     })
+  const isKnownNoOp = async (input: InternalCommitParams): Promise<boolean> => {
+    const { recoveryJournal } = await storage.group(storage.base, groupID)
+    if (
+      (await journal.get()) != null ||
+      (await recoveryJournal.get()) != null ||
+      (await recoveryJournal.getIntent()) != null
+    )
+      return false
+    try {
+      return (await pending(input, createCommandRoles())) == null
+    } catch {
+      return false
+    }
+  }
   const commit = ({
     peer,
     input,
     roles = createCommandRoles(),
+    preview = false,
   }: {
     peer: SettlementPeer
     input: InternalCommitParams
     roles?: CommandRoles
+    preview?: boolean
   }): Promise<void> => {
     const refused = refusal()
     if (refused != null) return Promise.reject(refused)
@@ -658,6 +676,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             ? new HubUnavailableError(groupID, { cause: error })
             : error
         }
+        if (preview && (await isKnownNoOp(input))) return
         let lost = false
         let installed = false
         const attempted = new Set<string>()
@@ -1023,7 +1042,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const lifecycle = createControllerLifecycle({
     identity: device.identity,
     access: registry.access(groupID),
-    commit: (peer, input) => commit({ peer, input }),
+    commit: (peer, input) => commit({ peer, input, preview: true }),
   })
   return {
     ...lifecycle,

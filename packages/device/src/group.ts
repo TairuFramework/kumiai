@@ -144,6 +144,10 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
       const params = structuredClone(input)
       return command((peer) => commits.publishLog(peer, params))
     },
+    attestTime: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.attestTime(peer, params))
+    },
     removeLapsed: (input) => {
       const params = structuredClone(input)
       return command((peer) => commits.removeLapsed(peer, params))

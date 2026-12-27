@@ -1,6 +1,7 @@
 import { attestTreeTime } from '@kumiai/mls'
 import type { CandidateAuthority, RecoveryBindingResult, RecoverySigner } from '@kumiai/mls-rpc'
 import type { MemoryScope } from '@kumiai/mls-rpc-testing'
+import * as rpc from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import * as runtimeModule from '../src/group-runtime.js'
@@ -389,4 +390,48 @@ test('dispose ends a candidate policy wait and ignores its late authority', asyn
   expect(await own.stored(f.groupID)).toEqual(before)
   expect(isSignerAllowed).not.toHaveBeenCalled()
   expect(assertCurrent).not.toHaveBeenCalled()
+})
+
+test('an unknown recovery manager gives no candidate, pauses, and succeeds after log publication', async () => {
+  const f = await lapsedTeam()
+  const { manager, log } = await f.extendLog()
+  const unknown = await f.bindingFor({
+    member: f.own,
+    manager,
+    kind: 'management',
+    expires: f.now + 7200,
+  })
+  const makePeer = rpc.createGroupPeer
+  vi.spyOn(rpc, 'createGroupPeer').mockImplementation((params) =>
+    makePeer({ ...params, recovery: { ...params.recovery, timeoutMs: 200, deadlineMs: 1500 } }),
+  )
+  const device = await f.own.open({ controllers: { renew: async () => unknown } })
+  const group = groupOf(device, f.groupID)
+  await active(group)
+  const epoch = (await group.snapshot()).epoch
+  await expect(group.recover()).resolves.toMatchObject({ advanced: false })
+  expect((await group.snapshot()).epoch).toBe(epoch)
+  expect((await group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).not.toBe(
+    unknown.binding.capabilityDigest,
+  )
+  const requests = f.hub.recoveryRequests.length
+  await new Promise<void>((resolve) => setTimeout(resolve, 300))
+  expect(f.hub.recoveryRequests).toHaveLength(requests)
+  await vi.waitFor(() => expect(f.hub.recoveryRequests.length).toBeGreaterThan(requests), {
+    timeout: 5000,
+  })
+  const eligible = f.groups[0]
+  if (eligible == null) throw new Error('Missing helper')
+  await eligible.publishLog({ log })
+  await together(...f.groups.slice(0, 2))
+  await vi.waitFor(
+    async () => {
+      await group.recover()
+      expect((await group.snapshot()).bindings.get(f.own.did)?.capabilityDigest).toBe(
+        unknown.binding.capabilityDigest,
+      )
+    },
+    { timeout: 10_000 },
+  )
+  expect(group.health().recovery).toBe('idle')
 })

@@ -1,6 +1,7 @@
-import { normalizeDID } from '@kokuin/token'
-import type { AuthorityIdentity, GroupHandle } from '@kumiai/mls'
+import { encodePublicKey, type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
+import type { GroupHandle } from '@kumiai/mls'
 import {
+  attestTreeTime,
   ControllerHeadUnavailableError,
   controllerLogDelta,
   createControllerHeadCache,
@@ -23,7 +24,7 @@ import { DeviceErrors } from './error-registry.js'
 import { UnexpectedRemovalsError } from './errors.js'
 
 export type ControllerLifecycleParams = {
-  identity: AuthorityIdentity
+  identity: MultiKeyIdentity
   access: HandleAccess
   commit(peer: SettlementPeer, input: DeviceCommitParams): Promise<void>
 }
@@ -41,7 +42,7 @@ export function createControllerLifecycle({
   commit,
 }: ControllerLifecycleParams): Pick<
   DeviceGroupCommits,
-  'dependentsOf' | 'publishLog' | 'removeLapsed' | 'revoke' | 'applyReset'
+  'dependentsOf' | 'publishLog' | 'removeLapsed' | 'revoke' | 'applyReset' | 'attestTime'
 > {
   return {
     dependentsOf: (add) =>
@@ -172,6 +173,29 @@ export function createControllerLifecycle({
               message: 'A controller log is required',
             })
           const result = await publishControllerLog({ group, identity, log: params.log })
+          return result == null ? null : { kind: 'ledger', replay: false, result }
+        },
+      })
+    },
+    attestTime: async (peer, input = {}) => {
+      const params = structuredClone(input)
+      await access.read(assertController)
+      const interval = params.ifOlderThanMs ?? 86_400_000
+      if (!Number.isFinite(interval) || interval < 0)
+        throw DeviceErrors.create('ATTEST_INTERVAL_INVALID', {
+          message: 'Attestation interval must be finite and non-negative',
+        })
+      return commit(peer, {
+        build: async ({ group }) => {
+          assertController(group)
+          const projection = group.registry.controllers.get(
+            normalizeDID(group.anchor.controller as string),
+          )
+          const key = encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' })
+          const previous = projection?.attestations.get(key)
+          const now = Date.now()
+          if (previous != null && now - previous * 1000 < interval) return null
+          const result = await attestTreeTime({ group, identity, now: () => now })
           return result == null ? null : { kind: 'ledger', replay: false, result }
         },
       })

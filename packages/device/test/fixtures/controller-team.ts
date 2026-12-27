@@ -25,7 +25,7 @@ import { active, createHubs, createTeamMember, type TeamMember, teamURL, togethe
 
 export type BindingKind = 'controller' | 'management' | 'membership' | 'delegated'
 
-export async function controllerFixture() {
+export async function controllerFixture({ leaseSeconds = 86_400 }: { leaseSeconds?: number } = {}) {
   const { hub, next } = await createHubs()
   const seed = crypto.getRandomValues(new Uint8Array(32))
   const inception = await createInception({ seed, profile: 0 })
@@ -56,7 +56,7 @@ export async function controllerFixture() {
       member: {
         did: member.identity.longForm,
         key: encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }),
-        lease: Math.floor(Date.now() / 1000) + 86_400,
+        lease: Math.floor(Date.now() / 1000) + leaseSeconds,
       },
     })
     log.events.push(add)
@@ -71,13 +71,14 @@ export async function controllerFixture() {
     kind,
     manager = first,
     expires,
+    issuedAt = Date.now(),
   }: {
     member: TeamMember
     kind: BindingKind
     manager?: typeof first
     expires?: number
+    issuedAt?: number
   }): Promise<{ binding: ControllerBinding; capabilityTokens: Array<string> }> => {
-    const issuedAt = Date.now()
     const now = () => issuedAt
     const last = log.chain.at(-1)?.event
     if (last == null) throw new Error('Missing head')
@@ -217,12 +218,14 @@ export async function createControllerTeam({
   kinds = ['controller', 'management', 'membership'],
   managers = false,
   directGrantsOnly,
+  leaseSeconds,
 }: {
   kinds?: Array<BindingKind>
   managers?: boolean
   directGrantsOnly?: boolean
+  leaseSeconds?: number
 } = {}) {
-  const f = await controllerFixture()
+  const f = await controllerFixture({ leaseSeconds })
   const members = await Promise.all(
     kinds.map((_, index) =>
       managers && index < 2

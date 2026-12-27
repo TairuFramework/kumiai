@@ -503,6 +503,7 @@ Stopping the group ends the wait and ignores a late answer or rejection. The cal
 it must not call device or group commands. Groups without a controller never call it.
 After the group restarts, the callback can be called again while an earlier call is still open, and the earlier answer is ignored.
 Share one request per group and controller when asking a user or a management device.
+If no helper knows the granting manager, recovery produces no candidate and retries with its usual pauses until another member publishes the log; a helper that knows it can still succeed after one that does not.
 `controllers.authorizeRequester({ group, requesterDID })` can refuse recovery disclosure.
 `controllers.openCandidate({ group })` returns an authority with `isSignerAllowed(signer)` and `assertCurrent(tx, signers)`, or null.
 Snapshots and signers are copied. The transaction callback uses the device storage scope and runs on each installation attempt.
@@ -510,81 +511,70 @@ These callbacks can restrict MLS decisions. They share renewal's tracking and st
 A database denial after requester authorisation may be missed by that reply. A recorded removed management device gets
 `LeafBindingError` with detail `member-removed`, rather than a request for a new binding.
 
-`group.dependentsOf(add)` returns copied DIDs and leaf keys whose authority rests on that membership. The result reserves no consent.
-`group.publishLog({ log })` publishes new controller knowledge and succeeds without a commit for known content.
-It refuses changes that require removal or reset. `group.removeLapsed({ dids? })` removes only lapsed devices in the optional selection,
-excluding the caller. Lapse is judged against attested group time. Both writes use admission and `replay: false`.
-These methods require a controller; ordinary groups receive `GROUP_OPERATION_UNSUPPORTED`.
-To remove a lost management device, the app signs the removal in its controller log and calls
-`group.revoke({ log, deny?, remove?, survivors?, alsoRemove?, evidence? })`. It returns `revoked` after installation,
-or `already-revoked` without a commit when the request is already satisfied.
+`group.dependentsOf(add)` lists the dependent DIDs and leaf keys; the list reserves no consent.
+`group.revoke({ log, deny?, remove?, survivors?, alsoRemove?, evidence? })` removes proven targets and their unprotected dependents,
+returning `revoked` after installation or `already-revoked` without a commit.
 
-For "phone removes the lost desktop":
+To replace a lost desktop from the phone:
 
-1. Call `phoneGroup.dependentsOf(desktopAdd)` and choose which dependents to keep.
-2. Have a remaining management device sign fresh leaf grants for those dependents, using the returned leaf keys.
-3. Sign the desktop's membership removal in the controller log. Call `revoke` with `remove: [{ did: desktopDID, add: desktopAdd }]`,
-   the new log, the signed grants in `survivors`, and the other dependent DIDs in `alsoRemove`.
-4. If `UNEXPECTED_REMOVALS` lists more DIDs, obtain consent or sign more survivor grants, then call again.
-5. Add a replacement desktop with a new membership, then use `prepareJoin`, `invite` and `join`.
+1. List `phoneGroup.dependentsOf(desktopAdd)` and choose which dependents to keep.
+2. Have a remaining management device sign fresh grants for them using the returned leaf keys; pass these in `survivors`.
+   Controller-signed grants must first be installed with `renewBinding`; they cannot be survivor tokens. A lapsed survivor renews afterwards.
+3. Sign the desktop's removal in the controller log and call `revoke` with `remove: [{ did: desktopDID, add: desktopAdd }]`,
+   the log, the survivor grants and consent for other dependents in `alsoRemove`.
+4. If `UNEXPECTED_REMOVALS` lists more DIDs, obtain consent or survivor grants and call again. Every build checks consent,
+   including after a race and for offline targets; `alsoRemove` authorises no removal without proof.
+5. Add the replacement desktop to the controller log, then use `prepareJoin`, `invite` and `join`.
 
-Consent is checked against the current group on every build, including after a lost race. The comparison includes proof effects
-for devices with no leaf. `alsoRemove` gives consent only: every removal still needs signed proof.
-A log with only unnamed removals can be applied with `revoke({ log, alsoRemove: dids })` once the app has consented.
-If the current log no longer proves a removal, retain `removalEvidence` from `@kumiai/mls` and pass it in `evidence`.
-Survivor grants must be signed directly by an effective management device. A controller-signed grant is not a survivor token;
-install it first with `renewBinding`. A lapsed survivor keeps its leaf and renews afterwards.
+Retain `removalEvidence` from `@kumiai/mls` and supply `evidence` when settlement no longer proves a removal.
+A recorded removed management DID stays out under every grant until a distinct effective membership add is recorded.
+A ban (`rev`) is final in a group that recorded it, even if the controller later lifts it.
 
-A recorded membership removal keeps that management DID out under every old grant until a distinct effective membership add
-is recorded. A ban (`rev`) is final for a group that recorded it, even if a later controller log lifts it.
-Revoke uses admission with `kind: 'remove'`, copied `removal: { deny, remove, alsoRemove }` request metadata and the actual
-`removed` leaf delta. Offline targets remain in the request metadata. A refusing admission hook stores no new build and publishes nothing from it.
-A lost stored revoke is reported once through `commitLost` and is never rebuilt on its own; the app lists and decides again.
-An uncertain stored commit may still be accepted, even after a refusal was reported and the app changed its decision.
-Such a late acceptance installs the original change and emits `stateChanged`; inspect group state before deciding again.
-
+`group.applyReset({ log })` applies a newer reset after preparation; an already known compatible reset succeeds without a commit.
 To reset with the recovery phrase:
 
-1. In the app, use the phrase to sign a direct controller leaf grant for one device's existing identity and leaf key,
-   at the target reset generation and branch. No device stores the phrase.
-2. Install that grant with `group.renewBinding({ binding, capabilityTokens })`. This does not publish the reset log.
-3. Call `group.applyReset({ log })`. It removes leaves bound to older generations, preserves recorded removals and bans,
-   and records the reset generation and head. The same grant can prepare this device in several groups.
-4. Bring the other devices back with `prepareJoin`, `invite` and `join`. Their same membership add works in the new generation
-   only when it is retained in the reset snapshot. An empty snapshot needs fresh adds first.
+1. In the app, sign a direct controller grant for one device's existing identity and leaf key at the target generation and branch.
+   The app owns the phrase and signing; devices do not store the phrase.
+2. Install it with `renewBinding`. The same grant can prepare this device in several groups; preparation alone never applies a reset.
+3. Call `applyReset({ log })`; leaves bound to older generations are removed, while recorded removals and final bans remain.
+4. Rejoin the other devices through `prepareJoin`, `invite` and `join`. The same add works only if retained in the reset snapshot;
+   an empty snapshot needs fresh adds. A previously removed manager whose newer add is absent needs an add in the new generation.
 5. The prepared device can renew back to its retained membership binding.
 
-A previously removed manager stays blocked if the reset snapshot lacks its distinct newer add; add it in the new generation first.
-A membership, a manager-signed grant, delegated grant, holder evidence or an uninstalled token is insufficient preparation.
-`CONTROLLER_GRANT_REQUIRED` means complete the first two steps on the target branch. A known compatible reset is a no-op;
-older, competing and invalid branches get `REVOKE_PROOF_INVALID`. Check the target log before retrying.
-Reset is admitted as `kind: 'remove'`, with copied `reset: { generation, head }` metadata, and uses `replay: false`.
-After a lost stored reset, `commitLost` reports that metadata once. Check current generation and installed preparation before calling again.
-A refusal can still be followed by late acceptance of the original reset. Restart never infers a reset from a completed prerequisite renewal.
+`group.publishLog({ log })` publishes new effect-free knowledge, succeeds without a commit for known content, and refuses removal or reset effects.
+`group.attestTime({ ifOlderThanMs? })` publishes this management device's time only when its recorded attestation is at least that old,
+by default one day; zero allows any increase, and non-management callers publish nothing.
+`group.removeLapsed({ dids? })` removes lapsed members in the optional selection, keeping the caller; no lapsed target means no commit.
+Expiry uses attested group time: with multiple management keys the second-highest time counts, so two managers stall when one is lost until it is removed.
+Fresh management grants also advance time; memberships alone attest nothing. A very long lease needs explicit removal.
+The app chooses whether and when to schedule attestation and lapse removal.
 
-After a recovery, `kumiai.device` entries with operation `log`, `revoke` or `reset`, and `clock` entries without an attestation, that only the old state had
-are neither committed again nor reported, whatever commit they came from. Their signed entry and author disappear from the ledger history;
-effects the group already knew remain. Supplying the same log again does not restore its entry: known content writes nothing.
-Attested clock entries and log entries held in stored replayable ledger receipts retain their usual settlement behaviour.
+These methods require a controller and pass every non-null build through `admitCommit`. A refusal stores and publishes nothing from that build.
+Lost stored operations report `commitLost` once, with requested removal or reset details, and are not rebuilt automatically; read current state and decide again.
+An uncertain publication can still be accepted after a refusal or a changed app decision, including after restart; it installs the original change and emits `stateChanged`.
 
-| Error reason | Meaning |
+Named lifecycle commits use `replay: false`: their entries are never sent separately from the stored commit or its receipts.
+Custom `commit({ build })` may return null for success without a commit; `replay` defaults to true, and false has the same stored-commit scope.
+After installation, custom entries are ordinary ledger entries. Recovery withholds old-only `log`, `revoke`, `reset` and unattested `clock` entries,
+without a notice; their original authorship disappears from history while known effects remain. Resupplying known log content does not restore that history.
+Attested clock entries and replayable ledger receipts keep their usual settlement behaviour.
+
+| Error reason | Action |
 | --- | --- |
-| `CONTROLLER_CHAINS_MISSING` | Storage has no controller chain resolver; nothing was created or prepared |
-| `CONTROLLER_LOG_MISSING` | The binding requires a controller log that was not supplied |
-| `RENEWAL_LOG_REFUSED` | A lapsed member needs another member to publish the newer log first; nothing was stored |
-| `GROUP_OPERATION_UNSUPPORTED` | Use these operations only in a controller group |
-| `UNEXPECTED_REMOVALS` | Inspect the error's sorted `dids`, obtain consent or survivor grants, then call again; nothing from this build was stored |
-| `REVOKE_PROOF_INVALID` | Supply valid proof for every requested target; `no-rev` can require retained removal evidence, and `needs-reset` requires reset preparation |
-| `LEAF_BINDING_INVALID` | Correct the grant or survivor evidence; `member-removed` requires a new effective membership add |
-| `CONTROLLER_HEAD_UNAVAILABLE` | Restore controller chain availability and retry; nothing from this build was stored |
-| `LEAF_LAPSED` | Renew the caller first; have an eligible member publish any needed log |
-| `CONTROLLER_GRANT_REQUIRED` | Renew the caller with a direct controller leaf grant at the target reset generation and branch first |
-| `COMMIT_DENIED` | Use a caller that the removal does not remove |
-| `COMMIT_LOST` | Read current state and obtain consent again before retrying |
-| `COMMIT_OUTCOME_UNKNOWN` / `SETTLEMENT_PENDING` | Keep storage and let settlement determine the outcome before retrying |
-| `HUB_UNAVAILABLE` / stop errors | Reconnect or reopen and inspect the journalled outcome; a stored commit can still be accepted |
-| Admission hook error | Correct the app refusal or storage failure, then decide again |
-| `SETTLEMENT_HOOK_FAILED` | Fix the loss hook and allow settlement to retry its transaction |
+| `GROUP_OPERATION_UNSUPPORTED` | Use a controller group |
+| `CONTROLLER_LOG_MISSING` | Supply the log before retrying |
+| `UNEXPECTED_REMOVALS` | Obtain consent or survivor grants for the sorted `dids` |
+| `CONTROLLER_GRANT_REQUIRED` | Complete reset preparation on the target generation and branch |
+| `ATTEST_INTERVAL_INVALID` | Supply a finite non-negative interval |
+| `REVOKE_PROOF_INVALID` | Correct the proof or branch; `no-rev` may need retained evidence, `needs-reset` needs reset preparation |
+| `LEAF_BINDING_INVALID` | Correct the binding or survivor grant; `member-removed` needs a new effective add |
+| `LEAF_LAPSED` / `RENEWAL_LOG_REFUSED` | Renew first; have an eligible member publish any needed log |
+| `CONTROLLER_HEAD_UNAVAILABLE` | Restore chain availability and retry |
+| `COMMIT_DENIED` | Choose a caller unaffected by the removal |
+| `COMMIT_LOST` | Read current state and decide again |
+| `COMMIT_OUTCOME_UNKNOWN` / `SETTLEMENT_PENDING` | Retain storage and let settlement decide before retrying |
+| `HUB_UNAVAILABLE` / stop errors | Reconnect or reopen and inspect the outcome |
+| Admission hook error / `SETTLEMENT_HOOK_FAILED` | Fix the app refusal or failed hook transaction and let settlement retry |
 
 ## Groups managed by their creator
 
