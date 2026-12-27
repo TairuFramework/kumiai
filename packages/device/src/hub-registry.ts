@@ -60,6 +60,7 @@ export async function checkHubConnection(
   }
   owners.add(signal)
   const active = owners
+  const reconnect = hub.connected ? hub.checkStream?.(signal) : undefined
   let task = checks.get(hub)
   if (task == null) {
     task = (async () => {
@@ -74,7 +75,10 @@ export async function checkHubConnection(
           throw DeviceErrors.create('HUB_INFO_UNSUPPORTED', { message: 'Hub info unavailable' })
         await raceSignal(hub.info(), limit.signal)
       } catch {
-        if ([...active].some((owner) => !owner.aborted)) void hub.reconnect().catch(() => {})
+        if ([...active].some((owner) => !owner.aborted)) {
+          if (reconnect != null) reconnect()
+          else void hub.reconnect().catch(() => {})
+        }
       } finally {
         clearTimeout(timer)
       }
@@ -415,6 +419,13 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           assertLive()
           hub.pinStoreID(storeID)
         },
+        checkStream:
+          hub.checkStream == null
+            ? undefined
+            : (signal) => {
+                assertLive()
+                return hub.checkStream?.(signal)
+              },
         reconnect: async () => {
           assertLive()
           if (owned.reconnect != null) return owned.reconnect
