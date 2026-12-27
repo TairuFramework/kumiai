@@ -624,6 +624,7 @@ for (const anchored of [false, true])
       done: () => applied.length > refusals,
       description: 'the outdated helper ahead of the current member',
     })
+    expect(applied[refusals]).toBe(true)
     await completeDelayedRecovery({ done: () => done, scheduled: () => scheduled })
     expect(await current).toHaveProperty('advanced', true)
     expect(publications(s)).toHaveLength(initial + 1)

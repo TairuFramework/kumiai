@@ -1,4 +1,4 @@
-import { isReplyAuthenticationFailure } from '@kumiai/hub-client'
+import { HubClientErrors, isReplyAuthenticationFailure } from '@kumiai/hub-client'
 import { getHubErrorReason, hubRetryKind } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
@@ -13,18 +13,24 @@ import { hasCategory } from '@sozai/error'
 import { DeviceErrors } from './error-registry.js'
 import { DeviceDisposedError } from './errors.js'
 
+const STALLED_AFTER_ATTEMPTS = 5
+
 export type GroupHub = { hub: LogHub; retry(): void; close(error?: unknown): void }
 
 function isTemporary(error: unknown): boolean {
   const reason = getHubErrorReason(error)
   if (reason != null) return hubRetryKind(reason) === 'same'
-  return !isReplyAuthenticationFailure(error) && hasCategory(error, 'unavailable', 'outcomeUnknown')
+  return (
+    !isReplyAuthenticationFailure(error) &&
+    !HubClientErrors.is(error, 'HUB_REPLY_INVALID') &&
+    hasCategory(error, 'unavailable', 'outcomeUnknown', 'limited')
+  )
 }
 
-export function createGroupHub(hub: LogHub): GroupHub {
+export function createGroupHub(hub: LogHub, onStalled?: (error: unknown | null) => void): GroupHub {
   const owner = new AbortController()
   const { signal } = owner
-  const retries = new Set<{ attempt: number; wake: AbortController }>()
+  const retries = new Set<{ attempt: number; stalled: boolean; wake: AbortController }>()
   const subscriptions = new Set<HubReceiveSubscription>()
   const bindings = new Map<string, { original?: AbortSignal; signal: AbortSignal }>()
   const gates = new WeakMap<HubConnectionGate, HubConnectionGate>()
@@ -103,7 +109,7 @@ export function createGroupHub(hub: LogHub): GroupHub {
         bindings.set(key, binding)
         try {
           const factory = proof(options.proof)
-          const retry = { attempt: 0, wake: new AbortController() }
+          const retry = { attempt: 0, stalled: false, wake: new AbortController() }
           retries.add(retry)
           try {
             for (;;) {
@@ -136,6 +142,11 @@ export function createGroupHub(hub: LogHub): GroupHub {
               } catch (error) {
                 ownerSignal.throwIfAborted()
                 if (proofFailed || !isTemporary(error)) throw error
+                if (retry.attempt + 1 >= STALLED_AFTER_ATTEMPTS && !retry.stalled) {
+                  const first = ![...retries].some(({ stalled }) => stalled)
+                  retry.stalled = true
+                  if (first) onStalled?.(error)
+                }
                 const pause = AbortSignal.any([ownerSignal, retry.wake.signal])
                 const delay = getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++retry.attempt)
                 await sleep(
@@ -147,6 +158,7 @@ export function createGroupHub(hub: LogHub): GroupHub {
             }
           } finally {
             retries.delete(retry)
+            if (retry.stalled && ![...retries].some(({ stalled }) => stalled)) onStalled?.(null)
           }
         } catch (error) {
           if (bindings.get(key) === binding) bindings.delete(key)

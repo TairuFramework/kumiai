@@ -141,3 +141,22 @@ test('another holder preserves a pending proof upgrade', async () => {
     await mux.dispose()
   }
 })
+
+test('reopening a held topic with the same proof does not subscribe again', async () => {
+  const hub = new FakeHub()
+  const subscribe = vi.fn(async () => {})
+  hub.subscribe = subscribe
+  const mux = createHubMux({ hub, localDID: 'alice' })
+  mux.start()
+  const options = { proof: async () => 'proof' }
+  try {
+    for (let index = 0; index < 4; index++) {
+      const close = mux.onInbound({ topicID: 'held', listener: () => {}, options })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      close()
+    }
+    expect(subscribe).toHaveBeenCalledOnce()
+  } finally {
+    await mux.dispose()
+  }
+})

@@ -132,3 +132,45 @@ test.each(['forget', 'dispose'] as const)(
     }
   },
 )
+
+test.each(['connection', 'network change', 'manual retry'] as const)(
+  'repeated subscription failures show in health until a %s lets them succeed',
+  async (trigger) => {
+    const f = await setup()
+    const { device } = await f.open()
+    useFakeClock()
+    const requests = vi.fn()
+    const failed = vi.fn()
+    device.events.on('groupFailed', failed)
+    let failing = true
+    f.hub.beforeSubscribe = async () => {
+      requests()
+      if (failing) throw HubClientErrors.create('HUB_UNREACHABLE')
+    }
+    try {
+      const group = await device.createGroup({ hub: hubURL, anchored: false })
+      await until(() => requests.mock.calls.length > 0)
+      for (const delay of [300, 600, 1200]) await pass(delay)
+      expect(group.health().blocked).toBeNull()
+      for (const delay of [2400, 4800, 9600]) await pass(delay)
+      expect(group.health()).toMatchObject({
+        running: true,
+        blocked: { reason: 'hub', error: { reason: 'HUB_UNREACHABLE' } },
+      })
+      failing = false
+      const before = requests.mock.calls.length
+      if (trigger === 'connection') {
+        f.hub.lose()
+        f.hub.restore()
+      } else if (trigger === 'network change') void device.networkChanged()
+      else void device.retryHubs()
+      await until(() => requests.mock.calls.length > before)
+      await until(() => group.health().blocked == null)
+      expect(failed).not.toHaveBeenCalled()
+    } finally {
+      failing = false
+      await device.dispose()
+      vi.useRealTimers()
+    }
+  },
+)

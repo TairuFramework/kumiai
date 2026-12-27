@@ -573,6 +573,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           mover.retry()
           await raceSignal(checked, signal)
           if (signal.aborted) return
+          for (const runtime of runtimes.values()) runtime.retrySubscriptions?.()
           void work.run(prepareRestarts().run).catch((error) => {
             if (!work.signal.aborted) params.logger?.warn('Network restart failed', { error })
           })

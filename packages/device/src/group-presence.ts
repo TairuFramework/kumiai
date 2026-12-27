@@ -16,8 +16,8 @@ export async function createGroupPresenceProjection<Protocols extends DeviceProt
     const current = local.get()
     if (
       current != null &&
-      (announced == null ||
-        canonicalStringify(current.profile) !== canonicalStringify(announced.profile))
+      current.clock === announced?.clock &&
+      canonicalStringify(current.profile) !== canonicalStringify(announced.profile)
     )
       await local.advanceClock()
     return local

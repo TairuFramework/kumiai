@@ -303,6 +303,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
                       : hubStatus
               notify()
               if (status.type === 'connected') {
+                created.retrySubscriptions?.()
                 created.presence?.connected()
                 created.reconcile()
               }
@@ -581,6 +582,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         running: record.status === 'active' && !failures.has(record.groupID) && status.running,
         settled: status.settled,
         settlementError: status.stopped ? undefined : status.error,
+        subscriptionError: status.stopped ? undefined : status.subscriptionError,
         failed: failures.get(record.groupID),
         recovery: runtime.recovery?.state() ?? { recovery: 'idle', refused: false },
         move: mover.health(record),

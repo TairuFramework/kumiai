@@ -444,9 +444,9 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const next = current - 1
     if (next === 0) {
       refcount.delete(topicID)
-      topicOptions.delete(topicID)
       const state = subscriptions.get(topicID)
       if (state?.kind === 'asking') {
+        topicOptions.delete(topicID)
         state.abort.abort()
         subscriptions.delete(topicID)
       }

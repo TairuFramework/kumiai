@@ -12,6 +12,7 @@ export type GroupHealthFacts = {
   move?: GroupHealth['move']
   failed?: unknown
   settlementError?: unknown
+  subscriptionError?: unknown
 }
 export function groupHealth(facts: GroupHealthFacts): GroupHealth {
   const blocked: GroupHealth['blocked'] =
@@ -21,14 +22,16 @@ export function groupHealth(facts: GroupHealthFacts): GroupHealth {
         ? { reason: 'recoveryRefused', error: facts.recovery.error }
         : facts.hub === 'unavailable' && !facts.local
           ? { reason: 'hub' }
-          : facts.settlementError != null
-            ? {
-                reason: DeviceErrors.isDirect(facts.settlementError, 'SETTLEMENT_HOOK_FAILED')
-                  ? 'hook'
-                  : 'settlement',
-                error: facts.settlementError,
-              }
-            : null
+          : facts.subscriptionError != null
+            ? { reason: 'hub', error: facts.subscriptionError }
+            : facts.settlementError != null
+              ? {
+                  reason: DeviceErrors.isDirect(facts.settlementError, 'SETTLEMENT_HOOK_FAILED')
+                    ? 'hook'
+                    : 'settlement',
+                  error: facts.settlementError,
+                }
+              : null
   return {
     hub: facts.local ? 'none' : facts.hub,
     activation:

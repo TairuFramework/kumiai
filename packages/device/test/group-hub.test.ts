@@ -1,3 +1,4 @@
+import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { HubClientErrors } from '@kumiai/hub-client'
 import { HubErrors } from '@kumiai/hub-protocol'
 import type { HubProofFactory, LogHub } from '@kumiai/hub-tunnel'
@@ -287,6 +288,7 @@ test.each(['TOPIC_NOT_BOUND', 'NODE_UNKNOWN'] as const)(
 test.each([
   DeviceErrors.create('HUB_IDENTITY_MISMATCH', { message: 'Another hub answered' }),
   new Error('unclassified'),
+  HubClientErrors.create('HUB_REPLY_INVALID'),
 ])('a failure that is not known to be temporary is passed on at once: %s', async (error) => {
   const { hub } = fixture()
   const subscribe = vi.mocked(hub.subscribe).mockRejectedValue(error)
@@ -349,6 +351,28 @@ test('subscription pauses remain jittered at the cap', async () => {
     view.close()
     await result
     random.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+test('a stalled subscription is reported once and cleared when it succeeds', async () => {
+  vi.useFakeTimers()
+  const { hub } = fixture()
+  const error = HTTPTransportErrors.create('HTTP_LIMITED')
+  const subscribe = vi.mocked(hub.subscribe).mockRejectedValue(error)
+  const onStalled = vi.fn()
+  const view = createGroupHub(hub, onStalled)
+  const first = view.hub.subscribe({ subscriberDID: 'sender', topicID: 'first' })
+  const second = view.hub.subscribe({ subscriberDID: 'sender', topicID: 'second' })
+  try {
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onStalled.mock.calls).toEqual([[error]])
+    subscribe.mockResolvedValue(undefined)
+    await vi.advanceTimersByTimeAsync(25_000)
+    await Promise.all([first, second])
+    expect(onStalled.mock.calls).toEqual([[error], [null]])
+  } finally {
+    view.close()
     vi.useRealTimers()
   }
 })
