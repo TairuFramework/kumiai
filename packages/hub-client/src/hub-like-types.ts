@@ -111,6 +111,7 @@ export type ReconnectingDeviceHub = Omit<LogHub & DeviceHub, 'events'> & {
   readonly connected: boolean
   readonly events?: HubLikeEvents
   pinStoreID: (storeID: string) => void
+  checkStream?: (signal: AbortSignal) => (() => void) | undefined
   reconnect: () => Promise<boolean>
   retryNow: () => Promise<boolean>
   dispose: () => Promise<void>

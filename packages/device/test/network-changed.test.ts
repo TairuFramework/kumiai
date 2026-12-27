@@ -149,12 +149,16 @@ test('overlapping platform events share one run with one follow-up within five s
   cleanup.push(() => device.dispose())
   vi.useFakeTimers()
   f.info.mockImplementation(() => new Promise(() => {}))
+  const changed = vi.spyOn(f.connections, 'networkChanged')
   const first = device.networkChanged()
   expect(device.networkChanged()).toBe(first)
   await vi.advanceTimersByTimeAsync(5000)
   await first
   expect(f.info).toHaveBeenCalledTimes(2)
+  const owner = changed.mock.calls[1]?.[0]
+  expect(owner?.aborted).toBe(false)
   await device.dispose()
+  expect(owner?.aborted).toBe(true)
   await device.networkChanged()
   expect(f.info).toHaveBeenCalledTimes(2)
 })

@@ -17,7 +17,7 @@ import { assertRetryBackoff, defer, raceSignal, sleep } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
-import type { Runtime } from '@sozai/runtime'
+import { getScheduler, type Runtime } from '@sozai/runtime'
 
 import { computeBackoff } from './ack-backoff.js'
 import { AckLedger } from './ack-ledger.js'
@@ -130,7 +130,14 @@ type ChannelEndParams = {
   connection: number
 }
 
+type StreamCheck = {
+  connection: number
+  owners: Set<AbortSignal>
+  stop: () => void
+}
+
 class HubLikeAdapter {
+  #streamCheck?: StreamCheck
   #createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
   #audience: string | null = null
   #lastAudience: string | null = null
@@ -722,6 +729,7 @@ class HubLikeAdapter {
   }
 
   async #openInner(): Promise<void> {
+    this.#streamCheck?.stop()
     this.#connection++
     this.#opening = true
     const controller = new AbortController()
@@ -1222,6 +1230,53 @@ class HubLikeAdapter {
     return client
   }
 
+  checkStream = (signal: AbortSignal): (() => void) | undefined => {
+    const client = this.#client
+    const activity = client?.streamActivity
+    if (!this.connected || signal.aborted || client == null || activity == null) return
+
+    const connection = this.#connection
+    const start = this.#runtime.now()
+    const { receivedAt, heartbeatIntervalMs } = activity
+    const age = Math.max(0, start - receivedAt)
+    const delay = Math.max(3000, heartbeatIntervalMs + 5000 - age)
+    const deadline = start + delay
+    const reconnect = () => {
+      if (this.connected && this.#connection === connection && this.#client === client) {
+        void this.reconnect().catch(() => {})
+      }
+    }
+
+    const previous = this.#streamCheck
+    const owners = previous?.connection === connection ? previous.owners : new Set<AbortSignal>()
+    previous?.stop()
+    owners.add(signal)
+    const stop = () => {
+      task.cancel()
+      for (const owner of owners) owner.removeEventListener('abort', removeOwner)
+      this.#streamCheck = undefined
+    }
+    const removeOwner = () => {
+      for (const owner of owners) if (owner.aborted) owners.delete(owner)
+      if (owners.size === 0) stop()
+    }
+    const check = () => {
+      if (this.#streamCheck?.stop !== stop) return
+      const resumedLate = this.#runtime.now() > deadline + 1000
+      if (resumedLate) {
+        const owner = owners.values().next().value
+        if (owner == null || this.checkStream(owner) == null) stop()
+        return
+      }
+      stop()
+      if (client.streamActivity?.receivedAt === receivedAt) reconnect()
+    }
+    const task = getScheduler(this.#runtime).after(delay, check, { keepAlive: false })
+    for (const owner of owners) owner.addEventListener('abort', removeOwner, { once: true })
+    this.#streamCheck = { connection, owners, stop }
+    return reconnect
+  }
+
   reconnect = (): Promise<boolean> => {
     try {
       this.#assertActive()
@@ -1260,6 +1315,7 @@ class HubLikeAdapter {
     this.#reconnectGate = gate.promise
     this.#connected = false
     this.#opened = false
+    this.#streamCheck?.stop()
     this.#connection++
     this.#acks.detach()
     const channel = this.#channel
@@ -1535,6 +1591,7 @@ class HubLikeAdapter {
       return
     }
     this.#disposed = true
+    this.#streamCheck?.stop()
     this.#audience = null
     this.#settleAttempt(false)
     clearTimeout(this.#reconnectTimer)
