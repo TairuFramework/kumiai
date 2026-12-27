@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { createKeyedQueue } from '@sozai/async'
 
 import type { DeviceEventMap } from './device-types.js'
+import type { PresenceEnvelope } from './presence-protocol.js'
 import type { PresenceAnnouncement, PresenceProfile } from './records.js'
 import type { DeviceStorage } from './storage.js'
 
@@ -11,6 +12,7 @@ export type PresenceRecords = {
   list(groupID: string): Promise<Array<PresenceAnnouncement>>
   prune(groupID: string): Promise<void>
   markAnnounced(value: { groupID: string; profile: PresenceProfile; clock: string }): Promise<void>
+  announced(groupID: string): Promise<PresenceEnvelope | null>
   announcedClock(groupID: string): Promise<string | null>
 }
 export function createPresenceRecords<TScope>({
@@ -80,6 +82,10 @@ export function createPresenceRecords<TScope>({
         if (before?.membership !== after?.membership || !(await current(value.groupID)).has(did))
           await remove({ ...value, memberDID: did })
       }),
+    announced: async (groupID) => {
+      const own = (await rows(groupID)).find((row) => row.memberDID === did)
+      return own == null ? null : { profile: own.profile, clock: own.clock }
+    },
     announcedClock: async (groupID) =>
       (await rows(groupID)).find((row) => row.memberDID === did)?.clock ?? null,
   }

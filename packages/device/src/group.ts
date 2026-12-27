@@ -17,11 +17,13 @@ import type {
 import { DeviceErrors } from './error-registry.js'
 import { GroupForgottenError, HubChangingError } from './errors.js'
 import type { GroupRuntime } from './group-runtime.js'
+import type { ResolvedGroupServices } from './group-services.js'
 import type { HostCalls } from './host-calls.js'
 import type { GroupRecord } from './records.js'
 import type { GroupSnapshot } from './snapshot.js'
 
 export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
+  services(): ResolvedGroupServices<Protocols> | undefined
   members: GroupPresence
   health(): GroupHealth
   recover(): Promise<{ advanced: boolean }>
@@ -37,6 +39,7 @@ export type CreateDeviceGroupViewParams<Protocols extends DeviceProtocols> = {
   stalled: Map<string, AppDeliveryStalled>
 }
 export function createDeviceGroupView<Protocols extends DeviceProtocols>({
+  services,
   members,
   record,
   runtime,
@@ -115,8 +118,22 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
     },
     protocol: (name) => {
       check()
+      const selected = () => {
+        const current = services()
+        if (current != null && !Object.hasOwn(current.protocols, name))
+          throw DeviceErrors.create('PROTOCOL_NOT_IN_GROUP', {
+            message: `Protocol not in group: ${String(name)}`,
+          })
+      }
+      selected()
       return deferredProtocol({
-        current: async (fn) => active().run((peer) => fn(peer.protocol(name))),
+        current: async (fn) => {
+          selected()
+          return active().run((peer) => {
+            selected()
+            return fn(peer.protocol(name))
+          })
+        },
         send: commits.send,
       })
     },

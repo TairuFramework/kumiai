@@ -55,6 +55,8 @@ import { assertBindingAuthorTime } from './group-credential.js'
 import { engineStateFor, type GroupHandle, registryAt } from './group-handle.js'
 import { decodeLedgerHead } from './head.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
+import { HUB_ENTRY_TYPE } from './hub-entry.js'
+import { assertHubEntrySignersRetained } from './hub-entry-signers.js'
 import type { MLSIdentity } from './identity.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { isEvidencedChild, verifyLifecycleProof } from './lifecycle-proof.js'
@@ -796,6 +798,7 @@ export type PrepareLifecycleGateParams = ControllerHeadResolutionOptions &
     tokens?: TokenLookup
     group: GroupHandle
     entries: Array<VerifiedLedgerEntry>
+    entryIDs?: Array<string>
     candidateRegistry: DeviceRegistry
     context: CommitPolicyContext
     externalLeaf?: OwnedLeaf
@@ -881,7 +884,11 @@ export async function prepareLifecycleGate(
   const proofs = lifecycleEntries.filter((verified) => ['revoke', 'reset'].includes(opOf(verified)))
   const clocks = lifecycleEntries.filter((verified) => opOf(verified) === 'clock')
   const proofCarriesOtherEntries =
-    proofs.length > 0 && entries.length !== proofs.length + clocks.length
+    proofs.length > 0 &&
+    entries.length !==
+      proofs.length +
+        clocks.length +
+        entries.filter(({ entry }) => entry.type === HUB_ENTRY_TYPE).length
   if (
     controller != null &&
     (proofs.length > 1 ||
@@ -1150,6 +1157,16 @@ export async function prepareLifecycleGate(
         throw new LeafLapsedError('lapsed')
     }
     if (incoming.kind === 'commit') await checkTime(incoming.candidate)
+    if (incoming.kind === 'commit')
+      await assertHubEntrySignersRetained({
+        group,
+        registry: candidateRegistry,
+        tree: incoming.candidate,
+        entries,
+        entryIDs: params.entryIDs ?? [],
+        controllerHeadCache: options.controllerHeadCache,
+        yield: params.yield,
+      })
     checkSize(incoming.candidate)
     await checkSurvivors({
       tokens,

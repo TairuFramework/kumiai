@@ -106,7 +106,7 @@ export class HubChangeUnsupportedError extends CodedError {
   constructor(groupID: string) {
     super(
       DeviceErrors.params('HUB_CHANGE_UNSUPPORTED', {
-        message: `Group has a controller, or no hub and other members: ${groupID}`,
+        message: `Group cannot switch from its current log: ${groupID}`,
       }),
     )
     this.name = 'HubChangeUnsupportedError'

@@ -44,6 +44,7 @@ function setup() {
       list: async () => [],
       prune: async () => {},
       markAnnounced: async () => {},
+      announced: async () => null,
       announcedClock: async () => null,
     },
   })

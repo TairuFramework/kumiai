@@ -477,6 +477,7 @@ export async function renewLeaf({
           baseRegistry: group.registry,
           baseHub: group.hub,
           baseRemoved: group.removedDIDs,
+          baseEntryIDs: new Set(group.ledger.map(({ entryID }) => entryID)),
           entries: [{ verified, entryID: ledgerEntryDigest(token) }],
           groupID: group.groupID,
           context:

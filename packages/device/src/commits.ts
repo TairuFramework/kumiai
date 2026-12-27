@@ -7,6 +7,7 @@ import {
   createControllerHeadCache,
   createInvite,
   encodeGroupAnchor,
+  HUB_ENTRY_TYPE,
   isGroupCreator,
   ledgerEntryDigest,
   MLSErrors,
@@ -182,7 +183,7 @@ type InternalCommitParams = Omit<DeviceCommitParams, 'build'> & {
   ) => Promise<InternalCommitResult | null>
 }
 
-type LedgerLoss = Pick<CommitReceipt, 'publishID' | 'bodies'>
+type LedgerLoss = Pick<CommitReceipt, 'publishID' | 'bodies'> & { replay?: false }
 type CommandRoles = { known?: KnownRoles; dropped: Set<string> }
 type SuppliedTokensParams = { group: GroupHandle; tokens: Array<string>; roles: CommandRoles }
 type UnsettledTokensParams = Pick<SuppliedTokensParams, 'group' | 'tokens'> & { known: KnownRoles }
@@ -296,7 +297,6 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       const built = await input.build({ group: live.clone(), snapshot: structuredClone(before) })
       assertActive()
       if (built == null) return null
-      const replay = built.kind === 'renew' ? false : built.replay
       const next = built.result.newGroup
       if (
         next.groupID !== groupID ||
@@ -319,6 +319,12 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         })
       const held = new Set(live.ledgerTokens.map(ledgerEntryDigest))
       const bodies = next.ledgerTokens.filter((token) => !held.has(ledgerEntryDigest(token)))
+      const movesController =
+        live.anchor.controller != null &&
+        next.ledger.some(
+          ({ entryID, verified }) => !held.has(entryID) && verified.entry.type === HUB_ENTRY_TYPE,
+        )
+      const replay = built.kind === 'renew' || movesController ? false : built.replay
       roles.known = { ...knownRolesOf({ ledger: next.ledger, tokens: bodies }), ...roles.known }
       const blob = encodeCommitRecord({
         kind: built.kind,
@@ -412,14 +418,20 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       fn: (group) => unsettledTokens({ group, tokens, known }),
     })
   const losses: Array<LedgerLoss> = []
-  const recordLoss = (reenact: Array<string>) => {
+  const recordLoss = async (reenact: Array<string>) => {
+    const { resent, reported } = await notes.withhold(reenact)
     const recorded = new Set(losses.flatMap((loss) => loss.bodies))
-    const bodies = [...new Set(reenact)].filter((body) => !recorded.has(body))
-    if (bodies.length > 0)
-      losses.push({
-        publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
-        bodies,
-      })
+    const record = (tokens: Array<string>, options: Pick<LedgerLoss, 'replay'>) => {
+      const bodies = [...new Set(tokens)].filter((body) => !recorded.has(body))
+      if (bodies.length > 0)
+        losses.push({
+          publishID: toB64U(device.runtime.getRandomValues(new Uint8Array(24))),
+          bodies,
+          ...options,
+        })
+    }
+    record(resent, {})
+    record(reported, { replay: false })
   }
   const storing = createMutex()
   const writeLosses = async (membership?: number) => {
@@ -447,11 +459,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       const receipts = pending
         .filter((loss) => !stored.has(loss.publishID))
         .map((loss) => ({
-          publishID: loss.publishID,
+          ...loss,
           bodies: loss.bodies.filter((body) => !outstanding.has(body)),
         }))
         .filter((loss) => loss.bodies.length > 0)
-        .map((loss) => ({
+        .map(({ replay, ...loss }) => ({
           ...loss,
           outcome: 'recovered' as const,
           kind: 'ledger' as const,
@@ -461,6 +473,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             added: [],
             removed: [],
             knownRoles,
+            ...(replay === false ? { replay, bodies: loss.bodies } : {}),
           }),
         }))
       if (receipts.length === 0) return
@@ -471,7 +484,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   }
   const storeLosses = (membership?: number) => storing.run(() => writeLosses(membership))
   const retainReenact = async ({ peer, result, membership }: RetainReenactParams) => {
-    recordLoss(await notes.withhold(result.reenact ?? []))
+    await recordLoss(result.reenact ?? [])
     await storeLosses(membership)
     await notes.release(peer)
   }
@@ -730,7 +743,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           },
           onRefused: async () => {},
           onReenact: async (tokens) => {
-            recordLoss(await notes.withhold(tokens))
+            await recordLoss(tokens)
             await settleCaller()
           },
           onHousekeepingError: (error) => {

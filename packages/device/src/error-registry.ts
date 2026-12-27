@@ -6,6 +6,8 @@ export const DeviceErrors = defineErrors('KM', {
   STORAGE_OWNER_MISMATCH: 'denied',
   PROTOCOL_RESERVED: 'invalid',
 
+  GROUP_SERVICES_INVALID: 'invalid',
+  PROTOCOL_NOT_IN_GROUP: 'unsupported',
   GROUP_FORGOTTEN: 'notFound',
   GROUP_FORGET_INTERRUPTED: 'cancelled',
   GROUP_NOT_ACTIVE: 'invalid',

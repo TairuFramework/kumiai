@@ -156,16 +156,19 @@ test.each([{ op: 'log' }, { op: 'clock', time: 123 }])(
       entry: { groupID: 'renewal', type: 'app', subject: identity.id, value: 'app' },
     })
     const notes = createRemovalNotes({ creatorManaged: false, controlled: true })
-    expect(await notes.withhold([token, app])).toEqual([app])
+    expect(await notes.withhold([token, app])).toEqual({ resent: [app], reported: [] })
     const releaseReenact = vi.fn(async (_tokens: Array<string>) => {})
     releaseReenact.mockRejectedValueOnce(new Error('crash before release'))
     await expect(notes.release({ releaseReenact })).rejects.toThrow('crash before release')
     const restarted = createRemovalNotes({ creatorManaged: false, controlled: true })
-    expect(await restarted.withhold([token])).toEqual([])
+    expect(await restarted.withhold([token])).toEqual({ resent: [], reported: [] })
     await restarted.release({ releaseReenact })
     expect(releaseReenact.mock.calls).toEqual([[[token]], [[token]]])
     const ordinary = createRemovalNotes({ creatorManaged: false, controlled: false })
-    expect(await ordinary.withhold([token, app])).toEqual([token, app])
+    expect(await ordinary.withhold([token, app])).toEqual({
+      resent: [token, app],
+      reported: [],
+    })
   },
 )
 
@@ -182,5 +185,5 @@ test('an attested clock entry is not withheld', async () => {
   })
   expect(
     await createRemovalNotes({ creatorManaged: false, controlled: true }).withhold([token]),
-  ).toEqual([token])
+  ).toEqual({ resent: [token], reported: [] })
 })

@@ -46,6 +46,7 @@ export type CreateGroupTunnelsParams<Protocols extends DeviceProtocols> = {
   groupID: string
   localDID: string
   hasHub: boolean
+  allDefinitions?: TunnelDefinitions<Protocols>
   definitions: TunnelDefinitions<Protocols>
   slots: DeviceTunnelSlots
   runtime: Runtime
@@ -216,9 +217,13 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
       memberDID,
       signal,
     }: OpenTunnelRequest) => {
-      if (!Object.hasOwn(definitions, protocol))
+      if (!Object.hasOwn(params.allDefinitions ?? definitions, protocol))
         throw DeviceErrors.create('TUNNEL_PROTOCOL_UNKNOWN', {
           message: `Unknown tunnel protocol: ${protocol}`,
+        })
+      if (!Object.hasOwn(definitions, protocol))
+        throw DeviceErrors.create('PROTOCOL_NOT_IN_GROUP', {
+          message: `Tunnel not in group: ${protocol}`,
         })
       if (!params.hasHub) throw new NoHubError('A tunnel needs a group with a hub')
       if (isClosed) throw params.refusal()

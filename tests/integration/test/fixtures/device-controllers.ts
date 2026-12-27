@@ -131,13 +131,14 @@ export async function deviceControllerFixture(
   ): Promise<{ binding: ControllerBinding; capabilityTokens: Array<string> }> => {
     const identity = identities[index]
     const member = members[index]
-    if (identity == null || member == null) throw new Error('Missing member')
+    if (identity == null) throw new Error('Missing member')
     const issuedAt = Date.now()
     const now = () => issuedAt
     const last = log.chain.at(-1)?.event
     if (last == null) throw new Error('Missing head')
     const base = { id: controllerID, head: { sequence: last.s, digest: digestOf(last) } }
-    if (kind === 'membership')
+    if (kind === 'membership') {
+      if (member == null) throw new Error('Missing membership')
       return {
         binding: {
           ...base,
@@ -146,6 +147,7 @@ export async function deviceControllerFixture(
         } satisfies ControllerBinding,
         capabilityTokens: [],
       }
+    }
     const signer = await createControllerIdentity({ seed, profile: 0, log })
     const manager = identities[kind === 'survivor' || index === 0 ? 1 : 0]
     const managerAdd = members[kind === 'survivor' || index === 0 ? 1 : 0]

@@ -6,7 +6,7 @@ import { checkCreatorRule } from './creator-rule.js'
 import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
 import { RevokeProofError } from './errors.js'
 import type { FoldInput } from './fold.js'
-import { HUB_ENTRY_TYPE, type HubValue, readHubEntry } from './hub-entry.js'
+import { checkHubEntry, HUB_ENTRY_TYPE, type HubValue } from './hub-entry.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import {
   authority,
@@ -56,6 +56,7 @@ export type FoldEnvelopeParams = ControllerHeadResolutionOptions &
     baseRegistry: DeviceRegistry
     baseHub: HubValue | null
     baseRemoved: ReadonlySet<string>
+    baseEntryIDs?: ReadonlySet<string>
     entries: Array<FoldInput>
     groupID: string
     context?: FoldEnvelopeContext
@@ -71,9 +72,14 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
   let workingHub = params.baseHub
   const workingRemoved = new Set(params.baseRemoved)
   const surfaced: Array<VerifiedLedgerEntry> = []
+  const seen = new Set(params.baseEntryIDs)
 
   for (const { verified, entryID } of entries) {
     const { entry, issuer } = verified
+    if (anchor.controller != null && entry.type === HUB_ENTRY_TYPE) {
+      if (seen.has(entryID)) continue
+      seen.add(entryID)
+    }
 
     if (entry.groupID !== groupID) {
       return { ok: false, reason: 'cross-group entry', entryID }
@@ -87,6 +93,7 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
         did: issuer,
         crypto,
         yield: params.yield,
+        controllerHeadCache: params.controllerHeadCache,
       }))
     )
       return { ok: false, reason: 'member-removed', entryID }
@@ -137,13 +144,35 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
       continue
     }
 
-    if (context != null) {
-      if (entry.type.startsWith(GROUP_TYPE_PREFIX)) {
-        return { ok: false, reason: 'reserved lifecycle entry type', entryID }
-      }
+    if (
+      context != null &&
+      (entry.type === HUB_ENTRY_TYPE || !entry.type.startsWith(GROUP_TYPE_PREFIX))
+    ) {
       const bound = context.memberController(normalizeDID(issuer))
       if (bound == null || normalizeDID(bound) !== normalizeDID(context.controllerID)) {
         return { ok: false, reason: 'issuer has no pre-commit controller-bound leaf', entryID }
+      }
+    }
+
+    if (entry.type === HUB_ENTRY_TYPE) {
+      const checked = await checkHubEntry({
+        anchor,
+        roster: workingRoster,
+        registry: workingRegistry,
+        removed: workingRemoved,
+        verified,
+        crypto,
+        yield: params.yield,
+        controllerHeadCache: params.controllerHeadCache,
+      })
+      if (!checked.ok) return { ok: false, reason: checked.reason, entryID }
+      workingHub = checked.hub
+      continue
+    }
+
+    if (context != null) {
+      if (entry.type.startsWith(GROUP_TYPE_PREFIX)) {
+        return { ok: false, reason: 'reserved lifecycle entry type', entryID }
       }
       surfaced.push(verified)
       continue
@@ -165,15 +194,6 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
       if (adminCount(workingRoster) === 0) {
         return { ok: false, reason: 'would empty the admin set', entryID }
       }
-      continue
-    }
-
-    if (entry.type === HUB_ENTRY_TYPE) {
-      const read = readHubEntry(entry)
-      if (!read.ok) {
-        return { ok: false, reason: read.reason, entryID }
-      }
-      workingHub = read.hub
       continue
     }
 

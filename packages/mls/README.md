@@ -2,6 +2,13 @@
 
 Credential-aware MLS (RFC 9420) group lifecycle for enkaku. Wraps [`ts-mls`](https://github.com/LukaJCB/ts-mls) with DID-based identity and a signed control ledger, giving every member a `MemberCredential` that ties their MLS leaf to their DID, and a group-wide roster that decides who may add, remove, and rotate.
 
+`createGroup({ anchorApp })` validates JSON data and detaches it into the immutable anchor's `app` field; omission preserves supplied app data and conflicting data is refused. It is independent of device hook `appData` and the RPC app-lane anchor.
+
+In an unanchored controller group, a hub entry must be signed by a currently recorded management device with a bound leaf.
+A controller grant alone gives no management authority. A commit that removes the signer's leaf or management authority is refused;
+a later removal preserves an earlier accepted destination. Ordinary groups keep their admin and creator rules.
+All members of a controller group must upgrade together before a hub entry is used.
+
 ## Publishing commits directly
 
 Commit builders return a derived handle without advancing the source handle's epoch.

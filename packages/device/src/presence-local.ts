@@ -8,6 +8,7 @@ import type { DeviceStorage } from './storage.js'
 
 export type LocalPresence = {
   get(): PresenceEnvelope | null
+  advanceClock(): Promise<void>
   set(profile: PresenceProfile | null): Promise<void>
 }
 export function createLocalPresence<TScope>(params: {
@@ -21,6 +22,29 @@ export function createLocalPresence<TScope>(params: {
   let queue: Promise<unknown> = Promise.resolve()
   return {
     get: () => (local == null ? null : structuredClone(local)),
+    advanceClock: () => {
+      const next = queue
+        .catch(() => {})
+        .then(async () => {
+          const stored = await (
+            await params.storage.device(params.storage.base)
+          ).presence.getLocal()
+          const clock = nextPresenceClock({
+            did: params.did,
+            stored: stored.clock,
+            now: params.now(),
+          })
+          await params.storage.withTransaction(params.storage.base, async (tx) => {
+            await (await params.storage.device(tx)).presence.putLocal({
+              profile: stored.profile,
+              clock,
+            })
+          })
+          local = stored.profile == null ? null : { profile: stored.profile, clock }
+        })
+      queue = next
+      return next
+    },
     set: (input) => {
       const profile = input == null ? null : assertPresenceProfile(input)
       const next = queue

@@ -17,4 +17,6 @@ export const MLSErrors = defineErrors('KM', {
   TUNNEL_MESSAGE_INVALID: 'invalid',
   TUNNEL_EPOCH_CHANGED: 'conflict',
   TUNNEL_DISPOSED: 'cancelled',
+  ANCHOR_APP_INVALID: 'invalid',
+  ANCHOR_APP_MISMATCH: 'invalid',
 })

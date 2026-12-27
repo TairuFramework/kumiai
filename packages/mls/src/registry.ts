@@ -29,7 +29,7 @@ import {
 import { RecoveryKnowledgeError, RevokeProofError } from './errors.js'
 import type { FoldDrop, FoldInput } from './fold.js'
 import type { GroupHandle } from './group-handle.js'
-import { HUB_ENTRY_TYPE, type HubValue, readHubEntry } from './hub-entry.js'
+import { checkHubEntry, HUB_ENTRY_TYPE, type HubValue } from './hub-entry.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { authenticateLifecycleProof } from './lifecycle-proof.js'
 import {
@@ -776,8 +776,13 @@ export async function foldControl({
   let registry = registrySeed()
   let hub: HubValue | null = null
   const removed = new Set<string>()
+  const seenHubs = new Set<string>()
   for (const [position, { verified, entryID }] of entries.entries()) {
     const { entry, issuer } = verified
+    if (anchor.controller != null && entry.type === HUB_ENTRY_TYPE) {
+      if (seenHubs.has(entryID)) continue
+      seenHubs.add(entryID)
+    }
     if (entry.groupID !== groupID) {
       onDrop?.({ entryID, type: entry.type, reason: `cross-group entry for '${groupID}'` })
       continue
@@ -795,7 +800,7 @@ export async function foldControl({
       onDrop?.({ entryID, type: entry.type, reason: rule.reason })
       continue
     }
-    await onEntry?.({ verified, entryID, registry })
+    if (entry.type !== HUB_ENTRY_TYPE) await onEntry?.({ verified, entryID, registry })
     if (entry.type === REMOVAL_ENTRY_TYPE) {
       removed.add(normalizeDID(entry.subject))
       continue
@@ -827,19 +832,28 @@ export async function foldControl({
       }
       continue
     }
-    if (
-      anchor.controller != null ||
-      (entry.type !== ROLE_ENTRY_TYPE && entry.type !== HUB_ENTRY_TYPE)
-    ) {
+    if (entry.type === HUB_ENTRY_TYPE) {
+      const checked = await checkHubEntry({
+        anchor,
+        roster,
+        registry,
+        removed,
+        verified,
+        ...options,
+      })
+      if (!checked.ok) {
+        onDrop?.({ entryID, type: entry.type, reason: checked.reason })
+        continue
+      }
+      await onEntry?.({ verified, entryID, registry })
+      hub = checked.hub
+      continue
+    }
+    if (anchor.controller != null || entry.type !== ROLE_ENTRY_TYPE) {
       onDrop?.({ entryID, type: entry.type, reason: `unrelated type '${entry.type}'` })
       continue
     }
-    const hubEntry = entry.type === HUB_ENTRY_TYPE ? readHubEntry(entry) : undefined
-    if (hubEntry?.ok === false) {
-      onDrop?.({ entryID, type: entry.type, reason: hubEntry.reason })
-      continue
-    }
-    if (hubEntry == null && entry.value !== 'admin' && entry.value !== 'member') {
+    if (entry.value !== 'admin' && entry.value !== 'member') {
       onDrop?.({ entryID, type: entry.type, reason: 'invalid role value' })
       continue
     }
@@ -849,10 +863,6 @@ export async function foldControl({
         type: entry.type,
         reason: `authority '${auth}' of issuer '${normalizeDID(issuer)}' is not admin`,
       })
-      continue
-    }
-    if (hubEntry != null) {
-      hub = hubEntry.hub
       continue
     }
     const next = roleReducer.apply({

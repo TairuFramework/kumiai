@@ -1,5 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
+import { canonicalizeJSON, type JSONValue } from '@sozai/json'
 import type { Now, Runtime } from '@sozai/runtime'
 
 import {
@@ -13,10 +14,12 @@ import {
   isHubAnchorKey,
   LEDGER_HEAD_EXTENSION_TYPE,
 } from './anchor.js'
+import { assertAnchorApp } from './anchor-app.js'
 import { tokenSetOf } from './capability-tokens.js'
 import type { MemberCredential } from './credential.js'
 import { createControllerHeadCache } from './embedded-resolver.js'
 import { prepareEngineCreator } from './engine/create.js'
+import { MLSErrors } from './error-registry.js'
 import { LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -38,6 +41,7 @@ export type CreateGroupParams = {
   groupID: string
   now: Now
   hub?: HubAnchorKeys
+  anchorApp?: JSONValue
   runtime?: Runtime
 } & GroupOptions &
   YieldOptions
@@ -48,8 +52,13 @@ export async function createGroup({
   now,
   hub,
   runtime,
+  anchorApp,
   ...options
 }: CreateGroupParams): Promise<CreateGroupResult> {
+  if (anchorApp !== undefined) {
+    assertAnchorApp(anchorApp)
+    anchorApp = structuredClone(anchorApp)
+  }
   const controllerHeadCache = createControllerHeadCache()
   const operationOptions = { ...options, controllerHeadCache }
   let hubFields: Pick<GroupAnchor, 'hubGenesis' | 'hubInitialController'> = {}
@@ -78,11 +87,25 @@ export async function createGroup({
     throw new Error('createGroup: directGrantsOnly requires a controller')
 
   const extensions = [...(options?.extensions ?? [])]
-  const suppliedAnchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
+  let suppliedAnchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
   if (suppliedAnchorExtension != null) {
-    const suppliedAnchorData = suppliedAnchorExtension.data
+    let suppliedAnchorData = suppliedAnchorExtension.data
     const suppliedAnchor =
       suppliedAnchorData instanceof Uint8Array ? decodeGroupAnchor(suppliedAnchorData) : null
+    if (suppliedAnchor != null && anchorApp !== undefined) {
+      const original: unknown = JSON.parse(new TextDecoder().decode(suppliedAnchorData))
+      if (isRecord(original) && original.app !== undefined) {
+        if (canonicalizeJSON(original.app as JSONValue) !== canonicalizeJSON(anchorApp))
+          throw MLSErrors.create('ANCHOR_APP_MISMATCH', {
+            message: 'Anchor application data conflicts with the supplied anchor',
+          })
+      } else {
+        const replacement = buildGroupAnchorExtension({ ...suppliedAnchor, app: anchorApp })
+        extensions[extensions.indexOf(suppliedAnchorExtension)] = replacement
+        suppliedAnchorExtension = replacement
+        suppliedAnchorData = replacement.data
+      }
+    }
     if (
       hub !== undefined &&
       (suppliedAnchor == null ||
@@ -135,10 +158,16 @@ export async function createGroup({
   if (suppliedAnchorExtension == null) {
     extensions.push(
       options?.controller == null
-        ? buildCurrentGroupAnchorExtension({ creatorDID: identity.id, hub, runtime })
+        ? buildCurrentGroupAnchorExtension({
+            creatorDID: identity.id,
+            hub,
+            runtime,
+            app: anchorApp,
+          })
         : buildGroupAnchorExtension({
             creatorDID: identity.id,
             version: 1,
+            ...(anchorApp === undefined ? {} : { app: anchorApp }),
             controller: options.controller.id,
             leafLifetime: options.leafLifetime ?? 86_400,
             trustedGrantLifetime: options.trustedGrantLifetime ?? 2_592_000,

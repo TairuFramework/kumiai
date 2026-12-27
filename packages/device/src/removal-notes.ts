@@ -1,5 +1,10 @@
 import type { CryptoProvider } from '@kokuin/crypto'
-import { DEVICE_ENTRY_TYPE, REMOVAL_ENTRY_TYPE, verifyLedgerEntry } from '@kumiai/mls'
+import {
+  DEVICE_ENTRY_TYPE,
+  HUB_ENTRY_TYPE,
+  REMOVAL_ENTRY_TYPE,
+  verifyLedgerEntry,
+} from '@kumiai/mls'
 import type { GroupPeer } from '@kumiai/rpc'
 
 import type { DeviceProtocols } from './device-types.js'
@@ -11,7 +16,7 @@ export type RemovalNotesParams = {
   crypto?: CryptoProvider
 }
 export type RemovalNotes = {
-  withhold(tokens: Array<string>): Promise<Array<string>>
+  withhold(tokens: Array<string>): Promise<{ resent: Array<string>; reported: Array<string> }>
   release(peer: OwedEntriesPeer): Promise<void>
 }
 
@@ -23,8 +28,9 @@ export function createRemovalNotes({
   const withheld = new Set<string>()
   return {
     withhold: async (tokens) => {
-      if (!creatorManaged && !controlled) return tokens
-      const others: Array<string> = []
+      if (!creatorManaged && !controlled) return { resent: tokens, reported: [] }
+      const resent: Array<string> = []
+      const reported: Array<string> = []
       for (const token of tokens) {
         const verified = await verifyLedgerEntry({ token, crypto })
         const entry = verified?.entry
@@ -41,9 +47,10 @@ export function createRemovalNotes({
             (value.op === 'clock' && (!('attest' in value) || value.attest !== true)))
         if ((creatorManaged && entry?.type === REMOVAL_ENTRY_TYPE) || controllerNote)
           withheld.add(token)
-        else others.push(token)
+        else if (controlled && entry?.type === HUB_ENTRY_TYPE) reported.push(token)
+        else resent.push(token)
       }
-      return others
+      return { resent, reported }
     },
     release: async (peer) => {
       const notes = [...withheld]
