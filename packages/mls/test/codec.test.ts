@@ -118,6 +118,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       await group.reserveHandshakeGeneration(() => {})
       const reservation = { epoch: group.epoch, generation: 1, consumed }
       const encoded = encodeEnvelope({
+        recoveryReceipts: [],
         state: { ...engineState(group) } as EngineState,
         reservation: reservation,
       })
@@ -168,6 +169,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
       expect(() => {
         encodeEnvelope({
+          recoveryReceipts: [],
           state: { ...engineState(group) } as EngineState,
           reservation: { epoch: epoch as bigint, generation: 0, consumed: false },
         })
@@ -187,6 +189,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
       expect(() => {
         encodeEnvelope({
+          recoveryReceipts: [],
           state: { ...engineState(group) } as EngineState,
           reservation: { epoch: 0n, generation: generation as number, consumed: false },
         })
@@ -205,6 +208,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       })
       await group.reserveHandshakeGeneration(() => {})
       const encoded = encodeEnvelope({
+        recoveryReceipts: [],
         state: { ...engineState(group) } as EngineState,
         reservation: reservation,
       })
@@ -221,7 +225,11 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       groupID: 'codec-proposals',
     })
     const state = proposals(engineState(group))
-    const encoded = encodeEnvelope({ state: state as EngineState, reservation: null })
+    const encoded = encodeEnvelope({
+      recoveryReceipts: [],
+      state: state as EngineState,
+      reservation: null,
+    })
     expect(encoded).toEqual(frame(state))
     expect(decodeEnvelope(encoded)?.state.unappliedProposals).toEqual(state.unappliedProposals)
   })
@@ -243,8 +251,9 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     expect(pending).toHaveLength(1)
     expect(pending[0]?.senderLeafIndex).toBe(0)
     expect(
-      decodeEnvelope(encodeEnvelope({ state: newState as EngineState, reservation: null }))?.state
-        .unappliedProposals,
+      decodeEnvelope(
+        encodeEnvelope({ recoveryReceipts: [], state: newState as EngineState, reservation: null }),
+      )?.state.unappliedProposals,
     ).toEqual(newState.unappliedProposals)
   })
 
@@ -270,7 +279,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     },
   )
 
-  test.each([2, 255])('bad flags %s return undefined', async (flags) => {
+  test.each([4, 255])('bad flags %s return undefined', async (flags) => {
     const { group } = await createGroup({
       resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
@@ -290,6 +299,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       groupID: 'codec-consumed',
     })
     const encoded = encodeEnvelope({
+      recoveryReceipts: [],
       state: { ...engineState(group) } as EngineState,
       reservation: { epoch: 0n, generation: 0, consumed: false },
     })
@@ -307,6 +317,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
         groupID: 'codec-truncated',
       })
       const encoded = encodeEnvelope({
+        recoveryReceipts: [],
         state: { ...proposals(engineState(group)) } as EngineState,
         reservation: reserved ? { epoch: 0n, generation: 0, consumed: true } : null,
       })
@@ -543,6 +554,7 @@ test.each([
   }
   expect(() =>
     encodeEnvelope({
+      recoveryReceipts: [],
       state: { ...engineState(group) } as EngineState,
       reservation: handshakeReservation,
     }),
@@ -563,9 +575,72 @@ test('the encoder drops an earlier-epoch reservation', async () => {
   expect(
     decodeEnvelope(
       encodeEnvelope({
+        recoveryReceipts: [],
         state: state as EngineState,
         reservation: { epoch: 0n, generation: 0, consumed: false },
       }),
     )?.reservation,
   ).toBeNull()
+})
+
+test.each([1, 16])('v4 round trip preserves %s recovery receipts', async (count) => {
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: await randomIdentity(),
+    groupID: 'codec-receipts',
+  })
+  const recoveryReceipts = Array.from({ length: count }, (_, index) =>
+    new Uint8Array(32).fill(index),
+  )
+  for (const reserved of [false, true]) {
+    if (reserved) await group.reserveHandshakeGeneration(() => {})
+    const encoded = encodeEnvelope({ ...engineCheckpoint(group), recoveryReceipts })
+    expect(encoded[5]).toBe(reserved ? 3 : 2)
+    const offset = reserved ? 19 : 6
+    expect(encoded[offset]).toBe(count)
+    expect(encoded.slice(offset + 1, offset + 33)).toEqual(recoveryReceipts[0])
+    expect(new DataView(encoded.buffer).getUint32(offset + 1 + count * 32)).toBe(
+      encoded.length - offset - 1 - count * 32 - 4,
+    )
+    expect(decodeEnvelope(encoded)?.recoveryReceipts).toEqual(recoveryReceipts)
+  }
+})
+
+test.each(['zero', 'seventeen', 'truncated', 'duplicate'] as const)(
+  'an invalid receipt list returns undefined: %s',
+  async (kind) => {
+    const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: await randomIdentity(),
+      groupID: 'codec-invalid-receipts',
+    })
+    let encoded = encodeEnvelope({
+      ...engineCheckpoint(group),
+      recoveryReceipts: [new Uint8Array(32), new Uint8Array(32).fill(1)],
+    })
+    if (kind === 'zero') encoded[6] = 0
+    else if (kind === 'seventeen') encoded[6] = 17
+    else if (kind === 'truncated') encoded = encoded.slice(0, 40)
+    else encoded.set(new Uint8Array(32), 39)
+    expect(decodeEnvelope(encoded)).toBeUndefined()
+  },
+)
+
+test.each(
+  [
+    Array.from({ length: 17 }, (_, index) => new Uint8Array(32).fill(index)),
+    [new Uint8Array(31)],
+    [new Uint8Array(33)],
+    [new Uint8Array(32), new Uint8Array(32)],
+  ].map((recoveryReceipts) => ({ recoveryReceipts })),
+)('an invalid receipt list is not encoded: $recoveryReceipts', async ({ recoveryReceipts }) => {
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: await randomIdentity(),
+    groupID: 'codec-invalid-receipts-encode',
+  })
+  expect(() => encodeEnvelope({ ...engineCheckpoint(group), recoveryReceipts })).toThrow()
 })

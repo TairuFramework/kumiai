@@ -1,4 +1,5 @@
-export type { DeviceCommitNotice } from './commit-journal.js'
+export type { DeviceCommitKind, DeviceCommitNotice } from './commit-journal.js'
+export type { DeviceRenewal } from './commit-record.js'
 export { createDevice } from './device.js'
 export * from './device-types.js'
 export { DeviceErrors } from './error-registry.js'
@@ -12,7 +13,12 @@ export {
   HubIdentityUnverifiedError,
   type HubIdentityUnverifiedErrorParams,
 } from './hub-identity.js'
-export { type AcquireHubParams, createHubRegistry, type HubRegistry } from './hub-registry.js'
+export {
+  type AcquireHubParams,
+  checkHubConnection,
+  createHubRegistry,
+  type HubRegistry,
+} from './hub-registry.js'
 export { discoverHubSource } from './hub-source.js'
 export {
   canonicalHubURL,

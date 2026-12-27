@@ -61,6 +61,8 @@ export type ProvenStateParams<TScope> = {
 }
 export type ProvenState = {
   check(peer: ProvingPeer): Promise<CommitCatchUp | undefined>
+  catchUp(peer: ProvingPeer): Promise<CommitCatchUp>
+  isDoubted(): boolean
   confirm(): Promise<void>
   assertCurrent(peer: ProvingPeer): Promise<void>
   assertStored(): Promise<void>
@@ -73,21 +75,32 @@ export function createProvenState<TScope>({
   creatorManaged,
   onProof,
 }: ProvenStateParams<TScope>): ProvenState {
-  const check = async (peer: ProvingPeer): Promise<CommitCatchUp | undefined> => {
-    if (!creatorManaged) return undefined
+  let doubted = false
+  const prove = async (peer: ProvingPeer): Promise<CommitCatchUp> => {
     const state = await peer.catchUpCommits()
-    if (state === 'stranded') onProof?.(state)
+    if (state === 'closed') return state
+    doubted = state === 'stranded'
+    if (doubted) onProof?.(state)
     return state
   }
+  const check = async (peer: ProvingPeer): Promise<CommitCatchUp | undefined> =>
+    creatorManaged || doubted ? await prove(peer) : undefined
   const readCursor = async () =>
     (await storage.group(storage.base, groupID)).appOutbox.getCommitCursor()
+  const confirm = async () => {
+    if ((await readCursor())?.unproven !== true) onProof?.('current')
+  }
   return {
     check,
-    confirm: async () => {
-      if ((await readCursor())?.unproven !== true) onProof?.('current')
+    confirm,
+    catchUp: async (peer) => {
+      const state = await prove(peer)
+      if (state === 'current') await confirm()
+      return state
     },
+    isDoubted: () => doubted,
     assertCurrent: async (peer) => {
-      if ((await check(peer)) === 'stranded') throw createUnprovenError()
+      if (creatorManaged && (await check(peer)) === 'stranded') throw createUnprovenError()
     },
     assertStored: async () => {
       if (!creatorManaged) return

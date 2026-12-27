@@ -17,6 +17,7 @@ import { EventEmitter } from '@sozai/event'
 
 import { DeviceErrors } from './error-registry.js'
 import { createHubAddresses, type HubAddresses } from './hub-url.js'
+import { checkRequestTimeout, HUB_REQUEST_TIMEOUT_MS } from './timeout.js'
 
 export type HubRegistry = {
   acquire: (params: AcquireHubParams) => ReconnectingDeviceHub
@@ -31,6 +32,7 @@ export type AcquireHubParams = HubParams & {
 export type CreateHubRegistryParams = {
   addresses?: HubAddresses
   create?: (params: HubParams) => ReconnectingDeviceHub
+  requestTimeoutMs?: number
 }
 
 type Dialer = HubParams
@@ -58,6 +60,7 @@ export async function checkHubConnection(
   }
   owners.add(signal)
   const active = owners
+  const reconnect = hub.connected ? hub.checkStream?.(signal) : undefined
   let task = checks.get(hub)
   if (task == null) {
     task = (async () => {
@@ -72,7 +75,10 @@ export async function checkHubConnection(
           throw DeviceErrors.create('HUB_INFO_UNSUPPORTED', { message: 'Hub info unavailable' })
         await raceSignal(hub.info(), limit.signal)
       } catch {
-        if ([...active].some((owner) => !owner.aborted)) void hub.reconnect().catch(() => {})
+        if ([...active].some((owner) => !owner.aborted)) {
+          if (reconnect != null) reconnect()
+          else void hub.reconnect().catch(() => {})
+        }
       } finally {
         clearTimeout(timer)
       }
@@ -91,6 +97,7 @@ export async function checkHubConnection(
 }
 
 export function createHubRegistry(options: CreateHubRegistryParams = {}): HubRegistry {
+  checkRequestTimeout(options.requestTimeoutMs)
   const create = options.create ?? createHubLike
   const addresses = options.addresses ?? createHubAddresses()
   const entries = new Map<string, Entry>()
@@ -151,6 +158,10 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
                 ...adapterParams,
                 authenticatedHub: {
                   ...adapterParams.authenticatedHub,
+                  requestTimeoutMs:
+                    options.requestTimeoutMs ??
+                    adapterParams.authenticatedHub.requestTimeoutMs ??
+                    HUB_REQUEST_TIMEOUT_MS,
                   getHubDID: () => {
                     const live = (opening ?? current()).authenticatedHub
                     if (live == null)
@@ -408,6 +419,13 @@ export function createHubRegistry(options: CreateHubRegistryParams = {}): HubReg
           assertLive()
           hub.pinStoreID(storeID)
         },
+        checkStream:
+          hub.checkStream == null
+            ? undefined
+            : (signal) => {
+                assertLive()
+                return hub.checkStream?.(signal)
+              },
         reconnect: async () => {
           assertLive()
           if (owned.reconnect != null) return owned.reconnect

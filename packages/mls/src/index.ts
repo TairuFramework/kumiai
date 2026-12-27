@@ -16,6 +16,7 @@ export {
   readGroupAnchorExtension,
   readHubAnchorKeys,
 } from './anchor.js'
+export { assertAnchorApp } from './anchor-app.js'
 export {
   type MintLeafCapabilityParams,
   type MintTrustedGrantParams,
@@ -133,6 +134,8 @@ export {
   type LeafBindingReason,
   LeafLapsedError,
   type LeafLapsedReason,
+  LeaveEntryError,
+  type LeaveEntryReason,
   RecoveryKnowledgeError,
   type RecoveryKnowledgeReason,
   RemovedMemberError,
@@ -343,6 +346,18 @@ export {
   type HubEpochKeyPair,
 } from './hub-epoch-key.js'
 export type { AuthorityIdentity, LeafKeyPair, MLSIdentity } from './identity.js'
+export {
+  isLeaveValue,
+  type LeaveRecord,
+  type LeaveValue,
+  type LeavingOfParams,
+  leavingOf,
+  type RemoveLeavingLeavesParams,
+  type RemoveLeavingLeavesResult,
+  type RequestLeaveParams,
+  removeLeavingLeaves,
+  requestLeave,
+} from './leaving.js'
 export type { SignLedgerEntryParams, VerifyLedgerEntryParams } from './ledger.js'
 export {
   type LedgerEntry,
@@ -354,11 +369,17 @@ export {
 export type { AttestedTreeTimeParams, LeafExpiryParams } from './lifecycle.js'
 export {
   type AssertRecoveryBindingParams,
+  type AssertSuccessorBindingParams,
   assertRecoveryBinding,
+  assertSuccessorBinding,
   attestedTreeTime,
   isCommitRejectionReason,
   leafExpiry,
+  type RecordedController,
+  recordedController,
 } from './lifecycle.js'
+export { type IsManagementDeviceParams, isManagementDevice } from './manager-authority.js'
+export { managerEntries } from './manager-entries.js'
 export type {
   CascadeOfParams,
   ClaimsForParams,
@@ -477,6 +498,7 @@ export {
   REMOVAL_ENTRY_TYPE,
   type RemovalValue,
 } from './removal-entry.js'
+export { type IsRemovedManagerParams, isRemovedManager } from './removed-manager.js'
 export type { FoldAdminRosterParams, FoldRosterParams } from './roster.js'
 export {
   type AdminRosterState,

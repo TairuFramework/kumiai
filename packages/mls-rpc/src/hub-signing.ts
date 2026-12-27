@@ -288,6 +288,7 @@ export async function createDelegatedRotationSigner({
   let closed = false
   let claimed = false
   const close = () => {
+    if (closed) return
     closed = true
     key?.secretKey.fill(0)
   }

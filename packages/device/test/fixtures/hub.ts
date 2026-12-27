@@ -28,7 +28,13 @@ import { afterEach, expect, type Mock, vi } from 'vitest'
 import { encodeCommitRecord } from '../../src/commit-record.js'
 import * as commitsModule from '../../src/commits.js'
 import { createDevice } from '../../src/device.js'
-import type { Device, DeviceGroup, DeviceHandlers, DeviceHooks } from '../../src/device-types.js'
+import type {
+  Device,
+  DeviceGroup,
+  DeviceHandlers,
+  DeviceHooks,
+  ServicesFor,
+} from '../../src/device-types.js'
 import { decodeRequest, signInvite } from '../../src/envelope.js'
 import { HubChangingError } from '../../src/errors.js'
 import * as runtimeModule from '../../src/group-runtime.js'
@@ -283,8 +289,8 @@ function observe() {
     observed.fail = (error) => params.onFailure?.(error)
     const { commit, stop } = runtime
     runtime.commit = (fn) =>
-      commit(async (peer) => {
-        const value = await fn(peer)
+      commit(async (peer, signal) => {
+        const value = await fn(peer, signal)
         await observed.afterCommit()
         return value
       })
@@ -301,9 +307,9 @@ function observe() {
     const commits = createCommits(params)
     return {
       ...commits,
-      leave: async (params) => {
+      leaveLog: async (params) => {
         observed.leaves++
-        await commits.leave(params)
+        await commits.leaveLog(params)
         await observed.afterLeave()
       },
       hold: (error) => {
@@ -322,6 +328,7 @@ function observe() {
 }
 
 export type SetupParams = {
+  servicesFor?: ServicesFor<Protocols>
   storage?: Storage
   handlers?: DeviceHandlers<Protocols>
   hooks?: DeviceHooks<MemoryScope>
@@ -464,6 +471,7 @@ export async function setup(params: SetupParams = {}) {
         (() => ({ app: { ping: async () => {}, live: async () => {}, note: async () => {} } })),
       hooks: params.hooks,
       tunnels: params.tunnels,
+      servicesFor: params.servicesFor,
       logger: params.logger,
       controllerSigner: params.controllerSigner,
       hubs: {

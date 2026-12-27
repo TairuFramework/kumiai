@@ -122,6 +122,7 @@ async function setup(
 test('known revocations, floors, lapse and absent pending leaves cannot authorise verdicts', async () => {
   const s = await setup()
   const known = {
+    leaves: new Map(registrySeed().leaves),
     devices: new Map(registrySeed().devices),
     controllers: new Map(registrySeed().controllers),
   }
@@ -340,6 +341,7 @@ test('a revoked trusted issuer makes its child advisory and unknown revocation r
   )
   const s = await setup({ issuer, parent })
   const known = {
+    leaves: new Map(),
     devices: new Map([
       [issuer.id, { controller: fixture.controllerID, status: 'revoked' as const }],
     ]),
@@ -418,7 +420,10 @@ test('a chained GroupInfo signer with a denied issuer is refused', async () => {
     requestID: 'issuer-attestation',
   })
   const reply = await s.responder.sealGroupInfo(request)
-  const known = s.group().registry.devices as Map<string, { controller: string; status: 'revoked' }>
+  const group = s.group()
+  const registry = structuredClone(group.registry)
+  vi.spyOn(group, 'registry', 'get').mockReturnValue(registry)
+  const known = registry.devices as Map<string, { controller: string; status: 'revoked' }>
   known.set(issuer.id, { controller: fixture.controllerID, status: 'revoked' })
   expect(await s.mls.applyRecovery({ sealed: reply, requestID: 'issuer-attestation' })).toBeNull()
 })

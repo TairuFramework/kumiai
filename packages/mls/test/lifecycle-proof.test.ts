@@ -894,7 +894,11 @@ describe('proof boundary cases', () => {
       const identity = await agent(41)
       const binding = await bindingFor({ identity })
       const verifying = verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: makeMLSCredential({
           identity,
           controller: {
@@ -934,7 +938,11 @@ describe('proof boundary cases', () => {
       ),
     ]
     const verifying = verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential: makeMLSCredential({
         identity,
         controller: { ...binding, head: fixtureHead([inception, { event, sigs }]) },
@@ -1073,7 +1081,11 @@ describe('proof boundary cases', () => {
     })
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: makeMLSCredential({
           identity,
           controller: {

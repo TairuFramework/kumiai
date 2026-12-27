@@ -4,6 +4,7 @@ export type CommitFault = 'rolled back' | 'applied'
 
 export type UnconfirmedStorage<TScope> = {
   storage: DeviceStorage<TScope>
+  faultReached(): boolean
   failCommit(fault: CommitFault, error: Error): void
 }
 
@@ -11,10 +12,13 @@ export function createUnconfirmedStorage<TScope>(
   base: DeviceStorage<TScope>,
 ): UnconfirmedStorage<TScope> {
   let next: { fault: CommitFault; error: Error } | undefined
+  let reached = false
   const unreported = new Set<TScope>()
   return {
+    faultReached: () => reached,
     failCommit: (fault, error) => {
       next = { fault, error }
+      reached = false
     },
     storage: {
       ...base,
@@ -35,6 +39,7 @@ export function createUnconfirmedStorage<TScope>(
           const value = await fn(tx)
           const current = next
           next = undefined
+          if (current != null) reached = true
           if (current?.fault === 'rolled back') throw current.error
           if (current != null) {
             unreported.add(tx)

@@ -11,7 +11,7 @@ import { deriveHubEpochKey } from '@kumiai/mls'
 import { buildRealCommit, createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { toB64, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import {
@@ -35,6 +35,7 @@ for (const yielding of [true, false]) {
     if (member == null) throw new Error('Missing member')
     const key = hubKeyPairFromSeed(new Uint8Array(32).fill(7))
     const delegatePublicKey = key.publicKey.slice()
+    const erase = vi.spyOn(key.secretKey, 'fill')
     const requester = createGroupMLSWithKeySource({
       keySource: () => key,
       params: {
@@ -56,6 +57,8 @@ for (const yielding of [true, false]) {
     })
     const requestID = 'delegated-request'
     const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+    expect(await requester.applyRecovery({ requestID, sealed: new Uint8Array([0]) })).toBeNull()
+    expect(key.secretKey.some((byte) => byte !== 0)).toBe(true)
     const pending = await requester.applyRecovery({
       requestID,
       sealed: await responder.sealGroupInfo(request),
@@ -127,6 +130,11 @@ for (const yielding of [true, false]) {
     } as never)
     expect(position).toHaveProperty('sequenceID')
     await pending.onAccepted()
+    pending.onDiscarded()
+    pending.onDiscarded()
+    requester.discardRecoveryRequest(requestID)
+    expect(erase).toHaveBeenCalledTimes(1)
+    erase.mockRestore()
     const candidateKey = await deriveHubEpochKey({ handle: member.handle })
     expect(pending.delegated?.childKey).toEqual(candidateKey.publicKey)
     candidateKey.secretKey.fill(0)
@@ -136,7 +144,7 @@ for (const yielding of [true, false]) {
 for (const exit of [
   'discard',
   'acceptance',
-  'failed application',
+  'unusable reply then request discard',
   'request discard',
   'replacement',
   'signing failure',
@@ -199,8 +207,10 @@ for (const exit of [
         await requester.createRecoveryRequest({ requestID, purpose: 'rejoin' })
         expect(keys[0]?.every((byte) => byte === 0)).toBe(true)
         requester.discardRecoveryRequest(requestID)
-      } else if (exit === 'failed application') {
+      } else if (exit === 'unusable reply then request discard') {
         expect(await requester.applyRecovery({ requestID, sealed: new Uint8Array([0]) })).toBeNull()
+        expect(keys[0]?.some((byte) => byte !== 0)).toBe(true)
+        requester.discardRecoveryRequest(requestID)
       } else {
         const responder = createGroupMLS({
           access: simpleHandleAccess({ handle: () => real.committer.handle, adopt: () => {} }),
@@ -333,4 +343,55 @@ test('delegated recovery resolves original leaf heads from the reply ledger when
   if (pending == null || 'renewalRequired' in pending) throw new Error('Missing recovery candidate')
   expect(pending.delegated).not.toBeNull()
   pending.onDiscarded()
+})
+
+test('a request discarded while its reply is being applied erases the delegation key', async () => {
+  const real = await createRealGroupFactory(createLedgerEntrySlot, {
+    hub: { genesisKey, initialControllerKey: null },
+    yield: false,
+  })(1, 'discard-during-reply')
+  const member = real.members[0]
+  if (member == null) throw new Error('Missing member')
+  const key = hubKeyPairFromSeed(new Uint8Array(32).fill(17))
+  const original = simpleHandleAccess({ handle: () => member.handle, adopt: () => {} })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let hold = false
+  const access = {
+    ...original,
+    async read<TValue>(
+      fn: (handle: import('@kumiai/mls').GroupHandle) => TValue | Promise<TValue>,
+    ): Promise<TValue> {
+      const result = await original.read(fn)
+      if (hold) {
+        hold = false
+        entered.resolve()
+        await release.promise
+      }
+      return result
+    },
+  }
+  const requester = createGroupMLSWithKeySource({
+    keySource: () => key,
+    params: {
+      access,
+      identity: member.identity,
+      entrySlot: member.slot,
+    },
+  })
+  const responder = createGroupMLS({
+    access: simpleHandleAccess({ handle: () => real.committer.handle, adopt: () => {} }),
+    identity: real.committer.identity,
+    entrySlot: real.committer.slot,
+  })
+  const requestID = 'discard-during-reply'
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+  const sealed = await responder.sealGroupInfo(request)
+  hold = true
+  const applying = requester.applyRecovery({ sealed, requestID })
+  await entered.promise
+  requester.discardRecoveryRequest(requestID)
+  release.resolve()
+  expect(await applying).toBeNull()
+  expect(key.secretKey.every((byte) => byte === 0)).toBe(true)
 })

@@ -20,6 +20,7 @@ import {
 } from 'ts-mls'
 
 import {
+  bindingLimitsOf,
   CAPABILITY_TOKENS_EXTENSION_TYPE,
   decodeGroupAnchor,
   GROUP_ANCHOR_EXTENSION_TYPE,
@@ -35,7 +36,7 @@ import type { JoinGroupExternalParams } from '../group-welcome.js'
 import { leafKeyPair } from '../identity.js'
 import { verifyLedgerEntry } from '../ledger.js'
 import { type PrepareLifecycleGateParams, prepareLifecycleGate } from '../lifecycle.js'
-import { DEVICE_ENTRY_TYPE, type DeviceValue, isDeviceValue } from '../registry.js'
+import { DEVICE_ENTRY_TYPE, isDeviceValue } from '../registry.js'
 import type { GroupOptions, Invite, KeyPackageBundle, YieldOptions } from '../types.js'
 import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
@@ -231,7 +232,7 @@ export async function joinEngineExternal(
     if (binding?.holderGrantDigest != null) cited.add(binding.holderGrantDigest)
   }
   for (const token of params.ledgerEntries ?? []) {
-    const verified = await verifyLedgerEntry<DeviceValue>({
+    const verified = await verifyLedgerEntry({
       token,
       crypto: options?.crypto,
       yield: params.yield,
@@ -253,6 +254,7 @@ export async function joinEngineExternal(
     if (!allowed.has(digest)) throw new LeafBindingError('capability-invalid')
   }
 
+  const limits = bindingLimitsOf(anchor)
   for (const item of originalCredentials) {
     await verifyLeafCredential({
       credential: item.credential,
@@ -267,10 +269,9 @@ export async function joinEngineExternal(
         crypto: options?.crypto,
         yield: params.yield,
         judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-        leafLifetime: () =>
-          anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
-        trustedGrantLifetime: () =>
-          anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+        leafLifetime: () => limits.leafLifetime,
+        trustedGrantLifetime: () => limits.trustedGrantLifetime,
+        directGrantsOnly: () => limits.directGrantsOnly,
       },
     })
   }

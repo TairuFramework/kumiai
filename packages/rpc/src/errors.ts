@@ -1,11 +1,16 @@
 import { CodedError, hasCategory } from '@sozai/error'
 
 import { PeerErrors } from './error-registry.js'
+import { isInvalidHubReply } from './unanswered-lookup.js'
 
 export type UnknownOutcomeReason = 'COMMIT_OUTCOME_UNKNOWN' | 'RECOVERY_INTERRUPTED'
 
+export function leavesOutcomeOpen(error: unknown): boolean {
+  return hasCategory(error, 'unavailable') || isInvalidHubReply(error)
+}
+
 export function asUnknownOutcome(error: unknown, reason: UnknownOutcomeReason): unknown {
-  return hasCategory(error, 'unavailable')
+  return leavesOutcomeOpen(error)
     ? PeerErrors.create(reason, {
         message: error instanceof Error ? error.message : String(error),
         cause: error,
@@ -80,10 +85,12 @@ export type HubActivationErrorParams = {
   isTemporary?: boolean
 }
 
-function activationReason({ cause, interrupted }: HubActivationErrorParams) {
+function activationReason({ cause, interrupted, isTemporary }: HubActivationErrorParams) {
   if (interrupted) return 'HUB_ACTIVATION_INTERRUPTED'
   if (hasCategory(cause, 'outcomeUnknown')) return 'HUB_ACTIVATION_OUTCOME_UNKNOWN'
-  return hasCategory(cause, 'unavailable') ? 'HUB_ACTIVATION_UNAVAILABLE' : 'HUB_ACTIVATION_FAILED'
+  return isTemporary || hasCategory(cause, 'unavailable')
+    ? 'HUB_ACTIVATION_UNAVAILABLE'
+    : 'HUB_ACTIVATION_FAILED'
 }
 
 export class HubActivationError extends CodedError {

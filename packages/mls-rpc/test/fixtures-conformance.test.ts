@@ -3,6 +3,7 @@ import {
   testAnchorStoreConformance,
   testAppCursorStoreConformance,
   testCommitJournalConformance,
+  testCommitReadmissionConformance,
   testRegistrationStoreConformance,
 } from '@kumiai/rpc-conformance'
 import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
@@ -30,6 +31,24 @@ testAnchorStoreConformance({
 testCommitJournalConformance({
   label: 'CAS fixture journal',
   createJournal: createMemoryCommitJournal,
+})
+
+testCommitReadmissionConformance({
+  label: 'CAS fixture journal',
+  createHarness: ({ decide }) => ({
+    journal: createMemoryCommitJournal({ readmit: decide }),
+    createEntry: ({ publishID }) => ({
+      publishID,
+      expectedHead: null,
+      epoch: 1,
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'ledger',
+      journal: new Uint8Array([2]),
+    }),
+  }),
+  createUndecidedError: () => new Error('The host could not decide'),
 })
 
 testRegistrationStoreConformance({

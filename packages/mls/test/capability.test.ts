@@ -72,7 +72,11 @@ describe('capability issuing', () => {
     expect(payloadOf(token).cap).toBeUndefined()
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: makeMLSCredential({
           identity: await agent(41),
           controller: {
@@ -134,8 +138,27 @@ describe('capability issuing', () => {
     })
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: f.credential(token),
+        signaturePublicKey: f.device.writeKey.publicKey,
+      }),
+    ).resolves.toBeUndefined()
+  })
+
+  test('ignores a member claim beside a parent digest', async () => {
+    const f = await leafCapabilityFixture({ child: { mbr: 'unread' } })
+    await expect(
+      verifyLeafCredential({
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
+        credential: f.credential(),
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
     ).resolves.toBeUndefined()
@@ -261,7 +284,11 @@ describe('capability issuing', () => {
       })
       await expect(
         verifyLeafCredential({
-          deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+          deps: {
+            directGrantsOnly: () => false,
+            resolveControllerChain: fixtureResolveControllerChain,
+            tokens: fixtureLookup,
+          },
           credential: f.credential(token),
           signaturePublicKey: f.device.writeKey.publicKey,
         }),

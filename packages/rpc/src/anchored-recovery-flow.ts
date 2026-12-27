@@ -4,7 +4,12 @@ import { toB64U } from '@sozai/codec'
 import { sameKey } from './adoption-validation.js'
 import { finishAnchoredRecovery } from './anchored-recovery.js'
 import type { AnchoredCommitWalker } from './anchored-walk.js'
-import type { GroupMLS, PendingRecovery } from './crypto.js'
+import {
+  type GroupMLS,
+  isRecoveryCandidateRefused,
+  type PendingRecovery,
+  type RecoveryInstallState,
+} from './crypto.js'
 import type { HubMux } from './hub-mux.js'
 import type { HubProofManager } from './hub-proof.js'
 import type { ConfirmationOutcome } from './recovery-confirmation.js'
@@ -12,11 +17,11 @@ import { type RecoveryJournal, recoveryAdoptionFingerprint } from './recovery-jo
 import { publishDelegatedAttempt } from './recovery-publication.js'
 import {
   decodeOwedIntent,
-  encodeOwedIntent,
   type OpenRecoveryRecord,
   openRecoveryRecord,
   RecoveryRecordError,
 } from './recovery-record.js'
+import { APP_TOPIC_LABEL } from './topic.js'
 
 export type AnchoredRecoveryFlow = {
   attempt(params: { record: OpenRecoveryRecord; pending: PendingRecovery }): Promise<boolean>
@@ -28,6 +33,8 @@ export type AnchoredRecoveryFlow = {
 }
 export type AnchoredRecoveryFlowParams = {
   runInLane?: <TResult>(work: () => Promise<TResult>) => Promise<TResult>
+  isAnchorRecoveryNeeded: () => boolean
+  requireAnchorRecovery: (record: OpenRecoveryRecord) => Promise<void>
   mls: GroupMLS
   journal: RecoveryJournal
   publish: (record: OpenRecoveryRecord) => Promise<{ position: string }>
@@ -37,7 +44,9 @@ export type AnchoredRecoveryFlowParams = {
     key: Uint8Array
   }) => Promise<ConfirmationOutcome>
   reconcileIntent: (record: OpenRecoveryRecord) => Promise<void>
+  retainUnadoptedIntent: (record: OpenRecoveryRecord) => Promise<void>
   adopt: (params: { pending: PendingRecovery; position: string }) => Promise<void>
+  releaseAnchor: (record: OpenRecoveryRecord) => Promise<void>
   walker: AnchoredCommitWalker
   proofs: HubProofManager
   mux: HubMux
@@ -46,9 +55,12 @@ export type AnchoredRecoveryFlowParams = {
   checkLifecycle: () => Promise<void>
   buildRuntime: () => Promise<void>
   requestFresh: () => Promise<void>
+  retryLater: () => void
   requestKeyExpired: (record: OpenRecoveryRecord) => boolean
   signal: AbortSignal
 }
+type NextAttempt = 'none' | 'now' | 'later'
+
 export function createAnchoredRecoveryFlow(
   params: AnchoredRecoveryFlowParams,
 ): AnchoredRecoveryFlow {
@@ -58,7 +70,7 @@ export function createAnchoredRecoveryFlow(
     confirmed: boolean
     adopting?: boolean
     started: { epoch: number; fingerprint: Uint8Array }
-    abandoning?: { fresh: boolean }
+    abandoning?: { next: NextAttempt }
     renewalRefused?: boolean
   }
   let candidate: Candidate | undefined
@@ -78,22 +90,18 @@ export function createAnchoredRecoveryFlow(
     )
     return pending
   }
-  const loadIntent = async () => {
+  const checkIntent = async () => {
     const bytes = await params.journal.getIntent()
     check()
-    return bytes == null ? null : decodeOwedIntent(bytes)
+    if (bytes != null) decodeOwedIntent(bytes)
   }
   const retainIntent = async (record: OpenRecoveryRecord) => {
-    const intent = await loadIntent()
-    if (intent?.awaitingBootstrap?.publishID !== record.publishID) return
-    await params.journal.putIntent(
-      encodeOwedIntent({
-        owed: intent.owed,
-        inFlight: [...new Set([...(intent.inFlight ?? []), ...intent.awaitingBootstrap.entries])],
-        awaitingBootstrap: null,
-      }),
-    )
+    await params.retainUnadoptedIntent(record)
     check()
+  }
+  const startNext = async (next: NextAttempt | undefined) => {
+    if (next === 'now') await params.requestFresh()
+    if (next === 'later') params.retryLater()
   }
   const discard = () => {
     const previous = candidate
@@ -113,22 +121,16 @@ export function createAnchoredRecoveryFlow(
       derived.key.fill(0)
     }
   }
-  const installed = async (record: OpenRecoveryRecord): Promise<boolean> => {
-    if (record.position == null || record.fingerprint == null) return false
-    const derived = await params.mls.confirmationKey({
-      position: record.position,
+  const installed = async (record: OpenRecoveryRecord): Promise<RecoveryInstallState> => {
+    if (record.position == null) return { kind: 'absent', isCertain: true }
+    const answer = await params.mls.recoveryInstallState({
       commitDigest: toB64U(record.identity),
+      epoch: record.attempt.epoch,
+      label: APP_TOPIC_LABEL,
     })
-    try {
-      check()
-      return (
-        derived != null &&
-        derived.epoch === record.attempt.epoch &&
-        sameKey(recoveryAdoptionFingerprint(derived.key), record.fingerprint)
-      )
-    } finally {
-      derived?.key.fill(0)
-    }
+    if (answer.kind === 'current') answer.exported.secret.fill(0)
+    check()
+    return answer
   }
   const candidateDead = async (record: OpenRecoveryRecord): Promise<boolean> => {
     const delegated = record.attempt.delegated
@@ -167,17 +169,35 @@ export function createAnchoredRecoveryFlow(
     discard()
     return true
   }
-  const abandon = async (record: OpenRecoveryRecord, fresh: boolean): Promise<boolean> => {
-    if (candidate?.record.publishID === record.publishID) candidate.abandoning = { fresh }
+  const closeOvertaken = async (record: OpenRecoveryRecord): Promise<boolean> => {
+    await params.reconcileIntent(record)
+    check()
+    await params.walker.replaceAfterRecovery(await params.proofs.position())
+    check()
+    await params.journal.clear(record.publishID)
+    check()
+    discard()
+    await startNext(params.isAnchorRecoveryNeeded() ? 'now' : 'none')
+    return false
+  }
+  const abandon = async (record: OpenRecoveryRecord, next: NextAttempt): Promise<boolean> => {
+    const isCurrent = candidate?.record.publishID === record.publishID
+    if (isCurrent && candidate != null) candidate.abandoning = { next }
+    if (next === 'later') {
+      await params.releaseAnchor(record)
+      check()
+    }
     await retainIntent(record)
     if (record.position == null) throw new Error('Missing accepted recovery position')
     await params.journal.markAbandoned({ publishID: record.publishID, position: record.position })
     check()
-    await params.journal.forgetAbandonedBefore({ position: record.position }).catch(() => {})
-    check()
+    if (isCurrent && next !== 'later') {
+      await params.journal.forgetAbandonedBefore({ position: record.position }).catch(() => {})
+      check()
+    }
     if (candidate?.renewalRefused) candidate.pending.markBindingUnusable()
     discard()
-    if (fresh) await params.requestFresh()
+    await startNext(next)
     return false
   }
   const publication = async (record: OpenRecoveryRecord): Promise<boolean> => {
@@ -204,7 +224,7 @@ export function createAnchoredRecoveryFlow(
   const continueCandidate = async (current: Candidate, inLane = false): Promise<boolean> => {
     const { record, pending } = current
     if (!(await publication(record))) return false
-    if (current.abandoning != null) return abandon(record, current.abandoning.fresh)
+    if (current.abandoning != null) return abandon(record, current.abandoning.next)
     const position = record.position
     if (position == null) throw new Error('Missing recovery position')
     const key = await pending.confirmationKey({ position, commitDigest: toB64U(record.identity) })
@@ -223,13 +243,13 @@ export function createAnchoredRecoveryFlow(
         if (outcome.kind === 'disposed') throw new Error('Recovery confirmation disposed')
         if (outcome.kind === 'unconfirmed') {
           if (params.requestKeyExpired(record) || (await candidateDead(record)))
-            return abandon(record, true)
+            return abandon(record, 'now')
           return false
         }
         if (outcome.kind !== 'confirmed') {
           if (outcome.kind === 'refused' && ['binding', 'lapse', 'floor'].includes(outcome.refusal))
             current.renewalRefused = true
-          return abandon(record, outcome.kind === 'superseded')
+          return abandon(record, outcome.kind === 'superseded' ? 'now' : 'none')
         }
         if (outcome.position !== position || outcome.epoch !== pending.epoch)
           throw new Error('Recovery confirmation differs from attempt')
@@ -250,23 +270,31 @@ export function createAnchoredRecoveryFlow(
             currentState.epoch === current.started.epoch &&
             sameKey(currentState.fingerprint, current.started.fingerprint)
           ) &&
-          !(await installed(record))
+          (await installed(record)).kind === 'absent'
         )
           return false
         check()
-        await params.adopt({ pending, position })
+        try {
+          await params.adopt({ pending, position })
+        } catch (error) {
+          if (!isRecoveryCandidateRefused(error)) throw error
+          current.abandoning = { next: 'later' }
+          return false
+        }
         check()
-        if (!(await installed(record))) throw new Error('Recovery adoption is unresolved')
+        if ((await installed(record)).kind === 'absent')
+          throw new Error('Recovery adoption is unresolved')
         return true
       })
-      if (!adopted) return abandon(record, true)
+      if (!adopted) return abandon(record, current.abandoning?.next ?? 'now')
+      if ((await installed(record)).kind === 'overtaken') return closeOvertaken(record)
       return finish(record)
     }
     return inLane || params.runInLane == null ? install() : params.runInLane(install)
   }
 
   const resume = async (): Promise<boolean> => {
-    await loadIntent()
+    await checkIntent()
     const stored = await params.journal.get()
     check()
     if (stored == null) {
@@ -284,9 +312,10 @@ export function createAnchoredRecoveryFlow(
       await retainIntent(record)
       if (candidate?.record.publishID === record.publishID && candidate.renewalRefused)
         candidate.pending.markBindingUnusable()
-      const fresh = candidate?.record.publishID === record.publishID && candidate.abandoning?.fresh
+      const next =
+        candidate?.record.publishID === record.publishID ? candidate.abandoning?.next : undefined
       discard()
-      if (fresh) await params.requestFresh()
+      await startNext(next)
       return false
     }
     if (candidate?.record.publishID === record.publishID) {
@@ -294,7 +323,14 @@ export function createAnchoredRecoveryFlow(
       return continueCandidate(candidate, true)
     }
     if (!(await publication(record))) return false
-    if (!(await installed(record))) return abandon(record, true)
+    const answer = await installed(record)
+    if (answer.kind === 'absent') {
+      if (answer.isCertain) return abandon(record, 'now')
+      await params.requireAnchorRecovery(record)
+      check()
+      return closeOvertaken(record)
+    }
+    if (answer.kind === 'overtaken') return closeOvertaken(record)
     await params.reconcileIntent(record)
     check()
     return finish(record)
@@ -334,7 +370,7 @@ export function createAnchoredRecoveryFlow(
             cause: new Error('Invalid anchored recovery request'),
           })
         check()
-        await loadIntent()
+        await checkIntent()
         await params.journal.put({
           publishID: opened.publishID,
           identity: opened.identity,

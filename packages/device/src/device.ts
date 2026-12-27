@@ -1,8 +1,10 @@
 import { normalizeDID } from '@kokuin/token'
+import { assertAnchorApp } from '@kumiai/mls'
 import { createKeyedQueue, createMutex, defer, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
 import type { DeviceGroupCommits } from './commits.js'
+import { assertControllerCreation } from './controller-group.js'
 import type {
   CreateDeviceParams,
   Device,
@@ -22,6 +24,7 @@ import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
 import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
+import { createHostCalls, trackHooks } from './host-calls.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
 import { createHubMover } from './hub-move.js'
@@ -30,7 +33,9 @@ import { createDeviceJoins } from './joins.js'
 import { createLocalPresence } from './presence-local.js'
 import { createPresenceRecords } from './presence-records.js'
 import type { GroupRecord } from './records.js'
+import type { GroupSnapshot } from './snapshot.js'
 import { createTaskScope } from './tasks.js'
+import { checkRequestTimeout } from './timeout.js'
 import { createDeviceTunnelSlots } from './tunnel-limits.js'
 import { checkTunnelDefinitions } from './tunnels.js'
 
@@ -41,13 +46,19 @@ type RestartPass = {
 }
 
 export async function createDevice<TScope, Protocols extends DeviceProtocols>(
-  params: CreateDeviceParams<TScope, Protocols>,
+  input: CreateDeviceParams<TScope, Protocols>,
 ): Promise<Device<Protocols>> {
+  const hookCalls = createHostCalls()
+  const params = {
+    ...input,
+    hooks: trackHooks({ calls: hookCalls, hooks: input.hooks }),
+  }
   for (const name of Object.keys(params.protocols)) {
     if (name.startsWith('device/') || name.startsWith('kumiai/'))
       throw DeviceErrors.create('PROTOCOL_RESERVED', { message: `Reserved protocol: ${name}` })
   }
   checkTunnelDefinitions(params.tunnels ?? {})
+  checkRequestTimeout(params.requestTimeoutMs)
   const { storage } = params
   const work = createTaskScope()
   const joining = new Set<string>()
@@ -70,8 +81,14 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
   }
+  const lastSnapshots = new Map<TScope, GroupSnapshot>()
   const registry = createDeviceGroupRegistry({
     ...params,
+    beforeDelete: (tx, last) => {
+      lastSnapshots.set(tx, last)
+      storage.onCommit(tx, () => lastSnapshots.delete(tx))
+      storage.onRollback(tx, () => lastSnapshots.delete(tx))
+    },
     onHubChange: (change): void => load.hubChanged(change),
     onUnconfirmedWrite: (groupID): void => {
       if (runtimes.has(groupID)) mover.wake(groupID)
@@ -245,8 +262,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           const records = (await storage.device(tx)).groups
           const record = await records.get(groupID)
           if (record == null) throw new GroupForgottenError()
-          await storage.clearMembership(tx, groupID)
           await registry.registry.deleteHandle({ groupID, scope: tx })
+          await storage.clearMembership(tx, groupID)
           if (
             !(await records.replace({
               ...record,
@@ -257,7 +274,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             }))
           )
             throw new GroupRecordConflictError(groupID)
-          await params.hooks?.forgotten?.(tx, groupID)
+          await params.hooks?.forgotten?.(tx, groupID, lastSnapshots.get(tx))
           storage.onCommit(tx, () => {
             load.update(groupID, { status: 'forgotten', hubChange: null })
             mover.drop(groupID, new GroupForgottenError({ interrupted: true }))
@@ -341,6 +358,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     restarts,
     failures,
     commits,
+    isHookRunning: hookCalls.isRunning,
+    controllerCalls: hookCalls,
     forget,
     setHub,
   })
@@ -355,6 +374,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     const runtime = runtimes.get(groupID)
     runtime?.tunnels?.epochChanged(changes)
     runtime?.recovery?.epochChanged()
+    commits.get(groupID)?.changed()
     load.epochChanged(groupID)
     if (runtime?.recovery?.state().recovery === 'stranded') runtime.reconcile()
   })
@@ -493,8 +513,17 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     groups: () => [...views.values()],
     group: (groupID) => views.get(groupID),
     failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
-    createGroup: (input = {}) =>
+    createGroup: (creationInput = {}) =>
       work.run(async () => {
+        let input = creationInput
+        if (input.anchorApp !== undefined) {
+          assertAnchorApp(input.anchorApp)
+          input = {
+            ...input,
+            anchorApp: structuredClone(input.anchorApp),
+          }
+        }
+        assertControllerCreation(input, storage)
         const { groupID } = input
         const user = {}
         if (groupID != null) {
@@ -515,7 +544,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           if (groupID != null) creating.delete(groupID)
         }
       }),
-    prepareJoin: () => work.run(() => joins.prepare()),
+    prepareJoin: (params) => work.run(() => joins.prepare(params)),
     cancelJoin: (requestID) => work.run(() => joins.cancel(requestID)),
     readInvite: (invite) => work.run(() => joins.read(invite)),
     join: (invite) =>
@@ -540,7 +569,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       changing = (async () => {
         for (let round = 0; round < 2; round++) {
           changeAgain = false
-          const checked = hubs.networkChanged(signal)
+          const checked = hubs.networkChanged(work.signal)
           mover.retry()
           await raceSignal(checked, signal)
           if (signal.aborted) return

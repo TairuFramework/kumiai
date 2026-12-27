@@ -40,6 +40,7 @@ export const pendingRecoveryHostMembers = {
 } as const satisfies HostMembers<PendingRecovery>
 
 export const pendingCommitHostMembers = {
+  replay: 'data',
   controllerChains: 'data',
   commit: 'data',
   bodies: 'data',
@@ -74,6 +75,7 @@ export const pendingFrameHostMembers = {
 } as const satisfies HostMembers<PendingAppFrames>
 
 export const mlsHostMembers = {
+  recoveryInstallState: 'host',
   hubAnchor: 'host',
   hubController: 'host',
   verifyRecoveryRequest: 'host',
@@ -433,13 +435,13 @@ export function wrapPeerHost<TParams extends object>(
 }
 
 export const commitBuildHostMembers = { build: 'host' } as const satisfies HostMembers<{
-  build: () => Promise<PendingCommit>
+  build: () => Promise<PendingCommit | null>
 }>
 
 export function wrapCommitBuild(
   boundary: HostBoundary,
-  build: () => Promise<PendingCommit>,
-): () => Promise<PendingCommit> {
+  build: () => Promise<PendingCommit | null>,
+): () => Promise<PendingCommit | null> {
   return selectHostMembers({ boundary, value: { build }, members: commitBuildHostMembers }).build
 }
 

@@ -56,9 +56,13 @@ export {
   UNKNOWN_FRAME_VERSION,
 } from './classify.js'
 export type {
+  CommitJournalAcceptRefusedParams,
   CommitJournalClearParams,
   CommitJournalMarkAcceptedParams,
   CommitJournalOutcome,
+  CommitJournalReadmitParams,
+  CommitJournalStore,
+  CommitReadmission,
   RotationTranscript,
   SignedRotation,
 } from './commit.js'
@@ -132,9 +136,11 @@ export {
   FrameEpochError,
   type GroupCrypto,
   type GroupMLS,
+  type GroupMLSRecoveryInstallStateParams,
   type GroupUnwrapResult,
   isAppFrameStorageError,
   isMissingLedgerEntries,
+  isRecoveryCandidateRefused,
   type OpenedRecoveryVerdict,
   type PendingAppFrame,
   type PendingAppFrames,
@@ -142,6 +148,7 @@ export {
   type PendingRecoveryDelegation,
   type ProcessCommitResult,
   type RecoveryConfirmationKey,
+  type RecoveryInstallState,
   type RecoveryRefusalReason,
   type RecoveryVerdict,
   type RosterEntry,

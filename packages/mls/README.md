@@ -2,6 +2,13 @@
 
 Credential-aware MLS (RFC 9420) group lifecycle for enkaku. Wraps [`ts-mls`](https://github.com/LukaJCB/ts-mls) with DID-based identity and a signed control ledger, giving every member a `MemberCredential` that ties their MLS leaf to their DID, and a group-wide roster that decides who may add, remove, and rotate.
 
+`createGroup({ anchorApp })` validates JSON data and detaches it into the immutable anchor's `app` field; omission preserves supplied app data and conflicting data is refused. It is independent of device hook `appData` and the RPC app-lane anchor.
+
+In an unanchored controller group, a hub entry must be signed by a currently recorded management device with a bound leaf.
+A controller grant alone gives no management authority. A commit that removes the signer's leaf or management authority is refused;
+a later removal preserves an earlier accepted destination. Ordinary groups keep their admin and creator rules.
+All members of a controller group must upgrade together before a hub entry is used.
+
 ## Publishing commits directly
 
 Commit builders return a derived handle without advancing the source handle's epoch.
@@ -64,27 +71,38 @@ Mutating returned maps, sets, proposal arrays or extension bytes does not change
 
 Use `MLSErrors.isDirect(error, reason)` on the exported registry to recognise this package’s coded errors.
 
-`readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID` and `treeHash` bytes, plus a bigint `epoch`.
-It decodes v3 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
+`readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID`, `treeHash` and `recoveryReceipts` bytes, plus a bigint `epoch`.
+It decodes v4 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
 
 `mergeReceiveState(durable, volatile)` merges receive ratchets for the same member, group, epoch and tree hash.
 Differences throw `GroupStateMismatchError`, as does a reservation ahead of its own side's handshake ratchet.
-The durable credential and ledger pass through unchanged.
+The durable credential, ledger and recovery receipts pass through unchanged.
 Reservation evidence is monotonic: a consumed reservation never reverts to unconsumed.
 The higher reservation generation wins, and equal generations combine consumed status.
 Stale-epoch reservations and reservations behind the merged handshake ratchet are dropped.
 
-`encodeClientState` and `decodeClientState` support only format v3. Other versions throw an unsupported-version error.
-Malformed or truncated v3 blobs return `undefined`, as does empty input.
+`encodeClientState` and `decodeClientState` support only format v4. Other versions throw an unsupported-version error.
+Malformed or truncated v4 blobs return `undefined`, as does empty input.
 There is no migration path from another client-state format.
 
-The layout is a version byte (`3`), flags byte (`0` or `1`), optional reservation, and body.
-Flag `1` includes a uint64 epoch, uint32 generation, and consumed byte (`0` or `1`).
+The layout is a version byte (`4`), uint16 engine ID, uint16 engine format, flags byte, optional reservation, optional receipts, and body.
+Bit 0 includes a uint64 epoch, uint32 generation, and consumed byte (`0` or `1`). Bit 1 includes a count byte (1 to 16) and that many 32-byte receipts. Other bits, duplicate receipts and truncated lists are invalid; an empty list leaves bit 1 unset.
 The ts-mls body has a uint32 byte length and a 64,000,000-byte decoding limit.
 All integers are big-endian. Invalid flags, consumed bytes, or trailing bytes make the blob malformed.
 Decoding copies the body so ratcheting cannot zero secrets in stored bytes.
 Decoding requires the body's canonical re-encoding to match its stored bytes.
 `encodeClientState` throws `ClientStateReservationError` unless the reservation epoch is a uint64 bigint and its generation a uint32 integer.
+
+`recoveryReceipts` returns copied recovery commit digests, newest first. In stored state they record the newest 16 installed
+recoveries. Encoding rejects longer lists, digests that are not 32 bytes and duplicates. An external join starts with
+its own commit digest, also returned by `joinReceipt`. At installation, `retainRecoveryReceipts(held)` keeps its own join
+receipt followed by the stored row's receipts, trimmed to 16; each call recomputes from `held`. A non-recovery handle takes
+exactly the held list. The host stores it with the state in one save. Commits, sends, staged opens, clone and restore keep
+receipts; deletion removes them. After 16 further recoveries, an older install cannot be distinguished from an attempt that
+never installed. Retrying its entries does not guarantee a single application effect for raw hosts.
+
+Recovery requests can carry the optional signed field `asksEveryone: true`. It asks online helpers to reply even when
+another helper answered first, for recovery after an unusable reply.
 
 ## Capabilities
 
@@ -233,26 +251,45 @@ It is `null` after a join, an external join or a restore. A member that rejoined
 ## Management tier
 
 Lifecycle groups bind every leaf to one controller. Creation requires `controller` and an authoritative `controllerLog`.
+`createGroup({ directGrantsOnly: true })` states in the group anchor that only direct grants count. The setting needs a controller and is fixed when the group is created.
+A direct grant is a capability that the controller or one of its management devices signed for the device itself, without a delegation in between; a binding that rests on a membership also counts.
 The first ledger entry seeds the registry, including existing denials and removed incarnations.
-`ControllerBinding` carries a chain-only `prefix` and either `capability` or `member: { add, g }` plus ordering-only `iat`.
+`ControllerBinding` carries a signed `head` reference and either `capabilityDigest` or `member: { add, g }` plus ordering-only `iat`. Grant strings travel in the capability token set.
 Member-issued capabilities carry `mbr: { add, g }`. The registry-held log supplies their pinned keys and leases.
 Member roots are supported only in lifecycle groups. Admission refuses removed or unavailable roots.
 
 `publishControllerLog` publishes effect-free log changes and settlement.
 `createInvite` and `renewLeaf` can bundle `controllerLog` changes.
-`revokeWithProof(group, { log, deny?, remove?, survivors?, evidence? })` proves denials or incarnation removals.
+Logs that reveal a removal, including an unseen add or an already denied manager, require `revokeWithProof` naming its DID and add; this includes intermediate settlements, but excludes removals already recorded by the group.
+Earlier `log` entries containing these effects are dropped on ledger replay.
+`revokeWithProof({ group, identity, log, deny?, remove?, survivors?, evidence? })` proves denials or incarnation removals.
 The reset form is `{ reset: true, log }`. Proofs carry `ControllerLog` and exact `EffectClaim` references.
 References identify a chain index, epoch event or reset snapshot.
-Removing an incarnation cascades through its rooted leaves. Valid holder or survivor grants can preserve them until their substitute expiry.
-A settlement that keeps the removed incarnation as a tombstone (`snapshotOf`'s default) proves the removal itself, for receivers on 0.12.1 or later.
-`removalEvidence` captures the removal's epoch proof before settlement. A host needs it when the settlement drops that tombstone, or while any group member runs 0.12.0.
+Removing an incarnation cascades through its rooted leaves. Valid holder grants or direct member-signed survivor grants can preserve eligible dependents until their substitute expiry. Controller-signed and delegated survivor grants are refused; a dependent can first renew its leaf with a controller grant to survive a later manager removal.
+A settlement that keeps the removed incarnation as a tombstone (`snapshotOf`'s default) proves the removal itself.
+`removalEvidence` captures the removal's epoch proof before settlement; pass it as `evidence` when no chain state proves the removal, otherwise an unseen removal omitted by settlement cannot be detected.
+A seed learns no removal from settlement tombstones alone.
+A settlement that omits an event-added manager without an `rmv` cannot be accepted; a denial or reset allows progress.
 
 Tree time combines a preserved floor, root-issued token times and effective-member attestations over distinct pinned keys.
 The quorum uses the second-highest attestation, or the highest for one effective key.
-Membership leaves advance time through `attestTreeTime`, without attesting their binding `iat`.
+Membership leaves advance time through `attestTreeTime`, without attesting their binding `iat`; fresh installed management grants count too.
+With two management keys, a lost key can hold the quorum still until its membership is removed. Scheduling attestations and lapse removal belong to the app.
 Member-rooted admission is capped at 32 applied epoch events. `settleAdvisory()` prompts from 24 and blocks above 32.
 Existing leaves, Welcome trees, root-issued admission and lifecycle entries are exempt.
 Recovery refuses candidates that discard known lifecycle effects, floors or effective-key attestations.
+
+`isRemovedManager({ registry, controller, did })` checks recorded membership removals. A removed management DID stays out until the recorded controller log contains a distinct effective add that has not itself been removed. Short and long DIDs agree. An old removal replay, an ineffective add, a fetched log, a restored tombstoned add and a reset cannot lift this block. A distinct concurrent effective add suffices; afterwards any otherwise valid grant for the DID can work again. Bans remain final. Reset-only leaf removal, lapse and leaf replacement create no management tombstone. After a reset that omits a previously qualifying add, the device stays blocked until the controller log records a new effective add in the new generation.
+
+The rule applies to every binding form, including controller grants, holder evidence and survivors, at admission, renewal, Welcome, restore, external rejoin and recovery. Blocked leaves are removed without a ban. Recovery cannot disclose group information, ledger entries or verdicts to a blocked requester, and cannot discard known removals across a reset unless a qualifying add is recorded. A blocked recovery requester gets no answer. Removed state remains available for deletion; messages from an earlier authorised epoch retain their historical judgement. All members of a controller group must upgrade together. Groups without a controller keep their existing rules.
+
+`managerEntries(group)` returns a detached set of ledger entry IDs whose issuer was an effective, unremoved management device immediately before that entry. It makes one ordered pass over the recorded ledger. The first occurrence of a repeated entry ID decides whether it counts, even if that occurrence was dropped or had no effect. The seed has no preceding manager authority. Entries before a removal keep counting; a new effective add allows later entries to count again. No clock, current tree, leaf grant or fetched log changes this history. Groups without a controller return an empty set.
+
+`removeLapsedLeaves({ group, identity, dids? })` optionally selects normalised DIDs and always keeps the caller. An empty selection or no lapsed target produces no commit. Expiry still uses attested tree time.
+
+For hosts using `mls` directly, `requestLeave({ group, identity })` records the caller's wish to leave a controller group. It refuses a sole member, which must forget its local group instead, and returns `null` when the wish is already open. `leavingOf({ registry, members })` lists current leavers. Gather missing ledger bodies before interpreting that list. A wish survives renewal and restart, and also external recovery unless the group recovers into a branch that never saw it. It leaves messaging and management authority unchanged.
+
+The host chooses when another member calls `removeLeavingLeaves({ group, identity })`. It removes current leavers except the caller and returns no commit when there are none. Without that call, the leaver remains a member. Every ordinary Remove or Add affecting an open wish carries an automatic `left` closure. Re-inviting a leaver can reuse its binding and closes its old wish. Receivers require the matching transition and the bound committer's signature; a new wish must come from its own committer. Later joins and restores check authenticated ledger order and references, but the ledger alone cannot prove historical MLS transitions. Publish the returned commit and adopt its `newGroup` through the usual host persistence path.
 
 The [lifecycle reference](../../docs/reference/mls-lifecycle.md) defines binding, proof, time and recovery contracts.
 
@@ -303,7 +340,7 @@ An external commit is enforced as a **resync of an existing roster member**, nev
 
 ### ⚠️ Security: removal is not revocation
 
-MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it does not erase the removed DID's `kumiai.role` grant - its role in the group - which lives in the roster independently of MLS membership. So a device that retains its `MemberCredential` can rejoin via `joinGroupExternal` **even after being removed** - its DID is still a roster member, so the external-commit policy admits the resync - provided it can still obtain a fresh `GroupInfo`. (The policy stops _strangers_, who are in no roster; it does not stop a removed member.) Consumers must assume a removed member can rejoin until role revocation lands in a follow-up spec. Mitigations available today:
+In ordinary groups without a controller or `creatorManaged`, MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it does not erase the removed DID's `kumiai.role` grant - its role in the group - which lives in the roster independently of MLS membership. So a device that retains its `MemberCredential` can rejoin via `joinGroupExternal` **even after being removed** - its DID is still a roster member, so the external-commit policy admits the resync - provided it can still obtain a fresh `GroupInfo`. (The policy stops _strangers_, who are in no roster; it does not stop a removed member.) Consumers must assume a removed member can rejoin until role revocation lands in a follow-up spec. Mitigations available today:
 - Rotate the group: create a new group, migrate non-removed members via fresh invites, abandon the old group.
 - Enforce access control outside MLS: block the removed device at the transport layer (e.g. hub auth).
 

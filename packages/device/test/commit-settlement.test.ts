@@ -3,11 +3,14 @@ import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { HubClientErrors } from '@kumiai/hub-client'
 import {
   type AuthorityIdentity,
+  commitLedgerEntries,
   encodeGroupAnchor,
+  ROLE_ENTRY_TYPE,
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import type { MemoryScope } from '@kumiai/mls-rpc-testing'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type { GroupPeerCommitParams } from '@kumiai/rpc'
 import { PeerErrors } from '@kumiai/rpc'
@@ -16,6 +19,7 @@ import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
+import type { DeviceCommitNotice } from '../src/commit-journal.js'
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits, type DeviceGroupCommits } from '../src/commits.js'
 import { createDevice } from '../src/device.js'
@@ -29,6 +33,7 @@ import { createDeviceRecovery } from '../src/recovery.js'
 import { isRetryableSettlementError } from '../src/settlement-retry.js'
 import { createTaskScope } from '../src/tasks.js'
 import { createDeviceTunnelSlots } from '../src/tunnel-limits.js'
+import { buildRequiredCommit } from './fixtures/commit.js'
 
 const releaseReenact = async () => {}
 const catchUpCommits = async (): Promise<never> => {
@@ -251,7 +256,7 @@ test('lost ledger tokens are reissued until held and their receipt is deleted', 
     catchUpCommits,
     commit: async ({ build }) => {
       if (++attempts === 1) return {}
-      const pending = await build()
+      const pending = await buildRequiredCommit(build)
       expect(pending.controllerChains).toEqual(controllerChains)
       await commits.journal.put({
         publishID: 'reissued',
@@ -370,7 +375,7 @@ test('an older loss settles through its hook while the current caller succeeds',
         releaseReenact,
         catchUpCommits,
         commit: async ({ build }) => {
-          const pending = await build()
+          const pending = await buildRequiredCommit(build)
           await commits.journal.put({
             publishID: 'orphan',
             expectedHead: null,
@@ -504,7 +509,7 @@ test('a rejected ledger build reports loss and terminates settlement', async () 
     releaseReenact,
     catchUpCommits,
     commit: async ({ build }) => {
-      await build()
+      await buildRequiredCommit(build)
       return {}
     },
   })
@@ -540,7 +545,7 @@ test('a caller deadline removes its rebuilding receipt without a second loss not
         releaseReenact,
         catchUpCommits,
         commit: async ({ build }) => {
-          const pending = await build()
+          const pending = await buildRequiredCommit(build)
           await commits.journal.put({
             publishID: 'deadline',
             expectedHead: null,
@@ -592,7 +597,7 @@ test('replay retains and installs reenact entries that the peer has drained', as
     releaseReenact,
     catchUpCommits,
     commit: async ({ build }) => {
-      const pending = await build()
+      const pending = await buildRequiredCommit(build)
       await commits.journal.put({
         publishID: 'reenact',
         expectedHead: null,
@@ -616,6 +621,81 @@ test('replay retains and installs reenact entries that the peer has drained', as
   )
   await f.registry.registry.dispose()
 })
+
+test.each(['before', 'after'] as const)(
+  'a role change that recovery removed is judged by a role change made %s it',
+  async (order) => {
+    const f = await fixture()
+    const { identity } = f.real.committer
+    const role = (value: 'admin' | 'member') =>
+      signLedgerEntry({
+        identity,
+        entry: {
+          type: ROLE_ENTRY_TYPE,
+          groupID: f.groupID,
+          subject: f.member.identity.id,
+          value,
+          ord: 'unordered',
+        },
+      })
+    const removed = await role('member')
+    const other = await role('admin')
+    const dropped: Array<Array<string>> = []
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity,
+        runtime: f.runtime,
+        storage: f.storage,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: {
+          commitLost: async (_tx, { droppedTokens }) => {
+            dropped.push(droppedTokens)
+          },
+        },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    const apply = async (group: typeof f.group, tokens: Array<string>) =>
+      (await commitLedgerEntries({ group, identity, tokens })).newGroup
+    const seen = order === 'before' ? await apply(f.group, [other]) : f.group
+    const own = await apply(seen, [removed])
+    await f.registry.adoptOwn({ groupID: f.groupID, handle: own, publishID: 'own' })
+    const winner = await apply(seen, [order === 'before' ? await ledgerToken(f, 'any') : other])
+    const recovered = await apply(winner, [await ledgerToken(f, 'next')])
+    await f.registry.replaceRecovery({ groupID: f.groupID, handle: recovered })
+    const commit = vi.fn(async ({ build }: GroupPeerCommitParams) => {
+      const pending = await buildRequiredCommit(build)
+      await commits.journal.put({
+        publishID: 'resent',
+        expectedHead: null,
+        epoch: Number(recovered.epoch),
+        commit: pending.commit,
+        tokens: pending.tokens,
+        bodies: pending.bodies,
+        kind: pending.kind,
+        journal: pending.journal,
+      })
+      await pending.onAccepted()
+      await commits.journal.clear({ publishID: 'resent', outcome: 'installed' })
+      return {}
+    })
+    const release = vi.fn(releaseReenact)
+    await commits.replay({
+      replay: async () => ({ reenact: [removed] }),
+      releaseReenact: release,
+      catchUpCommits,
+      commit,
+    })
+    const { roster } = await f.registry.snapshot(f.groupID)
+    expect(roster.roles.get(f.member.identity.id)).toBe(order === 'before' ? 'member' : 'admin')
+    expect(commit).toHaveBeenCalledTimes(order === 'before' ? 1 : 0)
+    expect(dropped).toEqual(order === 'before' ? [] : [[removed]])
+    expect(release).toHaveBeenCalledWith([removed])
+    await f.registry.registry.dispose()
+  },
+)
 
 test.each(['applied', 'not applied'] as const)(
   'a loss whose receipt write was interrupted and %s is stored once',
@@ -649,7 +729,7 @@ test.each(['applied', 'not applied'] as const)(
       groupID: f.groupID,
     })
     const commit = vi.fn(async ({ build }: GroupPeerCommitParams) => {
-      await build()
+      await buildRequiredCommit(build)
       return {}
     })
     const replay = vi
@@ -703,7 +783,7 @@ test('an owed entry replayed after a restart keeps its stored loss', async () =>
     (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts ?? []
   const replay = async () => ({ reenact: [token] })
   const commit = async ({ build }: GroupPeerCommitParams) => {
-    await build()
+    await buildRequiredCommit(build)
     return {}
   }
   const offline = HubClientErrors.create('HUB_UNREACHABLE')
@@ -760,6 +840,218 @@ test('a replay stores only the entries that no stored loss holds', async () => {
   await f.registry.registry.dispose()
 })
 
+async function refusable() {
+  const f = await fixture()
+  const token = await ledgerToken(f, 'refusable')
+  const stored = new Set<string>()
+  const events: Array<string> = []
+  const storage: typeof f.storage = {
+    ...f.storage,
+    device: async (scope) => {
+      const ports = await f.storage.device(scope)
+      return {
+        ...ports,
+        groups: {
+          ...ports.groups,
+          replace: async (record) => {
+            for (const receipt of record.receipts) stored.add(receipt.publishID)
+            return ports.groups.replace(record)
+          },
+        },
+      }
+    },
+  }
+  const receipts = async () =>
+    (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts ?? []
+  const open = () =>
+    createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        runtime: f.runtime,
+        storage,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: {
+          admitCommit: async (_tx, { publishID }) => {
+            events.push(`admit:${publishID}`)
+          },
+          commitLost: async (_tx, { publishID }) => {
+            events.push(`lost:${publishID}`)
+          },
+        },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+  const commits = open()
+  const put = (publishID: string) =>
+    commits.journal.put({
+      publishID,
+      expectedHead: null,
+      epoch: Number(f.group.epoch),
+      commit: new Uint8Array(),
+      tokens: [],
+      bodies: [token],
+      kind: 'ledger',
+      journal: encodeCommitRecord({
+        kind: 'ledger',
+        candidate: serializeGroupState(f.group),
+        added: [],
+        removed: [],
+      }),
+    })
+  const refuse = async () => {
+    await put('older')
+    await commits.journal.clear({ publishID: 'older', outcome: 'lost' })
+    await put('retry')
+    await commits.journal.clear({ publishID: 'retry', outcome: 'refused' })
+    events.length = 0
+  }
+  return { ...f, token, stored, events, receipts, open, commits, put, refuse }
+}
+
+const unexpectedCommit = async (): Promise<never> => {
+  throw new Error('Unexpected reissue')
+}
+
+test('a refused ledger commit is reported once and never sent again', async () => {
+  const f = await refusable()
+  await f.put('stored')
+  await f.commits.journal.clear({ publishID: 'stored', outcome: 'refused' })
+  f.events.length = 0
+  const peer = { releaseReenact, catchUpCommits, commit: vi.fn(unexpectedCommit) }
+  await f.commits.settle(peer)
+  await f.commits.settle(peer)
+  expect(peer.commit).not.toHaveBeenCalled()
+  expect(f.events).toEqual(['lost:stored'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('a refused ledger commit stays refused after late acceptance, failed installation and recovery', async () => {
+  const f = await refusable()
+  await f.put('stored')
+  await f.commits.journal.clear({ publishID: 'stored', outcome: 'refused' })
+  f.events.length = 0
+  await f.commits.journal.acceptRefused({ publishID: 'stored', sequenceID: 'late' })
+  const candidate = await commitLedgerEntries({
+    group: f.group,
+    identity: f.real.committer.identity,
+    tokens: [f.token],
+  })
+  const installation = vi
+    .spyOn(f.storage, 'withTransaction')
+    .mockRejectedValueOnce(new Error('install failed'))
+  await expect(
+    f.registry.adoptOwn({ groupID: f.groupID, handle: candidate.newGroup, publishID: 'stored' }),
+  ).rejects.toThrow('install failed')
+  installation.mockRestore()
+  const peer = {
+    releaseReenact,
+    catchUpCommits,
+    recover: async () => {
+      await f.commits.journal.clear({ publishID: 'stored', outcome: 'recovered' })
+      return { advanced: true, reenact: [] }
+    },
+    commit: vi.fn(unexpectedCommit),
+  }
+  await f.commits.recover(peer, () => true)
+  await f.open().settle(peer)
+  expect(peer.commit).not.toHaveBeenCalled()
+  expect(f.events).toEqual(['lost:stored'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('a refused new attempt settles the older loss', async () => {
+  const f = await refusable()
+  await f.refuse()
+  expect(await f.receipts()).toEqual([
+    expect.objectContaining({ publishID: 'older', outcome: 'refused', bodies: [f.token] }),
+  ])
+  await f.commits.settle({ releaseReenact, catchUpCommits, commit: unexpectedCommit })
+  expect(f.events).toEqual(['lost:older'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('a refused receipt keeps its entries out of new receipts', async () => {
+  const f = await refusable()
+  await f.refuse()
+  await f.open().replay({
+    replay: async () => ({ reenact: [f.token] }),
+    releaseReenact,
+    catchUpCommits,
+    commit: unexpectedCommit,
+  })
+  expect([...f.stored]).toEqual(['older'])
+  expect(f.events).toEqual(['lost:older'])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('the entries of a refused receipt are released before its notice', async () => {
+  const f = await refusable()
+  await f.refuse()
+  const failure = new Error('release failed')
+  const held: Array<Array<string>> = []
+  let failing = true
+  const peer = {
+    catchUpCommits,
+    commit: unexpectedCommit,
+    releaseReenact: async (tokens: Array<string>) => {
+      expect(tokens).toEqual([f.token])
+      f.events.push('release')
+      held.push((await f.receipts()).map(({ publishID }) => publishID))
+      if (failing) throw failure
+    },
+  }
+  await expect(f.commits.settle(peer)).rejects.toBe(failure)
+  expect(f.events).toEqual(['release'])
+  expect(await f.receipts()).toHaveLength(1)
+  failing = false
+  await f.commits.settle(peer)
+  expect(f.events).toEqual(['release', 'release', 'lost:older'])
+  expect(held).toEqual([['older'], ['older']])
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
+test('a refusal during a settlement build that already started', async () => {
+  const f = await refusable()
+  await f.put('older')
+  await f.commits.journal.clear({ publishID: 'older', outcome: 'lost' })
+  await f.put('retry')
+  f.events.length = 0
+  let commits = 0
+  await f.commits.settle({
+    releaseReenact,
+    catchUpCommits,
+    commit: async ({ build }) => {
+      commits += 1
+      await f.commits.journal.clear({ publishID: 'retry', outcome: 'refused' })
+      const { commit, tokens, bodies, kind, journal } = await buildRequiredCommit(build)
+      const epoch = Number(f.group.epoch)
+      await f.commits.journal.put({
+        publishID: 'rebuilt',
+        expectedHead: null,
+        epoch,
+        commit,
+        tokens,
+        bodies,
+        kind,
+        journal,
+      })
+      return {}
+    },
+  })
+  expect(commits).toBe(1)
+  expect(f.events).toEqual(['lost:older'])
+  expect(await f.commits.journal.get()).toBeNull()
+  expect(await f.receipts()).toEqual([])
+  await f.registry.registry.dispose()
+})
+
 async function unreadableOnce() {
   const f = await fixture()
   await f.registry.registry.dispose()
@@ -810,7 +1102,7 @@ type RebaseParams = {
 }
 
 async function rebase({ commits, epoch, build, outcome = 'rebuilding' }: RebaseParams) {
-  const { commit, tokens, bodies, kind, journal } = await build()
+  const { commit, tokens, bodies, kind, journal } = await buildRequiredCommit(build)
   const publishID = `rebased-${outcome}`
   await commits.journal.put({
     publishID,
@@ -872,7 +1164,7 @@ test.each(['rebuilding', 'lost'] as const)(
       releaseReenact,
       catchUpCommits,
       commit: async ({ build }) => {
-        await build()
+        await buildRequiredCommit(build)
         return {}
       },
     })
@@ -899,7 +1191,7 @@ test.each(['a failed storage read', 'a commit deadline'] as const)(
             throw deadline
           }
           await f.failNextRead()
-          await build()
+          await buildRequiredCommit(build)
           return {}
         },
       })
@@ -911,7 +1203,8 @@ test.each(['a failed storage read', 'a commit deadline'] as const)(
       releaseReenact,
       catchUpCommits,
       commit: async ({ build }) => {
-        const { commit, tokens, bodies, kind, journal, onAccepted } = await build()
+        const { commit, tokens, bodies, kind, journal, onAccepted } =
+          await buildRequiredCommit(build)
         await f.commits.journal.put({
           publishID: 'later',
           expectedHead: null,
@@ -945,7 +1238,7 @@ test('a command whose rebuild cannot read storage is unavailable, not lost', asy
         releaseReenact,
         catchUpCommits,
         commit: async ({ build }) => {
-          const { commit, tokens, bodies, kind, journal } = await build()
+          const { commit, tokens, bodies, kind, journal } = await buildRequiredCommit(build)
           await f.commits.journal.put({
             publishID: 'rebuilt',
             expectedHead: null,
@@ -958,7 +1251,7 @@ test('a command whose rebuild cannot read storage is unavailable, not lost', asy
           })
           await f.commits.journal.clear({ publishID: 'rebuilt', outcome: 'rebuilding' })
           await f.failNextRead()
-          await build()
+          await buildRequiredCommit(build)
           return {}
         },
       },
@@ -1000,7 +1293,7 @@ test('a loss is stored before settlement consumes the receipts of other commits'
     groupID: f.groupID,
   })
   const commit = async ({ build }: GroupPeerCommitParams) => {
-    await build()
+    await buildRequiredCommit(build)
     return {}
   }
   await expect(
@@ -1282,7 +1575,7 @@ test('a waiting commit keeps its loss outcome while automatic and manual recover
     releaseReenact,
     catchUpCommits,
     commit: async ({ build }: GroupPeerCommitParams) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       await commits.journal.put({
         publishID: 'waiting',
         expectedHead: null,
@@ -1376,7 +1669,7 @@ async function loadGroup() {
       emit: () => {},
       run: async (fn) => fn(),
     }),
-    localPresence: { get: () => null, set: async () => {} },
+    localPresence: { get: () => null, set: async () => {}, advanceClock: async () => {} },
   })
   const record = await (await f.storage.device(f.storage.base)).groups.get(f.groupID)
   if (record == null) throw new Error('Missing record')
@@ -1643,7 +1936,7 @@ test('a published commit whose settlement cannot reach the hub reports an unknow
     commit: async ({ build }: GroupPeerCommitParams) => {
       if (published) throw error
       published = true
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       await commits.journal.put({
         publishID: 'published',
         expectedHead: null,
@@ -1695,7 +1988,7 @@ test('a rejected commit whose cleanup fails still asks for settlement', async ()
         releaseReenact,
         catchUpCommits,
         commit: async ({ build }) => {
-          await build()
+          await buildRequiredCommit(build)
           throw refused
         },
       },
@@ -1736,11 +2029,11 @@ test('entries that a closed log returns after the membership changed are not wri
     },
   })
   const rejoin = async () => groups.replace({ ...(await read()), membership: 1 })
-  await expect(commits.leave({ peer: peer(rejoin), read: true })).rejects.toMatchObject({
+  await expect(commits.leaveLog({ peer: peer(rejoin), read: true })).rejects.toMatchObject({
     name: 'GroupRecordConflictError',
   })
   expect((await read()).receipts).toEqual([])
-  await commits.leave({ peer: peer(async () => {}), read: false })
+  await commits.leaveLog({ peer: peer(async () => {}), read: false })
   expect((await read()).receipts).toMatchObject([{ outcome: 'recovered', bodies: ['owed'] }])
   expect(reads).toEqual([true, false])
   await f.registry.registry.dispose()
@@ -1764,13 +2057,13 @@ test('entries that a closed log returned are kept when saving them fails', async
   vi.spyOn(f.storage, 'withTransaction').mockRejectedValueOnce(new Error('disk full'))
   const reenact = [['owed']]
   const leaveLog = async () => ({ advanced: false, reenact: reenact.shift() })
-  await expect(commits.leave({ peer: { releaseReenact, leaveLog }, read: true })).rejects.toThrow(
-    'disk full',
-  )
+  await expect(
+    commits.leaveLog({ peer: { releaseReenact, leaveLog }, read: true }),
+  ).rejects.toThrow('disk full')
   expect(await receipts()).toEqual([])
-  await commits.leave({ peer: { releaseReenact, leaveLog }, read: true })
+  await commits.leaveLog({ peer: { releaseReenact, leaveLog }, read: true })
   expect(await receipts()).toMatchObject([{ outcome: 'recovered', bodies: ['owed'] }])
-  await commits.leave({ peer: { releaseReenact, leaveLog }, read: true })
+  await commits.leaveLog({ peer: { releaseReenact, leaveLog }, read: true })
   expect(await receipts()).toHaveLength(1)
   await f.registry.registry.dispose()
 })
@@ -1858,7 +2151,7 @@ test.each(['replay', 'commit', 'recover', 'leaveLog'] as const)(
           ownCommit = false
           return drain()
         }
-        await build()
+        await buildRequiredCommit(build)
         return {}
       },
       catchUpCommits,
@@ -1884,7 +2177,7 @@ test.each(['replay', 'commit', 'recover', 'leaveLog'] as const)(
         reason: 'RECOVERY_INTERRUPTED',
       })
     if (path === 'leaveLog') {
-      await first.leave({ peer, read: false })
+      await first.leaveLog({ peer, read: false })
       await expect(first.replay(peer)).rejects.toMatchObject(unavailable)
     }
     expect(new Set(steps)).toEqual(new Set(['release']))
@@ -1899,3 +2192,246 @@ test.each(['replay', 'commit', 'recover', 'leaveLog'] as const)(
     await f.registry.registry.dispose()
   },
 )
+
+test.each([false, true])(
+  'a non-replayable empty-body receipt judges the original entry: installed=%s',
+  async (installed) => {
+    const f = await fixture()
+    const token = await ledgerToken(f, 'non-replayable')
+    const result = await commitLedgerEntries({
+      group: f.group,
+      identity: f.real.committer.identity,
+      tokens: [token],
+    })
+    const lost = vi.fn(async () => {})
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        storage: f.storage,
+        runtime: f.runtime,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: { commitLost: lost },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    const entryID = result.newGroup.ledger.find((entry) => entry.token === token)?.entryID
+    if (entryID == null) throw new Error('Missing entry')
+    await commits.journal.put({
+      kind: 'ledger',
+      replay: false,
+      publishID: 'non-replayable',
+      expectedHead: null,
+      epoch: 0,
+      commit: result.commitMessage,
+      tokens: result.carriedTokens,
+      bodies: [token],
+      journal: encodeCommitRecord({
+        kind: 'ledger',
+        replay: false,
+        candidate: serializeGroupState(result.newGroup),
+        added: [],
+        removed: [],
+        bodies: [token],
+      }),
+    })
+    await commits.journal.clear({ publishID: 'non-replayable', outcome: 'lost' })
+    if (installed)
+      await f.registry.access(f.groupID).mutate(async (_live, persist) => persist(result.newGroup))
+    const peer = { commit: vi.fn(), releaseReenact, catchUpCommits }
+    await commits.settle(peer)
+    expect(peer.commit).not.toHaveBeenCalled()
+    expect(lost).toHaveBeenCalledTimes(installed ? 0 : 1)
+    if (!installed) expect(lost.mock.calls[0]).toMatchObject([{}, { droppedTokens: [token] }])
+    expect(
+      (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
+    ).toEqual([])
+    await f.registry.registry.dispose()
+  },
+)
+
+test.each([undefined, false])(
+  'a null build settles earlier receipts and drops its race: replay=%s',
+  async (replay) => {
+    const f = await fixture()
+    const notices: Array<string> = []
+    const admitCommit = vi.fn(async () => {})
+    const commits = createDeviceGroupCommits({
+      device: {
+        identity: f.real.committer.identity,
+        storage: f.storage,
+        runtime: f.runtime,
+        protocols: {},
+        handlers: () => ({}),
+        hooks: {
+          admitCommit,
+          commitLost: async (_tx, notice) => {
+            notices.push(notice.publishID)
+          },
+        },
+      },
+      registry: f.registry,
+      groupID: f.groupID,
+    })
+    await commits.journal.put({
+      kind: 'remove',
+      publishID: 'earlier',
+      expectedHead: null,
+      epoch: 0,
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      journal: encodeCommitRecord({
+        kind: 'remove',
+        candidate: serializeGroupState(f.group),
+        added: ['missing'],
+        removed: [],
+      }),
+    })
+    await commits.journal.clear({ publishID: 'earlier', outcome: 'lost' })
+    let attempts = 0
+    const peer = {
+      catchUpCommits,
+      releaseReenact,
+      commit: async ({ build }: GroupPeerCommitParams) => {
+        const built = await buildRequiredCommit(build)
+        const { commit, tokens, bodies, kind, journal, replay } = built
+        await commits.journal.put({
+          commit,
+          tokens,
+          bodies,
+          kind,
+          journal,
+          replay,
+          publishID: 'racing',
+          expectedHead: null,
+          epoch: 0,
+        })
+        await commits.journal.clear({ publishID: 'racing', outcome: 'rebuilding' })
+        expect(await build()).toBeNull()
+        return {}
+      },
+    }
+    await commits.commit(peer, {
+      build: async ({ group }) => {
+        if (++attempts > 1) return null
+        return {
+          kind: 'ledger',
+          replay,
+          result: await commitLedgerEntries({
+            group,
+            identity: f.real.committer.identity,
+            tokens: [await ledgerToken(f, 'racing')],
+          }),
+        }
+      },
+    })
+    expect(attempts).toBe(2)
+    expect(notices).toEqual(['earlier'])
+    expect(admitCommit).toHaveBeenCalledTimes(2)
+    expect(
+      (await (await f.storage.device(f.storage.base)).groups.get(f.groupID))?.receipts,
+    ).toEqual([])
+    await f.registry.registry.dispose()
+  },
+)
+
+test('a non-replayable record never reissues populated receipt bodies', async () => {
+  const f = await fixture()
+  const token = await ledgerToken(f, 'non-replayable populated receipt')
+  const records = (await f.storage.device(f.storage.base)).groups
+  const group = await records.get(f.groupID)
+  if (group == null) throw new Error('Missing group')
+  const receipt = {
+    kind: 'ledger' as const,
+    outcome: 'lost' as const,
+    publishID: 'populated',
+    bodies: [token],
+    journal: encodeCommitRecord({
+      kind: 'ledger',
+      replay: false,
+      bodies: [token],
+      candidate: serializeGroupState(f.group),
+      added: [],
+      removed: [],
+    }),
+  }
+  await records.replace({ ...group, receipts: [receipt] })
+  const commitLost = vi.fn(async () => {})
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      storage: f.storage,
+      runtime: f.runtime,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: { commitLost },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const peer = { commit: vi.fn(), releaseReenact, catchUpCommits }
+  await commits.settle(peer)
+  expect(peer.commit).not.toHaveBeenCalled()
+  expect(commitLost).toHaveBeenCalledTimes(1)
+  await f.registry.registry.dispose()
+})
+
+test('lost lifecycle requests keep offline targets and reset metadata across a rolled back hook', async () => {
+  const f = await fixture()
+  const removal = {
+    deny: ['offline'],
+    remove: [{ did: 'manager', add: 'add' }],
+    alsoRemove: ['dependent'],
+  }
+  const reset = { generation: 2, head: { sequence: 3, digest: 'reset' } }
+  let refuse = true
+  const commitLost = vi.fn(async (_tx: MemoryScope, notice: DeviceCommitNotice) => {
+    expect(notice).toMatchObject({ kind: 'remove', removal, reset })
+    notice.removal?.deny.push('changed')
+    if (notice.reset != null) notice.reset.head.digest = 'changed'
+    if (refuse) throw new Error('app failure')
+  })
+  const commits = createDeviceGroupCommits({
+    device: {
+      identity: f.real.committer.identity,
+      storage: f.storage,
+      runtime: f.runtime,
+      protocols: {},
+      handlers: () => ({}),
+      hooks: { commitLost },
+    },
+    registry: f.registry,
+    groupID: f.groupID,
+  })
+  const blob = encodeCommitRecord({
+    kind: 'remove',
+    replay: false,
+    removal,
+    reset,
+    candidate: serializeGroupState(f.group),
+    added: ['missing'],
+    removed: [],
+  })
+  await commits.journal.put({
+    kind: 'remove',
+    replay: false,
+    publishID: 'lifecycle',
+    expectedHead: null,
+    epoch: 0,
+    journal: blob,
+    commit: new Uint8Array([1]),
+    tokens: [],
+    bodies: [],
+  })
+  await commits.journal.clear({ publishID: 'lifecycle', outcome: 'lost' })
+  await expect(commits.settle()).rejects.toThrow()
+  const records = (await f.storage.device(f.storage.base)).groups
+  expect((await records.get(f.groupID))?.receipts).toHaveLength(1)
+  refuse = false
+  await commits.settle()
+  expect(commitLost).toHaveBeenCalledTimes(2)
+  expect((await records.get(f.groupID))?.receipts).toEqual([])
+  await f.registry.registry.dispose()
+})

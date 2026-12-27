@@ -18,6 +18,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { foldControllerLog } from '../src/controller-log.js'
 import type { FoldDrop, FoldInput } from '../src/fold.js'
 import { attestTreeTime } from '../src/group-lifecycle.js'
+import { signLedgerEntry } from '../src/ledger.js'
 import { authenticateLifecycleProof, verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { memberRootStatus } from '../src/member-root.js'
 import * as registry from '../src/registry.js'
@@ -195,7 +196,7 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
     add: member.add,
   })
   const setup = await pipelineGroup({
-    controllerLog: { chain: f.log.chain, events: [...f.log.events, removal] },
+    controllerLog: f.log,
   })
   const { author: group } = await belowGateWelcome({
     group: setup.group,
@@ -207,6 +208,29 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
       iat: 100,
     },
   })
+  await group.applyLedgerEntries([
+    await signLedgerEntry({
+      identity: setup.identity,
+      entry: {
+        type: registry.DEVICE_ENTRY_TYPE,
+        groupID: group.groupID,
+        subject: f.did,
+        value: {
+          op: 'revoke',
+          proof: { chain: [], events: [removal] },
+          effects: [
+            {
+              kind: 'remove',
+              member: { did: member.did, add: member.add },
+              ref: { event: digestOf(removal.event) },
+            },
+          ],
+          revoked: [],
+          removed: [],
+        },
+      },
+    }),
+  ])
   const clock = {
     issuer: member.identity.id,
     entry: {

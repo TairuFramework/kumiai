@@ -21,7 +21,10 @@ import {
 import * as adapter from '@kumiai/mls-rpc'
 import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { commitTopic, type PendingCommit, rendezvousTopic, type SignedRotation } from '@kumiai/rpc'
-import { testCommitJournalConformance } from '@kumiai/rpc-conformance'
+import {
+  testCommitJournalConformance,
+  testCommitReadmissionConformance,
+} from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -389,6 +392,24 @@ testCommitJournalConformance({
   createJournal: createMemoryCommitJournal,
 })
 
+testCommitReadmissionConformance({
+  label: 'integration host journal',
+  createHarness: ({ decide }) => ({
+    journal: createMemoryCommitJournal({ readmit: decide }),
+    createEntry: ({ publishID }) => ({
+      publishID,
+      expectedHead: null,
+      epoch: 1,
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'ledger',
+      journal: new Uint8Array([2]),
+    }),
+  }),
+  createUndecidedError: () => new Error('The host could not decide'),
+})
+
 test('non-building outcomes do not serialize or advance', async () => {
   const s = await setup(false, () => true)
   let serializations = 0
@@ -512,6 +533,7 @@ test('the revoke commit signs a rotation from the live epoch key to the adopted 
             ...params,
             build: async () => {
               const pending = await params.build()
+              if (pending == null) throw new Error('Expected a revoke commit')
               captured = pending
               if (pending.signRotation == null) throw new Error('Missing signRotation')
               first = await pending.signRotation(transcript)

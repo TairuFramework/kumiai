@@ -4,7 +4,7 @@
 
 A lifecycle group has `GroupAnchor.controller`, naming one `did:kokuin` controller H.
 The creator passes a `ControllerBinding` and authoritative `options.controllerLog` to `createGroup`.
-A first-position `seed` entry installs the log, generation floor, denials and removed-member tombstones atomically.
+A first-position `seed` entry installs the log, generation floor, denials and provable member removals atomically; settlement tombstones alone create no recorded removal.
 Every leaf belongs to an agent and proves its binding to H.
 Membership is a live leaf in the tree. A local controller-head check is advisory and never an MLS input.
 
@@ -105,6 +105,9 @@ It remains distinct from a refusal, including management verification. An unavai
 A delta carries an empty chain, a suffix after the recorded head, or a full chain for genesis or reset.
 `publishControllerLog(group, log)` publishes effect-free changes, including leases, added members and settlement.
 A `log` entry cannot introduce denials, member removals or generation changes.
+An unseen add's removal or an already denied manager's removal requires `revokeWithProof`, including when an intermediate settlement proves it; an already recorded removal is no new effect. Proof effects may include unnamed removals. The device wrapper requires consent for every effect, including an offline target.
+Earlier `log` entries containing these effects are dropped on ledger replay.
+A settlement that omits an event-added manager without an `rmv` cannot be accepted; a denial or reset allows progress.
 Newly applied events from authors already removed or ineffective in the recorded head are refused.
 
 `revokeWithProof(group, { log, deny?, remove?, survivors?, evidence? })` publishes exact declared effects and Removes.
@@ -114,15 +117,15 @@ Each claim carries `ref: ProofRef`: `{ chainIndex }`, `{ event, epoch? }`, or re
 `DeviceRecord.proofRef` and `Revocation.proofRef` replace log positions.
 Epoch `rev` events prove DID denial. Epoch `rmv` events prove incarnation removal.
 An `rmv` cascades through that incarnation's membership leaf and rooted grants, without permanently denying their holder DIDs.
-Grants other effective members issued to that DID remain valid. Root may deny the DID at its next settlement.
-A removed holder can return through another effective root or a new incarnation.
+A removed management DID stays out under every grant until the recorded log contains a distinct effective membership add that has not itself been removed. Dependents with other effective roots can remain; root may deny their DIDs at its next settlement.
 
 `effectiveAuthorityOf` chooses the primary root, then valid holder evidence, then an accepted survivor grant.
 `survivorTargets(group, add)` lists affected leaf holders and keys for substitute grants.
-The `survivors` input carries those grants. Their expiry bounds surviving leaves, including membership leaves.
+The `survivors` input carries direct member-signed grants for eligible dependents; controller-signed and delegated survivor grants are refused. Their expiry bounds surviving dependent leaves. A removed management device cannot survive through a substitute grant.
 `memberRemoved` reports accepted incarnation removal.
 `removalEvidence(controller, log, rmv)` captures an epoch closure before settlement for a never-snapshotted removal.
 Hosts retain that evidence beside their controller store until every group has accepted the removal.
+Pass it as `evidence` when no chain state proves the removal; without it, an unseen removal omitted by settlement cannot be detected.
 The ledger preserves historical evidence. The recorded log keeps only the authoritative projection.
 A repeat proof for T reports `already-revoked` while only evidenced children of T remain.
 An evidenced child keeps T as its issuer until it renews:
@@ -197,8 +200,22 @@ Large consumer ledgers can therefore block invites, Welcomes and GroupInfo repli
 
 `prepareRecovery()` returns `ready` or `renewal-required` before requesting GroupInfo.
 The cached binding must pass wall-clock expiry, known tree time, generation floor, identity and horizon checks.
-`recoveryBinding({ groupID, controllerID, current })` supplies a fresh binding at most once per attempt, or returns `null`.
+`recoveryBinding({ groupID, controllerID, current, recorded })` supplies a fresh binding at most once per attempt, or returns `null`. The request can come while preparing or while a reply is applied.
 It must return promptly without waiting for user interaction.
+`current` is the leaf binding in the own group. `recorded` holds the head and generation of the controller log recorded by the group that asks: the own group while preparing, the recovered group while applying a reply. Its `head` is `null` without a recorded log that folds.
+
+While preparing, the own group judges a fresh binding in full, with one exception: a membership that its recorded log does not name yet is left to the recovered group. This applies only while that log contains the binding's chain prefix and has the same generation.
+While a reply is applied, the recovered group judges the binding in full. It must already hold the revocations and removals that the own group knows. The own group then only checks that the binding keeps the identity and the controller and is not older than the own leaf. An older binding may still replace one from a revoked issuer.
+
+A reply is refused, and another one can still be accepted, in two cases:
+
+- The recovered group does not know the membership of the fresh binding yet, by the same rule as above. The binding is kept for the next reply.
+- The tree time of the recovered group with the new leaf is behind the tree time of the own group.
+
+Every other refusal of a fresh binding ends as `renewal-required`, for example when the recovered group has removed the member.
+As long as no group knows the membership, attempts repeat with the normal pause of up to 60 seconds, and each attempt asks the host once.
+A member that was removed after the own state is still accepted as long as the responder does not know the removal either.
+
 `applyRecovery` returns `PendingRecovery | { renewalRequired: true } | null`.
 Lifecycle GroupInfo replies include a ledger covered by the attestation digest and checked against the authenticated head.
 A handle with an incomplete ledger processes no commits. It re-requests the ledger at every lane operation and on its own 1 to 60 second backoff.
@@ -262,3 +279,40 @@ detached, needs-reset, effects-mismatch and removes-mismatch. Helpers return the
 
 `CommitRejectedError.detail` is binding, lapse, floor, policy or invalid.
 `InviteRecipientMismatchError` refuses a key package or Welcome for another recipient.
+
+## Device lifecycle orchestration
+
+The device methods `dependentsOf`, `revoke`, `applyReset`, `attestTime`, `removeLapsed` and `publishLog` require a controller.
+The app owns removal consent, controller signing and recovery-phrase custody. `revoke` compares every proof effect and removed leaf with consent on every build;
+`UNEXPECTED_REMOVALS` gives sorted DIDs before admission or publication. Direct member-signed survivors keep dependent keys, including lapsed leaves that renew later.
+Retain removal evidence before settlement drops the proof. Final bans remain final.
+
+Reset preparation installs a direct controller grant at the target generation and branch using `renewBinding`; `CONTROLLER_GRANT_REQUIRED` reports missing preparation.
+One grant can prepare multiple groups. `applyReset` preserves bans and recorded membership removals, and never follows automatically from preparation.
+Rejoining with the same add requires its inclusion in the reset snapshot; an empty snapshot needs new adds, and a removed manager whose qualifying add was omitted needs an add in the new generation.
+
+`attestTime` defaults to a one-day interval, includes the exact threshold and checks it again after races and restart.
+Zero permits any increase; non-finite or negative intervals get `ATTEST_INTERVAL_INVALID`. Scheduling belongs to the app.
+`removeLapsed` uses attested time, optionally selects DIDs and excludes the caller; use explicit revocation to remove a member before its lease lapses.
+`publishLog` carries only effect-free new knowledge. Known logs, compatible resets and empty lapse removals succeed without a commit.
+
+Every lifecycle commit runs admission before storage or publication; no-ops skip admission. Named lifecycle commits carry `replay: false` through the journal and receipts, but keep the original commit bytes.
+Known loss reports the requested targets or reset head once; an uncertain or refused publication can still arrive late and install the original change.
+Custom builds may return null and choose replay; after installation their entries are ordinary ledger entries.
+Recovery withholds old-only log, revoke, reset and unattested clock entries without reporting them; known effects survive but their original entry authorship does not.
+A known log submitted again cannot reconstruct that history. Attested clocks and replayable receipts retain their normal settlement rules.
+
+Device controller policy callbacks can restrict disclosure, signers and installation, using copied snapshots and the installing storage transaction.
+Unknown-manager renewal without a log fails; a lapsed caller cannot carry its newer log. During recovery an unknown manager gives no candidate,
+so attempts retain their usual pauses until a helper has recorded the log; a helper that knows the manager can succeed after one that does not.
+A missing renewal answer or a known ineligible manager retains the renewal-required outcome.
+
+## Controller leave requests
+
+`requestLeave({ group, identity })` records the wish of the committing device to leave. `removeLeavingLeaves({ group, identity })` removes the other devices that want to leave, and `leavingOf({ registry, members })` lists them.
+
+- Every receiver checks that issuer, subject and committer of a `leave` entry are the same bound device.
+- A Remove or Add of a leaving device closes its wish with a `left` entry that names it. The builder adds the entry; receivers refuse a commit without it, and an entry without such a change.
+- A renewal, an update and an external recovery keep the wish open. A closed wish never opens again, and a recovery refuses a state in which a wish known to be closed is open. A member of a branch where the wish is still open must call `removeLeavingLeaves` first. A branch that never saw a wish can be recovered into; the wish is then lost. A device that recovers with its own open wish learns of the loss; a device that was already removed on the other branch does not.
+- Leaving changes no management membership, grant or dependant.
+- The ledger proves the order of wishes and closures, not that a leaf was in the tree at that time.

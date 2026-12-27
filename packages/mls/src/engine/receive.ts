@@ -404,10 +404,7 @@ export async function decryptStaged({
   const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
   if (senderDID == null) throw new Error('decryptStaged: unnamed sender')
   const opened = { payload: result.message, senderDID, aad: result.aad }
-  await persist(
-    encodeEnvelope({ state: result.newState as NativeState, reservation: checkpoint.reservation }),
-    opened,
-  )
+  await persist(encodeEnvelope({ ...checkpoint, state: result.newState as NativeState }), opened)
   return { state: result.newState as NativeState, consumed: result.consumed, opened }
 }
 

@@ -4,12 +4,15 @@ import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
+import { checkHubCall } from './checks.js'
 import { HubClientErrors } from './error-registry.js'
+import { HubProtocolError } from './errors.js'
 import {
   isHTTPFailure,
   isHubReply,
   isPermanentSubscribeFailure,
   isReplyAuthenticationFailure,
+  isRequestTimeout,
 } from './hub-errors.js'
 import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
@@ -120,6 +123,10 @@ export class TopicSubscriptions {
     return this.#activeTopics.has(topicID)
   }
 
+  isSubscribing(topicID: string): boolean {
+    return this.#subscribingTopics.has(topicID)
+  }
+
   forget(topicID: string): void {
     if (!this.#topicGenerations.has(topicID)) this.#forgottenTopics.add(topicID)
     this.#pendingRemovals.delete(topicID)
@@ -190,7 +197,11 @@ export class TopicSubscriptions {
       const localConflict = error instanceof TopicNotBoundError
       const requestFailure =
         !localConflict &&
-        (isHubReply(error) || isHTTPFailure(error) || isReplyAuthenticationFailure(error))
+        (isHubReply(error) ||
+          isHTTPFailure(error) ||
+          isReplyAuthenticationFailure(error) ||
+          isRequestTimeout(error) ||
+          error instanceof HubProtocolError)
       if (
         isSubscriptionProofFailure(error) ||
         requestFailure ||
@@ -287,7 +298,7 @@ export class TopicSubscriptions {
           const { generation } = await this.#request({
             client,
             connection,
-            request: () => client.request('hub/v1/subscribe', { param: { topicID } }),
+            request: () => checkHubCall(client.request('hub/v1/subscribe', { param: { topicID } })),
           })
           this.#assertCurrent(client, connection, true)
           removal.generation = generation
@@ -300,9 +311,11 @@ export class TopicSubscriptions {
           client,
           connection,
           request: () =>
-            client.request('hub/v1/unsubscribe', {
-              param: { topicID, expectedGeneration: removal.generation },
-            }),
+            checkHubCall(
+              client.request('hub/v1/unsubscribe', {
+                param: { topicID, expectedGeneration: removal.generation },
+              }),
+            ),
         })
         this.#assertCurrent(client, connection, true)
         if (
@@ -455,14 +468,16 @@ export class TopicSubscriptions {
       client,
       connection,
       request: () =>
-        client.request('hub/v1/subscribe', {
-          param: {
-            topicID,
-            requireBound: options?.requireBound,
-            retention: options?.retention,
-            ...(proof != null ? { proof } : {}),
-          },
-        }),
+        checkHubCall(
+          client.request('hub/v1/subscribe', {
+            param: {
+              topicID,
+              requireBound: options?.requireBound,
+              retention: options?.retention,
+              ...(proof != null ? { proof } : {}),
+            },
+          }),
+        ),
     })
     this.#assertCurrent(client, connection, true)
     this.#topicGenerations.set(topicID, generation)

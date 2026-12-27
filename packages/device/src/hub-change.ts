@@ -1,6 +1,14 @@
 import { normalizeDID } from '@kokuin/token'
-import { commitLedgerEntries, HUB_ENTRY_TYPE, isGroupCreator, signLedgerEntry } from '@kumiai/mls'
+import {
+  commitLedgerEntries,
+  type GroupHandle,
+  HUB_ENTRY_TYPE,
+  isGroupCreator,
+  isManagementDevice,
+  signLedgerEntry,
+} from '@kumiai/mls'
 import { createKeyedQueue } from '@sozai/async'
+import { toB64U } from '@sozai/codec'
 
 import type { DeviceGroupCommits } from './commits.js'
 import type { CreateDeviceParams, DeviceCommitParams, DeviceProtocols } from './device-types.js'
@@ -49,6 +57,24 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
   const moves = createKeyedQueue<string>()
   const isAlone = (members: Array<{ id: string }>) =>
     members.length === 1 && members.every((member) => normalizeDID(member.id) === did)
+  const assertManagement = async (group: GroupHandle) => {
+    const controller = group.anchor.controller
+    if (
+      controller != null &&
+      !(await isManagementDevice({
+        registry: group.registry,
+        controller,
+        did,
+        crypto: group.crypto,
+        yield: false,
+      }))
+    )
+      throw DeviceErrors.create('HUB_CHANGE_DENIED', {
+        message: 'Only a recorded management device may change the hub',
+      })
+  }
+  const assertRecordedManagement = (groupID: string) =>
+    registry.registry.readHandle({ groupID, fn: assertManagement })
   const readChangeable = async (groupID: string): Promise<GroupRecord> => {
     const record = await (await storage.device(storage.base)).groups.get(groupID)
     if (record == null || record.status === 'forgotten') throw new GroupForgottenError()
@@ -65,6 +91,7 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
     return { runtime, groupCommits }
   }
   const leaveLocalLog = async ({ groupID, hubURL }: HubTarget) => {
+    await assertRecordedManagement(groupID)
     const { source } = await hubs.checkHub({ groupID, hubURL })
     await control(groupID, async () => {
       const record = await readChangeable(groupID)
@@ -93,7 +120,10 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
             const alone = await registry.registry.readHandle({
               groupID,
               scope: tx,
-              fn: (handle) => isAlone(handle.listMembers()),
+              fn: async (handle) => {
+                await assertManagement(handle)
+                return isAlone(handle.listMembers())
+              },
             })
             if (!alone) throw new HubChangeUnsupportedError(groupID)
           },
@@ -105,9 +135,9 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
   }
   const moveGroup = async ({ groupID, hubURL }: HubTarget) => {
     const record = await readChangeable(groupID)
+    await assertRecordedManagement(groupID)
     const snapshot = await registry.snapshot(groupID)
-    if (snapshot.anchor?.controller != null) throw new HubChangeUnsupportedError(groupID)
-    if (snapshot.roster.roles.get(did) !== 'admin')
+    if (snapshot.anchor?.controller == null && snapshot.roster.roles.get(did) !== 'admin')
       throw DeviceErrors.create('HUB_CHANGE_DENIED', {
         message: 'Only an admin may change the hub',
       })
@@ -136,10 +166,14 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
         groupID,
         subject: groupID,
         value: { hubURL, hubStoreID, serverDID },
+        ...(snapshot.anchor?.controller == null
+          ? {}
+          : { ord: toB64U(device.runtime.getRandomValues(new Uint8Array(16))) }),
       },
     })
     const { membership } = record
     const build: DeviceCommitParams['build'] = async ({ group }) => {
+      await assertManagement(group)
       const latest = await readChangeable(groupID)
       if (
         latest.hubChange != null ||

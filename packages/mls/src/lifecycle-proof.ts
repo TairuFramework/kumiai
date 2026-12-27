@@ -54,6 +54,7 @@ import {
   type RevokedEffect,
   registryApply,
 } from './registry.js'
+import { isRemovedManager } from './removed-manager.js'
 import type { YieldOptions } from './types.js'
 
 export { controllerLogSize, HISTORY_HORIZON } from './history.js'
@@ -175,7 +176,12 @@ export async function authenticateLifecycleProof({
         ingested.before?.states.at(-1)?.digest === ingested.after.states.at(-1)?.digest
       )
         throw new RevokeProofError('effects-mismatch')
-      const delta = effectDelta({ before: ingested.before?.head, after: ingested.after.head })
+      const delta = effectDelta({
+        before: ingested.before?.head,
+        after: ingested.after.head,
+        states: ingested.after.states,
+        removedMembers: previous?.removedMembers,
+      })
       if (delta.generation) throw new RevokeProofError('needs-reset')
       if (delta.denied.length > 0 || delta.removed.length > 0)
         throw new RevokeProofError('effects-mismatch')
@@ -201,13 +207,23 @@ export async function authenticateLifecycleProof({
     ...options,
   })
   if (ingested.after.head.saturated) throw new RevokeProofError('too-large')
-  const delta = effectDelta({ before: ingested.before?.head, after: ingested.after.head })
+  const delta = effectDelta({
+    before: ingested.before?.head,
+    after: ingested.after.head,
+    states: ingested.after.states,
+    removedMembers: previous?.removedMembers,
+  })
   if (value.op === 'reset') {
     if (!delta.generation || ingested.after.head.gen <= floor)
       throw new RevokeProofError('generation-floor')
   } else if (delta.generation) throw new RevokeProofError('needs-reset')
   const proofLog = await lifecycleProofLog({ controller, ingested, proof, options })
-  const context = await effectProofContext({ controller, log: proofLog, options })
+  const context = await effectProofContext({
+    controller,
+    log: proofLog,
+    removedMembers: previous?.removedMembers,
+    options,
+  })
   const expected = await context.claimsFor(previous?.recordedLog, floor)
   if (value.effects == null || (value.effects.length === 0 && value.op !== 'reset'))
     throw new RevokeProofError('no-rev')
@@ -326,6 +342,8 @@ export async function lifecycleProofEffects({
     throw new RevokeProofError('wrong-controller')
   }
   const previous = registry.controllers.get(controller)
+  if (await isRemovedManager({ registry, controller, did: verified.issuer, ...options }))
+    throw new RevokeProofError('effects-mismatch')
   const leaves: Array<{ did: string; leafIndex: number; generation?: number }> = []
   for (const member of group.listMembers()) {
     const binding = group.bindingOfDID(member.id)
@@ -437,8 +455,10 @@ export async function lifecycleProofEffects({
     const raw = resolveToken({ digest, lookup: tokens })
     const { payload } = readCapability(raw)
     assertControllerGrant(payload, controller)
-    if (payload.mbr == null || payload.capDigest != null)
+    if (payload.capDigest != null || payload.mbr == null)
       throw new LeafBindingError('issuer-mismatch')
+    if (await isRemovedManager({ registry: candidate, controller, did: payload.aud, ...options }))
+      throw new LeafBindingError('member-removed')
     assertCapabilityLifetime(payload, group.anchor.trustedGrantLifetime ?? 2_592_000)
     const leaf = group.bindingOfDID(payload.aud)
     const key = capabilityKey(payload).publicKey

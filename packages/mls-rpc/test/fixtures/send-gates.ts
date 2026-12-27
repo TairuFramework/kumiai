@@ -14,6 +14,7 @@ export type SendProbe = {
   fail(stage: SendStage, error: Error): void
   failAfterEncrypt(error: Error): void
   skipAdvance(): void
+  disarm(): void
 }
 
 type Step = () => Promise<void>
@@ -79,6 +80,11 @@ export function probeSends(steers: (handle: GroupHandle) => boolean = () => true
     },
     skipAdvance: () => {
       skipped++
+    },
+    disarm: () => {
+      for (const queued of Object.values(steps)) queued.length = 0
+      failures.length = 0
+      skipped = 0
     },
   }
 }

@@ -1,4 +1,4 @@
-import { encodeMultibase, type MultiKeyIdentity } from '@kokuin/token'
+import { encodeMultibase, type MultiKeyIdentity, stringifyToken } from '@kokuin/token'
 import { concatBytes } from '@sozai/bytes'
 import { type ClientState, nodeTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
@@ -664,3 +664,43 @@ describe('sealed GroupInfo recovery', () => {
     ).toBe('thanks')
   })
 })
+
+test.each([false, true])(
+  'a recovery request asks everyone only when requested: %s',
+  async (asksEveryone) => {
+    const { bob, bobGroup } = await threeMemberGroup('asks-everyone')
+    const { request } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'asks-everyone',
+      ...(asksEveryone ? { asksEveryone: true as const } : {}),
+    })
+    const verified = await verifyRecoveryRequest({ token: request })
+    expect(verified.asksEveryone).toBe(asksEveryone ? true : undefined)
+    const payload = JSON.parse(
+      Buffer.from(request.split('.')[1] ?? '', 'base64url').toString('utf8'),
+    ) as Record<string, unknown>
+    expect(Object.hasOwn(payload, 'asksEveryone')).toBe(asksEveryone)
+  },
+)
+
+test.each([false, null, 0, 'true'])(
+  'a signed non-true asksEveryone field is malformed: %s',
+  async (asksEveryone) => {
+    const { bob, bobGroup } = await threeMemberGroup('invalid-asks-everyone')
+    const { request } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'invalid-everyone',
+    })
+    const payload = JSON.parse(
+      Buffer.from(request.split('.')[1] ?? '', 'base64url').toString('utf8'),
+    ) as Record<string, unknown>
+    const signed = await identityForGroup(bobGroup).signAuthorityToken({
+      payload: { ...payload, asksEveryone },
+    })
+    await expect(verifyRecoveryRequest({ token: stringifyToken(signed) })).rejects.toMatchObject({
+      reason: 'malformed',
+    })
+  },
+)

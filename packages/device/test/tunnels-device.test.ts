@@ -234,3 +234,44 @@ test('a group without a hub, a removed name and a bad setting are refused', asyn
   )
   await expect(refused).rejects.toThrow('Reserved tunnel protocol')
 }, 60_000)
+
+test('no selected tunnel server makes no subscription, including after refresh and reconnect', async () => {
+  const serve = vi.fn(() => ({ dispose: async () => {} }))
+  const f = await setup({
+    tunnels: { selected: {}, excluded: { serve } },
+    servicesFor: () => ({ tunnels: ['selected'] }),
+  })
+  const { device } = await f.open()
+  const group = await device.createGroup({ hub: hubURL, anchored: false })
+  await active(group)
+  const count = countOpen(f.hub.open)
+  const plain = await setup()
+  const { device: other } = await plain.open()
+  const otherGroup = await other.createGroup({ hub: hubURL, anchored: false })
+  await active(otherGroup)
+  expect(count).toBe(countOpen(plain.hub.open))
+  await device.refreshTunnels()
+  await device.networkChanged()
+  expect(countOpen(f.hub.open)).toBe(count)
+  expect(serve).not.toHaveBeenCalled()
+})
+
+test('incoming excluded tunnels are unsupported while another selected server listens', async () => {
+  let selected = false
+  const options = {
+    tunnels: { other: { serve: () => ({ dispose: async () => {} }) } },
+    servicesFor: () => ({ tunnels: selected ? ['other'] : [TUNNEL_PROTOCOL, 'other'] }),
+  }
+  const context = await startTunnelDevice({}, options)
+  const { f, device, group, serve, other } = context
+  selected = true
+  f.observed.fail(new Error('restart selection'))
+  await waitFor(() => expect(device.failedGroups()).toHaveLength(1))
+  await device.retryHubs()
+  await active(group)
+  await expect(other.open(device.did).transport).rejects.toMatchObject({
+    reason: 'TUNNEL_UNSUPPORTED',
+  })
+  expect(serve).not.toHaveBeenCalled()
+  await other.leave()
+})

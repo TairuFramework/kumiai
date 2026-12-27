@@ -28,6 +28,7 @@ export type AnchoredCommitWalker = {
 }
 export type AnchoredCommitWalkerParams = {
   source: string
+  localDID: string
   identity: HubGroupIdentity
   mux: HubMux
   mls: GroupMLS
@@ -48,6 +49,7 @@ export function createAnchoredCommitWalker(
   params: AnchoredCommitWalkerParams,
 ): AnchoredCommitWalker {
   const identity = structuredClone(params.identity)
+  const localDID = normalizeDID(params.localDID)
   type Selection = { installed: ProvedPosition; after: string | null; prepared: boolean }
   let selected: Selection | undefined
   let connection: HubMux['chain']
@@ -337,6 +339,12 @@ export function createAnchoredCommitWalker(
           (parent.adoptedChild != null && parent.adoptedChild !== child.nodeID)
         ) {
           await pass(message.sequenceID)
+          continue
+        }
+        const isOwnRecovery =
+          message.transition?.delegation != null && normalizeDID(message.senderDID) === localDID
+        if (isOwnRecovery && parent.adoptedChild == null) {
+          unsettled = true
           continue
         }
         const undecodable = params.findUndecodable(message)

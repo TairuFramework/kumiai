@@ -685,6 +685,41 @@ for (const ending of ['armed', 'replaced', 'disposed'] as const) {
   })
 }
 
+test('a first subscription waits for the installed proof and lets a fetch go', async () => {
+  const f = await fixture()
+  await f.manager.proveInstalled()
+  f.manager.disarm()
+  const hub = new FakeHub()
+  const baseSubscribe = hub.subscribe.bind(hub)
+  const subscribe = vi.spyOn(hub, 'subscribe').mockImplementation(async (params) => {
+    await params.proof?.()
+    const { proof: _, ...plain } = params
+    await baseSubscribe(plain)
+  })
+  const failures: Array<SubscribeFailure> = []
+  const mux = createHubMux({
+    hub,
+    localDID: 'alice',
+    subscribeRetryDelaysMs: [],
+    onSubscribeFailed: (failure) => failures.push(failure),
+  })
+  mux.start()
+  try {
+    mux.retainTopic('commit', { proof: f.manager.epochProof })
+    await expect(mux.fetchTopic({ topicID: 'commit' })).rejects.toBeInstanceOf(
+      InstalledProofUnavailableError,
+    )
+    expect(subscribe).toHaveBeenCalledTimes(1)
+    await f.manager.proveInstalled()
+    await mux.waitForSubscription('commit')
+    await expect(mux.fetchTopic({ topicID: 'commit' })).resolves.toBeDefined()
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    expect(failures).toEqual([])
+  } finally {
+    await mux.dispose()
+  }
+})
+
 test('a fetch rejects while its subscription waits for the installed proof', async () => {
   const f = await fixture()
   await f.manager.proveInstalled()

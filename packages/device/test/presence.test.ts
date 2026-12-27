@@ -29,6 +29,7 @@ function setup() {
   })
   const membership = { acceptedAt: 0 }
   const params = {
+    prepare: async () => {},
     local: () => value,
     announcedClock: read,
     eligible: () => eligible,

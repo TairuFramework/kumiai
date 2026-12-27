@@ -46,7 +46,7 @@ export function decodeControlEnvelope(bytes: Uint8Array): DecodeResult {
   const obj = value as Record<string, unknown>
 
   if (obj.v !== CONTROL_ENVELOPE_VERSION) {
-    return { ok: false, reason: `unsupported control envelope version: ${String(obj.v)}` }
+    return { ok: false, reason: 'unsupported control envelope version' }
   }
 
   const envelope: ControlEnvelope = { v: CONTROL_ENVELOPE_VERSION }

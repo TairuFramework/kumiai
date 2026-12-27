@@ -501,6 +501,7 @@ async function runMixed({ s, seed, steps }: MixedParams) {
   for (const gate of gates.splice(0)) gate.release()
   await Promise.all(work)
   stopLosses?.()
+  probe.disarm()
   return {
     open,
     failed: probe.failed,

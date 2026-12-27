@@ -371,8 +371,13 @@ for (const anchored of [false, true]) {
 }
 
 for (const anchored of [false, true]) {
-  for (const stage of ['unaccepted', 'accepted', 'installed'] as const) {
-    test(`rejoin retains receipts and settles an ${stage} journal, anchored ${anchored}`, async () => {
+  for (const { stage, droppedTokens, expected } of [
+    { stage: 'unaccepted', droppedTokens: [], expected: 2 },
+    { stage: 'accepted', droppedTokens: [], expected: 2 },
+    { stage: 'installed', droppedTokens: [], expected: 1 },
+    { stage: 'installed', droppedTokens: ['dropped'], expected: 2 },
+  ]) {
+    test(`rejoin retains receipts and settles an ${stage} journal with ${droppedTokens.length} dropped entries, anchored ${anchored}`, async () => {
       const wire = wireFixture(cleanup, { chains: anchored, authorize: () => true })
       const storage = await createMemoryDeviceWorld().open()
       const common = {
@@ -417,15 +422,18 @@ for (const anchored of [false, true]) {
         const records = (await storage.device(tx)).groups
         const record = await records.get(a.id)
         if (row == null || row.deleted || record == null) throw new Error('Missing membership')
-        const journal = new TextEncoder().encode(
-          JSON.stringify({
-            version: 1,
-            kind: 'invite',
-            candidate: { ...row.serialized, mlsState: toB64U(row.serialized.mlsState) },
-            added: ['did:example:absent'],
-            removed: [],
-          }),
-        )
+        const encode = (dropped: Array<string>) =>
+          new TextEncoder().encode(
+            JSON.stringify({
+              version: 1,
+              kind: 'invite',
+              candidate: { ...row.serialized, mlsState: toB64U(row.serialized.mlsState) },
+              added: ['did:example:absent'],
+              removed: [],
+              droppedTokens: dropped,
+            }),
+          )
+        const journal = encode([])
         await (await storage.group(tx, a.id)).commitJournal.put({
           publishID: 'interrupted',
           expectedHead: null,
@@ -434,7 +442,7 @@ for (const anchored of [false, true]) {
           tokens: [],
           bodies: [],
           kind: 'invite',
-          journal,
+          journal: encode(droppedTokens),
         })
         if (stage !== 'unaccepted')
           await (await storage.group(tx, a.id)).commitJournal.markAccepted({
@@ -459,7 +467,7 @@ for (const anchored of [false, true]) {
           expect((await (await storage.device(storage.base)).groups.get(a.id))?.receipts).toEqual(
             [],
           )
-          expect(losses).toBe(stage === 'installed' ? 1 : 2)
+          expect(losses).toBe(expected)
         },
         { timeout: 20_000 },
       )

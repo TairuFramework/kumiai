@@ -101,8 +101,8 @@ function fixture(
       state = { nodeID: 'child', epoch: 2, handle: {} }
       base.setEpoch(2)
     },
-    gate: () => {
-      gated = true
+    gate: (closed = true) => {
+      gated = closed
     },
   }
 }
@@ -259,6 +259,74 @@ test('cached directed clients cannot publish when the gate closes during wrappin
   }
 })
 
+test('a refused event is rejected and later sends of its protocol still go out', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.buildEpoch()
+    const sent = vi.spyOn(f.mux.bus, 'publish').mockResolvedValue()
+    const surface = f.runtime.surfaceFor('room')
+    f.gate()
+    await expect(surface.dispatch('typing', { data: {} })).rejects.toThrow('gated')
+    expect(sent.mock.calls).toEqual([])
+    f.gate(false)
+    await surface.dispatch('typing', { data: {} })
+    expect(sent).toHaveBeenCalledOnce()
+  } finally {
+    await f.runtime.teardownEpoch()
+    await f.mux.dispose()
+  }
+})
+
+test('a directed session answers later requests after one refused reply', async () => {
+  const f = fixture()
+  const refused = vi.spyOn(f.member, 'assertPublishing')
+  const replies: Array<unknown> = []
+  vi.spyOn(f.mux.mailbox, 'publish').mockImplementation(async (sent) => {
+    const opened = await f.base.unwrap({ bytes: sent.payload })
+    const frame = decodeFrame(decodeDirectedPayload(opened.payload).frame)
+    replies.push(frame.kind === 'message' ? frame.body.payload : frame.kind)
+    return { sequenceID: '1' }
+  })
+  const sender = createFakeCrypto({ epoch: f.base.epoch(), localDID: 'bob' })
+  try {
+    await f.runtime.buildEpoch()
+    f.gate()
+    await deliverRequest(f, 'room', { sender })
+    await vi.waitFor(() => expect(refused).toHaveBeenCalled())
+    f.gate(false)
+    await deliverRequest(f, 'room', { sender, seq: 1 })
+    await vi.waitFor(() =>
+      expect(replies).toEqual([expect.objectContaining({ typ: 'result', rid: 'request-1' })]),
+    )
+  } finally {
+    await f.runtime.teardownEpoch()
+    await f.mux.dispose()
+  }
+})
+
+test('a directed client whose request was refused is replaced by the next one', async () => {
+  const f = fixture()
+  const controller = new AbortController()
+  try {
+    await f.runtime.buildEpoch()
+    const sent = vi.spyOn(f.mux.mailbox, 'publish').mockResolvedValue({ sequenceID: '1' })
+    const surface = f.runtime.surfaceFor('room')
+    const client = await surface.to('bob')
+    f.gate()
+    await expect(client.request('double', { param: {} })).rejects.toThrow()
+    f.gate(false)
+    const next = await surface.to('bob')
+    expect(next).not.toBe(client)
+    const request = next.request('double', { param: {}, signal: controller.signal })
+    void request.catch(() => {})
+    await vi.waitFor(() => expect(sent).toHaveBeenCalled())
+  } finally {
+    controller.abort()
+    await f.runtime.teardownEpoch()
+    await f.mux.dispose()
+  }
+})
+
 test('member receive lanes can prepare while publication is gated', async () => {
   const f = fixture()
   try {
@@ -354,10 +422,13 @@ test('failed later preparation leaves no abandoned listeners after retry or tear
   }
 })
 
-async function deliverRequest(f: ReturnType<typeof fixture>, protocol: string) {
+async function deliverRequest(
+  f: ReturnType<typeof fixture>,
+  protocol: string,
+  { sender = createFakeCrypto({ epoch: f.base.epoch(), localDID: 'bob' }), seq = 0 } = {},
+) {
   const topicID = f.order.find((entry) => entry.startsWith('retain:'))?.slice(7)
   if (topicID == null) throw new Error('missing inbox')
-  const sender = createFakeCrypto({ epoch: f.base.epoch(), localDID: 'bob' })
   await f.hub.publish({
     senderDID: 'bob',
     topicID,
@@ -368,11 +439,16 @@ async function deliverRequest(f: ReturnType<typeof fixture>, protocol: string) {
         encodeFrame({
           v: 1,
           sessionID: 'request-session',
-          seq: 0,
+          seq,
           kind: 'message',
           body: {
             header: { typ: 'JWT', alg: 'none' },
-            payload: { typ: 'request', rid: 'request-id', prc: 'double', prm: {} },
+            payload: {
+              typ: 'request',
+              rid: seq === 0 ? 'request-id' : `request-${seq}`,
+              prc: 'double',
+              prm: {},
+            },
           },
         }),
       ),
@@ -455,8 +531,7 @@ test.each(['room', 'missing'])(
       await entered.promise
       f.gate()
       release.resolve()
-      const checks = protocol === 'room' ? 3 : 2
-      await vi.waitFor(() => expect(f.member.assertPublishing).toHaveBeenCalledTimes(checks))
+      await vi.waitFor(() => expect(f.member.assertPublishing).toHaveBeenCalledTimes(2))
       await completed.promise
       expect(sent.mock.calls).toEqual([])
     } finally {

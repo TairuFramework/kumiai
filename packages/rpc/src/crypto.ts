@@ -202,6 +202,7 @@ export type SendAdmission =
   { epoch: number; admissible: true } | { epoch: number; admissible: false; reason: 'lapsed' }
 
 export type VerifiedRecoveryRequest = {
+  asksEveryone?: true
   groupID: string
   requestID: string
   requesterDID: string
@@ -238,6 +239,7 @@ export type GroupMLSProcessCommitParams = {
 }
 
 export type GroupMLSCreateRecoveryRequestParams = {
+  asksEveryone?: true
   purpose: 'rejoin' | 'ledger'
   requestID: string
   deadlineMs?: number
@@ -264,7 +266,19 @@ export type HubController = {
   history: Array<Uint8Array>
 }
 
+export type RecoveryInstallState =
+  | { kind: 'absent'; isCertain: boolean }
+  | { kind: 'overtaken' }
+  | { kind: 'current'; exported: ExportSecretResult }
+
+export type GroupMLSRecoveryInstallStateParams = {
+  commitDigest: string
+  epoch: number
+  label: string
+}
+
 export type GroupMLS = {
+  recoveryInstallState(params: GroupMLSRecoveryInstallStateParams): Promise<RecoveryInstallState>
   hubController(): Promise<HubController | null>
   hubAnchor(): Promise<HubAnchorKeys | null>
   verifyRecoveryRequest(request: Uint8Array): Promise<VerifiedRecoveryRequest | null>
@@ -296,6 +310,10 @@ export type GroupMLS = {
 
 export function isMissingLedgerEntries(error: unknown): boolean {
   return HubChainErrors.isDirect(error, 'LEDGER_ENTRIES_MISSING')
+}
+
+export function isRecoveryCandidateRefused(error: unknown): boolean {
+  return HubChainErrors.isDirect(error, 'RECOVERY_CANDIDATE_REFUSED')
 }
 
 export type HubEpochKey = { epoch: number; publicKey: Uint8Array }

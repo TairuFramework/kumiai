@@ -3,7 +3,9 @@ import { Disposer } from '@sozai/async'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import { buildEventMessage } from './event-frame.js'
+import { sendWhile } from './send-condition.js'
 import type { BroadcastMessage } from './transport.js'
+import { type AcceptReply, isAcceptedReply, isRecord } from './utils.js'
 
 export type RequestData = { kind: 'req'; rid: string; prm: unknown; gather?: boolean }
 export type ReplyData = { kind: 'res'; rid: string; ok?: unknown; err?: string }
@@ -17,17 +19,38 @@ export type GatherOptions<T = unknown> = {
 }
 export type GatheredReply<T = unknown> = { senderDID: string; value: T }
 
+export type BroadcastLogger = {
+  debug(message: string, properties: Record<string, unknown>): void
+}
+
 export type BroadcastClientParams = {
   transport: TransportType<BroadcastMessage, BroadcastMessage>
+  logger?: BroadcastLogger
   runtime?: Runtime
   waitForReplies?: () => Promise<void> | undefined
 }
 
 const DEFAULT_TIMEOUT_MS = 5000
 
+type ReceivedReply = { kind: 'res'; rid: string; ok?: unknown; err?: string | null }
+
+export function isReply(value: unknown): value is ReceivedReply {
+  if (!isRecord(value)) return false
+  const { kind, rid, err } = value
+  return kind === 'res' && typeof rid === 'string' && (err == null || typeof err === 'string')
+}
+
 type PendingEntry = {
-  collect: (reply: ReplyData, senderDID: string) => void
+  collect: (reply: ReceivedReply, senderDID: string) => void
   onDispose: () => void
+}
+
+type AcceptsParams = { prc: string; reply: ReceivedReply; acceptReply: AcceptReply | undefined }
+
+type SendParams = {
+  prc: string
+  data: RequestData
+  entry: PendingEntry
 }
 
 export type BroadcastClientDispatchParams = {
@@ -39,15 +62,18 @@ export type BroadcastClientRequestParams = {
   prc: string
   prm?: unknown
   signal?: AbortSignal
+  acceptReply?: AcceptReply
 } & RequestOptions
 
 export type BroadcastClientGatherParams = {
   prc: string
   prm?: unknown
+  acceptReply?: AcceptReply
 } & GatherOptions
 
 export class BroadcastClient extends Disposer {
   #transport: TransportType<BroadcastMessage, BroadcastMessage>
+  #logger: BroadcastLogger | undefined
   #getRandomID: () => string
   #pending: Map<string, PendingEntry> = new Map()
   #waitForReplies: () => Promise<void> | undefined
@@ -64,6 +90,7 @@ export class BroadcastClient extends Disposer {
       },
     })
     this.#transport = params.transport
+    this.#logger = params.logger
     this.#getRandomID = (params.runtime ?? createRuntime()).getRandomID
     this.#waitForReplies = params.waitForReplies ?? (() => undefined)
     void this.#read().catch(() => {})
@@ -75,25 +102,43 @@ export class BroadcastClient extends Disposer {
       if (payload?.typ !== 'ctrl') {
         continue
       }
-      const data = payload.data as Partial<ReplyData> | undefined
-      if (data?.kind !== 'res' || typeof data.rid !== 'string') {
+      const { data } = payload
+      if (!isReply(data)) {
         continue
       }
       const senderDID = (msg as { senderDID?: unknown }).senderDID
       if (typeof senderDID !== 'string' || senderDID === '') {
         continue
       }
-      this.#pending.get(data.rid)?.collect(data as ReplyData, senderDID)
+      this.#pending.get(data.rid)?.collect(data, senderDID)
     }
   }
 
-  async #send({ prc, data }: { prc: string; data: RequestData }): Promise<void> {
+  #accepts({ prc, reply, acceptReply }: AcceptsParams): boolean {
+    if (isAcceptedReply(acceptReply, reply.ok)) return true
+    try {
+      this.#logger?.debug('Broadcast reply refused', { procedure: prc })
+    } catch {}
+    return false
+  }
+
+  #isPending(rid: string, entry: PendingEntry): boolean {
+    return this.#pending.get(rid) === entry
+  }
+
+  #forget(rid: string, entry: PendingEntry): void {
+    if (this.#isPending(rid, entry)) this.#pending.delete(rid)
+  }
+
+  async #send({ prc, data, entry }: SendParams): Promise<void> {
     const waiting = this.#waitForReplies()
     if (waiting != null) {
       await waiting
-      if (!this.#pending.has(data.rid)) return
+      if (!this.#isPending(data.rid, entry)) return
     }
-    await this.#transport.write({ payload: { typ: 'ctrl', prc, data } })
+    await this.#transport.write(
+      sendWhile({ payload: { typ: 'ctrl', prc, data } }, () => this.#isPending(data.rid, entry)),
+    )
   }
 
   async dispatch({ prc, data = {} }: BroadcastClientDispatchParams): Promise<void> {
@@ -115,15 +160,14 @@ export class BroadcastClient extends Disposer {
       }, timeoutMs)
       const cleanup = () => {
         clearTimeout(timer)
-        this.#pending.delete(rid)
+        this.#forget(rid, entry)
         signal?.removeEventListener('abort', onAbort)
       }
       const onAbort = () => {
         cleanup()
         reject(signal?.reason)
       }
-      signal?.addEventListener('abort', onAbort, { once: true })
-      this.#pending.set(rid, {
+      const entry: PendingEntry = {
         collect: (reply) => {
           if (reply.err != null) {
             errorCount += 1
@@ -133,6 +177,7 @@ export class BroadcastClient extends Disposer {
             }
             return
           }
+          if (!this.#accepts({ prc, reply, acceptReply: options.acceptReply })) return
           cleanup()
           resolve(reply.ok)
         },
@@ -140,8 +185,10 @@ export class BroadcastClient extends Disposer {
           cleanup()
           reject(new Error('BroadcastClient disposed'))
         },
-      })
-      this.#send({ prc, data: { kind: 'req', rid, prm } }).catch((error) => {
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.#pending.set(rid, entry)
+      this.#send({ prc, data: { kind: 'req', rid, prm }, entry }).catch((error) => {
         cleanup()
         reject(error)
       })
@@ -167,18 +214,19 @@ export class BroadcastClient extends Disposer {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        this.#pending.delete(rid)
+        this.#forget(rid, entry)
         signal?.removeEventListener('abort', onAbort)
         if (outcome.ok) resolve(replies)
         else reject(outcome.error)
       }
       const onAbort = () => settle({ ok: true })
       const timer = setTimeout(onAbort, timeoutMs)
-      this.#pending.set(rid, {
+      const entry: PendingEntry = {
         collect: (reply, senderDID) => {
           if (settled || reply.err != null || seen.has(senderDID)) {
             return
           }
+          if (!this.#accepts({ prc, reply, acceptReply: options.acceptReply })) return
           seen.add(senderDID)
           const gathered = { senderDID, value: reply.ok }
           replies.push(gathered)
@@ -190,13 +238,14 @@ export class BroadcastClient extends Disposer {
           }
         },
         onDispose: onAbort,
-      })
+      }
+      this.#pending.set(rid, entry)
       signal?.addEventListener('abort', onAbort, { once: true })
       if (signal?.aborted) {
         settle({ ok: true })
         return
       }
-      this.#send({ prc, data: { kind: 'req', rid, prm, gather: true } }).catch((error) =>
+      this.#send({ prc, data: { kind: 'req', rid, prm, gather: true }, entry }).catch((error) =>
         settle({ ok: false, error }),
       )
     })

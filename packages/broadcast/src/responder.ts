@@ -1,9 +1,16 @@
 import type { TransportType } from '@enkaku/transport'
 import type { EventEmitter } from '@sozai/event'
 
-import type { ReplyData, RequestData } from './client.js'
+import { isReply, type ReplyData, type RequestData } from './client.js'
 import type { BroadcastMessage } from './transport.js'
-import { defaultJitter, defaultSleep, isSuppressible } from './utils.js'
+import {
+  type AcceptReply,
+  defaultJitter,
+  defaultSleep,
+  isAcceptedReply,
+  isRecord,
+  isSuppressible,
+} from './utils.js'
 
 export type BusEvent = { data: unknown; senderDID?: string }
 export type BusEvents = Record<string, BusEvent>
@@ -15,17 +22,31 @@ export type BroadcastHandlerParams = {
 
 export type BroadcastHandler = (params: BroadcastHandlerParams) => unknown | Promise<unknown>
 export type SuppressConfig = { jitterMs?: number; suppressTtlMs?: number }
-export type SuppressibleHandler = BroadcastHandler & { suppress: SuppressConfig }
+export type SuppressibleHandler = BroadcastHandler & {
+  suppress: SuppressConfig
+  acceptReply?: AcceptReply
+}
 
 const DEFAULT_JITTER_MS = 250
 const DEFAULT_SUPPRESS_TTL_MS = 30_000
 
 export type SuppressibleParams = {
   handler: BroadcastHandler
+  acceptReply?: AcceptReply
 } & SuppressConfig
 
-export function suppressible({ handler, ...config }: SuppressibleParams): SuppressibleHandler {
-  return Object.assign(handler.bind(null) as BroadcastHandler, { suppress: config })
+export function suppressible({
+  handler,
+  acceptReply,
+  ...config
+}: SuppressibleParams): SuppressibleHandler {
+  return Object.assign(handler.bind(null) as BroadcastHandler, { suppress: config, acceptReply })
+}
+
+type RepliedRequest = { prc: string; rid: string }
+
+function requestKey({ prc, rid }: RepliedRequest): string {
+  return JSON.stringify([prc, rid])
 }
 
 export type BroadcastResponderParams = {
@@ -37,12 +58,8 @@ export type BroadcastResponderParams = {
   getJitterMs?: (maxMs: number) => number
 }
 
-type InboundData = {
-  kind?: string
-  rid?: string
-  prm?: unknown
-  ok?: unknown
-  err?: string
+function isRequest(value: unknown): value is RequestData {
+  return isRecord(value) && value.kind === 'req' && typeof value.rid === 'string'
 }
 
 export function createBroadcastResponder(params: BroadcastResponderParams): {
@@ -56,14 +73,15 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
   const inFlight = new Set<AbortController>()
   let running = true
 
-  const markReplied = (rid: string, ttlMs: number) => {
-    if (suppressTimers.has(rid)) {
+  const markReplied = (request: RepliedRequest, ttlMs: number) => {
+    const key = requestKey(request)
+    if (suppressTimers.has(key)) {
       return
     }
     const timer = setTimeout(() => {
-      suppressTimers.delete(rid)
+      suppressTimers.delete(key)
     }, ttlMs)
-    suppressTimers.set(rid, timer)
+    suppressTimers.set(key, timer)
   }
 
   type HandleRequestParams = {
@@ -83,7 +101,7 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
     if (!isGather && isSuppressible(handler)) {
       const { jitterMs = DEFAULT_JITTER_MS } = handler.suppress
       await sleep(getJitterMs(jitterMs))
-      if (suppressTimers.has(request.rid)) {
+      if (suppressTimers.has(requestKey({ prc, rid: request.rid }))) {
         return
       }
     }
@@ -117,11 +135,15 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
       ? (handler.suppress.suppressTtlMs ?? DEFAULT_SUPPRESS_TTL_MS)
       : DEFAULT_SUPPRESS_TTL_MS
     if (!isGather && reply.err == null) {
-      markReplied(request.rid, ttlMs)
+      markReplied({ prc, rid: request.rid }, ttlMs)
     }
     await transport
       .write({ payload: { typ: 'ctrl', prc, data: reply }, senderDID: from })
       .catch(() => {})
+  }
+
+  function handlerFor(prc: string): (typeof requestHandlers)[string] | undefined {
+    return Object.hasOwn(requestHandlers, prc) ? requestHandlers[prc] : undefined
   }
 
   void (async () => {
@@ -134,24 +156,30 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
       if (typ !== 'event' && typ !== 'ctrl') {
         continue
       }
+      const prc = payload.prc
+      if (typeof prc !== 'string') {
+        continue
+      }
       if (typ === 'ctrl') {
-        const data = payload.data as InboundData | undefined
-        if (data?.kind === 'res' && typeof data.rid === 'string') {
-          if (data.err == null) {
-            markReplied(data.rid, DEFAULT_SUPPRESS_TTL_MS)
+        const { data } = payload
+        if (isReply(data)) {
+          const handler = handlerFor(prc)
+          if (
+            handler != null &&
+            isSuppressible(handler) &&
+            data.err == null &&
+            isAcceptedReply(handler.acceptReply, data.ok)
+          ) {
+            markReplied({ prc, rid: data.rid }, DEFAULT_SUPPRESS_TTL_MS)
           }
           continue
         }
-        if (
-          data?.kind === 'req' &&
-          typeof data.rid === 'string' &&
-          typeof payload.prc === 'string'
-        ) {
-          const handler = requestHandlers[payload.prc]
+        if (isRequest(data)) {
+          const handler = handlerFor(prc)
           if (handler != null) {
             void handleRequest({
-              prc: payload.prc,
-              request: data as RequestData,
+              prc,
+              request: data,
               handler,
               senderDID: msg.senderDID,
             })
@@ -159,12 +187,7 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
         }
         continue
       }
-      if (typeof payload.prc !== 'string') {
-        continue
-      }
-      void events
-        ?.emit(payload.prc, { data: payload.data, senderDID: msg.senderDID })
-        .catch(() => {})
+      void events?.emit(prc, { data: payload.data, senderDID: msg.senderDID }).catch(() => {})
     }
   })().catch(() => {})
 

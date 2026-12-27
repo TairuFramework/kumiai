@@ -149,5 +149,10 @@ test('summary bytes are copies', async () => {
   expect(engineState(bob).groupContext.groupId).toEqual(groupID)
   expect(bob.treeHash).toEqual(treeHash)
   expect(serialized.mlsState).toEqual(bytes)
-  expect(readGroupStateSummary(serialized)).toEqual({ groupID, treeHash, epoch: bob.epoch })
+  expect(readGroupStateSummary(serialized)).toEqual({
+    groupID,
+    treeHash,
+    epoch: bob.epoch,
+    recoveryReceipts: [],
+  })
 })

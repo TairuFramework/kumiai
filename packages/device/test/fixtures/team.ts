@@ -8,8 +8,18 @@ import type {
   HubPublishParams,
   HubReceiveSubscription,
 } from '@kumiai/hub-tunnel'
-import { restoreGroupState, signLedgerEntry } from '@kumiai/mls'
-import { createGroupCrypto, simpleHandleAccess } from '@kumiai/mls-rpc'
+import {
+  type LedgerEntry,
+  type ResolveControllerChain,
+  restoreGroupState,
+  signLedgerEntry,
+} from '@kumiai/mls'
+import {
+  createGroupCrypto,
+  type RecoveryBinding,
+  type RecoveryPolicy,
+  simpleHandleAccess,
+} from '@kumiai/mls-rpc'
 import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import {
   decodeCommitFrame,
@@ -26,6 +36,7 @@ import type { Logger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, vi } from 'vitest'
 
+import type { DeviceCommitNotice } from '../../src/commit-journal.js'
 import { createDevice } from '../../src/device.js'
 import type { Device, DeviceGroup, DeviceHooks } from '../../src/device-types.js'
 import { createLocalLogHub } from '../../src/local-log-hub.js'
@@ -60,7 +71,7 @@ const kindOf = (payload: Uint8Array): number | undefined => {
 }
 type StripParams = { did: string; payload: Uint8Array }
 
-async function createTeamHub(serverDID: string) {
+export async function createTeamHub(serverDID: string) {
   const store = createMemoryStore()
   const log = createLocalLogHub({ store })
   const storeID = await store.storeID()
@@ -82,6 +93,11 @@ async function createTeamHub(serverDID: string) {
       throw new Error('Unknown committer')
     },
     beforeCommit: async (_params: HubPublishParams): Promise<void> => {},
+    beforeInfo: async (_did: string): Promise<void> => {},
+    onReceive: (_did: string) => {},
+    receiving: new Map<string, number>(),
+    targets: new Map<string, { lease(did: string): ReconnectingDeviceHub }>(),
+    afterCommit: async (_did: string): Promise<void> => {},
     beforeReply: async (_did: string): Promise<void> => {},
     beforeFetch: async (_did: string, _topicID: string): Promise<void> => {},
     count: (did: string, kind?: RequestKind) =>
@@ -130,6 +146,7 @@ async function createTeamHub(serverDID: string) {
         },
         info: async () => {
           request('info')
+          await hub.beforeInfo(did)
           return { storeID }
         },
         publish: async (params) => {
@@ -149,6 +166,7 @@ async function createTeamHub(serverDID: string) {
             })
           const { sequenceID } = await log.publish(params)
           commits.push({ did, topicID: params.topicID, sequenceID })
+          await hub.afterCommit(did)
           return { sequenceID }
         },
         fetchTopic: async (params) => {
@@ -162,16 +180,24 @@ async function createTeamHub(serverDID: string) {
           await log.unsubscribe?.(params)
         },
         receive: (params) => {
+          hub.onReceive(did)
+          hub.receiving.set(did, (hub.receiving.get(did) ?? 0) + 1)
           const subscription = log.receive(params)
-          subscriptions.add(subscription)
-          return {
-            return: () => subscription.return?.(),
+          let closed = false
+          const tracked = {
+            return: () => {
+              if (!closed) hub.receiving.set(did, (hub.receiving.get(did) ?? 1) - 1)
+              closed = true
+              return subscription.return?.()
+            },
             async *[Symbol.asyncIterator]() {
               for await (const message of subscription) {
                 if (!hub.muted.has(did)) yield read(message)
               }
             },
           }
+          subscriptions.add(tracked)
+          return tracked
         },
         pinStoreID: (expectedStoreID) => {
           gate ??= { expectedStoreID, ready: async () => {}, drained: async () => {} }
@@ -196,17 +222,27 @@ async function readStored(storage: MemoryStorage, groupID: string) {
 }
 
 export type OpenMemberParams = {
+  controllers?: RecoveryPolicy<MemoryScope> & { renew?: RecoveryBinding }
   storage?: DeviceStorage<MemoryScope>
   hooks?: DeviceHooks<MemoryScope>
+  onNote?: () => Promise<void>
   logger?: Logger
+  now?: () => number
 }
-type CreateMemberParams = { hub: TeamHub; next: TeamHub; identity?: MultiKeyIdentity }
+type CreateMemberParams = {
+  hub: TeamHub
+  next: TeamHub
+  identity?: MultiKeyIdentity
+  resolveControllerChain?: ResolveControllerChain
+}
 
-async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
+export async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
   const identity = params.identity ?? (await randomDeviceIdentity())
-  const base = await createMemoryDeviceWorld().open()
+  const base: MemoryStorage & DeviceStorage<MemoryScope> = await createMemoryDeviceWorld().open()
+  const resolver = params.resolveControllerChain
+  if (resolver != null) base.resolveControllerChain = () => resolver
   const did = normalizeDID(identity.id)
-  const lost: Array<{ kind: string; removed: Array<string>; publishID: string }> = []
+  const lost: Array<DeviceCommitNotice> = []
   const ports = (groupID: string) => base.group(base.base, groupID)
   const read = async (groupID: string): Promise<GroupRecord> => {
     const record = await (await base.device(base.base)).groups.get(groupID)
@@ -216,29 +252,40 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
   return {
     identity,
     did,
-    base: base as MemoryStorage,
+    base,
     lost,
     read,
     ports,
     stored: (groupID: string) => readStored(base, groupID),
     handle: async (groupID: string) =>
-      restoreGroupState({ serialized: (await readStored(base, groupID)).serialized }),
+      restoreGroupState({
+        serialized: (await readStored(base, groupID)).serialized,
+        resolveControllerChain: params.resolveControllerChain,
+      }),
     cursor: async (groupID: string) => (await ports(groupID)).appOutbox.getCommitCursor(),
     write: async (groupID: string, changes: Partial<GroupRecord>) => {
       const { groups } = await base.device(base.base)
       expect(await groups.replace({ ...(await read(groupID)), ...changes })).toBe(true)
     },
-    sign: (groupID: string, entry: { type: string; subject: string; value: unknown }) =>
+    sign: (groupID: string, entry: Omit<LedgerEntry, 'groupID'>) =>
       signLedgerEntry({ identity, entry: { groupID, ...entry } }),
-    open: async ({ storage = base, hooks, logger }: OpenMemberParams = {}): Promise<TeamDevice> => {
+    open: async ({
+      storage = base,
+      hooks,
+      onNote = async () => {},
+      logger,
+      controllers,
+      now,
+    }: OpenMemberParams = {}): Promise<TeamDevice> => {
       const device = await createDevice({
         identity,
         storage,
         runtime: createRuntime({
           fetch: async () => Response.json({ did: hub.serverDID, protocols: {} }),
+          ...(now == null ? {} : { now }),
         }),
         protocols: teamProtocols,
-        handlers: () => ({ app: { note: async () => {} } }),
+        handlers: () => ({ app: { note: onNote } }),
         hooks: {
           ...hooks,
           commitLost: async (tx, commit) => {
@@ -249,8 +296,10 @@ async function createTeamMember({ hub, next, ...params }: CreateMemberParams) {
           },
         },
         logger,
+        controllers,
         hubs: {
-          acquire: ({ hubURL }) => (hubURL === nextURL ? next : hub).lease(did),
+          acquire: ({ hubURL }) =>
+            (hub.targets.get(hubURL) ?? (hubURL === nextURL ? next : hub)).lease(did),
         },
       })
       cleanup.push(() => device.dispose().catch(() => {}))

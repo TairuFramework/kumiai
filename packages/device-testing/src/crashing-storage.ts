@@ -137,6 +137,12 @@ export function createCrashingStorage<TScope>(
           markAccepted: (...args) =>
             call(scope, true, () => port.commitJournal.markAccepted(...args)),
           clear: (...args) => call(scope, true, () => port.commitJournal.clear(...args)),
+          listRefused: (...args) =>
+            call(scope, false, () => port.commitJournal.listRefused(...args)),
+          acceptRefused: (...args) =>
+            call(scope, true, () => port.commitJournal.acceptRefused(...args)),
+          forgetRefused: (...args) =>
+            call(scope, true, () => port.commitJournal.forgetRefused(...args)),
         },
         recoveryJournal: {
           get: (...args) => call(scope, false, () => port.recoveryJournal.get(...args)),

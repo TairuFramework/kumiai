@@ -12,10 +12,12 @@ await device.dispose()
 
 Pass `hub` to create a hub group. Hub groups default to anchored and require a `controllerSigner`.
 Use `anchored: false` for unanchored groups.
+`anchorApp` supplies immutable, member-visible JSON in `snapshot().anchor.app`; it is copied and validated before creation.
 `ledgerEntries(snapshot)` supplies initial signed ledger tokens before persistence and, for anchored groups, before genesis signing.
 
 `groups()`, `group(id)` and `snapshot()` work before background peer startup completes.
 Snapshots and event data contain copied values, never live MLS handles. Event errors retain their original instances.
+`registry` in a snapshot is the group's device registry with its recorded controller log. A change of the registry alone is not a state change.
 A failing group or handler factory leaves other groups running. A startup load failure remains listed in `failedGroups()`.
 `retryHubs()` retries loading it and starts its peer. Its view remains available through `groups()`.
 
@@ -51,27 +53,51 @@ running handlers and hooks without a limit, so a handler that waits for somethin
 
 A handler must not await `group.forget()` for its own group, because forgetting waits for that handler to finish.
 
+`servicesFor({ groupID, anchor })` synchronously selects `{ protocols, tunnels }` once per runtime start from a copied anchor.
+Omitted lists select all registered definitions; `[]` selects none. Members must choose the same services for a group.
+Register the union of definitions once; the existing handler factory still returns all handlers.
+Invalid names, invalid results or a throw fail that group; `retryHubs()` reevaluates the selector.
+Excluded outgoing services reject with `PROTOCOL_NOT_IN_GROUP`, including saved protocol surfaces after a restart.
+With a selector, presence announces and queries include only selected protocols and serving tunnels.
+A changed selection reserves a new persisted presence clock; an unchanged profile and clock reuse the saved announcement.
+Without a selector, presence keeps opaque capability names.
+
+When adopting `createDevice`, pass existing anchor JSON unchanged as `anchorApp` and keep its reader.
+Register the union of protocol and tunnel definitions once, then express group-kind rules in `servicesFor`.
+Keep group handlers, controller policy, keys and consent in the app. Existing anchors need no migration or new storage method.
+
 `group.commitLedger({ tokens, appData })` publishes ledger entries. `group.remove(memberDID, params)` removes another member.
 Removing an admin also demotes them in the same commit, because other members refuse it otherwise. A custom build must add that role entry itself.
 `group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
-Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind.
-All commands require an admin and resolve after log acceptance and installation, including on the local log.
+Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind, or `null` when the wanted state is already reached.
+A null build drops its call's earlier attempts without sending or reporting their entries; other receipts still settle.
+A crash before the null build leaves the earlier attempt to settle as an ordinary lost commit after restart.
+`replay: false` keeps entries in the original commit but prevents sending them alone after loss, including after a restart.
+The opaque record retains those entries for outcome checks. The default allows ordinary ledger settlement.
+After installation and journal clearance, a custom entry is an ordinary ledger entry during recovery; its replay preference is not retained.
+In groups without a controller, these commands require an admin. In controller groups, every bound member may commit; the app decides which changes to admit in `admitCommit`. Commands resolve after log acceptance and installation, including on the local log.
 Builders can run again after an epoch change.
 
 `admitCommit` runs with journal insertion before publication. A throw rolls back the journal and rejects the command.
+`admitCommit` can be called again for the same `publishID`, for example after a restart: the device asks again before it publishes a stored commit whose outcome is unknown. The app must accept a repeated call.
+If a repeated call throws, the commit is given up and `commitLost` reports it. An error of the category `unavailable` is the exception: the device keeps the commit and asks again later. An app whose own storage may fail inside the hook should throw such an error.
+A refused commit may be a new attempt for a lost one, because the device commits lost ledger entries again under a new publish ID. `commitLost` then reports the lost commit under its own publish ID and says nothing about the attempt.
+Each notice stands for one lost commit. If one refusal ends two of them, `commitLost` runs once for each, with different publish IDs.
+A commit that the hub already has is installed without asking.
+A refused commit whose publication was already under way can still reach the hub. The device keeps it until another commit of the same epoch is installed. If it does arrive, the device applies it although `commitLost` was reported, and `stateChanged` carries its `publishID` with cause `ownCommit`.
 `admitCommit` receives the only copy of the encoded invite that survives a crash.
 The app must store it durably and send it only after the commit is installed.
-A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice.
+A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice. A stored commit that is asked about again keeps its publish ID.
 `stateChanged` with cause `ownCommit` carries the `publishID` that was installed.
 Own installation records its publish ID with the state and `stateChanged` effect. Replay skips an already installed publication.
-Lost ledger entries are reissued. A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
+Lost ledger entries are reissued, except role changes that a newer one replaced (see "Role changes in a lost commit"). A membership command that another commit overtook and that cannot be rebuilt rejects with `CommitLostError`.
 After restart, unresolved losses run `commitLost` with receipt deletion in one transaction.
 The hook also receives custom commits whose outcome cannot be known because they have no comparable bodies, additions or removals.
 A throwing loss hook preserves its receipt and retries with backoff. An unreadable journal blocks the group and keeps the stored bytes.
 When this device is removed, its outbox is cleared and `outboxCleared` fires after commit.
 
 `prepareJoin()` stores a private key package and returns `{ requestID, request }` for manual exchange.
-An admin calls `group.invite(request, { permission, ledgerEntries, appData })` and returns the signed bytes.
+An admin of a group without a controller calls `group.invite(request, { permission, ledgerEntries, appData })` and returns the signed bytes. In a controller group, a bound member invites with `controllerLog` instead of `permission`.
 The recipient can inspect `readInvite(bytes)`, then accept with `join(bytes)` or cancel with `cancelJoin(requestID)`.
 Welcome opening uses the base scope resolver before the storage transaction, allowing network chain lookup without holding a transaction.
 The transaction rechecks the request, expiry, group record, epoch and anchor before installing state, consuming the request and running `joined`.
@@ -79,11 +105,11 @@ Repeating the same invite returns the existing group without another hook. Cance
 Requests expire at the key package's expiry. Joining at that instant is refused.
 Joining works offline. The invite's saved hub store ID remains the expected source when the hub returns.
 Hub identity hints become saved hub identities only after authentication. Inviting a local group rejects with `NoHubError`.
-The device checks the envelope issuer, invite metadata and admin roster.
+The device checks the envelope issuer and invite metadata. It accepts a bound member of the same controller as inviter in a controller group, and requires an admin in other groups. `readInvite(bytes)` returns `InviteDetails.controller` when the signed envelope states a controller. A stated controller that differs from the Welcome anchor is refused with `WELCOME_MISMATCH`. `CONTROLLER_HEAD_UNAVAILABLE` leaves the request reusable.
 Comparing that issuer with the authenticated Welcome signer requires an MLS contract addition: `processWelcome` currently exposes no signer.
 
 Messages, requests and delivery use the peer as soon as it exists, even with an unresolved commit.
-Commit methods wait up to 30 seconds for replay and settlement, then reject with `HubUnavailableError`, or with the app's error if its hook is what fails, while settlement continues. Unreachable hubs retry with backoff without failing the group.
+Commit methods other than `renewBinding` wait up to 30 seconds for replay and settlement, then reject with `HubUnavailableError`, or with the app's error if its hook is what fails, while settlement continues. Unreachable hubs retry with backoff without failing the group.
 Unreadable journals and receipts retain their bytes and block the group.
 Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
@@ -95,18 +121,18 @@ An open journal means that the commit may still take effect: the command rejects
 The device then settles it in the background with backoff. The app learns the outcome from `stateChanged` or `commitLost`, and should not repeat the command before that.
 
 Another member can remove this device. The group stays in `groups()` with `status: 'removed'` until it is forgotten.
-`group.forget()` stops and drains its peer, clears membership stores, and deletes MLS state with the `forgotten(tx, groupID)` hook.
+`group.forget()` stops and drains its peer, deletes MLS state, and clears membership stores with the `forgotten(tx, groupID, last?)` hook.
 `device.forget(groupID)` also works for groups listed in `failedGroups()`.
 A failed hook rolls back deletion and restarts the previous membership. If that restart fails, the group is listed in `failedGroups()` and `retryHubs()` starts it. Calling `forget` again retries deletion.
 Retained group and protocol objects reject calls with `GroupForgottenError` after deletion.
 A new join after forgetting returns a new `DeviceGroup`. The old object stays forgotten.
 The retained record, anchor and MLS tombstone prevent old invites or another anchor from restoring the group.
 
-To bring back a member that the group still lists, an admin first calls `group.remove(did)`, which also demotes an admin, and then `group.invite(request, …)` with the role the member should have.
-Without the removal, `invite` rejects with `signature keys not unique` and changes nothing.
+In a group without a controller, an admin brings back a listed member by first calling `group.remove(did)`, which also demotes an admin, and then `group.invite(request, …)` with the role the member should have.
+Without the removal, `invite` rejects with `MEMBER_ALREADY_PRESENT` and changes nothing. Controller groups can replace a listed leaf with a newer binding in the same commit.
 In a group managed by its creator, only the creator can do both steps, and a member removed by a manager cannot come back: see "Groups managed by their creator".
 A newer invite rejoins a known group. Rejoining drains the old peer before atomically installing state and increasing the membership number.
-The transaction consumes the request, clears membership stores, retains loss receipts, and runs `joined` with `cause: 'rejoin'`.
+The transaction consumes the request, clears membership stores, retains ledger loss receipts, drops renewal journals and receipts without a notice, and runs `joined` with `cause: 'rejoin'`.
 If only the restart after it fails, `join` still resolves, and the group is listed in `failedGroups()` until `retryHubs()` starts it.
 The group takes its hub from the invite, and `hubChanged` fires if that is another one. An anchored group rejects with `HubStoreMismatchError` if the store differs.
 Existing group and protocol surfaces use the new runtime.
@@ -114,6 +140,24 @@ If installation fails, the device rebuilds the previous membership's peer.
 Equal or older invites consume their request without changing membership. A forgotten group then rejects with `GroupForgottenError`.
 
 The underlying peer's automatic recovery remains active.
+
+### Role changes in a lost commit
+
+The ledger applies role entries in the order they were committed. If the device resent every entry of a lost commit, an old promotion could undo a demotion that was committed in the meantime.
+So a role entry of a lost commit is not resent when the group now holds another role entry for the same member that the author had not seen, unless the lost one is newer.
+The device compares the `ord` of both entries as hybrid logical clock stamps, as `HLC.serialize` from `@sozai/hlc` writes them: first the time, then the counter, then the node ID.
+If either entry has no `ord`, or one that does not parse, or if both are equal, the entry already in the group wins.
+An app that wants the latest decision to win must therefore set `ord` on every role entry it signs.
+If the device no longer knows what the author had seen, for example after a restart during a recovery, every other role entry for that member counts as not seen.
+
+Only the replaced role entries are left out. The other entries of the same commit are still resent.
+For custom and ledger commits, `droppedTokens` lists entries left out of the group, except attempts discarded by a null build.
+
+- `commitLost` runs once for the lost commit, also if only some of its entries were dropped. Entries that `droppedTokens` does not list are in the group.
+  It also runs once for entries that an earlier attempt of `commitLedger` left out, if the call ended with an unknown outcome and the entries are still not in the group. The other entries can be in the group by then.
+- `commitLedger` applies the same rule when another commit overtakes it. It commits the remaining entries, if there are any, then rejects with `CommitLostError`, whose `droppedTokens` lists the others. `admitCommit` receives the same list for the rebuilt commit.
+- `invite` and `remove` with a replaced role entry in `ledgerEntries` commit nothing and reject with `CommitLostError`. Role entries that the device signs itself, for example to demote a removed admin, are signed again for each attempt and are not checked.
+- A builder passed to `group.commit` receives the current group on each run and decides itself which entries still apply.
 
 ## Errors
 
@@ -173,7 +217,7 @@ used through the base scope only. One device at a time may use a storage. The po
 | `joins.cancel`, `joins.expire` | Remove pending joins only. `expire` removes those with `expiresAt <= now` |
 | `presence.putAnnouncement` | Refused unless its `clock` is greater than the stored one, compared as strings |
 | `hubs.setServerDID` | Refused unless the stored DID equals `expected` |
-| `clearMembership(tx, groupID)` | Empties every group store and deletes the group's announcements. Keeps the group record, joins and MLS state |
+| `clearMembership(tx, groupID)` | Empties every group store, including the refused commits, and deletes the group's announcements. Keeps the group record, joins and MLS state |
 | `detachSource(tx, groupID)` | Clears what belongs to the old log. Keeps the owed intent, commit journal, anchor, messages waiting to be sent, and messages waiting to be handled |
 
 `clearMembership` and `detachSource` refuse the base scope. `detachSource` refuses a group whose record has no source.
@@ -217,11 +261,20 @@ The application decides which identities and topics it trusts.
 Unanchored groups do not require chain support.
 All device leases use the `authenticatedHub` form, including unanchored groups.
 
+A hub that accepts a request but never answers must not block a group for ever. A request without an answer ends after `requestTimeoutMs`, 120 seconds by default.
+Set it on `createDevice`, or on `createHubRegistry`, where it applies to every connection of that registry and replaces the value of the device.
+Devices that share a connection use the value of the first one, unless the registry sets one. A custom `hubs` registry receives the value in `authenticatedHub` and must pass it on.
+The limit covers single requests only. The channel that receives messages stays open for as long as the connection lives.
+A commit whose publish times out or gets a wrong reply may still have reached the hub: the command rejects with the reason `COMMIT_OUTCOME_UNKNOWN`, and the device settles it in the background. Do not repeat it before `stateChanged` or `commitLost` reports its outcome.
+
 `createHubRegistry()` lends one reconnecting connection per DID and hub URL. A hub keeps one receive connection per DID,
 so devices that share a DID must share a registry. Disposing the last lease closes the connection. A released lease
 refuses every call, and is never used to connect again. Each opening takes its identity, addresses and callbacks from one live lease. A refused connection is handled by a lease that is still live.
 Anchored groups need a lease acquired with `authenticatedHub`. Leases on one hub must use the same form.
 A released lease leaves its topics subscribed on the hub, allowing the device to receive while away.
+
+After a network change or resume, call `checkHubConnection(lease, signal)` to retry a disconnected hub or reconnect one that fails to answer within three seconds.
+When an HTTP hub advertises a heartbeat interval, a separate check waits for data or a heartbeat after the latest request and reconnects a silent stream. The returned promise does not wait for this check. Aborting all callers' signals cancels it.
 
 `createHubIdentityResolver` finds and remembers a hub's server DID. A changed DID is checked against the expected store ID when the caller has one.
 Without one, a fresh HTTPS lookup is trusted. The relay must use the dialled origin.
@@ -357,7 +410,7 @@ If only the start on the new hub fails, `setHub` still resolves, and the group i
 
 ## Moving a group to another hub
 
-`await group.setHub({ hub })` also moves an unanchored group with members from one hub to another. Only an admin may call it, and in a group managed by its creator only the creator.
+`await group.setHub({ hub })` also moves an unanchored group with members from one hub to another. In a controller group, only a currently recorded management device may call it. Other groups require an admin, or the creator when creator-managed.
 **Every member needs a release with this feature before the first move.** An older device refuses the commit that moves the group and stays behind.
 
 The device checks the new hub, then commits a signed `kumiai.hub` entry with the hub's URL, store ID and server DID on the old hub.
@@ -375,11 +428,10 @@ Members notice this:
 | Error of `setHub` | Meaning |
 | --- | --- |
 | `AnchoredHubChangeError` | The group is anchored |
-| `HubChangeUnsupportedError` | The group has a controller |
 | `HubUnavailableError` | The new hub did not answer in time. Nothing has changed |
 | `HubChangingError` | `HUB_CHANGING`: another move was accepted first, and this one was not. `HUB_CHANGE_INTERRUPTED`: this move was committed, and another one replaced it |
 | `HubMovePendingError` | `HUB_MOVE_PENDING`: the move is committed but not finished, and `cause` has the last failure, which can be a storage read that failed after the commit. The device keeps trying. `HUB_MOVE_ACTIVE`: an earlier move is still under way, and this call did nothing |
-| `HUB_CHANGE_DENIED` | This device is not an admin, or not the creator of a group managed by its creator |
+| `HUB_CHANGE_DENIED` | This device lacks recorded management membership, admin authority or the required creator identity |
 | `GROUP_STATE_UNPROVEN` | Only in groups managed by their creator: this device may have missed a commit and recovers first. Nothing has changed |
 
 An error of category `09` means that the move may still happen. If its commit was accepted, the group moves and `hubChanged` fires.
@@ -395,6 +447,173 @@ An entry with the same store ID and another URL changes only the address. The lo
 A hub allows one receive connection per device. While some groups of a hub use the old address and others the new one, the device has two connections, and each one interrupts the other.
 Groups may then miss live messages, and logged messages arrive later. This ends when all groups of that hub have moved, so move them together.
 The device closes the connection to an address when its last group has left it.
+
+## Groups with a controller
+
+Every member of a controller group acts for one controller identity. A binding can rest on a membership in the controller log,
+a grant signed by the controller, or a grant signed by a management device. App ledger entries can come from every member.
+The app chooses bindings, signs grants, keeps keys and decides when to renew them.
+
+```typescript
+const device = await createDevice({
+  identity,
+  storage,
+  runtime,
+  protocols,
+  handlers,
+  controllers: { renew: async ({ groupID, controllerID, current, recorded }) => replacement },
+})
+const group = await device.createGroup({
+  hub: hubURL,
+  anchored: false,
+  controller: { binding, log, capabilityTokens },
+})
+```
+
+`storage.resolveControllerChain` is required. `controller.log` supplies the controller log needed to judge the binding;
+`capabilityTokens` supplies its grant and any holder evidence, and defaults to an empty array. Membership bindings need no grant tokens.
+Creation also accepts `leafLifetime` and `trustedGrantLifetime` in seconds. A controller group with a hub requires `anchored: false` explicitly
+and excludes `creatorManaged`. A controller group can start on the local log and move to a hub while it has only this member.
+That move writes no ledger entry. Both movement paths require current recorded management membership; a controller grant alone does not give that authority.
+All members of a controller group must upgrade together before a hub entry is used.
+
+A controller hub entry is refused if the same commit removes its signer or their management authority.
+Removing that signer in a later commit preserves the accepted destination.
+Any commit introducing a hub entry, or a `leave` or `left` entry, is non-replayable, including custom builds and entries carried by other operations.
+`setHub` tries again after an ordinary commit won. If another move won, the call rejects; after a restart or a recovery, `commitLost` reports the entries.
+Do not send a `kumiai.hub` token from `droppedTokens` again: it could still move the group. Call `setHub` instead. An app that signs hub entries itself must give each one a new `ord`, because an entry counts only once. Keep the old hub available until every member has followed; `health().move` shows a pending move.
+
+`controller.directGrantsOnly` defaults to `true`. The fixed anchor value admits memberships and grants signed directly by the controller
+or a management device. A grant that rests on another grant is refused with the MLS binding reason `chain-depth`.
+Set `directGrantsOnly: false` at creation to allow those grants. Every member judges bindings under the same anchor, including during recovery.
+The setting cannot change later.
+
+Prepare a controller join with `device.prepareJoin({ controller: { binding, capabilityTokens, controllerLog } })`.
+Supply `controllerLog` when the binding needs a membership that the key package builder otherwise cannot resolve.
+An inviter can publish a newer log together with app entries through `group.invite(request, { controllerLog, ledgerEntries })`.
+Supplying an already known log writes no new log entry. `permission` is refused in controller groups;
+`controllerLog` is refused for invites into other groups. The joining device accepts an inviter bound to the anchor's controller.
+
+`await group.renewBinding({ binding, capabilityTokens, controllerLog })` replaces this member's binding, keeping its identity and leaf key.
+It accepts all three kinds of binding. A supplied log is published in the renewal itself when it adds information.
+A lapsed member can renew with a grant from a known management device. If its renewal needs a newer log,
+another member must publish that log first, for example through `invite({ controllerLog })`.
+
+A renewal that loses a race while its call waits is built again on the winning state. A publication with an unknown outcome keeps its bytes
+and publish ID. The call stays pending until there is evidence of installation or loss, and other commands can run meanwhile.
+It can stay pending for as long as the hub cannot be asked. The 30-second settlement limit ends an attempt, not the renewal call.
+Installation resolves the call, even if a later renewal has since replaced that binding.
+If a known loss cannot be built or stored again, the call rejects with `CommitLostError` and the build or storage error as `cause`, without a loss notice.
+A final refusal or loss through recovery resolves if the installed state holds that exact binding; otherwise it runs `commitLost` and rejects the waiting call.
+A refused commit retained for late acceptance keeps the call pending
+until it is installed or another installed commit drops it. In a quiet group this can wait without limit.
+The app can stop waiting for the promise without cancelling settlement. Keep a rejection handler and observe `stateChanged` or `commitLost`.
+Its earlier `commitLost` notice can therefore precede installation.
+
+Dispose, runtime failure, removal, forgetting or rejoining ends a waiting call with the corresponding stop error.
+If the group stopped, the renewal may still be installed; `stateChanged` or `commitLost` tells. After a restart,
+a lost renewal is reported once through `commitLost` with `kind: 'renew'` and `renewal: { binding, capabilityTokens }`.
+Its entries are never committed again on their own. Rejoining drops renewals of the old membership without a notice.
+A failed forget keeps the old membership and settles its renewal after restarting.
+
+`controllers.renew` is the optional recovery binding callback. It receives the group ID, controller ID, current binding,
+and the recorded controller head and generation. Return `{ binding, capabilityTokens }`, or `null` to leave recovery at `health().recovery === 'renewalRequired'`.
+The callback must answer promptly. While it runs, commands of this group wait and `catchUp` is refused on the whole device.
+The group cannot learn of its removal by another member until the callback answers, so that removal does not end the wait.
+Return `null` when no answer is available, then call `renewBinding` later or return a binding on a later `recover()`.
+Stopping the group ends the wait and ignores a late answer or rejection. The callback runs as tracked app code;
+it must not call device or group commands. Groups without a controller never call it.
+After the group restarts, the callback can be called again while an earlier call is still open, and the earlier answer is ignored.
+Share one request per group and controller when asking a user or a management device.
+If no helper knows the granting manager, recovery produces no candidate and retries with its usual pauses until another member publishes the log; a helper that knows it can still succeed after one that does not.
+`controllers.authorizeRequester({ group, requesterDID })` can refuse recovery disclosure.
+`controllers.openCandidate({ group })` returns an authority with `isSignerAllowed(signer)` and `assertCurrent(tx, signers)`, or null.
+Snapshots and signers are copied. The transaction callback uses the device storage scope and runs on each installation attempt.
+These callbacks can restrict MLS decisions. `catchUp()` does not wait for requester authorisation.
+All share renewal's stop behaviour; stopping never waits for a missing answer.
+A database denial after requester authorisation may be missed by that reply. A recorded removed management device gets
+`LeafBindingError` with detail `member-removed`, rather than a request for a new binding.
+
+`group.dependentsOf(add)` lists the dependent DIDs and leaf keys; the list reserves no consent.
+`group.revoke({ log, deny?, remove?, survivors?, alsoRemove?, evidence? })` removes proven targets and their unprotected dependents,
+returning `revoked` after installation or `already-revoked` without a commit.
+
+To replace a lost desktop from the phone:
+
+1. List `phoneGroup.dependentsOf(desktopAdd)` and choose which dependents to keep.
+2. Have a remaining management device sign fresh grants for them using the returned leaf keys; pass these in `survivors`.
+   Controller-signed grants must first be installed with `renewBinding`; they cannot be survivor tokens. A lapsed survivor renews afterwards.
+3. Sign the desktop's removal in the controller log and call `revoke` with `remove: [{ did: desktopDID, add: desktopAdd }]`,
+   the log, the survivor grants and consent for other dependents in `alsoRemove`.
+4. If `UNEXPECTED_REMOVALS` lists more DIDs, obtain consent or survivor grants and call again. Every build checks consent,
+   including after a race and for offline targets; `alsoRemove` authorises no removal without proof.
+5. Add the replacement desktop to the controller log, then use `prepareJoin`, `invite` and `join`.
+
+Retain `removalEvidence` from `@kumiai/mls` before settlement drops the removal proof, and pass it in `evidence` when needed.
+A recorded removed management DID stays out under every grant until a distinct effective membership add is recorded.
+A ban (`rev`) is final in a group that recorded it, even if the controller later lifts it.
+Bans require `deny`; membership removals require the exact `remove` add or the DID in `alsoRemove`.
+Other removed leaves require their DID in any consent list. Already recorded effects need no consent.
+
+`group.applyReset({ log })` applies a newer reset with every ban in its log after preparation; an already known compatible reset succeeds without a commit.
+To reset with the recovery phrase:
+
+1. In the app, sign a direct controller grant for one device's existing identity and leaf key at the target generation and branch.
+   The app owns the phrase and signing; devices do not store the phrase.
+2. Install it with `renewBinding`. The same grant can prepare this device in several groups; preparation alone never applies a reset.
+3. Call `applyReset({ log })`; leaves bound to older generations are removed, while recorded removals and final bans remain.
+4. Rejoin the other devices through `prepareJoin`, `invite` and `join`. The same add works only if retained in the reset snapshot;
+   an empty snapshot needs fresh adds. A previously removed manager whose newer add is absent needs an add in the new generation.
+5. The prepared device can renew back to its retained membership binding.
+
+`group.publishLog({ log })` publishes new effect-free knowledge, succeeds without a commit for known content, and refuses removal or reset effects.
+`group.attestTime({ ifOlderThanMs? })` uses the device runtime clock and publishes only when this management device's recorded attestation is at least that old,
+by default one day; zero allows any increase, and non-management callers publish nothing.
+`group.removeLapsed({ dids? })` removes lapsed members in the optional selection, keeping the caller; no lapsed target means no commit.
+Expiry uses a preserved time floor, controller grant times and the management quorum: with multiple management keys the second-highest time counts.
+A lost manager can hold the quorum still until removed. Fresh management grants also advance time; memberships alone attest nothing.
+A long lease delays lapse; use `revoke` for immediate removal.
+The app chooses whether and when to schedule attestation and lapse removal.
+
+These methods require a controller. Every lifecycle commit passes `admitCommit` before storage or publication; no-ops skip admission.
+Lost stored operations report `commitLost` once, with requested removal or reset details.
+They are not rebuilt automatically; read current state and decide again. The state can already match, if another member made the same change.
+An uncertain publication can still be accepted after a refusal or a changed app decision, including after restart; it installs the original change and emits `stateChanged`.
+
+Named lifecycle commits use `replay: false`: entries from their stored commits and receipts are never sent separately.
+Custom `commit({ build })` may return null for success without a commit; `replay` defaults to true, and false has the same stored-commit scope.
+After installation, custom entries are ordinary ledger entries. Recovery withholds old-only `log`, `revoke`, `reset` and unattested `clock` entries, `left` entries and other devices' `leave` entries,
+without a notice; their original authorship disappears from history while known effects remain. Resupplying known log content does not restore that history.
+Attested clock entries and replayable ledger receipts keep their usual settlement behaviour.
+
+| Error reason | Action |
+| --- | --- |
+| `LAST_MEMBER_CANNOT_LEAVE` (`MLSErrors`) | Call `forget()` instead |
+| `LEAVE_ENTRY_INVALID` (`MLSErrors`) | A `leave` or `left` entry breaks the rules. Use `leave()` and `removeLeaving()` |
+| `GROUP_OPERATION_UNSUPPORTED` | Use a controller group |
+| `CONTROLLER_CHAINS_MISSING` | Configure `storage.resolveControllerChain` |
+| `CONTROLLER_LOG_MISSING` | Supply the log before retrying |
+| `UNEXPECTED_REMOVALS` | Obtain consent or survivor grants for sorted `dids`; sorted `bans` need `deny` |
+| `CONTROLLER_GRANT_REQUIRED` | Complete reset preparation on the target generation and branch |
+| `ATTEST_INTERVAL_INVALID` | Supply a finite non-negative interval |
+| `REVOKE_PROOF_INVALID` | Correct the proof or branch; `no-rev` may need retained evidence, `needs-reset` needs reset preparation |
+| `LEAF_BINDING_INVALID` | Correct the binding or survivor grant; `member-removed` needs a new effective add |
+| `LEAF_LAPSED` / `RENEWAL_LOG_REFUSED` | Renew first; have an eligible member publish any needed log |
+| `CONTROLLER_HEAD_UNAVAILABLE` | Restore chain availability and retry |
+| `COMMIT_DENIED` | Choose a caller unaffected by the removal |
+
+Shared commit, hook, hub and stop errors follow the [usual commit outcomes](#errors).
+
+### Leaving
+
+`group.leave()` records that this device wants to leave. It stays a full member until another device calls `group.removeLeaving()`; the app decides when, nothing is removed automatically.
+`snapshot.leaving` lists the devices that want to leave, and `stateChanged` reports changes to it. A repeated `leave()` succeeds without a commit. The last member calls `forget()` instead.
+The wish survives a restart and a renewal. It also survives a recovery, unless the group recovers into a branch that never saw it. Inviting the device again closes it. Leaving takes away no management rights and no grants.
+
+A waiting call rejects when its request is lost. A stored request that is lost after a restart, or an open wish that is lost in a recovery, is reported once through `commitLost`: kind `leave` for `leave()`, `remove` for `removeLeaving()`. The app decides whether to ask again, and does so with these methods, never by sending `leave` tokens from `droppedTokens`.
+`admitCommit` gets the same kinds, so an app that decides by kind must allow `leave`.
+`forgotten(tx, groupID, last?)` gets the last snapshot in the same transaction, so that the app can update its records. `last` is missing when no state was stored.
+All members of a controller group must upgrade together before the first leave.
 
 ## Groups managed by their creator
 
@@ -447,6 +666,17 @@ Each command first reads the commit log to its end, so it needs a hub that answe
 
 Recovery runs automatically when RPC detects a stranded group, or the device detects lost decrypt state or a state mismatch.
 In a group managed by its creator, it also runs when the device may have missed a commit. "Groups managed by their creator" says who can help.
+`await group.catchUp()` reads the commit log to its end and says whether this device has the current state of the group:
+
+- `current`: the device has applied every commit that the hub held when the call was made.
+- `behind`: it has not, for example because it missed the content of a commit, or because a recovery is running. If the log cannot be followed any more, the call also starts the automatic recovery, with the usual cooldown. This applies to every group, not only to those managed by their creator.
+
+Calls that arrive while a read is running share one new read, which starts after it. Each call waits up to 30 seconds, then rejects with `HubUnavailableError`. It also rejects if the hub cannot be reached, so a hub without an answer is never reported as `current`.
+A group with a local log works the same way, but does not recover by itself.
+Anchored groups reject with `GROUP_OPERATION_UNSUPPORTED`: they follow their hub chain.
+During a move to another hub, after `dispose()` or `forget()`, and once this device is removed, the call rejects like the commit commands.
+Commit hooks and builders run while the device holds the commit log or a storage transaction, so a call that they wait for could never end. While a hook of the device or a builder of this group runs, `catchUp()` therefore rejects at once with `GROUP_COMMANDS_PENDING` for every caller. Try again after it. Protocol handlers and event listeners can wait for `catchUp()`.
+
 Device reports coalesce during recovery and its 60-second cooldown. A failed attempt is repeated after a wait that doubles up to ten minutes. Refusals hold automatic attempts. Renewal holds end when the epoch changes.
 `await group.recover()` retries immediately, clears those holds and joins an existing attempt. Local groups reject with `NoHubError`.
 Recovery preserves owed ledger entries and settles commit receipts through the usual application hooks.
@@ -468,6 +698,7 @@ Recovery and strand notices identify RPC commit topics. The device associates th
 Refusals require an explicit `recover()`, matching RPC even if later traffic advances the epoch. `recover()` on a stopped group rejects and keeps the refusal.
 A current commit cursor without a strand clears stranded health after reconciliation, unless a device report still waits for recovery. Refusal and renewal holds take precedence.
 An unconfirmed anchored recovery publication can remain journalled after reopening while group state and application effects remain atomic.
+The device handle access settles recovery replacements before resolving. Recovery receipts, refused commits, their adoption duties and application writes share the installing transaction.
 
 ## Tunnels
 

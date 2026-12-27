@@ -23,7 +23,9 @@ test.each(['direct', 'delegated'] as const)(
       await expect(assertRecoveryBinding(params)).rejects.toMatchObject({
         detail: 'capability-missing',
       })
-      await expect(assertRecoveryBinding({ ...params, capabilityTokens })).resolves.toBeUndefined()
+      await expect(assertRecoveryBinding({ ...params, capabilityTokens })).resolves.toEqual({
+        deferred: false,
+      })
       expect(group.capabilityTokens).toEqual(held)
       expect(group.capabilityTokenHistory).toEqual(history)
       await expect(assertRecoveryBinding(params)).rejects.toMatchObject({

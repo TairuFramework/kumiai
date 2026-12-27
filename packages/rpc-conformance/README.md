@@ -78,6 +78,22 @@ contract is about, and the one the memory double got wrong. `buildExternalCommit
 implementation with no way to build a rejoin says so by omitting it, and the two external clauses
 are skipped rather than faked.
 
+`createRefusedRecovery` is optional. It returns `{ requester, responder, pending }`: a candidate of the
+requester that the implementation refuses for good, with the recovery commit applied by the responder
+and a `confirmed` verdict already judged as `authoritative`. The suite then expects every call of
+`onAccepted` to reject with `RECOVERY_CANDIDATE_REFUSED` and the epoch to stay as it is. Without the
+member the case is skipped.
+
+`recoveryInstallState({ commitDigest, epoch, label })` is required. The suite checks absence before installation, the
+captured app secret for a current recovery, and overtaking by later commits and recoveries. `lowerEpochRecovery` states
+whether the access installs lower-epoch recovery (`installs`) or screens replies below its committed floor (`refused`).
+The suite also checks signed `asksEveryone` requests and reuse after an unusable reply.
+
+Pass `confirmBeforeAccept: true` when the implementation requires a counted confirmation. The acceptance cases then apply
+the recovery at the responder, seal a confirmed verdict, open and judge it as authoritative, and only then accept. Run this
+configuration as well as the ordinary suite without a policy. `createRefusedRecovery` must also return a confirmed candidate
+so its refusal checks the installing authority rather than an empty signer list.
+
 `buildHubHandover` is required for indices up to 64. Opt into the index-65 refusal test with
 `overCapHandover: true` and `buildOverCapHandover` - otherwise vitest reports it as skipped.
 
@@ -127,6 +143,18 @@ compile the moment a port grows a member the conformance shape does not carry. W
 invisible by construction - a port member with no clause produces no failure - and it was real:
 eight of `GroupMLS`'s twelve members had no contract at all, across the recovery and ledger lanes,
 which carry the group's whole authority state.
+
+## Commit journal
+
+- `testCommitJournalConformance({ label, createJournal })` - the single slot, isolated bytes, the outcomes of `clear` and the refused entries. It needs only the storage part of the port.
+- `testCommitReadmissionConformance({ label, createHarness, createUndecidedError })` - the decision about a stored commit.
+
+`createHarness({ decide })` returns `{ journal, createEntry }`. The host's own check must follow `decide`, which resolves with `admitted` or `refused` or rejects.
+`createEntry({ publishID })` returns an entry that the journal accepts, so a host whose records carry their own content can build a valid one.
+`createUndecidedError()` returns the error that means "could not decide" for this host. `readmit` must pass that same error on.
+The suite checks that `readmit` leaves the entry unchanged, can be called again for the same `publishID`, and throws for a commit that the journal does not hold.
+
+Run both suites against every host implementation and double.
 
 ## Recovery journal records
 

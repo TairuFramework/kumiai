@@ -9,6 +9,8 @@ import {
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import type { SignedHubStatement } from '@kumiai/hub-chain'
+import { toB64U } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 import type { Now } from '@sozai/runtime'
 
 import { type TokenLookup, tokenSetOf } from './capability-tokens.js'
@@ -30,6 +32,7 @@ import type { EngineState } from './engine/state.js'
 import { hasPendingProposals, stateLeaf } from './engine/state-access.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { foldEnvelope } from './envelope-fold.js'
+import { MLSErrors } from './error-registry.js'
 import { LeafBindingError, RevokeProofError, type RevokeProofReason } from './errors.js'
 import { commitWithEntries } from './group-commit.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -37,6 +40,7 @@ import type { DeviceWriteResult } from './group-device.js'
 import { deriveGroup, engineStateFor, type GroupHandle, mutexFor } from './group-handle.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
 import { type AuthorityIdentity, assertGroupAuthority } from './identity.js'
+import { assertLeaveHistory, leavingOf } from './leaving.js'
 import {
   ledgerEntryDigest,
   signLedgerEntry,
@@ -173,7 +177,12 @@ export async function publishControllerLog({
       crypto: group.crypto,
       yield: options.yield,
     })
-    const effects = effectDelta({ before: ingested.before?.head, after: ingested.after.head })
+    const effects = effectDelta({
+      before: ingested.before?.head,
+      after: ingested.after.head,
+      states: ingested.after.states,
+      removedMembers: group.registry.controllers.get(normalizeDID(controller))?.removedMembers,
+    })
     if (effects.generation || effects.denied.length > 0 || effects.removed.length > 0)
       throw new RevokeProofError('effects-mismatch')
     const token = await signLedgerEntry({
@@ -472,6 +481,7 @@ export async function renewLeaf({
           baseRegistry: group.registry,
           baseHub: group.hub,
           baseRemoved: group.removedDIDs,
+          baseEntryIDs: new Set(group.ledger.map(({ entryID }) => entryID)),
           entries: [{ verified, entryID: ledgerEntryDigest(token) }],
           groupID: group.groupID,
           context:
@@ -531,19 +541,27 @@ export type RemoveLapsedLeavesParams = YieldOptions & {
   group: GroupHandle
   identity: AuthorityIdentity
   hubHandover?: SignedHubStatement
+  dids?: Array<string>
 }
 
 export async function removeLapsedLeaves({
   group,
   identity,
+  dids,
   ...options
 }: RemoveLapsedLeavesParams): Promise<RemoveLapsedLeavesResult> {
+  const selected = dids == null ? undefined : new Set(dids.map(normalizeDID))
   assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const removed: Array<string> = []
     const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
+      if (
+        member.leafIndex === group.ownLeafIndex ||
+        (selected != null && !selected.has(normalizeDID(member.id)))
+      )
+        continue
       const leaf = stateLeaf(engineStateFor(group), member.leafIndex)
       if (
         leaf == null ||
@@ -686,8 +704,6 @@ export async function revokeWithProof({
       const removals = reset
         ? []
         : (params.remove ?? []).map(({ did, add }) => ({ did: normalizeDID(did), add }))
-      if (!reset && requested.length === 0 && removals.length === 0)
-        throw new RevokeProofError('no-rev')
       if (params.log.chain.length === 0) throw new RevokeProofError('no-rev')
       const projection = group.registry.controllers.get(normalizeDID(controller))
       if (params.log.chain.every(({ event }) => event.g < (projection?.genFloor ?? 0)))
@@ -698,7 +714,7 @@ export async function revokeWithProof({
         group,
         log: params.log,
       })
-      if (!reset && params.evidence != null && proof != null) {
+      if (!reset && params.evidence != null) {
         const evidence = params.evidence.filter(
           (held) =>
             normalizeDID(held.controller) === normalizeDID(controller) &&
@@ -711,14 +727,14 @@ export async function revokeWithProof({
         )
         const supplied = await mergeLifecycleProofLogs({
           controller,
-          first: { chain: params.log.chain, events: proof.events },
+          first: { chain: params.log.chain, events: proof?.events ?? [] },
           second: {
             chain: params.log.chain,
             events: evidence.flatMap(({ closure }) => closure.events),
           },
           options,
         })
-        proof = { ...proof, events: supplied.events }
+        proof = { chain: proof?.chain ?? [], events: supplied.events }
       }
       const ingested =
         proof == null
@@ -732,8 +748,20 @@ export async function revokeWithProof({
             })
       if (!reset && ingested != null && ingested.after.head.gen !== ingested.before?.head.gen)
         throw new RevokeProofError('needs-reset')
+      const effects =
+        proof == null || ingested == null
+          ? []
+          : await claimsFor({
+              controller,
+              recorded: projection?.recordedLog,
+              removedMembers: projection?.removedMembers,
+              merged: await lifecycleProofLog({ controller, ingested, proof, options }),
+              genFloor: projection?.genFloor ?? 0,
+              ...options,
+            })
+      let requestedClaims: Array<EffectClaim> = []
       if (!reset) {
-        const requestedClaims: Array<EffectClaim> = [
+        requestedClaims = [
           ...(requested.length === 0 || projection?.recordedLog == null
             ? []
             : (
@@ -754,30 +782,17 @@ export async function revokeWithProof({
               : []
           }),
         ]
-        if (
-          requestedClaims.length ===
-            new Set(requested).size + new Set(removals.map(({ add }) => add)).size &&
-          alreadyApplied(group, requestedClaims)
-        )
-          return { status: 'already-revoked' }
       }
-      if (proof == null || ingested == null) throw new RevokeProofError('no-rev')
-      const effects = await claimsFor({
-        controller,
-        recorded: projection?.recordedLog,
-        merged: await lifecycleProofLog({ controller, ingested, proof, options }),
-        genFloor: projection?.genFloor ?? 0,
-        ...options,
-      })
+      const claims = [...effects, ...requestedClaims]
       if (
         !reset &&
         (requested.some(
           (did) =>
-            !effects.some((claim) => claim.kind === 'deny' && normalizeDID(claim.did) === did),
+            !claims.some((claim) => claim.kind === 'deny' && normalizeDID(claim.did) === did),
         ) ||
           removals.some(
             (member) =>
-              !effects.some(
+              !claims.some(
                 (claim) =>
                   claim.kind === 'remove' &&
                   claim.member.add === member.add &&
@@ -786,6 +801,9 @@ export async function revokeWithProof({
           ))
       )
         throw new RevokeProofError('no-rev')
+      if (!reset && effects.length === 0 && alreadyApplied(group, requestedClaims))
+        return { status: 'already-revoked' }
+      if (proof == null || ingested == null) throw new RevokeProofError('no-rev')
       const value: DeviceValue = {
         op: reset ? 'reset' : 'revoke',
         proof,
@@ -856,6 +874,65 @@ export async function revokeWithProof({
       if (error instanceof LeafBindingError && error.detail === 'history-horizon')
         return { status: 'not-provable', reason: 'too-large' }
       throw error
+    }
+  })
+}
+
+export type RequestLeaveParams = YieldOptions & { group: GroupHandle; identity: AuthorityIdentity }
+
+export async function requestLeave({
+  group,
+  identity,
+  ...options
+}: RequestLeaveParams): Promise<DeviceWriteResult | null> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
+  return mutexFor(group).run(async () => {
+    const head = assertLeaveHistory(group)
+    const did = normalizeDID(group.credential.id)
+    if (group.listMembers().length === 1)
+      throw new CodedError(MLSErrors.params('LAST_MEMBER_CANNOT_LEAVE'))
+    if ([...group.registry.leaves.values()].some((record) => record.did === did && !record.closed))
+      return null
+    const token = await signLedgerEntry({
+      identity,
+      yield: options.yield,
+      entry: {
+        type: DEVICE_ENTRY_TYPE,
+        groupID: group.groupID,
+        subject: did,
+        value: { op: 'leave' },
+        ord: toB64U(head.head),
+      },
+    })
+    return buildResult({ group, identity, proposals: [], tokens: [token], ...options })
+  })
+}
+
+export type RemoveLeavingLeavesParams = YieldOptions & {
+  group: GroupHandle
+  identity: AuthorityIdentity
+}
+export type RemoveLeavingLeavesResult = { removed: Array<string>; result?: DeviceWriteResult }
+
+export async function removeLeavingLeaves({
+  group,
+  identity,
+  ...options
+}: RemoveLeavingLeavesParams): Promise<RemoveLeavingLeavesResult> {
+  assertGroupAuthority({ identity, memberDID: group.credential.id })
+  return mutexFor(group).run(async () => {
+    assertLeaveHistory(group)
+    const removed = leavingOf({ registry: group.registry, members: group.listMembers() }).filter(
+      (did) => did !== normalizeDID(group.credential.id),
+    )
+    if (removed.length === 0) return { removed }
+    const proposals = group
+      .listMembers()
+      .filter(({ id }) => removed.includes(normalizeDID(id)))
+      .map(({ leafIndex }) => removeProposal(leafIndex))
+    return {
+      removed,
+      result: await buildResult({ group, identity, proposals, tokens: [], ...options }),
     }
   })
 }

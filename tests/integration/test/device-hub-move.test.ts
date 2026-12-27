@@ -572,7 +572,9 @@ for (const [state, permission] of [
     expect(bob.changed).toEqual([])
     const { request } = await device.prepareJoin()
     const { epoch } = await a.snapshot()
-    await expect(a.invite(request, { permission })).rejects.toThrow('signature keys not unique')
+    await expect(a.invite(request, { permission })).rejects.toMatchObject({
+      reason: 'MEMBER_ALREADY_PRESENT',
+    })
     expect((await a.snapshot()).epoch).toBe(epoch)
     await a.remove(bob.identity.id)
     const again = await device.join(await a.invite(request, { permission }))

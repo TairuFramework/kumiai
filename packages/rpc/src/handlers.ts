@@ -8,9 +8,9 @@ import {
 } from '@kumiai/broadcast'
 import { EventEmitter } from '@sozai/event'
 import { getReporter } from '@sozai/log'
-import { createValidator, type Validator } from '@sozai/schema'
 
 import type { AppFrameRef } from './crypto.js'
+import { createValueCheck, type ValueCheck } from './value-check.js'
 
 export type GroupProcedureHandlers<Protocol extends ProtocolDefinition> = {
   [Procedure in keyof Protocol & string]: Protocol[Procedure] extends EventProcedureDefinition
@@ -39,6 +39,19 @@ type LooseHandler = (context: {
   frame?: AppFrameRef
 }) => unknown
 
+export type ReplyCheckParams = {
+  protocol: ProtocolDefinition
+  prc: string
+}
+
+export function replyCheck({ protocol, prc }: ReplyCheckParams): ValueCheck {
+  const definition = Object.hasOwn(protocol, prc) ? protocol[prc] : undefined
+  return createValueCheck({
+    schema: definition?.type === 'request' ? definition.result : undefined,
+    subject: `reply to the request "${prc}"`,
+  })
+}
+
 export type AdaptBusHandlersParams = {
   protocol: ProtocolDefinition
   handlers: Record<string, unknown>
@@ -58,16 +71,15 @@ export function adaptBusHandlers({
     if (handler == null) continue
 
     if (definition.type === 'event') {
-      const validator: Validator<unknown> | undefined =
-        definition.data != null ? createValidator(definition.data as never) : undefined
+      const isValid = createValueCheck({
+        schema: definition.data,
+        subject: `data of the event "${prc}"`,
+      })
       events.on(prc, (event) => {
         const { data, senderDID, frame } = event as typeof event & { frame?: AppFrameRef }
-        if (validator != null) {
-          const result = validator(data)
-          if (result instanceof Error) {
-            warnDropped(`Dropped invalid event "${prc}": ${result.message}`)
-            return
-          }
+        if (!isValid(data)) {
+          warnDropped(`Dropped invalid event "${prc}"`)
+          return
         }
         return handler({
           data,
@@ -76,13 +88,12 @@ export function adaptBusHandlers({
         }) as void | Promise<void>
       })
     } else if (definition.type === 'request') {
-      const validator: Validator<unknown> | undefined =
-        definition.param != null ? createValidator(definition.param as never) : undefined
+      const isValid = createValueCheck({
+        schema: definition.param,
+        subject: `param of the request "${prc}"`,
+      })
       const fn: BroadcastHandler = async ({ prm: param, context }) => {
-        if (validator != null) {
-          const result = validator(param)
-          if (result instanceof Error) throw result
-        }
+        if (!isValid(param)) throw new Error('Invalid input')
         return handler({
           param,
           ...(context?.signal != null ? { signal: context.signal } : {}),
@@ -90,7 +101,9 @@ export function adaptBusHandlers({
         })
       }
       requestHandlers[prc] =
-        Object.keys(suppress).length > 0 ? suppressible({ handler: fn, ...suppress }) : fn
+        Object.keys(suppress).length > 0
+          ? suppressible({ handler: fn, acceptReply: replyCheck({ protocol, prc }), ...suppress })
+          : fn
     }
   }
 

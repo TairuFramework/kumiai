@@ -110,7 +110,11 @@ test('child capabilities require the grant audience authority key, independently
     const result = verifyLeafCredential({
       credential,
       signaturePublicKey: holder.writeKey.publicKey,
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
     })
     if (authority) await expect(result).resolves.toBeUndefined()
     else await expect(result).rejects.toThrow()
@@ -260,7 +264,11 @@ test('a document sharing the victim leaf key cannot sign a child for the victim 
       verifyLeafCredential({
         credential,
         signaturePublicKey: holder.writeKey.publicKey,
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
       }),
     ).rejects.toThrow()
   }
@@ -301,6 +309,7 @@ test.each(['write', 'kem', 'authority'] as const)(
           credential,
           signaturePublicKey: member.identity.writeKey.publicKey,
           deps: {
+            directGrantsOnly: () => false,
             resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
             judging: () => ({ registry, stage: 'full', mode }),

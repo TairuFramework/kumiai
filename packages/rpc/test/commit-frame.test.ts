@@ -8,6 +8,7 @@ import {
   isUnsupportedCommitFrameVersion,
   UnsupportedCommitFrameVersionError,
 } from '../src/commit-frame.js'
+import { PeerErrors } from '../src/error-registry.js'
 import {
   createLedgerEntryResolver,
   decodeLedgerEntries,
@@ -248,4 +249,23 @@ test('a companion refuses truncated and trailing evidence and invalid UTF-8', ()
   expect(() => decodeLedgerEntries(trailing)).toThrow()
   bytes[bytes.length - 1] = 255
   expect(() => decodeLedgerEntries(bytes)).toThrow()
+})
+
+test('controller evidence that is not JSON is refused without its text', () => {
+  const blob = encodeLedgerEntries({ entries: ['entry'], tokens: [] })
+  const evidence = new TextEncoder().encode('marker-text')
+  const head = blob.subarray(0, blob.length - 4 - 2)
+  const bytes = new Uint8Array([...head, evidence.length, 0, 0, 0, ...evidence])
+  let error: unknown
+  try {
+    decodeLedgerEntries(bytes)
+  } catch (thrown) {
+    error = thrown
+  }
+  expect(error).toMatchObject({
+    name: 'MalformedCommitCompanionError',
+    message: 'controller evidence is not valid JSON',
+  })
+  expect(PeerErrors.isDirect(error, 'COMMIT_COMPANION_MALFORMED')).toBe(true)
+  expect(String((error as Error).cause)).not.toContain('marker-text')
 })

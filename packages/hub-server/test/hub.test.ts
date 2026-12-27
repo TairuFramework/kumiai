@@ -574,7 +574,7 @@ describe('hub pub/sub', () => {
     const live = bob.createChannel('hub/v1/receive', { param: {} })
     const liveReader = live.readable.getReader()
     await delay(20)
-    await expect(stale).resolves.toBeUndefined()
+    await expect(stale).resolves.toEqual({})
 
     await alice.request('hub/v1/publish', {
       param: { topicID: TOPIC, payload: encodePayload('after the reconnect') },

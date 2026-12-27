@@ -2,11 +2,11 @@ import { RequestError, RequestTimeoutError, ServerAuthenticationError } from '@e
 import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { EnkakuErrors } from '@enkaku/protocol'
 import { AuthorizationDeniedError, HubErrors, TopicDeniedError } from '@kumiai/hub-protocol'
-import { CodedError } from '@sozai/error'
+import { CodedError, isPublicError } from '@sozai/error'
 import { expect, test } from 'vitest'
 
 import { isAccessDenied, isHubReply, isPermanentSubscribeFailure } from '../src/hub-errors.js'
-import { HubClientErrors, HubStoreChangedError } from '../src/index.js'
+import { HubClientErrors, HubProtocolError, HubStoreChangedError } from '../src/index.js'
 
 const clientURL = new URL('./error.js?second-copy', import.meta.resolve('@enkaku/client'))
 const second: typeof import('@enkaku/client') = await import(clientURL.href)
@@ -17,6 +17,25 @@ test('store changes carry an internal conflict without a cause', () => {
   expect(HubClientErrors.isDirect(error, 'HUB_STORE_CHANGED')).toBe(true)
   expect(error.category).toBe('conflict')
   expect(error).not.toHaveProperty('cause')
+})
+
+test('a wrong reply has an unknown outcome and is not an answer of the hub', () => {
+  const error = new HubProtocolError({
+    procedure: 'hub/v1/publish',
+    message: 'Invalid hub/v1/publish response',
+    issues: [{ message: 'must be string', path: ['sequenceID'] }],
+  })
+  expect(HubClientErrors.isDirect(error, 'HUB_REPLY_INVALID')).toBe(true)
+  expect(error).toMatchObject({
+    name: 'HubProtocolError',
+    message: 'Invalid hub/v1/publish response',
+    category: 'outcomeUnknown',
+    data: { reason: 'HUB_REPLY_INVALID' },
+    procedure: 'hub/v1/publish',
+    issues: [{ message: 'must be string', path: ['sequenceID'] }],
+  })
+  expect(isPublicError(error)).toBe(false)
+  expect(isHubReply(error)).toBe(false)
 })
 
 test.each([
@@ -74,13 +93,14 @@ test.each([
   [new RequestError(HTTPTransportErrors.params('HTTP_NOT_FOUND')), false, false, false],
   [new RequestError(HTTPTransportErrors.params('HTTP_LIMITED')), false, false, false],
   [new RequestError(HTTPTransportErrors.params('HTTP_OUTCOME_UNKNOWN')), false, false, false],
-  [new RequestTimeoutError('subscribe', 10), true, false, false],
+  [new RequestError(EnkakuErrors.params('REQUEST_TIMEOUT')), false, false, false],
+  [new RequestTimeoutError('subscribe', 10), false, false, false],
   [new RequestError({ code: 'ZZ02', data: { reason: 'LATER_REASON' } }), true, false, false],
   [new second.RequestError(HubErrors.params('NOT_SUBSCRIBED')), true, false, false],
   [new second.RequestError(EnkakuErrors.params('HANDLER_FAILED')), true, false, false],
   [new second.RequestError(HTTPTransportErrors.params('HTTP_DENIED')), false, false, false],
   [new second.ConnectionError(EnkakuErrors.params('CONNECTION_LOST')), false, false, false],
-  [new second.RequestTimeoutError('subscribe', 10), true, false, false],
+  [new second.RequestTimeoutError('subscribe', 10), false, false, false],
   [new second.ServerAuthenticationError({ reason: 'REPLY_IDENTITY_MISMATCH' }), false, true, false],
   [new AuthorizationDeniedError(), true, true, false],
   [new TopicDeniedError(), true, false, true],

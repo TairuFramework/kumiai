@@ -338,6 +338,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   ).toBe(false)
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       judging: () => ({ registry: resetCascade, stage: 'full', mode: 'admit' }),
@@ -487,6 +488,7 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
   expect(group.registry.devices.get(target.id)?.status).toBe('revoked')
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       deviceDenySet: () => group.currentDenySet(),
@@ -755,6 +757,7 @@ test('authentication refuses reset readmission under a different genuine control
   const credential = makeMLSCredential({ identity: target, controller: binding })
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     }).validateCredential(credential, target.writeKey.publicKey),

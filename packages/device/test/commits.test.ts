@@ -2,10 +2,11 @@ import { createMultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
+import type { JournalEntry } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
-import { encodeCommitRecord } from '../src/commit-record.js'
+import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
 import * as commitsModule from '../src/commits.js'
 import { createDevice } from '../src/device.js'
 
@@ -250,3 +251,71 @@ test('a held group still settles a receipt with an owed ledger entry', async () 
     await f.close()
   }
 }, 30_000)
+
+test('a null custom build leaves the epoch and admission unchanged', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const admitCommit = vi.fn()
+  const device = await createDevice({
+    identity: await randomDeviceIdentity(),
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+    hooks: { admitCommit },
+  })
+  try {
+    const group = await device.createGroup()
+    const before = await group.snapshot()
+    await group.commit({ build: async () => null })
+    expect((await group.snapshot()).epoch).toBe(before.epoch)
+    expect(admitCommit).not.toHaveBeenCalled()
+    expect(await (await storage.group(storage.base, group.id)).commitJournal.get()).toBeNull()
+  } finally {
+    await device.dispose()
+  }
+})
+
+test('a non-replayable build retains its original bodies in the opaque journal', async () => {
+  const storage = await createMemoryDeviceWorld().open()
+  const identity = await randomDeviceIdentity()
+  const create = commitsModule.createDeviceGroupCommits
+  const entries: Array<JournalEntry> = []
+  const spy = vi.spyOn(commitsModule, 'createDeviceGroupCommits').mockImplementation((params) => {
+    const commits = create(params)
+    const put = commits.journal.put
+    commits.journal.put = async (entry) => {
+      entries.push(structuredClone(entry))
+      await put(entry)
+    }
+    return commits
+  })
+  const device = await createDevice({
+    identity,
+    storage,
+    runtime: createRuntime(),
+    protocols: {},
+    handlers: () => ({}),
+  })
+  try {
+    const group = await device.createGroup()
+    const token = await signLedgerEntry({
+      identity,
+      entry: { groupID: group.id, subject: identity.id, type: 'app', value: 'value' },
+    })
+    await group.commit({
+      build: async ({ group }) => ({
+        kind: 'ledger',
+        replay: false,
+        result: await commitLedgerEntries({ group, identity, tokens: [token] }),
+      }),
+    })
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ replay: false, bodies: [token] })
+    if (entries[0] == null) throw new Error('Missing journal entry')
+    expect(decodeCommitRecord(entries[0].journal)).toMatchObject({ replay: false, bodies: [token] })
+    expect((await group.snapshot()).ledger.map(({ token }) => token)).toContain(token)
+  } finally {
+    await device.dispose()
+    spy.mockRestore()
+  }
+})

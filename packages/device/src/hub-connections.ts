@@ -12,7 +12,6 @@ import {
 import { HubErrors, type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import { createKeyedQueue, defer, raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
-import { getErrorDetails } from '@sozai/error'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -21,6 +20,7 @@ import { createHubIdentityResolver } from './hub-identity.js'
 import { checkHubConnection, createHubRegistry } from './hub-registry.js'
 import { createHubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
+import { HUB_REQUEST_TIMEOUT_MS } from './timeout.js'
 
 export function createDeviceHubConnections<TScope, Protocols extends DeviceProtocols>(
   params: CreateDeviceParams<TScope, Protocols> & {
@@ -292,6 +292,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
           authenticatedHub: {
             identity: params.identity,
             crypto: params.crypto,
+            requestTimeoutMs: params.requestTimeoutMs ?? HUB_REQUEST_TIMEOUT_MS,
             getHubDID: () => pins.get(hubURL),
             resolveHubDID: async (signal) => {
               knownBeforeResolve = firstOpening
@@ -448,8 +449,6 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       } catch (error) {
         signal.throwIfAborted()
         if (HubErrors.isDirect(error, 'NODE_UNKNOWN')) return
-        const details = getErrorDetails(error)
-        if (details?.namespace === 'EK' && details.reason === 'REQUEST_TIMEOUT') throw error
         if (isHubReply(error)) throw new HubChainsUnsupportedError(hubURL, { cause: error })
         throw error
       }

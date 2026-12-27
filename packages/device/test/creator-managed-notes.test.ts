@@ -8,6 +8,7 @@ import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import { createRemovalNotes } from '../src/removal-notes.js'
+import { buildRequiredCommit } from './fixtures/commit.js'
 import { active, createTeam, groupOf, nextURL, type Team, waitFor } from './fixtures/team.js'
 
 const noteOf = (f: Team) =>
@@ -125,16 +126,28 @@ test('a note is kept until its release is saved', async () => {
   const f = await createTeam()
   const note = await noteOf(f)
   const entry = await entryOf(f, 'other')
-  const notes = createRemovalNotes({ creatorManaged: true })
-  expect(await notes.withhold([note, entry])).toEqual([entry])
+  const notes = createRemovalNotes({
+    creatorManaged: true,
+    controlled: false,
+    ownDID: f.manager.identity.id,
+  })
+  expect(await notes.withhold([note, entry])).toEqual({ resent: [entry], hubs: [], leaves: [] })
   const releaseReenact = vi.fn(async (_tokens: Array<string>) => {})
   releaseReenact.mockRejectedValueOnce(new Error('disk full'))
   await expect(notes.release({ releaseReenact })).rejects.toThrow('disk full')
   await notes.release({ releaseReenact })
   await notes.release({ releaseReenact })
   expect(releaseReenact.mock.calls).toEqual([[[note]], [[note]]])
-  const ordinary = createRemovalNotes({ creatorManaged: false })
-  expect(await ordinary.withhold([note, entry])).toEqual([note, entry])
+  const ordinary = createRemovalNotes({
+    creatorManaged: false,
+    controlled: false,
+    ownDID: f.manager.identity.id,
+  })
+  expect(await ordinary.withhold([note, entry])).toEqual({
+    resent: [note, entry],
+    hubs: [],
+    leaves: [],
+  })
 }, 60_000)
 
 async function openCommits(f: Team, creatorManaged: boolean) {
@@ -165,7 +178,7 @@ async function openCommits(f: Team, creatorManaged: boolean) {
     },
   })
   const publish = async (build: GroupPeerCommitParams['build']): Promise<Array<string>> => {
-    const { commit, bodies, tokens, kind, journal, onAccepted } = await build()
+    const { commit, bodies, tokens, kind, journal, onAccepted } = await buildRequiredCommit(build)
     const publishID = `commit-${++published}`
     const entry = { commit, bodies, tokens, kind, journal }
     const epoch = registry.registry.groupEpoch(f.groupID) ?? 0
@@ -209,7 +222,7 @@ test.each([
     if (path === 'replay') await commits.replay(peer)
     if (path === 'recover') await commits.recover(peer, () => true)
     if (path === 'leave') {
-      await commits.leave({ peer, read: false })
+      await commits.leaveLog({ peer, read: false })
       await commits.settle()
     }
     if (path === 'commit') await commits.commitLedger(peer, { tokens: [await entryOf(f, 'mine')] })

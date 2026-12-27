@@ -14,10 +14,12 @@ import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-
 import { DeviceErrors } from './error-registry.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
+import type { ResolvedGroupServices } from './group-services.js'
+import { createHostCalls, type HostCalls, trackControllers } from './host-calls.js'
 import { acceptsPresenceClock } from './presence-clock.js'
-import type { LocalPresence } from './presence-local.js'
 import {
   PRESENCE_PROTOCOL,
+  type PresenceEnvelope,
   parsePresence,
   presenceProtocol,
   presenceProtocols,
@@ -27,12 +29,14 @@ import { watchOutbox } from './proven-state.js'
 
 export type BuildDeviceGroupPeerParams<TScope, Protocols extends DeviceProtocols> = {
   presenceRecords: PresenceRecords
-  localPresence: LocalPresence
+  readPresence(): Promise<PresenceEnvelope | null>
+  services: ResolvedGroupServices<Protocols>
   onPresenceSurface?(surface: ProtocolSurface<typeof presenceProtocol>): void
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   group: DeviceGroup<Protocols>
   signal: AbortSignal
+  controllerCalls?: HostCalls
   commits: DeviceGroupCommits
   source: GroupSource
   isLogClosed?: () => boolean
@@ -88,8 +92,8 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       })
     },
     'presence/query': async ({ param }) => {
-      const value = params.localPresence.get()
       try {
+        const value = await params.readPresence()
         if (param == null || typeof param !== 'object' || !('protocols' in param))
           throw DeviceErrors.create('PRESENCE_INVALID', { message: 'Invalid query' })
         const protocols = presenceProtocols(param.protocols)
@@ -105,13 +109,28 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       throw DeviceErrors.create('PRESENCE_UNAVAILABLE', { message: 'Presence unavailable' })
     },
   }
+  const controlled = await access.read((handle) => handle.anchor.controller != null)
+  const controllers = controlled
+    ? trackControllers({
+        controllers: device.controllers,
+        calls: params.controllerCalls ?? createHostCalls(),
+        signal: params.signal,
+      })
+    : undefined
+  const handlers = device.handlers({ group, signal: params.signal })
+  const selectedHandlers = Object.fromEntries(
+    Object.keys(params.services.protocols).map((name) => [name, handlers[name]]),
+  ) as ReturnType<typeof device.handlers>
   const peer = createGroupPeer({
     ...source,
     crypto,
     localDID: device.identity.id,
-    protocols: { ...device.protocols, [PRESENCE_PROTOCOL]: presenceProtocol },
+    protocols: {
+      ...(params.services.protocols as Protocols),
+      [PRESENCE_PROTOCOL]: presenceProtocol,
+    },
     handlers: {
-      ...device.handlers({ group, signal: params.signal }),
+      ...selectedHandlers,
       [PRESENCE_PROTOCOL]: presenceHandlers,
     },
     controllerSigner: device.controllerSigner,
@@ -122,6 +141,8 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
       entrySlot,
       runtime: device.runtime,
       onControllerChains: access.controllerChains,
+      recoveryBinding: controllers?.renew,
+      recoveryPolicy: controllers,
     }),
     appOutbox:
       params.onUnproven == null ? ports.appOutbox : watchOutbox(ports.appOutbox, params.onUnproven),

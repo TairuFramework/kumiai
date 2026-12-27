@@ -26,10 +26,11 @@ import {
   createControllerHeadCache,
   resolveControllerHead,
 } from './embedded-resolver.js'
-import { RecoveryKnowledgeError, RevokeProofError } from './errors.js'
+import { LeaveEntryError, RecoveryKnowledgeError, RevokeProofError } from './errors.js'
 import type { FoldDrop, FoldInput } from './fold.js'
 import type { GroupHandle } from './group-handle.js'
-import { HUB_ENTRY_TYPE, type HubValue, readHubEntry } from './hub-entry.js'
+import { checkHubEntry, HUB_ENTRY_TYPE, type HubValue } from './hub-entry.js'
+import { applyLeaveEntry, isLeaveValue, type LeaveRecord } from './leaving.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { authenticateLifecycleProof } from './lifecycle-proof.js'
 import {
@@ -40,6 +41,7 @@ import {
   type RemovedMember,
 } from './member-root.js'
 import { REMOVAL_ENTRY_TYPE } from './removal-entry.js'
+import { isRemovedManager } from './removed-manager.js'
 import {
   adminCount,
   ROLE_ENTRY_TYPE,
@@ -52,10 +54,21 @@ import type { YieldOptions } from './types.js'
 export const DEVICE_ENTRY_TYPE = 'kumiai.device'
 
 export type DeviceOp =
-  'register' | 'add' | 'revoke' | 'label' | 'beacon' | 'reset' | 'clock' | 'log' | 'seed'
+  | 'register'
+  | 'add'
+  | 'revoke'
+  | 'label'
+  | 'beacon'
+  | 'reset'
+  | 'clock'
+  | 'log'
+  | 'seed'
+  | 'leave'
+  | 'left'
 
 export type DeviceValue = {
   op: DeviceOp
+  leave?: string
   controller?: string
   label?: string
   capability?: string
@@ -111,17 +124,19 @@ export function controllerProjection(): ControllerProjection {
 export type ControllerBeacon = { logLength: number; headDigest: string }
 
 export type DeviceRegistry = {
+  leaves: ReadonlyMap<string, LeaveRecord>
   devices: ReadonlyMap<string, DeviceRecord>
   controllers: ReadonlyMap<string, ControllerProjection>
 }
 
 export function registrySeed(): DeviceRegistry {
-  return { devices: new Map(), controllers: new Map() }
+  return { devices: new Map(), controllers: new Map(), leaves: new Map() }
 }
 
 export function isDeviceValue(value: unknown): value is DeviceValue {
   if (value == null || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
+  if (v.op === 'leave' || v.op === 'left') return isLeaveValue(value)
   if (
     v.op !== 'register' &&
     v.op !== 'add' &&
@@ -242,8 +257,10 @@ export function isDeviceValue(value: unknown): value is DeviceValue {
 }
 
 export function isLifecycleDeviceValue(value: DeviceValue): boolean {
-  if (!isDeviceValue(value)) return false
+  if (!isDeviceValue(value) || ('leave' in value && value.op !== 'left')) return false
   return (
+    value.op === 'leave' ||
+    value.op === 'left' ||
     value.op === 'beacon' ||
     value.op === 'clock' ||
     value.op === 'log' ||
@@ -260,6 +277,7 @@ export type RegistryApplyParams = {
   verified: VerifiedLedgerEntry<DeviceValue>
   state: DeviceRegistry
   controllerID?: string
+  entryID?: string
   options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
@@ -268,6 +286,7 @@ export async function registryApply({
   verified,
   state,
   controllerID,
+  entryID,
   options,
 }: RegistryApplyParams): Promise<DeviceRegistry> {
   options = {
@@ -276,6 +295,15 @@ export async function registryApply({
   }
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
+  if (value.op === 'leave' || value.op === 'left') {
+    if (controllerID == null) throw new LeaveEntryError('controller-required')
+    if (entryID == null || !isLeaveValue(value)) throw new LeaveEntryError('malformed')
+    return applyLeaveEntry({
+      registry: state,
+      verified: { ...verified, entry: { ...verified.entry, value } },
+      entryID,
+    })
+  }
   const devices = new Map(state.devices)
   const controllers = new Map(state.controllers)
   const existing = devices.get(subject)
@@ -288,6 +316,8 @@ export async function registryApply({
       value.op === 'seed')
   ) {
     const controller = normalizeDID(controllerID)
+    if (await isRemovedManager({ registry: state, controller, did: verified.issuer, ...options }))
+      throw new RevokeProofError('effects-mismatch')
     const previous = controllers.get(controller) ?? controllerProjection()
     if (value.op === 'clock') {
       if (value.attest === true) {
@@ -401,13 +431,13 @@ export async function registryApply({
         if (index != null) devices.set(did, { ...held, proofRef: { chainIndex: index } })
       }
     }
-    return { devices, controllers }
+    return { devices, controllers, leaves: state.leaves }
   }
   switch (value.op) {
     case 'register':
     case 'add': {
       if (existing?.status === 'revoked' && !isResetOnly(existing)) {
-        return { devices, controllers }
+        return { devices, controllers, leaves: state.leaves }
       }
       const controller = normalizeDID(value.controller as string)
       devices.set(subject, {
@@ -419,26 +449,26 @@ export async function registryApply({
             ? { label: existing.label }
             : {}),
       })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
     case 'revoke': {
-      if (existing == null) return { devices, controllers }
+      if (existing == null) return { devices, controllers, leaves: state.leaves }
       const { reason: _reason, ...terminal } = existing
       devices.set(subject, { ...terminal, status: 'revoked' })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
     case 'reset':
     case 'clock':
     case 'log':
     case 'seed':
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     case 'label': {
-      if (existing == null) return { devices, controllers }
+      if (existing == null) return { devices, controllers, leaves: state.leaves }
       devices.set(subject, {
         ...existing,
         ...(value.label !== undefined ? { label: value.label } : {}),
       })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
     case 'beacon': {
       const previous = controllers.get(subject) ?? controllerProjection()
@@ -446,7 +476,7 @@ export async function registryApply({
         ...previous,
         beacon: { logLength: value.logLength as number, headDigest: value.headDigest as string },
       })
-      return { devices, controllers }
+      return { devices, controllers, leaves: state.leaves }
     }
   }
 }
@@ -468,6 +498,11 @@ export async function mayReadmitResetDevice({
 }: MayReadmitResetDeviceParams): Promise<boolean> {
   const record = registry.devices.get(normalizeDID(parsed.id))
   const binding = parsed.controller
+  if (
+    binding != null &&
+    (await isRemovedManager({ registry, controller: binding.id, did: parsed.id, ...options }))
+  )
+    return false
   if (
     record == null ||
     !isResetOnly(record) ||
@@ -557,6 +592,10 @@ export async function assertRetainsKnownEffects({
   candidate,
   ...options
 }: AssertRetainsKnownEffectsParams): Promise<void> {
+  for (const [entryID, record] of known.leaves) {
+    if (record.closed && candidate.leaves.get(entryID)?.closed === false)
+      throw new RecoveryKnowledgeError('leave')
+  }
   options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   const held = known.controllers.get(did)
@@ -601,7 +640,19 @@ export async function assertRetainsKnownEffects({
   const resetPast = (generation: number): boolean =>
     after?.ok === true && after.head.gen > generation && (offered?.genFloor ?? 0) > generation
   for (const [add, member] of held?.removedMembers ?? []) {
-    if (!offered?.removedMembers.has(add) && !resetPast(member.gen))
+    if (
+      !offered?.removedMembers.has(add) &&
+      !(
+        after?.ok &&
+        [...after.head.members].some(
+          ([entryID, effective]) =>
+            effective.effective &&
+            normalizeDID(effective.did) === normalizeDID(member.did) &&
+            !held?.removedMembers.has(entryID) &&
+            !offered?.removedMembers.has(entryID),
+        )
+      )
+    )
       throw new RecoveryKnowledgeError('removal')
   }
   if (before?.ok) {
@@ -658,6 +709,7 @@ export async function registryForLog({
   })
   return {
     devices,
+    leaves: new Map(),
     controllers: new Map([[normalizeDID(controller), projection]]),
   }
 }
@@ -730,6 +782,7 @@ export type FoldControlParams = {
   anchor: GroupAnchor
   groupID: string
   onDrop?: (drop: FoldDrop) => void
+  onEntry?: (entry: FoldInput & { registry: DeviceRegistry }) => Promise<void>
 } & ControllerHeadResolutionOptions &
   CryptoOptions &
   YieldOptions
@@ -747,6 +800,7 @@ export async function foldControl({
   anchor,
   groupID,
   onDrop,
+  onEntry,
   ...options
 }: FoldControlParams): Promise<FoldControlResult> {
   options.controllerHeadCache ??= createControllerHeadCache()
@@ -754,10 +808,26 @@ export async function foldControl({
   let registry = registrySeed()
   let hub: HubValue | null = null
   const removed = new Set<string>()
+  const seen = new Set<string>()
   for (const [position, { verified, entryID }] of entries.entries()) {
     const { entry, issuer } = verified
+    if (
+      anchor.controller != null &&
+      (entry.type === HUB_ENTRY_TYPE ||
+        (entry.type === DEVICE_ENTRY_TYPE && (entry.value as DeviceValue)?.op === 'leave'))
+    ) {
+      if (seen.has(entryID)) continue
+      seen.add(entryID)
+    }
     if (entry.groupID !== groupID) {
       onDrop?.({ entryID, type: entry.type, reason: `cross-group entry for '${groupID}'` })
+      continue
+    }
+    if (
+      anchor.controller != null &&
+      (await isRemovedManager({ registry, controller: anchor.controller, did: issuer, ...options }))
+    ) {
+      onDrop?.({ entryID, type: entry.type, reason: 'member-removed' })
       continue
     }
     const auth = authority({ registry, issuer })
@@ -766,6 +836,7 @@ export async function foldControl({
       onDrop?.({ entryID, type: entry.type, reason: rule.reason })
       continue
     }
+    if (entry.type !== HUB_ENTRY_TYPE) await onEntry?.({ verified, entryID, registry })
     if (entry.type === REMOVAL_ENTRY_TYPE) {
       removed.add(normalizeDID(entry.subject))
       continue
@@ -789,6 +860,7 @@ export async function foldControl({
           tokens,
           verified: { issuer, entry: { ...entry, value: entry.value } },
           state: registry,
+          entryID,
           controllerID: anchor.controller,
           options,
         })
@@ -797,19 +869,28 @@ export async function foldControl({
       }
       continue
     }
-    if (
-      anchor.controller != null ||
-      (entry.type !== ROLE_ENTRY_TYPE && entry.type !== HUB_ENTRY_TYPE)
-    ) {
+    if (entry.type === HUB_ENTRY_TYPE) {
+      const checked = await checkHubEntry({
+        anchor,
+        roster,
+        registry,
+        removed,
+        verified,
+        ...options,
+      })
+      if (!checked.ok) {
+        onDrop?.({ entryID, type: entry.type, reason: checked.reason })
+        continue
+      }
+      await onEntry?.({ verified, entryID, registry })
+      hub = checked.hub
+      continue
+    }
+    if (anchor.controller != null || entry.type !== ROLE_ENTRY_TYPE) {
       onDrop?.({ entryID, type: entry.type, reason: `unrelated type '${entry.type}'` })
       continue
     }
-    const hubEntry = entry.type === HUB_ENTRY_TYPE ? readHubEntry(entry) : undefined
-    if (hubEntry?.ok === false) {
-      onDrop?.({ entryID, type: entry.type, reason: hubEntry.reason })
-      continue
-    }
-    if (hubEntry == null && entry.value !== 'admin' && entry.value !== 'member') {
+    if (entry.value !== 'admin' && entry.value !== 'member') {
       onDrop?.({ entryID, type: entry.type, reason: 'invalid role value' })
       continue
     }
@@ -819,10 +900,6 @@ export async function foldControl({
         type: entry.type,
         reason: `authority '${auth}' of issuer '${normalizeDID(issuer)}' is not admin`,
       })
-      continue
-    }
-    if (hubEntry != null) {
-      hub = hubEntry.hub
       continue
     }
     const next = roleReducer.apply({

@@ -20,7 +20,7 @@ import {
 } from '../src/recovery-record.js'
 import { rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { sealMemoryRecoveryVerdict } from './fixtures/memory-group-mls.js'
+import { createMemoryGroupMLS, sealMemoryRecoveryVerdict } from './fixtures/memory-group-mls.js'
 import {
   buildLedgerCommit,
   type MakeMLSPeerOptions,
@@ -527,7 +527,10 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
   test('an equal-epoch restore on another lineage is not taken as adopted', async () => {
     const { s } = await crashAfterAdoption()
     const { restartedAlice } = await restartAlice(s, {
-      mls: s.alice.mls.restart({ lineage: 'other', onAdvance: (e) => s.alice.crypto.setEpoch(e) }),
+      mls: createMemoryGroupMLS({
+        restore: { ...s.alice.mls.snapshot(), lineage: 'other', recoveryReceipts: [] },
+        onAdvance: (e) => s.alice.crypto.setEpoch(e),
+      }),
     })
     await restartedAlice.peer.replay()
     expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
@@ -659,7 +662,10 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     if (record.position == null) throw new Error('Missing published position')
     s.hub.trim(s.topicID, `${record.position}z`)
     const { restartedAlice } = await restartAlice(s, {
-      mls: s.alice.mls.restart({ lineage: 'other', onAdvance: (e) => s.alice.crypto.setEpoch(e) }),
+      mls: createMemoryGroupMLS({
+        restore: { ...s.alice.mls.snapshot(), lineage: 'other', recoveryReceipts: [] },
+        onAdvance: (e) => s.alice.crypto.setEpoch(e),
+      }),
     })
     await restartedAlice.peer.replay()
     expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
@@ -1083,7 +1089,9 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       position,
     })
     const { restartedAlice, strands } = await restartAlice(s, {
-      mls: s.alice.mls.restart({ lineage: 'other' }),
+      mls: createMemoryGroupMLS({
+        restore: { ...s.alice.mls.snapshot(), lineage: 'other', recoveryReceipts: [] },
+      }),
     })
     const before = frames(s).length
     await restartedAlice.peer.replay()

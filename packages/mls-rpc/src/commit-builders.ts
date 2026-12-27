@@ -217,7 +217,7 @@ export async function publishLeafRenewal(params: PublishLeafRenewalParams): Prom
           commit: result.commitMessage,
           tokens: result.carriedTokens,
           bodies: result.bodies,
-          kind: 'ledger',
+          kind: 'renew',
           journal,
           onAccepted: async () => {
             if (options.adopt != null) await options.adopt({ result, journal })

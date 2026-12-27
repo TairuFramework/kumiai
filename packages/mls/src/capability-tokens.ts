@@ -44,8 +44,9 @@ export function tokenClosure({ digest, lookup }: TokenClosureParams): Array<stri
   let claims: unknown
   try {
     claims = b64uToJSON(payload)
-  } catch (cause) {
-    throw new LeafBindingError('capability-invalid', { cause })
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the input.
+    throw new LeafBindingError('capability-invalid')
   }
   if (claims === null || typeof claims !== 'object' || Array.isArray(claims)) {
     throw new LeafBindingError('capability-invalid')
@@ -104,8 +105,9 @@ export function decodeCapabilityTokens(data: Uint8Array): Array<string> {
   let value: unknown
   try {
     value = JSON.parse(new TextDecoder().decode(data))
-  } catch (cause) {
-    throw new LeafBindingError('capability-invalid', { cause })
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the input.
+    throw new LeafBindingError('capability-invalid')
   }
   if (!Array.isArray(value) || !value.every((token) => typeof token === 'string'))
     throw new LeafBindingError('capability-invalid')

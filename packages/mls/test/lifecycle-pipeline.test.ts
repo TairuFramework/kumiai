@@ -38,6 +38,7 @@ import {
 import { publishControllerLog, renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
 import { readLedgerHead } from '../src/head.js'
 import { HISTORY_HORIZON, historySize } from '../src/history.js'
+import { requestLeave } from '../src/leaving.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import {
   isLapsed,
@@ -71,7 +72,8 @@ import {
   publicPackageBytes,
   treeSnapshot,
 } from './fixtures/engine.js'
-import { controllerSeed } from './fixtures/lifecycle-ledger.js'
+import { leaveWorld } from './fixtures/leaving.js'
+import { controllerSeed, publish } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
   belowGateWelcome,
@@ -967,13 +969,25 @@ describe('lifetime and admission boundaries', () => {
   })
 
   test('entry refuses a revoked subject even when its leaf is floating in a standard group', async () => {
-    const { group } = await pipelineGroup({ standard: true })
+    const { group, identity: admin } = await pipelineGroup({ standard: true })
     const identity = await agent(61)
     const bundle = await rawAdd({ group, identity })
-    ;(group.registry.devices as Map<string, { status: 'revoked'; controller: string }>).set(
-      identity.id,
-      { status: 'revoked', controller: controllerID },
-    )
+    const tokens = []
+    for (const op of ['register', 'revoke']) {
+      tokens.push(
+        await signLedgerEntry({
+          identity: admin,
+          entry: {
+            type: DEVICE_ENTRY_TYPE,
+            groupID: group.groupID,
+            subject: identity.id,
+            value: { op, controller: controllerID },
+          },
+        }),
+      )
+    }
+    await group.applyLedgerEntries(tokens)
+    expect(group.registry.devices.get(identity.id)?.status).toBe('revoked')
     await expect(
       group.processMessage({
         resolveCarriedTokens: async () => fixtureCarriedTokens(bundle.message),
@@ -1709,3 +1723,42 @@ test('registryAt caches distinct authenticated heads and recomputes the evicted 
   expect(recomputed).toEqual(projections[0])
   expect(await registryAt({ group, head: firstHead })).toBe(recomputed)
 }, 120_000)
+
+test('left companions preserve exact proof removal effects on receivers', async () => {
+  const f = await leaveWorld()
+  const bob = f.receivers[0]
+  const carol = f.receivers[1]
+  if (bob == null || carol == null) throw new Error('Missing members')
+  const wish = await requestLeave({ group: bob, identity: f.bob })
+  if (wish == null) throw new Error('Missing wish')
+  publish(f.tokens, wish.newGroup.ledgerTokens)
+  await f.group.processMessage({ message: wish.commitMessage })
+  await carol.processMessage({ message: wish.commitMessage })
+  const denied = await revokeChain({
+    seed: controllerSeed,
+    profile: 0,
+    did: controllerID,
+    chain: [inception],
+    subject: f.bob.id,
+  })
+  const built = await revokeWithProof({
+    group: f.group,
+    identity: f.identity,
+    deny: [f.bob.id],
+    log: asControllerLog([inception, denied]),
+  })
+  if (built.status !== 'built') throw new Error('Missing proof')
+  const tokens = built.result.newGroup.ledgerTokens.slice(f.group.ledgerTokens.length)
+  publish(f.tokens, tokens)
+  const targets = [f.bob.id, f.carol.id].map((id) => {
+    const removed = f.group.findMemberLeafIndex(id)
+    if (removed == null) throw new Error('Missing target')
+    return { proposalType: defaultProposalTypes.remove, remove: { removed } }
+  })
+  const raw = await rawCommit({ group: f.group, tokens, proposals: targets })
+  await expect(
+    carol.processMessage({ message: encode(mlsMessageEncoder, raw.commit) }),
+  ).rejects.toMatchObject({ cause: { detail: 'removes-mismatch' } })
+  await carol.processMessage({ message: built.result.commitMessage })
+  expect([...carol.registry.leaves.values()]).toEqual([{ did: f.bob.id, closed: true }])
+})

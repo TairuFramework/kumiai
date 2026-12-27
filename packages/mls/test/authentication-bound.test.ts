@@ -79,6 +79,7 @@ type ValidateParams = {
 
 const validate = ({ identity, key, denySet }: ValidateParams) =>
   createDIDAuthenticationService({
+    directGrantsOnly: () => false,
     resolveControllerChain: fixtureResolveControllerChain,
     tokens: fixtureLookup,
     ...(denySet ? { deviceDenySet: denySet } : undefined),
@@ -219,13 +220,18 @@ describe('offline leaf credential verification', () => {
     try {
       expect(
         await createDIDAuthenticationService({
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
         }).validateCredential(credential, f.device.writeKey.publicKey),
       ).toBe(false)
       await expect(
         verifyLeafCredential({
-          deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+          deps: {
+            directGrantsOnly: () => false,
+            resolveControllerChain: fixtureResolveControllerChain,
+            tokens: fixtureLookup,
+          },
           credential,
           signaturePublicKey: f.device.writeKey.publicKey,
         }),
@@ -304,7 +310,11 @@ describe('offline leaf credential verification', () => {
       identity: new TextEncoder().encode(JSON.stringify(parsed)),
     }
     const error = await verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential,
       signaturePublicKey: f.device.writeKey.publicKey,
     }).catch((error: unknown) => error)
@@ -312,6 +322,7 @@ describe('offline leaf credential verification', () => {
     expect(error).toMatchObject({ detail: 'controller-mismatch' })
     expect(
       await createDIDAuthenticationService({
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
       }).validateCredential(credential, f.device.writeKey.publicKey),
@@ -323,13 +334,18 @@ describe('offline leaf credential verification', () => {
     resolverCalls.dids.length = 0
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: f.credential(),
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
     ).resolves.toBeUndefined()
     expect(
       await createDIDAuthenticationService({
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
       }).validateCredential(f.credential(), f.device.writeKey.publicKey),
@@ -348,7 +364,11 @@ describe('offline leaf credential verification', () => {
     const f = await leafCapabilityFixture(options)
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: f.credential(),
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
@@ -357,6 +377,7 @@ describe('offline leaf credential verification', () => {
     })
     expect(
       await createDIDAuthenticationService({
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
       }).validateCredential(f.credential(), f.device.writeKey.publicKey),
@@ -375,7 +396,11 @@ describe('offline leaf credential verification', () => {
     })
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: f.credential(`${token.data}.${token.signature}`, f.trusted.id),
         signaturePublicKey: f.trusted.writeKey.publicKey,
       }),
@@ -385,6 +410,7 @@ describe('offline leaf credential verification', () => {
   test('rejects a group-denied trusted issuer', async () => {
     const f = await leafCapabilityFixture()
     const deps = {
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       deviceDenySet: () => new Set([f.trusted.id]),
@@ -413,6 +439,7 @@ describe('offline leaf credential verification', () => {
       ),
     }
     const deps = {
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       deviceDenySet: () => new Set([f.device.id]),
@@ -452,6 +479,7 @@ describe('offline leaf credential verification', () => {
       const a = await Promise.all(
         credentials.map((credential) =>
           createDIDAuthenticationService({
+            directGrantsOnly: () => false,
             resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
           }).validateCredential(credential, f.device.writeKey.publicKey),
@@ -461,6 +489,7 @@ describe('offline leaf credential verification', () => {
       const b = await Promise.all(
         credentials.map((credential) =>
           createDIDAuthenticationService({
+            directGrantsOnly: () => false,
             resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
           }).validateCredential(credential, f.device.writeKey.publicKey),
@@ -474,7 +503,11 @@ describe('offline leaf credential verification', () => {
       for (const credential of credentials)
         await expect(
           verifyLeafCredential({
-            deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+            deps: {
+              directGrantsOnly: () => false,
+              resolveControllerChain: fixtureResolveControllerChain,
+              tokens: fixtureLookup,
+            },
             credential,
             signaturePublicKey: f.device.writeKey.publicKey,
           }),
@@ -497,13 +530,18 @@ describe('offline leaf credential verification', () => {
     const f = await leafCapabilityFixture({ child })
     expect(
       await createDIDAuthenticationService({
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
       }).validateCredential(f.credential(), f.device.writeKey.publicKey),
     ).toBe(false)
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential: f.credential(),
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
@@ -521,13 +559,18 @@ describe('offline leaf credential verification', () => {
       const credential = f.credential(f.rawChild(payload))
       expect(
         await createDIDAuthenticationService({
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
         }).validateCredential(credential, f.device.writeKey.publicKey),
       ).toBe(false)
       await expect(
         verifyLeafCredential({
-          deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+          deps: {
+            directGrantsOnly: () => false,
+            resolveControllerChain: fixtureResolveControllerChain,
+            tokens: fixtureLookup,
+          },
           credential,
           signaturePublicKey: f.device.writeKey.publicKey,
         }),
@@ -540,6 +583,7 @@ describe('offline leaf credential verification', () => {
     let leafLifetime = 1000
     let trustedGrantLifetime = 9000
     const deps = {
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       leafLifetime: () => leafLifetime,
@@ -578,7 +622,11 @@ test('rejects a forged signature claiming the trusted issuer', async () => {
   )
   await expect(
     verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential: f.credential(raw),
       signaturePublicKey: f.device.writeKey.publicKey,
     }),
@@ -587,6 +635,7 @@ test('rejects a forged signature claiming the trusted issuer', async () => {
   })
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     }).validateCredential(f.credential(raw), f.device.writeKey.publicKey),
@@ -612,13 +661,18 @@ test('authenticates the parent even when the child issuer equals the subject', a
   )
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     }).validateCredential(f.credential(raw), f.device.writeKey.publicKey),
   ).toBe(false)
   await expect(
     verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential: f.credential(raw),
       signaturePublicKey: f.device.writeKey.publicKey,
     }),
@@ -638,6 +692,7 @@ test.each([
   const f = await leafCapabilityFixture({ parent })
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
     }).validateCredential(f.credential(), f.device.writeKey.publicKey),
@@ -664,7 +719,11 @@ test('the embedded controller head cannot deny a trusted issuer on its own', asy
   }
   await expect(
     verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential: extended,
       signaturePublicKey: f.device.writeKey.publicKey,
     }),
@@ -674,6 +733,7 @@ test('the embedded controller head cannot deny a trusted issuer on its own', asy
       credential: extended,
       signaturePublicKey: f.device.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         deviceDenySet: () => new Set([f.trusted.id]),
@@ -714,7 +774,11 @@ test('verifies direct and delegated grants under a rotated historical authority 
     }
     await expect(
       verifyLeafCredential({
-        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+        deps: {
+          directGrantsOnly: () => false,
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+        },
         credential,
         signaturePublicKey: f.device.writeKey.publicKey,
       }),
@@ -728,7 +792,11 @@ test.each([{ act: 'manage' }, { aud: 'did:key:wrong-audience' }, { cnf: { kid: '
     const fixture = await leafCapabilityFixture({ child })
     const { rejectionReason } = await import('../src/lifecycle.js')
     const error = await verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential: fixture.credential(),
       signaturePublicKey: fixture.device.writeKey.publicKey,
     }).catch((error: unknown) => error)
@@ -744,7 +812,11 @@ test('a bad capability signature requires a new binding', async () => {
   )
   const { rejectionReason } = await import('../src/lifecycle.js')
   const error = await verifyLeafCredential({
-    deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+    deps: {
+      directGrantsOnly: () => false,
+      resolveControllerChain: fixtureResolveControllerChain,
+      tokens: fixtureLookup,
+    },
     credential: fixture.credential(corrupted),
     signaturePublicKey: fixture.device.writeKey.publicKey,
   }).catch((error: unknown) => error)
@@ -806,6 +878,7 @@ async function memberLeafFixture() {
       }),
       signaturePublicKey: f.device.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => context,
@@ -832,6 +905,7 @@ test('direct mbr leaf capability authenticates', async () => {
   await expect(f.verify()).resolves.toBeUndefined()
   expect(
     await createDIDAuthenticationService({
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       judging: () => f.judging,
@@ -905,6 +979,7 @@ test('admission refuses a removed member root whose own evidence still verifies'
         credential,
         signaturePublicKey: f.f.device.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: f.removed, stage: 'full', mode }),
@@ -917,6 +992,7 @@ test('admission refuses a removed member root whose own evidence still verifies'
       credential,
       signaturePublicKey: f.f.device.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: f.removed, stage: 'full', mode: 'admit' }),
@@ -954,6 +1030,7 @@ test('structural stage accepts an mbr leaf without a registry and refuses a tamp
       credential: f.credential,
       signaturePublicKey: f.f.device.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => judging,
@@ -1011,7 +1088,11 @@ test('a parent active at leaf issuance may start after its own issuance', async 
   const f = await leafCapabilityFixture({ parent: { nbf: 2000 } })
   await expect(
     verifyLeafCredential({
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: fixtureLookup,
+      },
       credential: f.credential(),
       signaturePublicKey: f.device.writeKey.publicKey,
     }),
@@ -1088,6 +1169,7 @@ test.each(['retain', 'rejudge'] as const)(
         credential: f.credential,
         signaturePublicKey: leaf.leafKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => f.judging,
@@ -1099,6 +1181,7 @@ test.each(['retain', 'rejudge'] as const)(
         credential: f.credential,
         signaturePublicKey: leaf.leafKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: after, stage: 'full', mode }),
@@ -1153,6 +1236,7 @@ test.each(['retain', 'rejudge'] as const)(
         credential: makeMLSCredential({ identity: await agent(41), controller: binding }),
         signaturePublicKey: f.f.device.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: f.removed, stage: 'full', mode }),
@@ -1190,6 +1274,7 @@ test('authentication refuses a saturated recorded log with a caller-provided den
       }),
       signaturePublicKey: f.f.device.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         crypto: createNapiCrypto(),
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
@@ -1222,6 +1307,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
         credential: f.credential,
         signaturePublicKey: f.f.device.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: holder.judging,
@@ -1290,6 +1376,7 @@ test.each(['retain', 'rejudge'] as const)(
           }),
           signaturePublicKey: f.f.device.writeKey.publicKey,
           deps: {
+            directGrantsOnly: () => false,
             resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
             judging: () => ({ registry: f.removed, stage: 'full', mode }),
@@ -1349,6 +1436,7 @@ async function membershipFixture() {
       credential: makeMLSCredential({ identity: f.member.identity, controller: candidate }),
       signaturePublicKey: f.member.identity.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => judging,
@@ -1365,6 +1453,7 @@ test('membership leaf authenticates when the signature key equals the pin', asyn
       credential: makeMLSCredential({ identity: f.member.identity, controller: f.binding }),
       signaturePublicKey: f.other.identity.writeKey.publicKey,
       deps: {
+        directGrantsOnly: () => false,
         resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => f.judging,
@@ -1392,6 +1481,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
         credential: makeMLSCredential({ identity: f.other.identity, controller: f.binding }),
         signaturePublicKey: f.other.identity.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: f.removed, stage: 'full', mode }),
@@ -1448,6 +1538,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
     }
     const credential = makeMLSCredential({ identity: member, controller: binding })
     const deps = {
+      directGrantsOnly: () => false,
       resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       judging: (): JudgingContext => ({ registry, stage: 'full', mode }),
@@ -1531,6 +1622,7 @@ test.each(['retain', 'rejudge'] as const)(
         credential,
         signaturePublicKey: f.member.identity.writeKey.publicKey,
         deps: {
+          directGrantsOnly: () => false,
           resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => judging,
@@ -1561,7 +1653,11 @@ test('delegated leaf resolves distinct parent and holder grants by digest', asyn
     verifyLeafCredential({
       credential,
       signaturePublicKey: f.device.writeKey.publicKey,
-      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: () => tokens },
+      deps: {
+        directGrantsOnly: () => false,
+        resolveControllerChain: fixtureResolveControllerChain,
+        tokens: () => tokens,
+      },
     })
   await expect(verify(lookup)).resolves.toBeUndefined()
   const held = new Map(lookup.held)

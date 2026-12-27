@@ -1,14 +1,19 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { deriveBoundTopicID, deriveChainID } from '@kumiai/hub-chain'
 import {
   commitInvite,
   commitLedgerEntries,
+  confirmationTag,
   createGroup,
   createInvite,
   createKeyPackageBundle,
   encodeGroupAnchor,
+  exportGroupInfo,
   GroupHandle,
+  joinGroupExternal,
   processWelcome,
+  readHubAnchorKeys,
   removeMember,
   restoreGroupState,
   serializeGroupState,
@@ -16,23 +21,33 @@ import {
 } from '@kumiai/mls'
 import {
   buildLedgerCommit,
+  createGroupMLS,
   createLedgerEntrySlot,
+  createRotationSigner,
   GroupHandleConflictError,
   type GroupHandleRegistry,
+  type RecoveryPolicy,
+  simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { recoveryIdentity } from '@kumiai/rpc'
+import { toB64U } from '@sozai/codec'
 import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { AnchorMismatchError, HubStoreMismatchError } from '../src/errors.js'
-import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
+import {
+  createDeviceGroupRegistry,
+  type DeviceGroupRegistry,
+  type StateChange,
+} from '../src/group-registry.js'
 import type { GroupRecord } from '../src/records.js'
 import type { DeviceStorage } from '../src/storage.js'
 import { type CommitFault, createUnconfirmedStorage } from './fixtures/unconfirmed-storage.js'
 
-async function fixture(anchored = false) {
+async function fixture(anchored = false, size = 0) {
   const unconfirmed = createUnconfirmedStorage(await createMemoryDeviceWorld().open())
   const hubKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x
   if (hubKey == null) throw new Error('Missing hub public key')
@@ -46,7 +61,7 @@ async function fixture(anchored = false) {
           },
         }
       : {},
-  )(0, 'registry-hooks')
+  )(size, 'registry-hooks')
   const { storage } = unconfirmed
   const group = real.committer.handle
   const record: GroupRecord = {
@@ -131,6 +146,7 @@ async function fixture(anchored = false) {
     real,
     storage,
     failCommit: unconfirmed.failCommit,
+    faultReached: unconfirmed.faultReached,
     group,
     candidate,
     pending,
@@ -147,11 +163,39 @@ async function fixture(anchored = false) {
   }
 }
 
+async function refuseCommit(
+  storage: Awaited<ReturnType<typeof fixture>>['storage'],
+  group: GroupHandle,
+) {
+  const { commitJournal } = await storage.group(storage.base, group.groupID)
+  await commitJournal.put({
+    publishID: 'refused',
+    kind: 'ledger',
+    commit: new Uint8Array([6]),
+    expectedHead: null,
+    epoch: Number(group.epoch),
+    tokens: [],
+    bodies: [],
+    journal: new Uint8Array([7]),
+  })
+  await commitJournal.clear({ publishID: 'refused', outcome: 'refused' })
+  return () => commitJournal.listRefused()
+}
+
+test('a recovery at the same epoch forgets the refused commits', async () => {
+  const f = await fixture()
+  const refused = await refuseCommit(f.storage, f.group)
+  await f.device.access(f.group.groupID).replace({ next: f.group.clone(), guard: async () => {} })
+  expect(await refused()).toEqual([])
+  await f.device.registry.dispose()
+})
+
 for (const cause of ['ownCommit', 'recovery'] as const) {
   test(`${cause} installs atomically, rolls back a throwing hook, and retries once`, async () => {
     const f = await fixture()
     const before = await f.device.snapshot(f.group.groupID)
     f.refuse(true)
+    const refused = await refuseCommit(f.storage, f.group)
     const install = () =>
       cause === 'ownCommit'
         ? f.pending.onAccepted()
@@ -161,6 +205,7 @@ for (const cause of ['ownCommit', 'recovery'] as const) {
           })
     await expect(install()).rejects.toThrow('hook refused')
     expect(await f.device.snapshot(f.group.groupID)).toEqual(before)
+    expect(await refused()).toHaveLength(1)
     const row = await (await f.storage.store(f.storage.base)).get(f.group.groupID)
     expect(row?.deleted === false && row.serialized.epoch).toBe(before.epoch)
     expect(
@@ -170,6 +215,7 @@ for (const cause of ['ownCommit', 'recovery'] as const) {
     ).toBeNull()
     f.refuse(false)
     await install()
+    expect(await refused()).toEqual([])
     expect(f.effects).toEqual([cause])
     expect(f.changes[0]?.before).toEqual(before)
     expect(f.changes[0]?.after.epoch).toBe(Number(f.candidate.epoch))
@@ -178,6 +224,49 @@ for (const cause of ['ownCommit', 'recovery'] as const) {
     await f.device.registry.dispose()
   })
 }
+
+test('installing a sibling settles kept refused duties atomically and preserves other duties', async () => {
+  const f = await fixture(true)
+  const anchor = readHubAnchorKeys(f.group.anchor)
+  if (anchor == null) throw new Error('Missing anchor')
+  const signed = await createRotationSigner({ parent: f.group, child: f.candidate }).signRotation({
+    chainID: deriveChainID(anchor.genesisKey),
+    committerDID: f.real.committer.identity.id,
+    commitTopic: deriveBoundTopicID({
+      chainID: deriveChainID(anchor.genesisKey),
+      tag: toB64U(crypto.getRandomValues(new Uint8Array(32))),
+    }),
+    expectedHead: null,
+    publishID: 'refused',
+  })
+  const duty = {
+    publishID: 'refused',
+    audience: f.real.committer.identity.id,
+    parentNodeID: toB64U(signed.parent),
+    childNodeID: toB64U(signed.child),
+    parentEpoch: Number(f.group.epoch),
+    signerKey: null,
+    signerIndex: 0,
+    handover: null,
+  }
+  const { adoptionObligations } = await f.storage.group(f.storage.base, f.group.groupID)
+  const other = { ...duty, publishID: 'other' }
+  await adoptionObligations.put(duty)
+  await adoptionObligations.put(other)
+  const refused = await refuseCommit(f.storage, f.group)
+  try {
+    f.refuse(true)
+    await expect(f.pending.onAccepted()).rejects.toThrow('hook refused')
+    expect(await refused()).toHaveLength(1)
+    expect(await adoptionObligations.list()).toEqual([duty, other])
+    f.refuse(false)
+    await f.pending.onAccepted()
+    expect(await refused()).toEqual([])
+    expect(await adoptionObligations.list()).toEqual([other])
+  } finally {
+    await f.device.registry.dispose()
+  }
+})
 
 test('journal adoption verifies exact bytes, records the installed marker, and skips repeats', async () => {
   const f = await fixture()
@@ -461,6 +550,7 @@ for (const refuse of [false, true]) {
       tokens: [token],
     })
     const before = await device.snapshot(group.groupID)
+    const refused = await refuseCommit(storage, group)
     const install = () =>
       device
         .access(group.groupID, { resolveLedgerEntries: async () => [token] })
@@ -475,9 +565,11 @@ for (const refuse of [false, true]) {
       await expect(install()).rejects.toThrow('hook refused')
       expect(await device.snapshot(group.groupID)).toEqual(before)
       expect(effects).toEqual([])
+      expect(await refused()).toHaveLength(1)
       rejectHook = false
     }
     await install()
+    expect(await refused()).toEqual([])
     expect(effects).toHaveLength(1)
     expect(effects[0]?.cause).toBe('remoteCommit')
     expect(effects[0]?.before).toEqual(before)
@@ -845,6 +937,7 @@ for (const fault of ['rolled back', 'applied'] satisfies Array<CommitFault>)
     const installed = Number(fault === 'applied' ? f.candidate.epoch : f.group.epoch)
     f.failCommit(fault, failure)
     await expect(f.pending.onAccepted()).rejects.toBe(failure)
+    expect(f.faultReached()).toBe(true)
     expect((await f.device.snapshot(groupID)).epoch).toBe(installed)
     expect(await f.device.registry.readHandle({ groupID, fn: ({ epoch }) => Number(epoch) })).toBe(
       installed,
@@ -863,6 +956,7 @@ test('a base save works after the cached state was dropped', async () => {
   const { groupID } = f.group
   f.failCommit('applied', new Error('closed'))
   await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+  expect(f.faultReached()).toBe(true)
   await f.device.registry.withHandleReplacing({
     groupID,
     fn: async (handle) => ({ result: undefined, updated: handle }),
@@ -899,6 +993,7 @@ test('work holding the old handle cannot replace a state whose commit was unconf
   await Promise.all([reading.promise, writing.promise])
   f.failCommit('applied', new Error('closed'))
   await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+  expect(f.faultReached()).toBe(true)
   read.resolve()
   write.resolve()
   expect(await reader).toBe(Number(f.group.epoch))
@@ -967,6 +1062,7 @@ test('a snapshot read while an unconfirmed state reloads is not kept', async () 
   })
   f.failCommit('applied', new Error('closed'))
   await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+  expect(f.faultReached()).toBe(true)
   const during = f.device.snapshot(groupID)
   resume.resolve()
   await Promise.all([sent, during])
@@ -983,6 +1079,7 @@ test.each(['unconfirmed', 'confirmed'])(
     const { registry } = f.device
     f.failCommit('rolled back', new Error('refused'))
     await expect(f.pending.onAccepted()).rejects.toThrow('refused')
+    expect(f.faultReached()).toBe(true)
     const read = registry.readHandle.bind(registry)
     const reading = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
@@ -1001,6 +1098,7 @@ test.each(['unconfirmed', 'confirmed'])(
     if (commit === 'unconfirmed') {
       f.failCommit('applied', new Error('closed'))
       await expect(f.pending.onAccepted()).rejects.toThrow('closed')
+      expect(f.faultReached()).toBe(true)
     } else await f.pending.onAccepted()
     resume.resolve()
     expect((await late).epoch).toBe(Number(f.group.epoch))
@@ -1023,8 +1121,405 @@ test('a send may wait for the transaction whose rejection reloads its group', as
   })
   f.failCommit('applied', new Error('closed'))
   await expect(f.pending.onAccepted().finally(rejected.resolve)).rejects.toThrow('closed')
+  expect(f.faultReached()).toBe(true)
   await sent
   await reload.mock.results[0]?.value.dropped
   expect((await f.device.snapshot(groupID)).epoch).toBe(Number(f.candidate.epoch))
   await registry.dispose()
+})
+
+const noGuard = async () => {}
+
+type EpochsOfParams<TScope> = {
+  group: GroupHandle
+  storage: DeviceStorage<TScope>
+  device: DeviceGroupRegistry<TScope>
+}
+
+async function epochsOf<TScope>(f: EpochsOfParams<TScope>) {
+  const { groupID } = f.group
+  const row = await (await f.storage.store(f.storage.base)).get(groupID)
+  return {
+    stored: row?.deleted === false ? row.serialized.epoch : null,
+    held: await f.device.registry.readHandle({ groupID, fn: (live) => Number(live.epoch) }),
+    snapshot: (await f.device.snapshot(groupID)).epoch,
+  }
+}
+
+const sameEpochs = (epoch: number) => ({ stored: epoch, held: epoch, snapshot: epoch })
+
+test('a precondition runs in the installing transaction, for its handle only', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const held = Number(f.group.epoch)
+  const precondition = vi.fn(async (tx: typeof f.storage.base, _next: GroupHandle) => {
+    expect(f.storage.isTransactionBound(tx)).toBe(true)
+    return false
+  })
+  access.withPrecondition(f.candidate, precondition)
+  await expect(access.replace({ next: f.candidate, guard: noGuard })).rejects.toMatchObject({
+    reason: 'GROUP_REPLACEMENT_REFUSED',
+  })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(precondition.mock.calls[0]?.[1]).toBe(f.candidate)
+  expect(await epochsOf(f)).toEqual(sameEpochs(held))
+  expect(f.effects).toEqual([])
+  await access.replace({ next: f.candidate.clone(), guard: noGuard })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await epochsOf(f)).toEqual(sameEpochs(held + 1))
+  expect(f.effects).toEqual(['recovery'])
+  await f.device.registry.dispose()
+})
+
+test("the host's own precondition and the added one must both pass", async () => {
+  const f = await fixture()
+  const calls: Array<string> = []
+  const passes = { host: false, added: true }
+  const access = f.device.access(f.group.groupID, {
+    precondition: () => async () => {
+      calls.push('host')
+      return passes.host
+    },
+  })
+  access.withPrecondition(f.candidate, async () => {
+    calls.push('added')
+    return passes.added
+  })
+  const replace = () =>
+    access.replace({
+      next: f.candidate,
+      guard: async () => {
+        calls.push('guard')
+      },
+    })
+  await expect(replace()).rejects.toThrow('refused')
+  expect(calls.splice(0)).toEqual(['guard', 'host'])
+  passes.host = true
+  passes.added = false
+  await expect(replace()).rejects.toThrow('refused')
+  expect(calls.splice(0)).toEqual(['guard', 'host', 'added'])
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.group.epoch)))
+  passes.added = true
+  await replace()
+  expect(calls).toEqual(['guard', 'host', 'added'])
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
+test('a throwing precondition changes nothing and surfaces its error', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const hubURL = 'https://precondition.example'
+  const failure = new Error('precondition failed')
+  let fail = true
+  access.withPrecondition(f.candidate, async (tx) => {
+    const { hubs } = await f.storage.device(tx)
+    await hubs.setServerDID({ hubURL, expected: null, serverDID: 'written' })
+    if (fail) throw failure
+    return true
+  })
+  const written = async () => (await f.storage.device(f.storage.base)).hubs.getServerDID(hubURL)
+  await expect(access.replace({ next: f.candidate, guard: noGuard })).rejects.toBe(failure)
+  expect(await written()).toBeNull()
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.group.epoch)))
+  expect(f.effects).toEqual([])
+  fail = false
+  await access.replace({ next: f.candidate, guard: noGuard })
+  expect(await written()).toBe('written')
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
+test('a handle behind the held one is refused and the precondition leaves no writes', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const behind = await access.read((live) => live.clone())
+  await access.replace({ next: f.candidate, guard: noGuard })
+  const hubURL = 'https://behind.example'
+  const precondition = vi.fn(async (tx: typeof f.storage.base) => {
+    const { hubs } = await f.storage.device(tx)
+    await hubs.setServerDID({ hubURL, expected: null, serverDID: 'written' })
+    return true
+  })
+  access.withPrecondition(behind, precondition)
+  await expect(access.replace({ next: behind, guard: noGuard })).rejects.toMatchObject({
+    reason: 'GROUP_REPLACEMENT_REFUSED',
+  })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await (await f.storage.device(f.storage.base)).hubs.getServerDID(hubURL)).toBeNull()
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
+test('releasing an older registration keeps the newer one', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const older = vi.fn(async () => true)
+  const newer = vi.fn(async () => false)
+  const releaseOlder = access.withPrecondition(f.candidate, older)
+  const releaseNewer = access.withPrecondition(f.candidate, newer)
+  releaseOlder()
+  releaseOlder()
+  await expect(access.replace({ next: f.candidate, guard: noGuard })).rejects.toThrow('refused')
+  expect(older).not.toHaveBeenCalled()
+  expect(newer).toHaveBeenCalledTimes(1)
+  releaseNewer()
+  await access.replace({ next: f.candidate, guard: noGuard })
+  expect(newer).toHaveBeenCalledTimes(1)
+  await f.device.registry.dispose()
+})
+
+test('a release during a replacement does not stop it, and the next one runs without it', async () => {
+  const f = await fixture()
+  const access = f.device.access(f.group.groupID)
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const precondition = vi.fn(async () => false)
+  const release = access.withPrecondition(f.candidate, precondition)
+  const replacing = access.replace({
+    next: f.candidate,
+    guard: async () => {
+      entered.resolve()
+      await resume.promise
+    },
+  })
+  await entered.promise
+  release()
+  resume.resolve()
+  await expect(replacing).rejects.toThrow('refused')
+  expect(precondition).toHaveBeenCalledTimes(1)
+  await access.replace({ next: f.candidate, guard: noGuard })
+  expect(precondition).toHaveBeenCalledTimes(1)
+  expect(await epochsOf(f)).toEqual(sameEpochs(Number(f.candidate.epoch)))
+  await f.device.registry.dispose()
+})
+
+test.each<CommitFault>(['applied', 'rolled back'])(
+  'an unknown commit outcome is readable after the rejection: %s',
+  async (fault) => {
+    const f = await fixture()
+    const access = f.device.access(f.group.groupID)
+    const failure = new Error('closed')
+    const reload = f.device.registry.reload.bind(f.device.registry)
+    let pending = 0
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const order: Array<string> = []
+    vi.spyOn(f.device.registry, 'reload').mockImplementation((groupID) => {
+      pending++
+      entered.resolve()
+      const dropped = resume.promise
+        .then(() => reload(groupID).dropped)
+        .then(() => {
+          order.push('reloaded')
+        })
+        .finally(() => pending--)
+      return { dropped }
+    })
+    access.withPrecondition(f.candidate, async () => true)
+    f.failCommit(fault, failure)
+    const replacing = access
+      .replace({ next: f.candidate, guard: noGuard })
+      .catch((error: unknown) => {
+        order.push('rejected')
+        throw error
+      })
+    const rejected = expect(replacing).rejects.toBe(failure)
+    await entered.promise
+    expect(pending).toBeGreaterThan(0)
+    resume.resolve()
+    await rejected
+    expect(f.faultReached()).toBe(true)
+    expect(order[0]).toBe('reloaded')
+    expect(order.at(-1)).toBe('rejected')
+    expect(pending).toBe(0)
+    expect(await epochsOf(f)).toEqual(
+      sameEpochs(Number(fault === 'applied' ? f.candidate.epoch : f.group.epoch)),
+    )
+    await f.device.registry.dispose()
+  },
+)
+
+test('the device access settles its replacement', async () => {
+  const f = await fixture()
+  expect(f.device.access(f.group.groupID).settlesReplace).toBe(true)
+  await f.device.registry.dispose()
+})
+
+test.each<CommitFault>(['applied', 'rolled back'])(
+  'receipt and refused commits stand or fall together: %s',
+  async (fault) => {
+    const f = await fixture(true)
+    const refused = await refuseCommit(f.storage, f.group)
+    const { adoptionObligations } = await f.storage.group(f.storage.base, f.group.groupID)
+    const duty = {
+      publishID: 'refused',
+      audience: f.real.committer.identity.id,
+      parentNodeID: toB64U(new Uint8Array(32).fill(1)),
+      childNodeID: toB64U(new Uint8Array(32).fill(2)),
+      parentEpoch: Number(f.group.epoch),
+      signerKey: null,
+      signerIndex: 0,
+      handover: null,
+    }
+    await adoptionObligations.put(duty)
+    const joined = await joinGroupExternal({
+      identity: f.real.committer.identity,
+      credential: f.group.credential,
+      groupInfo: (await exportGroupInfo({ group: f.group })).groupInfo,
+      now: Date.now,
+      resync: true,
+      ledgerEntries: f.group.ledgerTokens,
+    })
+    const receipt = joined.group.joinReceipt
+    const access = f.device.access(f.group.groupID)
+    const failure = new Error('receipt acknowledgement')
+    f.failCommit(fault, failure)
+    await expect(access.replace({ next: joined.group, guard: noGuard })).rejects.toBe(failure)
+    expect(f.faultReached()).toBe(true)
+    expect(await access.readCommitted?.((handle) => handle.recoveryReceipts)).toEqual(
+      fault === 'applied' ? [receipt] : [],
+    )
+    expect(await refused()).toHaveLength(fault === 'applied' ? 0 : 1)
+    expect(await adoptionObligations.list()).toEqual(fault === 'applied' ? [] : [duty])
+    await f.device.registry.dispose()
+  },
+)
+
+async function policyCandidate(
+  f: Awaited<ReturnType<typeof fixture>>,
+  policy: RecoveryPolicy<typeof f.storage.base>,
+) {
+  const member = f.real.members[0]
+  if (member == null) throw new Error('Missing helper')
+  let held = member.handle
+  const access = f.device.access(f.group.groupID)
+  const requester = createGroupMLS({
+    access,
+    identity: f.real.committer.identity,
+    entrySlot: f.real.committer.slot,
+    recoveryPolicy: policy,
+  })
+  const responder = createGroupMLS({
+    access: simpleHandleAccess({
+      handle: () => held,
+      adopt: (next) => {
+        held = next
+      },
+    }),
+    identity: member.identity,
+    entrySlot: member.slot,
+  })
+  const requestID = 'device-policy'
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+  const pending = await requester.applyRecovery({
+    sealed: await responder.sealGroupInfo(request),
+    requestID,
+  })
+  if (pending == null || 'renewalRequired' in pending) throw new Error('Missing recovery')
+  expect((await responder.processCommit({ commit: pending.commit, context: {} })).advanced).toBe(
+    true,
+  )
+  const commitDigest = toB64U(recoveryIdentity(pending.commit))
+  const position = '0'
+  const key = await pending.confirmationKey({ position, commitDigest })
+  const sealed = await responder.sealRecoveryVerdict({
+    request,
+    verdict: {
+      groupID: f.group.groupID,
+      requestID,
+      position,
+      commitDigest,
+      verdict: 'confirmed',
+      epoch: pending.epoch,
+      tag: confirmationTag({ key, requestID }),
+    },
+  })
+  const opened = await requester.openRecoveryVerdict({ sealed, requestID })
+  if (opened == null) throw new Error('Missing confirmation')
+  expect(await pending.judgeVerdict(opened)).toBe('authoritative')
+  requester.discardRecoveryRequest(requestID)
+  return { pending, requester, access }
+}
+
+test('an app write in assertCurrent is rolled back with the install', async () => {
+  const f = await fixture(false, 1)
+  const hubURL = 'https://candidate-policy.example'
+  let fails = true
+  const assertCurrent = vi.fn(async (tx: typeof f.storage.base) => {
+    await (await f.storage.device(tx)).hubs.setServerDID({
+      hubURL,
+      expected: null,
+      serverDID: 'policy',
+    })
+    if (fails) throw new Error('Policy unavailable')
+  })
+  const { pending } = await policyCandidate(f, {
+    openCandidate: async () => ({ isSignerAllowed: async () => true, assertCurrent }),
+  })
+  await expect(pending.onAccepted()).rejects.toThrow('Policy unavailable')
+  expect(await (await f.storage.device(f.storage.base)).hubs.getServerDID(hubURL)).toBeNull()
+  fails = false
+  await pending.onAccepted()
+  expect(await (await f.storage.device(f.storage.base)).hubs.getServerDID(hubURL)).toBe('policy')
+  expect(assertCurrent).toHaveBeenCalledTimes(2)
+  await f.device.registry.dispose()
+})
+
+test.each<CommitFault>(['applied', 'rolled back'])(
+  'an unknown recovery policy outcome in device storage: %s',
+  async (fault) => {
+    const f = await fixture(false, 1)
+    const hubURL = 'https://policy-outcome.example'
+    const assertCurrent = vi.fn(async (tx: typeof f.storage.base) => {
+      await (await f.storage.device(tx)).hubs.setServerDID({
+        hubURL,
+        expected: null,
+        serverDID: 'policy',
+      })
+    })
+    const { pending, access } = await policyCandidate(f, {
+      openCandidate: async () => ({ isSignerAllowed: async () => true, assertCurrent }),
+    })
+    const refused = await refuseCommit(f.storage, f.group)
+    f.failCommit(fault, new Error('Lost acknowledgement'))
+    if (fault === 'applied') await pending.onAccepted()
+    else await expect(pending.onAccepted()).rejects.toThrow('Lost acknowledgement')
+    expect(f.faultReached()).toBe(true)
+    expect(await (await f.storage.device(f.storage.base)).hubs.getServerDID(hubURL)).toBe(
+      fault === 'applied' ? 'policy' : null,
+    )
+    expect(await access.readCommitted?.((handle) => handle.recoveryReceipts.length)).toBe(
+      fault === 'applied' ? 1 : 0,
+    )
+    expect(await refused()).toHaveLength(fault === 'applied' ? 0 : 1)
+    await pending.onAccepted()
+    expect(assertCurrent).toHaveBeenCalledTimes(fault === 'applied' ? 1 : 2)
+    await f.device.registry.dispose()
+  },
+)
+
+test('a policy candidate that the device group has overtaken is refused', async () => {
+  const f = await fixture(false, 1)
+  const assertCurrent = vi.fn(async () => {})
+  const { pending, access } = await policyCandidate(f, {
+    openCandidate: async () => ({ isSignerAllowed: async () => true, assertCurrent }),
+  })
+  const joined = await joinGroupExternal({
+    identity: f.real.committer.identity,
+    credential: f.group.credential,
+    groupInfo: (await exportGroupInfo({ group: f.candidate })).groupInfo,
+    now: Date.now,
+    resync: true,
+    ledgerEntries: f.candidate.ledgerTokens,
+  })
+  await access.replace({ next: joined.group, guard: noGuard })
+  const refusal = await pending.onAccepted().catch((error: unknown) => error)
+  expect(refusal).toMatchObject({
+    reason: 'RECOVERY_CANDIDATE_REFUSED',
+    cause: { reason: 'GROUP_REPLACEMENT_REFUSED' },
+  })
+  await expect(pending.onAccepted()).rejects.toBe(refusal)
+  expect(assertCurrent).toHaveBeenCalledTimes(1)
+  await f.device.registry.dispose()
 })

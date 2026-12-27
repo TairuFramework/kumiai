@@ -36,6 +36,7 @@ import {
 import { createPeerScopedHubView } from '../src/peer-scoped-hub-view.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from '../src/request-pacer.js'
 import { TopicSubscriptions } from '../src/topic-subscriptions.js'
+import { createCall } from './support/calls.js'
 import { startTestRelay, type TestRelay } from './support/relay.js'
 
 function req<T>(value: T | undefined): T {
@@ -476,9 +477,12 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
   })
 
   let settleCall: (error?: unknown) => void = () => {}
-  const call = new Promise<void>((resolve, reject) => {
-    settleCall = (error) => (error === undefined ? resolve() : reject(error))
-  })
+  const call = createCall(
+    'hub/v1/receive',
+    new Promise<Record<string, never>>((resolve, reject) => {
+      settleCall = (error) => (error === undefined ? resolve({}) : reject(error))
+    }),
+  )
   call.catch(() => {})
   const closeReadable = (): void => {
     try {
@@ -486,7 +490,7 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
     } catch {}
   }
 
-  const channel = {
+  const channel = Object.assign(call, {
     readable,
     send: async (value: { ack: Array<string> }) => {
       await options.beforeSend?.()
@@ -496,7 +500,35 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
       closeReadable()
       if (!options.closeKeepsCallPending) settleCall()
     },
-    catch: (onRejected: (error: unknown) => unknown) => call.catch(onRejected),
+  })
+
+  const answer = async (procedure: string, config?: { param?: { topicID: string } }) => {
+    requests.push({ procedure, param: config?.param })
+    if (procedure === 'hub/v1/publish') {
+      const error = options.publishError?.(publishes++)
+      if (error != null) throw error
+      return { sequenceID: `seq-${seq++}` }
+    }
+    if (procedure === 'hub/v1/subscribe') {
+      const param = config?.param
+      const error = param == null ? undefined : await options.subscribeError?.(param.topicID)
+      if (error != null) throw error
+      const gate = options.subscribeGate
+      if (gate != null) {
+        await new Promise<void>((resolve, reject) => {
+          heldSubscribes.add(reject)
+          void gate.then(() => {
+            heldSubscribes.delete(reject)
+            resolve()
+          })
+        })
+      }
+      return { subscribed: true, generation: String(++generation) }
+    }
+    if (procedure === 'hub/v1/topic/fetch')
+      return { messages: [], head: null, oldest: null, gap: false }
+    if (procedure === 'hub/v1/unsubscribe') return { unsubscribed: true }
+    return {}
   }
 
   const client = {
@@ -504,34 +536,8 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
       options.onCreateChannel?.()
       return channel
     },
-    request: async (procedure: string, config?: { param?: { topicID: string } }) => {
-      requests.push({ procedure, param: config?.param })
-      if (procedure === 'hub/v1/publish') {
-        const error = options.publishError?.(publishes++)
-        if (error != null) throw error
-        return { sequenceID: `seq-${seq++}` }
-      }
-      if (procedure === 'hub/v1/subscribe') {
-        const param = config?.param
-        const error = param == null ? undefined : await options.subscribeError?.(param.topicID)
-        if (error != null) throw error
-        const gate = options.subscribeGate
-        if (gate != null) {
-          await new Promise<void>((resolve, reject) => {
-            heldSubscribes.add(reject)
-            void gate.then(() => {
-              heldSubscribes.delete(reject)
-              resolve()
-            })
-          })
-        }
-        return { subscribed: true, generation: String(++generation) }
-      }
-      if (procedure === 'hub/v1/topic/fetch')
-        return { messages: [], head: null, oldest: null, gap: false }
-      if (procedure === 'hub/v1/unsubscribe') return { unsubscribed: true }
-      return {}
-    },
+    request: (procedure: string, config?: { param?: { topicID: string } }) =>
+      createCall(procedure, answer(procedure, config)),
     disposed,
     dispose: async () => {
       const held = [...heldSubscribes]
@@ -593,18 +599,16 @@ function createUnreachableClient(): Client<HubProtocol> {
   const client = {
     createChannel: () => {
       setTimeout(endChannel, 1)
-      return {
+      return Object.assign(createCall('hub/v1/receive', Promise.resolve({})), {
         readable,
         send: async () => {
           throw new Error('Transport write failed')
         },
         close: endChannel,
-        catch: () => Promise.resolve(),
-      }
+      })
     },
-    request: async () => {
-      throw new Error('Transport write failed')
-    },
+    request: (procedure: string) =>
+      createCall(procedure, Promise.reject(new Error('Transport write failed'))),
     disposed,
     dispose: async () => {
       endChannel()
@@ -633,7 +637,7 @@ describe('createHubLike — ack batching', () => {
       fake.pushMessage({
         sequenceID: id,
         senderDID: 'did:test:peer',
-        topicID: 't',
+        topicID: wireTopic('t'),
         payload: toB64(new Uint8Array([1])),
       })
     }
@@ -675,7 +679,7 @@ describe('createHubLike — ack batching', () => {
     fake.pushMessage({
       sequenceID: 's1',
       senderDID: 'did:test:peer',
-      topicID: 't',
+      topicID: wireTopic('t'),
       payload: toB64(new Uint8Array([1])),
     })
     const result = await iterator.next()
@@ -794,7 +798,7 @@ describe('createHubLike — ack batching', () => {
       req(fakes[0]).pushMessage({
         sequenceID: id,
         senderDID: 'did:test:peer',
-        topicID: 't',
+        topicID: wireTopic('t'),
         payload: toB64(new Uint8Array([1])),
       })
       const result = await iterator.next()
@@ -1109,7 +1113,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     req(fakes[0]).pushMessage({
       sequenceID: 'm1',
       senderDID: 'did:test:peer',
-      topicID: 'topic-a',
+      topicID: wireTopic('topic-a'),
       payload: toB64(new TextEncoder().encode('before')),
     })
     await pollUntil({ predicate: () => stream.messages.length >= 1, timeoutMs: 2000 })
@@ -1120,7 +1124,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     req(fakes[1]).pushMessage({
       sequenceID: 'm2',
       senderDID: 'did:test:peer',
-      topicID: 'topic-a',
+      topicID: wireTopic('topic-a'),
       payload: toB64(new TextEncoder().encode('after')),
     })
     await pollUntil({ predicate: () => stream.messages.length >= 2, timeoutMs: 2000 })
@@ -1658,7 +1662,7 @@ describe('createHubLike — fan-out to multiple subscribers', () => {
     fake.pushMessage({
       sequenceID: 's1',
       senderDID: 'did:test:peer',
-      topicID: 't',
+      topicID: wireTopic('t'),
       payload: toB64(new TextEncoder().encode('shared')),
     })
 
@@ -1693,7 +1697,7 @@ describe('createHubLike — fan-out to multiple subscribers', () => {
     fake.pushMessage({
       sequenceID: 's1',
       senderDID: 'did:test:peer',
-      topicID: 't',
+      topicID: wireTopic('t'),
       payload: toB64(new Uint8Array([1])),
     })
 
@@ -1730,7 +1734,7 @@ describe('createHubLike — fan-out to multiple subscribers', () => {
     fake.pushMessage({
       sequenceID: 's2',
       senderDID: 'did:test:peer',
-      topicID: 't',
+      topicID: wireTopic('t'),
       payload: toB64(new Uint8Array([2])),
     })
 
@@ -1763,7 +1767,7 @@ describe('createHubLike — fan-out to multiple subscribers', () => {
     fake.pushMessage({
       sequenceID: 'm1',
       senderDID: 'did:test:peer',
-      topicID: 't',
+      topicID: wireTopic('t'),
       payload: toB64(new TextEncoder().encode('first')),
     })
     const a1 = await itA.next()
@@ -1775,7 +1779,7 @@ describe('createHubLike — fan-out to multiple subscribers', () => {
     fake.pushMessage({
       sequenceID: 'm2',
       senderDID: 'did:test:peer',
-      topicID: 't',
+      topicID: wireTopic('t'),
       payload: toB64(new TextEncoder().encode('second')),
     })
 
@@ -1824,7 +1828,7 @@ describe('createHubLike — first connect', () => {
     fake?.pushMessage({
       sequenceID: 'after-retry',
       senderDID: 'did:test:peer',
-      topicID: 't',
+      topicID: wireTopic('t'),
       payload: toB64(new TextEncoder().encode('hello')),
     })
     const received = await iterator.next()
@@ -2845,7 +2849,7 @@ describe('host recovery after access denial', () => {
         recovered.pushMessage({
           sequenceID: 'after',
           senderDID: 'sender',
-          topicID: 'kept',
+          topicID: wireTopic('kept'),
           payload: 'AQ==',
         })
         await expect(next).resolves.toMatchObject({ done: false, value: { sequenceID: 'after' } })
@@ -3674,7 +3678,7 @@ test('a pending topic denial discards frames from the refused client', async () 
     second.pushMessage({
       sequenceID: 'refused',
       senderDID: 'sender',
-      topicID: 'kept',
+      topicID: wireTopic('kept'),
       payload: 'AQ==',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -3684,7 +3688,7 @@ test('a pending topic denial discards frames from the refused client', async () 
     healthy.pushMessage({
       sequenceID: 'healthy',
       senderDID: 'sender',
-      topicID: 'kept',
+      topicID: wireTopic('kept'),
       payload: 'AQ==',
     })
     await next
@@ -3999,7 +4003,7 @@ describe('first-open recovery gate', () => {
           healthy.pushMessage({
             sequenceID: 'recovered',
             senderDID: 'sender',
-            topicID: 't',
+            topicID: wireTopic('t'),
             payload: 'AQ',
           })
           await expect(next).resolves.toEqual({
@@ -4007,7 +4011,7 @@ describe('first-open recovery gate', () => {
             value: {
               sequenceID: 'recovered',
               senderDID: 'sender',
-              topicID: 't',
+              topicID: wireTopic('t'),
               payload: new Uint8Array([1]),
             },
           })

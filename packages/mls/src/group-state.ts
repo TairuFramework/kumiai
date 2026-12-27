@@ -31,7 +31,13 @@ import {
 } from './group-handle.js'
 import { treeBindings } from './group-tokens.js'
 import { decodeLedgerHead, extendHead, genesisHead, headsMatch } from './head.js'
+import { isRecord } from './is-record.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
+import { assertRetainedManagers } from './removed-manager.js'
+
+const INVALID_CREDENTIAL = 'Could not decode persisted group credential'
+const INVALID_LEDGER_TOKENS = 'Could not decode persisted control-ledger tokens'
+const INVALID_TOKEN_HISTORY = 'Invalid capability token history'
 
 export type SerializedGroupState = {
   mlsState: Uint8Array
@@ -43,6 +49,7 @@ export type SerializedGroupState = {
 }
 
 export type GroupStateSummary = {
+  recoveryReceipts: Array<Uint8Array>
   groupID: Uint8Array
   epoch: bigint
   treeHash: Uint8Array
@@ -51,7 +58,10 @@ export type GroupStateSummary = {
 export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
   const state = decodeState(serialized.mlsState)
   checkSerializedEpoch(serialized, state)
-  return stateSummary(state.state)
+  return {
+    ...stateSummary(state.state),
+    recoveryReceipts: state.recoveryReceipts.map((receipt) => receipt.slice()),
+  }
 }
 
 export type DeserializedGroupState = {
@@ -113,14 +123,36 @@ export function deserializeGroupState(serialized: SerializedGroupState): Deseria
 }
 
 function deserializeColumns(serialized: SerializedGroupState): DeserializedGroupState {
-  const ledgerEntries = parseLedgerEntries(
-    serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
-  )
-  return { credential: JSON.parse(serialized.credential) as MemberCredential, ledgerEntries }
+  const ledgerEntries =
+    serialized.ledgerEntries === ''
+      ? []
+      : parseLedgerEntries(
+          parseColumn({ text: serialized.ledgerEntries, message: INVALID_LEDGER_TOKENS }),
+        )
+  const credential = parseColumn({ text: serialized.credential, message: INVALID_CREDENTIAL })
+  if (!isMemberCredential(credential)) throw new Error(INVALID_CREDENTIAL)
+  return { credential, ledgerEntries }
+}
+
+type ParseColumnParams = { text: string; message: string }
+
+function parseColumn({ text, message }: ParseColumnParams): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the column.
+    throw new Error(message)
+  }
+}
+
+function isMemberCredential(value: unknown): value is MemberCredential {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.groupID === 'string'
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
-  return restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+  const group = await restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+  await assertRetainedManagers({ group, yield: params.yield })
+  return group
 }
 
 export async function restoreGroupStateForDeletion(
@@ -206,7 +238,7 @@ function decodeState(encoded: Uint8Array): EngineCheckpoint {
 
 function parseLedgerEntries(value: unknown): Array<string> {
   if (!Array.isArray(value) || value.some((token) => typeof token !== 'string'))
-    throw new Error('Could not decode persisted control-ledger tokens')
+    throw new Error(INVALID_LEDGER_TOKENS)
   return value as Array<string>
 }
 
@@ -219,13 +251,17 @@ function checkSerializedEpoch(serialized: SerializedGroupState, state: EngineChe
   }
 }
 
+function isEpochText(value: unknown): value is string {
+  return typeof value === 'string' && /^\d+$/.test(value)
+}
+
 function decodeTokenHistory(raw: string): ReadonlyMap<bigint, TokenSet> {
-  const value: unknown = JSON.parse(raw)
-  if (!Array.isArray(value)) throw new Error('Invalid capability token history')
+  const value = parseColumn({ text: raw, message: INVALID_TOKEN_HISTORY })
+  if (!Array.isArray(value)) throw new Error(INVALID_TOKEN_HISTORY)
   const history = new Map<bigint, TokenSet>()
   for (const entry of value) {
-    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string')
-      throw new Error('Invalid capability token history')
+    if (!Array.isArray(entry) || entry.length !== 2 || !isEpochText(entry[0]))
+      throw new Error(INVALID_TOKEN_HISTORY)
     history.set(BigInt(entry[0]), tokenSetOf(parseLedgerEntries(entry[1])))
   }
   return history

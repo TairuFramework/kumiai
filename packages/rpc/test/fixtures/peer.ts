@@ -197,7 +197,7 @@ export type LedgerCommitOptions = {
 }
 
 export type BuildLedgerCommitParams = {
-  member: TestPeer
+  member: Pick<TestPeer, 'mls' | 'crypto'>
   tokens: Array<string>
   options?: LedgerCommitOptions
 }

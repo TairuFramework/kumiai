@@ -68,6 +68,7 @@ export type AnchoredLifecycleParams = {
   coordinator: () => AdoptionCoordinator
   watcher: () => InstalledNodeWatcher
   runInLane: <TResult>(work: () => Promise<TResult>) => Promise<TResult>
+  settleStart: () => Promise<void>
   replayJournal: () => Promise<void>
   prepare: () => Promise<void>
   activate: () => Promise<void>
@@ -248,6 +249,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     retireWatcher()
     classified = false
     try {
+      await params.settleStart()
       await retirement
       fresh()
       const prior = await params.slots.load()

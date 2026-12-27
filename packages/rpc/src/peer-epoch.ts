@@ -9,6 +9,7 @@ import {
   type SuppressConfig,
 } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { getLogger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import type { Anchor } from './anchor.js'
@@ -25,13 +26,15 @@ import {
 } from './directed.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
-import { adaptBusHandlers } from './handlers.js'
+import { adaptBusHandlers, replyCheck } from './handlers.js'
 import { type HostBoundary, wrapGatherOptions } from './host-boundary.js'
 import type { HubMux } from './hub-mux.js'
 import { createOpenOncePath, DeliveryHold } from './open-once.js'
 import type { GroupPeerParams, InternalSurface } from './peer-types.js'
 import { retentionOf } from './protocol.js'
 import { inboxTopic, protocolTopic } from './topic.js'
+
+const logger = getLogger(['kumiai', 'rpc'])
 
 type ProtocolRuntime = {
   client: BroadcastClient
@@ -268,6 +271,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         )
         const client = new BroadcastClient({
           transport: segmentBoundTransport({ name, topicID, inbound }),
+          logger,
           waitForReplies: () => mux.waitForSubscription(topicID),
           ...(params.runtime != null ? { runtime: params.runtime } : {}),
         })
@@ -443,12 +447,11 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
 
   const surfaceFor = (name: string): InternalSurface => {
     const runtime = runtimes.get(name)
-    if (runtime == null) throw new Error(`Unknown protocol: ${name}`)
+    const protocol = protocols[name]
+    if (runtime == null || protocol == null) throw new Error(`Unknown protocol: ${name}`)
     return {
       dispatch: async (prc, config) => {
         const data = config?.data ?? {}
-        const protocol = protocols[name]
-        if (protocol === undefined) throw new Error(`Unknown protocol: ${name}`)
         if (retentionOf({ protocol, procedureName: prc }) === 'log') {
           const frame = await sealForSegment({
             name,
@@ -468,6 +471,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
           errorThreshold: config?.errorThreshold,
           timeoutMs: config?.timeoutMs,
           signal,
+          acceptReply: replyCheck({ protocol, prc }),
         }),
       gather: (prc, config, signal = config?.signal) =>
         runtime.client.gather({
@@ -477,6 +481,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
           timeoutMs: config?.timeoutMs,
           onReply: config == null ? undefined : wrapGatherOptions(boundary, config).onReply,
           signal,
+          acceptReply: replyCheck({ protocol, prc }),
         }),
       to: async (memberDID) => {
         const member = normalizeDID(memberDID)
@@ -501,6 +506,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
           wrap: crypto.wrap,
           ...(params.member == null ? {} : { seal: sealDirected }),
           protocol: name,
+          definition: protocol,
           ...(params.runtime != null ? { runtime: params.runtime } : {}),
         })
         runtime.directed.set(member, created)

@@ -201,7 +201,7 @@ for (const candidate of [
       f.denySubscribe(true)
     }
     await expect(f.adapter.retryNow()).resolves.toBe(
-      candidate !== 'failed transport' && candidate !== 'verified denial',
+      candidate === 'unanswered' || candidate === 'verified',
     )
     if (candidate === 'verified') await f.verify()
     if (candidate === 'unanswered') await expect(f.verify()).rejects.toThrow()

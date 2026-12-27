@@ -5,7 +5,6 @@ import {
   isVerifiedToken,
   multihashSHA256,
   normalizeDID,
-  type SignedPayload,
   type SigningIdentity,
   stringifyToken,
   type Token,
@@ -14,6 +13,7 @@ import {
 import { LRUCache } from '@sozai/cache'
 
 import { authorityIdentity } from './identity.js'
+import { freezeSnapshot } from './snapshot.js'
 import type { YieldOptions } from './types.js'
 
 const textEncoder = new TextEncoder()
@@ -102,9 +102,9 @@ export async function verifyLedgerEntry<TValue = unknown>({
   token,
   ...options
 }: VerifyLedgerEntryParams): Promise<VerifiedLedgerEntry<TValue> | null> {
-  let verified: Token<LedgerEntry<TValue>>
+  let verified: Token
   try {
-    verified = await verifyToken<LedgerEntry<TValue>>({
+    verified = await verifyToken({
       keyPurpose: 'authority',
       ...options,
       crypto: observedProvider(options.crypto ?? nobleCrypto),
@@ -114,7 +114,7 @@ export async function verifyLedgerEntry<TValue = unknown>({
     if (error instanceof ProviderFailure) throw error.cause
     return null
   }
-  if (!isVerifiedToken<SignedPayload & LedgerEntry<TValue>>(verified)) {
+  if (!isVerifiedToken(verified)) {
     return null
   }
   const { iss, type, groupID, subject, value, ord } = verified.payload
@@ -126,10 +126,16 @@ export async function verifyLedgerEntry<TValue = unknown>({
   ) {
     return null
   }
-  return {
+  return freezeSnapshot({
     issuer: normalizeDID(iss),
-    entry: { type, groupID, subject, value, ...(ord === undefined ? {} : { ord }) },
-  }
+    entry: {
+      type,
+      groupID,
+      subject,
+      value: value as TValue,
+      ...(ord === undefined ? {} : { ord }),
+    },
+  })
 }
 
 export function ledgerEntryDigest(signedToken: string): string {

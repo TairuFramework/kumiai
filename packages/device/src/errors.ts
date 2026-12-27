@@ -1,3 +1,4 @@
+import { normalizeDID } from '@kokuin/token'
 import type { TunnelRefusalReason } from '@kumiai/mls'
 import { PeerErrors } from '@kumiai/rpc'
 import { CodedError } from '@sozai/error'
@@ -105,7 +106,7 @@ export class HubChangeUnsupportedError extends CodedError {
   constructor(groupID: string) {
     super(
       DeviceErrors.params('HUB_CHANGE_UNSUPPORTED', {
-        message: `Group has a controller, or no hub and other members: ${groupID}`,
+        message: `Group cannot switch from its current log: ${groupID}`,
       }),
     )
     this.name = 'HubChangeUnsupportedError'
@@ -211,10 +212,20 @@ export class ControllerSignerMissingError extends CodedError {
   }
 }
 
+export type CommitLostErrorOptions = ErrorOptions & { droppedTokens?: Array<string> }
+
 export class CommitLostError extends CodedError {
-  constructor(groupID: string, options?: ErrorOptions) {
-    super(DeviceErrors.params('COMMIT_LOST', { ...options, message: `Commit lost: ${groupID}` }))
+  #droppedTokens: Array<string>
+
+  constructor(groupID: string, options: CommitLostErrorOptions = {}) {
+    const { droppedTokens = [], ...rest } = options
+    super(DeviceErrors.params('COMMIT_LOST', { ...rest, message: `Commit lost: ${groupID}` }))
     this.name = 'CommitLostError'
+    this.#droppedTokens = droppedTokens
+  }
+
+  get droppedTokens(): Array<string> {
+    return this.#droppedTokens
   }
 }
 
@@ -341,5 +352,34 @@ export class TunnelMemberError extends CodedError {
 
   get memberDID(): string {
     return this.#memberDID
+  }
+}
+
+export type UnexpectedRemovalsErrorParams = { dids: Array<string>; bans?: Array<string> }
+
+export class UnexpectedRemovalsError extends CodedError {
+  #dids: Array<string>
+  #bans: Array<string>
+
+  constructor({ dids, bans = [] }: UnexpectedRemovalsErrorParams) {
+    const normalised = [...new Set(dids.map(normalizeDID))].sort()
+    const normalisedBans = [...new Set(bans.map(normalizeDID))].sort()
+    super(
+      DeviceErrors.params('UNEXPECTED_REMOVALS', {
+        message: 'Removal requires consent for additional devices',
+        data: { dids: normalised, bans: normalisedBans },
+      }),
+    )
+    this.name = 'UnexpectedRemovalsError'
+    this.#dids = normalised
+    this.#bans = normalisedBans
+  }
+
+  get bans(): Array<string> {
+    return [...this.#bans]
+  }
+
+  get dids(): Array<string> {
+    return [...this.#dids]
   }
 }

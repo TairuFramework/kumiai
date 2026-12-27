@@ -52,6 +52,7 @@ for (const kind of ['ledger', 'invite', 'remove', 'replace'] as const) {
         secret,
       })
       const mls = createMemoryGroupMLS({
+        appSecret: secret,
         hubAnchor,
         epoch: 1,
         localDID: transcript.committerDID,

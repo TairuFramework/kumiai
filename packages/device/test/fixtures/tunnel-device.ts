@@ -67,7 +67,7 @@ function joinTunnels(f: Setup, did: string, handle: Handle) {
 
 export async function startTunnelDevice(
   definition: Partial<TunnelDefinitions<Protocols>[string]> = {},
-  options: Pick<SetupParams, 'storage' | 'hooks'> = {},
+  options: Pick<SetupParams, 'storage' | 'hooks' | 'servicesFor' | 'tunnels'> = {},
 ) {
   const served: Array<Served> = []
   const stopping = { wait: async (): Promise<void> => {} }
@@ -78,7 +78,10 @@ export async function startTunnelDevice(
       return { dispose }
     },
   )
-  const f = await setup({ ...options, tunnels: { [TUNNEL_PROTOCOL]: { serve, ...definition } } })
+  const f = await setup({
+    ...options,
+    tunnels: { ...options.tunnels, [TUNNEL_PROTOCOL]: { serve, ...definition } },
+  })
   const { device } = await f.open()
   const group = await device.createGroup({ hub: hubURL, anchored: false })
   await active(group)

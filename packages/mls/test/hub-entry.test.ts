@@ -333,7 +333,7 @@ describe('foldControl and kumiai.hub', () => {
     ])
   })
 
-  test('drops every entry in a group with a controller', async () => {
+  test('drops a controller hub entry without recorded management authority', async () => {
     const drops: Array<FoldDrop> = []
     const { hub } = await foldControl({
       tokens: fixtureLookup(),
@@ -531,7 +531,9 @@ describe('GroupHandle.hub', () => {
     read.hubURL = HUB_B.hubURL
     const value = aliceGroup.ledger.at(-1)?.verified.entry.value as HubValue
     expect(value).toEqual(HUB_A)
-    value.hubURL = HUB_B.hubURL
+    expect(() => {
+      value.hubURL = HUB_B.hubURL
+    }).toThrow(TypeError)
     expect(aliceGroup.hub).toEqual(HUB_A)
   })
 
@@ -645,7 +647,7 @@ describe('who may sign kumiai.hub', () => {
     expect((await restore(bobGroup)).hub).toEqual(HUB_A)
   })
 
-  test('a group with a controller refuses it when building, receiving and inviting', async () => {
+  test('a controller group refuses an ordinary hub signer and invites still take consumer entries', async () => {
     const { group, identity, tokens } = await lifecycleGroup()
     const recipient = await agent(51)
     const members = await addMember({
@@ -663,7 +665,7 @@ describe('who may sign kumiai.hub', () => {
         enacted: [token],
         requireAdmin: false,
       }),
-    ).rejects.toThrow(/reserved/)
+    ).rejects.toThrow(/management device/)
     await expectRefused(members.joined, await rawEnact(members.group, [token]))
     await expect(
       createInvite({

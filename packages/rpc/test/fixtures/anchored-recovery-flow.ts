@@ -32,6 +32,8 @@ import { createHubMux } from '../../src/hub-mux.js'
 import { createHubProofManager } from '../../src/hub-proof.js'
 import type { InstalledNodeWatcher } from '../../src/node-status.js'
 import { createEpochRuntime } from '../../src/peer-epoch.js'
+import { createOwedIntent } from '../../src/peer-owed-intent.js'
+import { createPeerState } from '../../src/peer-state.js'
 import {
   decodeRecoveryVerdict,
   encodeRecoveryConfirmRequest,
@@ -45,7 +47,6 @@ import {
 } from '../../src/recovery-confirmation.js'
 import { mergeOwedIntent } from '../../src/recovery-journal.js'
 import {
-  decodeOwedIntent,
   encodeOwedIntent,
   encodeRecoveryAttempt,
   type OpenRecoveryRecord,
@@ -260,6 +261,16 @@ export async function recoveryFlowFixture(
       order.push('slot.save')
       slot = structuredClone(next)
     })
+    const peerState = createPeerState({ epoch: durableMLS.epoch })
+    const owed = createOwedIntent({
+      state: peerState,
+      host: { mls, recoveryJournal: journal },
+      reportedBlocks: new Map(),
+      assertLive: () => controller.signal.throwIfAborted(),
+      blockRecovery: (error) => {
+        throw error
+      },
+    })
     const slots = createAnchorSlotQueue({
       store: { load: async () => structuredClone(slot), save },
     })
@@ -303,6 +314,7 @@ export async function recoveryFlowFixture(
     const applied: Array<string> = []
     const walker = createAnchoredCommitWalker({
       source: 'hub:recovery',
+      localDID: device.id,
       identity,
       mux,
       mls,
@@ -386,6 +398,23 @@ export async function recoveryFlowFixture(
       signal: controller.signal,
     })
     const params = {
+      isAnchorRecoveryNeeded: () => slot.pending?.recovery === true,
+      requireAnchorRecovery: async (record: OpenRecoveryRecord) => {
+        await slots.mutate({
+          kind: 'anchor',
+          update: (held) => ({
+            anchor: held?.anchor ?? slot.anchor,
+            pending: {
+              epochBefore: record.attempt.epoch,
+              epochAfter: record.attempt.epoch,
+              forced: true,
+              recovery: true,
+              advance: toB64U(record.identity),
+              rosterBefore: [],
+            },
+          }),
+        })
+      },
       mls,
       journal,
       proofs,
@@ -521,21 +550,28 @@ export async function recoveryFlowFixture(
       reconcileIntent: async (record: OpenRecoveryRecord) => {
         order.push('intent')
         await hooks.intent()
-        const bytes = await journal.getIntent()
-        const intent = bytes == null ? null : decodeOwedIntent(bytes)
-        await journal.putIntent(
-          encodeOwedIntent(
-            mergeOwedIntent({
-              current: intent,
-              awaiting: {
-                publishID: record.publishID,
-                attemptID: 'attempt',
-                trigger: 'consumer',
-                entries: ['role:carol=admin'],
-              },
-            }),
-          ),
+        await owed.loadIntent()
+        await owed.updateIntent(journal, (current) =>
+          mergeOwedIntent({
+            current,
+            awaiting: {
+              publishID: record.publishID,
+              attemptID: 'attempt',
+              trigger: 'consumer',
+              entries: ['role:carol=admin'],
+            },
+          }),
         )
+      },
+      retainUnadoptedIntent: async (record: OpenRecoveryRecord) => {
+        await owed.loadIntent()
+        await owed.retainUnadoptedIntent(record, journal)
+      },
+      releaseAnchor: async () => {
+        order.push('releaseAnchor')
+      },
+      retryLater: () => {
+        order.push('retryLater')
       },
       adopt: async ({ pending }: { pending: PendingRecovery }) => {
         order.push('durableAdopt')
@@ -579,6 +615,7 @@ export async function recoveryFlowFixture(
     return {
       flow: createAnchoredRecoveryFlow(params),
       params,
+      peerState,
       mls,
       crypto,
       proofs,
@@ -818,6 +855,7 @@ export async function recoveryFlowFixture(
   return {
     ...current,
     adoptMemberCommit,
+    witnessProve,
     publishMemberCommit,
     candidate,
     makeCandidate,
@@ -841,6 +879,7 @@ export async function recoveryFlowFixture(
     publicByteCandidateBuilds,
     controller,
     savedProof: () => slot.proved,
+    savedSlot: () => structuredClone(slot),
     savedMLS: () => structuredClone(durableMLS),
     losePublishReply: () => {
       publishReplyLost = true

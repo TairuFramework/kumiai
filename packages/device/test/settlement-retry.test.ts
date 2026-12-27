@@ -1,5 +1,11 @@
 import { RequestError, RequestTimeoutError, ServerAuthenticationError } from '@enkaku/client'
-import { createHTTPHubClient, fetchHubInfo, HubClient, HubClientErrors } from '@kumiai/hub-client'
+import {
+  createHTTPHubClient,
+  fetchHubInfo,
+  HubClient,
+  HubClientErrors,
+  HubProtocolError,
+} from '@kumiai/hub-client'
 import { HeadMismatchError } from '@kumiai/hub-protocol'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { HubActivationError, PeerErrors } from '@kumiai/rpc'
@@ -21,11 +27,18 @@ const StorageErrors = defineErrors('ST', {
   WRITE_REFUSED: 'invalid',
 })
 const activation = (cause: unknown) => new HubActivationError({ phase: 'registration', cause })
+const wrongReply = new HubProtocolError({
+  procedure: 'hub/v1/publish',
+  message: 'Invalid hub/v1/publish response',
+  issues: [],
+})
 
 test.each([
   ['a failed hook', new SettlementHookError('hook')],
   ['a hub that did not answer', new HubUnavailableError('hub')],
   ['an unknown commit outcome', new HubUnavailableError('hub', { outcomeUnknown: true })],
+  ['a wrong reply of the hub', wrongReply],
+  ['an activation with a wrong reply', activation(wrongReply)],
   ['settlement without progress', DeviceErrors.create('SETTLEMENT_PENDING')],
   ['a changed hub identity', DeviceErrors.create('HUB_IDENTITY_MISMATCH')],
   ['a hub without a known DID', DeviceErrors.create('HUB_DID_UNAVAILABLE')],

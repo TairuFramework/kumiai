@@ -42,13 +42,14 @@ export function decodeEnvelope(bytes: Uint8Array): TunnelEnvelope {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
-  } catch (cause) {
-    throw new EnvelopeDecodeError('Envelope is not valid JSON', { cause })
+  } catch {
+    // biome-ignore lint/style/useErrorCause: the parser's error quotes the envelope.
+    throw new EnvelopeDecodeError('Envelope is not valid JSON')
   }
 
   const result = validateTunnelEnvelope(parsed)
   if ('issues' in result) {
-    throw new EnvelopeDecodeError('Envelope failed schema validation', { cause: result })
+    throw new EnvelopeDecodeError('Envelope failed schema validation')
   }
   return result.value as TunnelEnvelope
 }

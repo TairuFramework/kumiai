@@ -149,6 +149,8 @@ test.each(failures)(
   'creation failures never publish or discard uncertain persistence',
   async (failure) => {
     const f = await fixture()
+    const anchorApp = { original: [true, null] }
+    f.params.anchorApp = anchorApp
     const error = new Error(failure)
     let persisted: mls.CreateGroupResult | null = null
     const build = vi.spyOn(mls, 'createGroup')
@@ -172,6 +174,7 @@ test.each(failures)(
     } else {
       f.params.persist = vi.fn(async (result) => {
         expect(f.stored()).not.toBeNull()
+        expect(result.group.anchor.app).toEqual(anchorApp)
         if (failure === 'during persist') await Promise.resolve()
         if (failure === 'persist landed rejected') persisted = result
         throw error
@@ -204,6 +207,8 @@ test.each(failures)(
       ].includes(failure),
     )
     expect(persisted !== null).toBe(failure === 'persist landed rejected')
+    if (persisted != null)
+      expect((persisted as mls.CreateGroupResult).group.anchor.app).toEqual(anchorApp)
     expect(f.seeds).toHaveLength(1)
     expect(f.seeds[0]?.every((byte) => byte === 0)).toBe(true)
   },
@@ -215,6 +220,25 @@ test('creator erases ephemeral secrets on every exit', async () => {
   const retainedSeed = f.seeds[0]
   expect(retainedSeed?.every((byte) => byte === 0)).toBe(true)
   expect(f.params.persist).toHaveBeenCalledTimes(1)
+})
+
+test('anchored creation forwards anchorApp before registration and prepare', async () => {
+  const f = await fixture()
+  const anchorApp = { kind: 'anchored', nested: [1, null] }
+  const prepare = vi.fn(async (created: mls.CreateGroupResult) => {
+    expect(f.stored()).toBeNull()
+    expect(created.group.anchor.app).toEqual(anchorApp)
+    return created
+  })
+  const persist = f.params.persist
+  f.params.persist = async (created) => {
+    expect(f.stored()).not.toBeNull()
+    expect(created.group.anchor.app).toEqual(anchorApp)
+    await persist(created)
+  }
+  const result = await f.create({ ...f.params, anchorApp, prepare })
+  expect(result.group.anchor.app).toEqual(anchorApp)
+  expect(prepare).toHaveBeenCalledOnce()
 })
 
 test('creator rejects conflicting anchor extensions and controller keys', async () => {

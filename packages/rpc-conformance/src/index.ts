@@ -23,11 +23,16 @@ export type {
   ConformanceCommitJournalClearParams,
   ConformanceCommitJournalMarkAcceptedParams,
   ConformanceCommitJournalOutcome,
+  ConformanceCommitKind,
+  ConformanceCommitReadmission,
 } from './commit-journal.js'
 export {
+  type CommitReadmissionConformanceParams,
+  type CommitReadmissionHarness,
   type ConformanceCommitJournal,
   type ConformanceJournalEntry,
   testCommitJournalConformance,
+  testCommitReadmissionConformance,
 } from './commit-journal.js'
 export {
   type ConformanceControllerSignature,
@@ -63,9 +68,11 @@ export type {
   ConformanceGroupMLSOpenRecoveryVerdictParams,
   ConformanceGroupMLSOpenSealedLedgerParams,
   ConformanceGroupMLSProcessCommitParams,
+  ConformanceGroupMLSRecoveryInstallStateParams,
   ConformanceGroupMLSSealRecoveryVerdictParams,
   ConformanceHubAnchorKeys,
   ConformanceMLSGroupSealVerdictPayloadParams,
+  ConformanceRecoveryInstallState,
   GroupMLSConformanceParamsCreateGroupParams,
 } from './group-mls.js'
 export {
@@ -75,6 +82,7 @@ export {
   type ConformanceGroupMLS,
   type ConformanceMLSGroup,
   type ConformanceMLSMember,
+  type ConformanceRefusedRecovery,
   type GroupMLSConformanceParams,
   testGroupMLSConformance,
 } from './group-mls.js'
