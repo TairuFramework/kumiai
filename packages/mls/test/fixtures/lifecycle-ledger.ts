@@ -201,6 +201,7 @@ export async function addMember({ group, identity, binding }: AddMemberParams) {
       ],
     }),
     joined,
+    message: encode(mlsMessageEncoder, result.commit),
   }
 }
 

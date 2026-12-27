@@ -224,6 +224,7 @@ for (const anchored of [false, true]) {
       })
       const failed = Promise.withResolvers<void>()
       device.events.on('groupFailed', () => failed.resolve())
+      const anchorApp = { original: [true, null] }
       const initial = crash.writes()
       if (boundary > 0) crash.crashAfter(boundary)
       const group = await device
@@ -231,6 +232,7 @@ for (const anchored of [false, true]) {
           hub: hubURL,
           anchored,
           groupID: 'crash',
+          anchorApp,
           ledgerEntries: async (snapshot) => [
             await signLedgerEntry({
               identity: params.identity,
@@ -282,6 +284,7 @@ for (const anchored of [false, true]) {
       }
       if (state != null && !state.deleted) {
         const restored = await restoreGroupState({ serialized: state.serialized })
+        expect(restored.anchor.app).toEqual(anchorApp)
         expect(restored.ledger.some((entry) => entry.verified.entry.type === 'app.initial')).toBe(
           true,
         )
@@ -1492,3 +1495,27 @@ test('stopping a refused group preserves its sibling on the shared lease', async
   await active.protocol('app').dispatch('ping')
   expect(device.failedGroups()).toEqual([])
 }, 30_000)
+
+for (const anchored of [false, true]) {
+  test(`anchorApp reaches joining and restored real devices: anchored ${anchored}`, async () => {
+    const { params } = await setup({ chains: anchored, authorize: !anchored })
+    const creator = await createDevice(params)
+    cleanup.push(() => creator.dispose())
+    const anchorApp = { kind: 'team', nested: [true, null, 3] }
+    const group = await creator.createGroup({ hub: hubURL, anchored, anchorApp })
+    const joiningParams = {
+      ...params,
+      identity: await deviceIdentity(),
+      storage: await createMemoryDeviceWorld().open(),
+    }
+    const joining = await createDevice(joiningParams)
+    cleanup.push(() => joining.dispose())
+    const { request } = await joining.prepareJoin()
+    const joined = await joining.join(await group.invite(request))
+    expect((await joined.snapshot()).anchor?.app).toEqual(anchorApp)
+    await joining.dispose()
+    const restored = await createDevice(joiningParams)
+    cleanup.push(() => restored.dispose())
+    expect((await restored.group(group.id)?.snapshot())?.anchor?.app).toEqual(anchorApp)
+  })
+}

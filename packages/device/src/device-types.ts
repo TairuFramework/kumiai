@@ -21,6 +21,7 @@ import type {
   PendingCommit,
   ProtocolSurface,
 } from '@kumiai/rpc'
+import type { JSONValue } from '@sozai/json'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
@@ -85,6 +86,7 @@ export type CreateDeviceGroupParams = (
   groupID?: string
   ledgerEntries?: (snapshot: GroupSnapshot) => Promise<Array<string>>
   appData?: Uint8Array
+  anchorApp?: JSONValue
 }
 export type DeviceControllerChains = NonNullable<PendingCommit['controllerChains']>
 export type PrepareJoinParams = {

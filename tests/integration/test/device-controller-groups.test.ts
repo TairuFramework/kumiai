@@ -186,17 +186,17 @@ test.each(['invite', 'commitLedger', 'commit', 'remove', 'renewBinding'] as cons
   },
 )
 
-test('hub entries are refused in controller groups and moving a local group writes none', async () => {
-  const f = await deviceControllerFixture(cleanup)
-  const device = await f.open(0)
+test('ordinary controller-bound hub signers are refused and local switches write none', async () => {
+  const f = await deviceControllerFixture(cleanup, { initialMembers: 3 })
+  const device = await f.open(3)
   const other = await f.open(1)
-  const identity = f.identities[0]
-  const base = f.storage[0]
+  const identity = f.identities[3]
+  const base = f.storage[3]
   if (identity == null || base == null) throw new Error('Missing creator')
   const group = await device.createGroup({
     hub: controllerHubURL,
     anchored: false,
-    controller: { ...(await f.bindingFor(0)), log: f.log },
+    controller: { ...(await f.bindingFor(3, 'controller')), log: f.log },
   })
   await controllerActive(group)
   const token = await signLedgerEntry({
@@ -231,7 +231,9 @@ test('hub entries are refused in controller groups and moving a local group writ
   })
   expect((await group.snapshot()).epoch).toBe(epoch)
   expect(await (await base.group(base.base, group.id)).commitJournal.get()).toBeNull()
-  const local = await device.createGroup({ controller: { ...(await f.bindingFor(0)), log: f.log } })
+  const local = await device.createGroup({
+    controller: { ...(await f.bindingFor(3, 'controller')), log: f.log },
+  })
   const ledger = (await local.snapshot()).ledger
   await local.setHub({ hub: controllerHubURL })
   expect((await local.snapshot()).ledger).toEqual(ledger)
@@ -358,7 +360,9 @@ test.each([
 ] as const)(
   'an independent $invalid is judged with directGrantsOnly=$directGrantsOnly',
   async ({ invalid, directGrantsOnly }) => {
-    const f = await deviceControllerFixture(cleanup)
+    const f = await deviceControllerFixture(cleanup, {
+      initialMembers: invalid === 'hub entry' ? 3 : 4,
+    })
     const identity = f.identities[0]
     if (identity == null) throw new Error('Missing author')
     const binding = await f.bindingFor(0, 'controller')
@@ -375,7 +379,10 @@ test.each([
       const receiver = f.identities[index]
       const base = f.storage[index]
       if (receiver == null || base == null) throw new Error('Missing receiver')
-      const controller = await f.bindingFor(index)
+      const controller = await f.bindingFor(
+        index,
+        invalid === 'hub entry' && index === 3 ? 'controller' : 'membership',
+      )
       const bundle = await createKeyPackageBundle({
         identity: receiver,
         now: Date.now,
@@ -498,9 +505,11 @@ test.each([
       })
       commit = (await author.add(peer.bundle.publicPackage)).message
     } else {
+      const ordinary = f.identities[3]
+      if (ordinary == null) throw new Error('Missing ordinary signer')
       entries = [
         await signLedgerEntry({
-          identity,
+          identity: ordinary,
           entry: {
             type: 'kumiai.hub',
             groupID,
@@ -753,3 +762,29 @@ test.each(['late acceptance', 'another commit'] as const)(
   },
   40_000,
 )
+
+test('controller creation metadata survives joining, restart and recovery', async () => {
+  const f = await deviceControllerFixture(cleanup)
+  const first = await f.open(0)
+  const second = await f.open(1)
+  const anchorApp = { kind: 'controller', nested: [true, null] }
+  const group = await first.createGroup({
+    hub: controllerHubURL,
+    anchored: false,
+    controller: { ...(await f.bindingFor(0)), log: f.log },
+    anchorApp,
+  })
+  const { request } = await second.prepareJoin({
+    controller: { ...(await f.bindingFor(1)), controllerLog: f.log },
+  })
+  const joined = await second.join(await group.invite(request))
+  expect((await joined.snapshot()).anchor?.app).toEqual(anchorApp)
+  await second.dispose()
+  const reopened = await f.open(1)
+  const restored = reopened.group(group.id)
+  if (restored == null) throw new Error('Missing restored group')
+  expect((await restored.snapshot()).anchor?.app).toEqual(anchorApp)
+  await controllerActive(restored)
+  await restored.recover()
+  expect((await restored.snapshot()).anchor?.app).toEqual(anchorApp)
+})

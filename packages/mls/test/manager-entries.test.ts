@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { commitLedgerEntries } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { publishControllerLog } from '../src/group-lifecycle.js'
+import { HUB_ENTRY_TYPE } from '../src/hub-entry.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { managerEntries } from '../src/manager-entries.js'
 import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
@@ -15,6 +16,35 @@ import { countingProvider } from './fixtures/counting-provider.js'
 import { pipelineGroup, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.restoreAllMocks())
+
+test('hub entries and app entries use the same historical manager predicate', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(150_000)
+  const f = await buildEpoch()
+  const member = f.members[0]
+  if (member == null) throw new Error('Missing member')
+  const { group, identity } = await pipelineGroup({ controllerLog: f.log })
+  const ids = []
+  for (const signer of [identity, member.identity]) {
+    for (const type of ['app.note', HUB_ENTRY_TYPE]) {
+      const token = await signLedgerEntry({
+        identity: signer,
+        entry: {
+          type,
+          groupID: group.groupID,
+          subject: group.groupID,
+          value:
+            type === HUB_ENTRY_TYPE
+              ? { hubURL: 'https://hub.example/', hubStoreID: 'store', serverDID: 'did:key:zHub' }
+              : 'note',
+        },
+      })
+      await group.applyLedgerEntries([token])
+      if (signer === member.identity) ids.push(ledgerEntryDigest(token))
+    }
+  }
+  expect([...(await managerEntries(group))]).toEqual(ids)
+  expect(group.hub?.hubStoreID).toBe('store')
+})
 
 test('the seed has no preceding manager authority and results are detached', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)

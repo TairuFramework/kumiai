@@ -1,10 +1,7 @@
-import { normalizeDID } from '@kokuin/token'
-
 import { createControllerHeadCache } from './embedded-resolver.js'
 import type { GroupHandle } from './group-handle.js'
-import { recordedProjectionFold } from './recorded-fold.js'
+import { isManagementDevice } from './manager-authority.js'
 import { foldControl } from './registry.js'
-import { isRemovedManager } from './removed-manager.js'
 
 export async function managerEntries(group: GroupHandle): Promise<ReadonlySet<string>> {
   const controller = group.anchor.controller
@@ -25,28 +22,14 @@ export async function managerEntries(group: GroupHandle): Promise<ReadonlySet<st
     onEntry: async ({ registry, verified, entryID }) => {
       if (seen.has(entryID)) return
       seen.add(entryID)
-      const projection = registry.controllers.get(normalizeDID(controller))
-      const folded = await recordedProjectionFold({
-        controller,
-        projection,
-        options: { crypto: group.crypto, controllerHeadCache },
-        copy: false,
-      })
       if (
-        folded?.ok &&
-        [...folded.head.members].some(
-          ([add, member]) =>
-            member.effective &&
-            normalizeDID(member.did) === normalizeDID(verified.issuer) &&
-            !projection?.removedMembers.has(add),
-        ) &&
-        !(await isRemovedManager({
+        await isManagementDevice({
           registry,
           controllerHeadCache,
           controller,
           did: verified.issuer,
           crypto: group.crypto,
-        }))
+        })
       )
         result.add(entryID)
     },

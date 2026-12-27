@@ -16,6 +16,7 @@ export {
   readGroupAnchorExtension,
   readHubAnchorKeys,
 } from './anchor.js'
+export { assertAnchorApp } from './anchor-app.js'
 export {
   type MintLeafCapabilityParams,
   type MintTrustedGrantParams,
@@ -363,6 +364,7 @@ export {
   type RecordedController,
   recordedController,
 } from './lifecycle.js'
+export { type IsManagementDeviceParams, isManagementDevice } from './manager-authority.js'
 export { managerEntries } from './manager-entries.js'
 export type {
   CascadeOfParams,

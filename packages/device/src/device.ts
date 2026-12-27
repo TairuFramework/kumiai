@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import { assertAnchorApp } from '@kumiai/mls'
 import { createKeyedQueue, createMutex, defer, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
@@ -505,8 +506,16 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     groups: () => [...views.values()],
     group: (groupID) => views.get(groupID),
     failedGroups: () => [...failures].map(([groupID, error]) => ({ groupID, error })),
-    createGroup: (input = {}) =>
+    createGroup: (creationInput = {}) =>
       work.run(async () => {
+        let input = creationInput
+        if (input.anchorApp !== undefined) {
+          assertAnchorApp(input.anchorApp)
+          input = {
+            ...input,
+            anchorApp: structuredClone(input.anchorApp),
+          }
+        }
         assertControllerCreation(input, storage)
         const { groupID } = input
         const user = {}

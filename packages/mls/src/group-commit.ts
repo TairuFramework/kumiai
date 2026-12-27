@@ -301,6 +301,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
       baseRegistry: group.registry,
       baseHub: group.hub,
       baseRemoved: group.removedDIDs,
+      baseEntryIDs: new Set(group.ledger.map(({ entryID }) => entryID)),
       entries: inputs,
       groupID: group.groupID,
       context:
@@ -414,6 +415,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     yield: params.yield,
     group,
     entries: inputs.map(({ verified }) => verified),
+    entryIDs: inputs.map(({ entryID }) => entryID),
     candidateRegistry: fold.registry,
     context: gateContext,
   })

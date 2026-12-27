@@ -889,7 +889,7 @@ export class GroupHandle {
   }
 
   get anchor(): GroupAnchor {
-    return this.#anchor
+    return structuredClone(this.#anchor)
   }
 
   get ledger(): ReadonlyArray<LedgerLogEntry> {
@@ -1685,6 +1685,7 @@ export class GroupHandle {
             baseRegistry: this.#registry,
             baseHub: this.#hub,
             baseRemoved: this.#removed,
+            baseEntryIDs: new Set(this.#ledger.map(({ entryID }) => entryID)),
             entries: ordered,
             groupID: this.groupID,
             context:
@@ -1763,6 +1764,7 @@ export class GroupHandle {
         group: this,
         yield: opts?.yield,
         entries: acceptedEntries.map(({ verified }) => verified),
+        entryIDs: acceptedEntries.map(({ entryID }) => entryID),
         candidateRegistry,
         context,
         externalLeaf,

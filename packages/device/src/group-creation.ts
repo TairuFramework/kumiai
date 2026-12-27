@@ -66,6 +66,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
       now: params.runtime.now,
       crypto: params.crypto,
       runtime: params.runtime,
+      anchorApp: input.anchorApp,
     }
     const controller = input.controller
     const controlled =
