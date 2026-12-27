@@ -4,10 +4,15 @@ import {
   createAdd,
   createControllerIdentity,
   createInception,
+  createRemove,
+  createReset,
+  createRevoke,
+  createRotate,
   didFromInception,
   digestOf,
   epochHeads,
   foldLog,
+  snapshotOf,
 } from '@kokuin/controller'
 import { encodePublicKey, type MultiKeyIdentity, normalizeDID } from '@kokuin/token'
 import {
@@ -21,24 +26,24 @@ import { active, createHubs, createTeamMember, type TeamMember, teamURL, togethe
 
 export type BindingKind = 'controller' | 'management' | 'membership' | 'delegated'
 
-export async function controllerFixture() {
+export async function controllerFixture({ leaseSeconds = 86_400 }: { leaseSeconds?: number } = {}) {
   const { hub, next } = await createHubs()
   const seed = crypto.getRandomValues(new Uint8Array(32))
   const inception = await createInception({ seed, profile: 0 })
   const controllerID = didFromInception(inception.event)
   const log: ControllerLog = { chain: [inception], events: [] }
-  const chainHead = { sequence: inception.event.s, digest: digestOf(inception.event) }
   const chains = { available: true }
   const resolveControllerChain: ResolveControllerChain = async ({
     controllerID: requested,
     head,
-  }) =>
-    chains.available &&
-    normalizeDID(requested) === normalizeDID(controllerID) &&
-    head.sequence === chainHead.sequence &&
-    head.digest === chainHead.digest
-      ? structuredClone(log.chain)
+  }) => {
+    const index = log.chain.findIndex(
+      ({ event }) => event.s === head.sequence && digestOf(event) === head.digest,
+    )
+    return chains.available && normalizeDID(requested) === normalizeDID(controllerID) && index >= 0
+      ? structuredClone(log.chain.slice(0, index + 1))
       : null
+  }
   const addMember = () => createTeamMember({ hub, next, resolveControllerChain })
   const addManager = async (member: TeamMember) => {
     const folded = await foldLog({ did: controllerID, input: log })
@@ -52,7 +57,7 @@ export async function controllerFixture() {
       member: {
         did: member.identity.longForm,
         key: encodePublicKey({ publicKey: member.identity.writeKey.publicKey, alg: 'EdDSA' }),
-        lease: Math.floor(Date.now() / 1000) + 86_400,
+        lease: Math.floor(Date.now() / 1000) + leaseSeconds,
       },
     })
     log.events.push(add)
@@ -67,15 +72,18 @@ export async function controllerFixture() {
     kind,
     manager = first,
     expires,
+    issuedAt = Date.now(),
   }: {
     member: TeamMember
     kind: BindingKind
     manager?: typeof first
     expires?: number
+    issuedAt?: number
   }): Promise<{ binding: ControllerBinding; capabilityTokens: Array<string> }> => {
-    const issuedAt = Date.now()
     const now = () => issuedAt
-    const base = { id: controllerID, head: chainHead }
+    const last = log.chain.at(-1)?.event
+    if (last == null) throw new Error('Missing head')
+    const base = { id: controllerID, head: { sequence: last.s, digest: digestOf(last) } }
     if (kind === 'membership') {
       const pin =
         member === first.member
@@ -84,7 +92,7 @@ export async function controllerFixture() {
             ? second
             : await addManager(member)
       return {
-        binding: { ...base, member: { add: pin.add, g: 0 }, iat: Math.floor(issuedAt / 1000) },
+        binding: { ...base, member: { add: pin.add, g: last.g }, iat: Math.floor(issuedAt / 1000) },
         capabilityTokens: [],
       }
     }
@@ -114,7 +122,7 @@ export async function controllerFixture() {
       leafKey: member.identity.writeKey.publicKey,
       exp,
       ...(parent == null ? {} : { parent }),
-      ...(kind === 'management' ? { member: { add: manager.add, g: 0 } } : {}),
+      ...(kind === 'management' ? { member: { add: manager.add, g: last.g } } : {}),
     })
     const holder =
       parent == null
@@ -136,23 +144,104 @@ export async function controllerFixture() {
       capabilityTokens: parent == null || holder == null ? [token] : [token, parent, holder],
     }
   }
+  const removeManager = async (manager = first) => {
+    const folded = await foldLog({ did: controllerID, input: log })
+    if (!folded.ok) throw new Error(folded.reason)
+    const authorityPrivateKey = second.member.identity.authorityKey?.privateKey
+    if (authorityPrivateKey == null) throw new Error('Missing authority key')
+    const removal = await createRemove({
+      did: controllerID,
+      head: folded.head,
+      parents: await epochHeads({ did: controllerID, log }),
+      signer:
+        manager === second
+          ? { root: { seed, profile: 0 } }
+          : { member: { authorityPrivateKey, add: second.add } },
+      add: manager.add,
+    })
+    log.events.push(removal)
+    return { log: structuredClone(log), remove: [{ did: manager.member.did, add: manager.add }] }
+  }
+  const denyMember = async (target: string) => {
+    const folded = await foldLog({ did: controllerID, input: log })
+    if (!folded.ok) throw new Error(folded.reason)
+    log.events.push(
+      await createRevoke({
+        did: controllerID,
+        head: folded.head,
+        parents: await epochHeads({ did: controllerID, log }),
+        signer: { root: { seed, profile: 0 } },
+        target,
+      }),
+    )
+    return structuredClone(log)
+  }
+  const settleLog = async (drop: Array<string> = []) => {
+    const folded = await foldLog({ did: controllerID, input: log })
+    const prior = log.chain.at(-1)
+    if (!folded.ok || prior == null) throw new Error('Missing controller head')
+    log.chain.push(
+      await createRotate({
+        seed,
+        profile: 0,
+        did: controllerID,
+        prior: prior.event,
+        state: folded.head,
+        snapshot: snapshotOf({ state: folded.head, members: drop }),
+      }),
+    )
+    log.events = []
+    return structuredClone(log)
+  }
+  const resetLog = async (gen: number, retain = true) => {
+    const folded = await foldLog({ did: controllerID, input: log })
+    if (!folded.ok) throw new Error(folded.reason)
+    log.chain.push(
+      await createReset({
+        seed,
+        profile: 0,
+        gen,
+        ...(retain ? { snapshot: snapshotOf({ state: folded.head }) } : {}),
+      }),
+    )
+    log.events = []
+    return structuredClone(log)
+  }
   const extendLog = async () => {
     const manager = await addManager(await addMember())
     return { manager, log: structuredClone(log) }
   }
-  return { hub, next, controllerID, log, chains, first, second, addMember, bindingFor, extendLog }
+  return {
+    hub,
+    next,
+    controllerID,
+    log,
+    chains,
+    first,
+    second,
+    addMember,
+    addManager,
+    bindingFor,
+    extendLog,
+    removeManager,
+    denyMember,
+    settleLog,
+    resetLog,
+  }
 }
 
 export async function createControllerTeam({
   kinds = ['controller', 'management', 'membership'],
   managers = false,
   directGrantsOnly,
+  leaseSeconds,
 }: {
   kinds?: Array<BindingKind>
   managers?: boolean
   directGrantsOnly?: boolean
+  leaseSeconds?: number
 } = {}) {
-  const f = await controllerFixture()
+  const f = await controllerFixture({ leaseSeconds })
   const members = await Promise.all(
     kinds.map((_, index) =>
       managers && index < 2

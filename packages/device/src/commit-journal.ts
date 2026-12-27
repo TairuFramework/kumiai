@@ -2,6 +2,7 @@ import type { CommitJournal, CommitKind, JournalEntry } from '@kumiai/rpc'
 import { hasCategory } from '@sozai/error'
 
 import { type DeviceCommitRecord, type DeviceRenewal, decodeCommitRecord } from './commit-record.js'
+import type { DeviceRemovalRequest, DeviceResetRequest } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import { GroupRecordConflictError } from './errors.js'
 import type { CommitReceipt } from './records.js'
@@ -12,6 +13,8 @@ export type DeviceCommitNotice = {
   groupID: string
   publishID: string
   kind: CommitKind
+  removal?: DeviceRemovalRequest
+  reset?: DeviceResetRequest
   renewal?: DeviceRenewal
   appData?: Uint8Array
   invite?: Uint8Array
@@ -58,6 +61,8 @@ function createCommitNotice({
     groupID,
     publishID,
     kind: record.kind,
+    ...(record.removal == null ? {} : { removal: structuredClone(record.removal) }),
+    ...(record.reset == null ? {} : { reset: structuredClone(record.reset) }),
     ...(record.renewal == null
       ? {}
       : {
@@ -91,7 +96,7 @@ export function createCommitReceipt({
     publishID: entry.publishID,
     outcome: entry.refused === true ? 'refused' : outcome,
     kind: entry.kind,
-    bodies: isCovered || entry.kind === 'renew' ? [] : entry.bodies,
+    bodies: isCovered || entry.kind === 'renew' || entry.replay === false ? [] : entry.bodies,
     journal: entry.journal,
   }
 }

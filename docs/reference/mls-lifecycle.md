@@ -105,7 +105,7 @@ It remains distinct from a refusal, including management verification. An unavai
 A delta carries an empty chain, a suffix after the recorded head, or a full chain for genesis or reset.
 `publishControllerLog(group, log)` publishes effect-free changes, including leases, added members and settlement.
 A `log` entry cannot introduce denials, member removals or generation changes.
-An unseen add's removal or an already denied manager's removal requires `revokeWithProof` naming the DID and add, including when an intermediate settlement proves it; an already recorded removal is no new effect.
+An unseen add's removal or an already denied manager's removal requires `revokeWithProof`, including when an intermediate settlement proves it; an already recorded removal is no new effect. Proof effects may include unnamed removals. The device wrapper requires consent for every effect, including an offline target.
 Earlier `log` entries containing these effects are dropped on ledger replay.
 A settlement that omits an event-added manager without an `rmv` cannot be accepted; a denial or reset allows progress.
 Newly applied events from authors already removed or ineffective in the recorded head are refused.
@@ -279,3 +279,30 @@ detached, needs-reset, effects-mismatch and removes-mismatch. Helpers return the
 
 `CommitRejectedError.detail` is binding, lapse, floor, policy or invalid.
 `InviteRecipientMismatchError` refuses a key package or Welcome for another recipient.
+
+## Device lifecycle orchestration
+
+The device methods `dependentsOf`, `revoke`, `applyReset`, `attestTime`, `removeLapsed` and `publishLog` require a controller.
+The app owns removal consent, controller signing and recovery-phrase custody. `revoke` compares every proof effect and removed leaf with consent on every build;
+`UNEXPECTED_REMOVALS` gives sorted DIDs before admission or publication. Direct member-signed survivors keep dependent keys, including lapsed leaves that renew later.
+Retain removal evidence before settlement drops the proof. Final bans remain final.
+
+Reset preparation installs a direct controller grant at the target generation and branch using `renewBinding`; `CONTROLLER_GRANT_REQUIRED` reports missing preparation.
+One grant can prepare multiple groups. `applyReset` preserves bans and recorded membership removals, and never follows automatically from preparation.
+Rejoining with the same add requires its inclusion in the reset snapshot; an empty snapshot needs new adds, and a removed manager whose qualifying add was omitted needs an add in the new generation.
+
+`attestTime` defaults to a one-day interval, includes the exact threshold and checks it again after races and restart.
+Zero permits any increase; non-finite or negative intervals get `ATTEST_INTERVAL_INVALID`. Scheduling belongs to the app.
+`removeLapsed` uses attested time, optionally selects DIDs and excludes the caller; use explicit revocation to remove a member before its lease lapses.
+`publishLog` carries only effect-free new knowledge. Known logs, compatible resets and empty lapse removals succeed without a commit.
+
+Every lifecycle commit runs admission before storage or publication; no-ops skip admission. Named lifecycle commits carry `replay: false` through the journal and receipts, but keep the original commit bytes.
+Known loss reports the requested targets or reset head once; an uncertain or refused publication can still arrive late and install the original change.
+Custom builds may return null and choose replay; after installation their entries are ordinary ledger entries.
+Recovery withholds old-only log, revoke, reset and unattested clock entries without reporting them; known effects survive but their original entry authorship does not.
+A known log submitted again cannot reconstruct that history. Attested clocks and replayable receipts retain their normal settlement rules.
+
+Device controller policy callbacks can restrict disclosure, signers and installation, using copied snapshots and the installing storage transaction.
+Unknown-manager renewal without a log fails; a lapsed caller cannot carry its newer log. During recovery an unknown manager gives no candidate,
+so attempts retain their usual pauses until a helper has recorded the log; a helper that knows the manager can succeed after one that does not.
+A missing renewal answer or a known ineligible manager retains the renewal-required outcome.

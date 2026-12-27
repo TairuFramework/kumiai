@@ -8,6 +8,7 @@ import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
 import { createRemovalNotes } from '../src/removal-notes.js'
+import { buildRequiredCommit } from './fixtures/commit.js'
 import { active, createTeam, groupOf, nextURL, type Team, waitFor } from './fixtures/team.js'
 
 const noteOf = (f: Team) =>
@@ -165,7 +166,7 @@ async function openCommits(f: Team, creatorManaged: boolean) {
     },
   })
   const publish = async (build: GroupPeerCommitParams['build']): Promise<Array<string>> => {
-    const { commit, bodies, tokens, kind, journal, onAccepted } = await build()
+    const { commit, bodies, tokens, kind, journal, onAccepted } = await buildRequiredCommit(build)
     const publishID = `commit-${++published}`
     const entry = { commit, bodies, tokens, kind, journal }
     const epoch = registry.registry.groupEpoch(f.groupID) ?? 0

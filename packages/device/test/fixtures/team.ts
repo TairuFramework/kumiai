@@ -14,7 +14,12 @@ import {
   restoreGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
-import { createGroupCrypto, type RecoveryBinding, simpleHandleAccess } from '@kumiai/mls-rpc'
+import {
+  createGroupCrypto,
+  type RecoveryBinding,
+  type RecoveryPolicy,
+  simpleHandleAccess,
+} from '@kumiai/mls-rpc'
 import { type MemoryScope, randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import {
   decodeCommitFrame,
@@ -204,11 +209,12 @@ async function readStored(storage: MemoryStorage, groupID: string) {
 }
 
 export type OpenMemberParams = {
-  controllers?: { renew?: RecoveryBinding }
+  controllers?: RecoveryPolicy<MemoryScope> & { renew?: RecoveryBinding }
   storage?: DeviceStorage<MemoryScope>
   hooks?: DeviceHooks<MemoryScope>
   onNote?: () => Promise<void>
   logger?: Logger
+  now?: () => number
 }
 type CreateMemberParams = {
   hub: TeamHub
@@ -256,12 +262,14 @@ export async function createTeamMember({ hub, next, ...params }: CreateMemberPar
       onNote = async () => {},
       logger,
       controllers,
+      now,
     }: OpenMemberParams = {}): Promise<TeamDevice> => {
       const device = await createDevice({
         identity,
         storage,
         runtime: createRuntime({
           fetch: async () => Response.json({ did: hub.serverDID, protocols: {} }),
+          ...(now == null ? {} : { now }),
         }),
         protocols: teamProtocols,
         handlers: () => ({ app: { note: onNote } }),

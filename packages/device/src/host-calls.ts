@@ -1,4 +1,4 @@
-import type { RecoveryBinding } from '@kumiai/mls-rpc'
+import type { RecoveryBinding, RecoveryPolicy } from '@kumiai/mls-rpc'
 import { raceSignal } from '@sozai/async'
 
 import type { DeviceHooks } from './device-types.js'
@@ -38,27 +38,48 @@ export function trackHooks<TScope>({
   }
 }
 
-export function trackControllers({
+export function trackControllers<TScope>({
   calls,
   controllers,
   signal,
 }: {
   calls: HostCalls
-  controllers?: { renew?: RecoveryBinding }
+  controllers?: RecoveryPolicy<TScope> & { renew?: RecoveryBinding }
   signal?: AbortSignal
-}): { renew?: RecoveryBinding } | undefined {
-  const renew = controllers?.renew
-  return controllers == null
-    ? undefined
-    : {
-        renew:
-          renew == null
-            ? undefined
-            : (request) =>
-                calls.run(() => {
-                  signal?.throwIfAborted()
-                  const result = renew(request)
-                  return signal == null ? result : raceSignal(Promise.resolve(result), signal)
-                }),
-      }
+}): (RecoveryPolicy<TScope> & { renew?: RecoveryBinding }) | undefined {
+  if (controllers == null) return undefined
+  const untilStopped = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
+    signal?.throwIfAborted()
+    const result = fn()
+    const value = await (signal == null ? result : raceSignal(result, signal))
+    signal?.throwIfAborted()
+    return value
+  }
+  const run = <TValue>(fn: () => Promise<TValue>): Promise<TValue> =>
+    calls.run(() => untilStopped(fn))
+  const { renew, authorizeRequester, openCandidate } = controllers
+  return {
+    renew:
+      renew == null
+        ? undefined
+        : (request) => run(async () => structuredClone(await renew(structuredClone(request)))),
+    authorizeRequester:
+      authorizeRequester == null
+        ? undefined
+        : (request) => untilStopped(async () => authorizeRequester(structuredClone(request))),
+    openCandidate:
+      openCandidate == null
+        ? undefined
+        : async (candidate) => {
+            const authority = await run(() => openCandidate(structuredClone(candidate)))
+            return authority == null
+              ? null
+              : {
+                  isSignerAllowed: (signer) =>
+                    run(() => authority.isSignerAllowed(structuredClone(signer))),
+                  assertCurrent: (tx, signers) =>
+                    run(() => authority.assertCurrent(tx, structuredClone(signers))),
+                }
+          },
+  }
 }

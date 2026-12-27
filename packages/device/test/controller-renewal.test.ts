@@ -13,6 +13,7 @@ import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { DeviceErrors } from '../src/error-registry.js'
 import { DeviceDisposedError, GroupForgottenError } from '../src/errors.js'
+import { buildRequiredCommit } from './fixtures/commit.js'
 import { createControllerTeam } from './fixtures/controller-team.js'
 import { renewalFixture } from './fixtures/renewal.js'
 import { active, createTeam, groupOf, together, waitFor } from './fixtures/team.js'
@@ -66,7 +67,7 @@ test('a renewal with an unknown outcome stays pending until replay installs it',
   let built: PendingCommit | undefined
   let publishID = ''
   f.peer.commit = async ({ build }) => {
-    built = await build()
+    built = await buildRequiredCommit(build)
     publishID = await f.put(built)
     throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
   }
@@ -94,7 +95,7 @@ test.each(['lost', 'rebuilding'] as const)(
     const f = await renewalFixture()
     let attempts = 0
     f.peer.commit = async ({ build }) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       const publishID = await f.put(built)
       if (++attempts === 1) await f.commits.journal.clear({ publishID, outcome })
       else await f.accept(built, publishID)
@@ -117,7 +118,7 @@ test.each(['lost', 'rebuilding'] as const)(
     const error = new Error('binding no longer valid')
     let attempts = 0
     f.peer.commit = async ({ build }) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       const publishID = await f.put(built)
       if (++attempts === 1) {
         await f.commits.journal.clear({ publishID, outcome })
@@ -204,7 +205,7 @@ test.each(['accept', 'compete'] as const)('a refused renewal ends after a late %
   let built: PendingCommit | undefined
   let publishID = ''
   f.peer.commit = async ({ build }) => {
-    built = await build()
+    built = await buildRequiredCommit(build)
     publishID = await f.put(built)
     throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
   }
@@ -257,7 +258,7 @@ test.each(['accept', 'compete'] as const)('a refused renewal ends after a late %
 test('a waiting renewal that a recovery drops rejects after its notice', async () => {
   const f = await renewalFixture()
   f.peer.commit = async ({ build }) => {
-    await f.put(await build())
+    await f.put(await buildRequiredCommit(build))
     throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
   }
   const result = expect(
@@ -273,7 +274,7 @@ test('a waiting renewal that a recovery drops rejects after its notice', async (
 test('a dropped claim lets a late settlement report the renewal once', async () => {
   const f = await renewalFixture()
   f.peer.commit = async ({ build }) => {
-    await f.put(await build())
+    await f.put(await buildRequiredCommit(build))
     throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
   }
   const stopped = new Error('runtime stopped')
@@ -299,7 +300,7 @@ test('other commands run while a renewal waits', async () => {
       await f.accept(renewal.built, renewal.publishID)
       renewal = undefined
     }
-    const built = await build()
+    const built = await buildRequiredCommit(build)
     const publishID = await f.put(built)
     if (built.kind === 'renew') {
       renewal = { built, publishID }
@@ -332,7 +333,7 @@ test.each(['success', 'failure', 'unreachable'] as const)(
         attempts++
         throw HubClientErrors.create('HUB_UNREACHABLE')
       }
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       if (++attempts === 1) {
         const publishID = await f.put(built)
         await f.commits.journal.clear({ publishID, outcome: 'lost' })
@@ -367,7 +368,7 @@ test.each(['success', 'failure', 'unreachable'] as const)(
 test('a claimed receipt does not hold up the others', async () => {
   const f = await renewalFixture()
   f.peer.commit = async ({ build }) => {
-    await f.put(await build())
+    await f.put(await buildRequiredCommit(build))
     throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
   }
   const stopped = new Error('stop waiting')
@@ -403,7 +404,7 @@ test('a claimed receipt does not hold up the others', async () => {
 test('a replay queued right after a failed attempt still resolves the call', async () => {
   const f = await renewalFixture()
   f.peer.commit = async ({ build }) => {
-    const built = await build()
+    const built = await buildRequiredCommit(build)
     const publishID = await f.put(built)
     f.peer.replay = async () => {
       await f.accept(built, publishID)
@@ -424,7 +425,7 @@ test('a concurrent installation resolves after an empty read', async () => {
   let hold = false
   let built: PendingCommit | undefined
   f.peer.commit = async ({ build }) => {
-    built = await build()
+    built = await buildRequiredCommit(build)
     await f.put(built)
     hold = true
     throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
@@ -478,7 +479,7 @@ test.each(['dispose', 'failed', 'removed', 'forgotten', 'rejoin'] as const)(
   async (event) => {
     const f = await renewalFixture()
     f.peer.commit = async ({ build }) => {
-      await f.put(await build())
+      await f.put(await buildRequiredCommit(build))
       throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
     }
     const error =
@@ -534,7 +535,7 @@ test.each([false, true])(
       }
     })
     f.peer.commit = async ({ build }) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       const publishID = await f.put(built)
       if (++attempts === 1) {
         await f.commits.journal.clear({ publishID, outcome: 'lost' })
@@ -637,7 +638,7 @@ test('a failed rebuild keeps its claim until receipt deletion is durable', async
     }
   })
   f.peer.commit = async ({ build }) => {
-    const built = await build()
+    const built = await buildRequiredCommit(build)
     attempts++
     const publishID = await f.put(built)
     await f.commits.journal.clear({ publishID, outcome: 'lost' })
@@ -684,11 +685,11 @@ test('a renewal resolves although a later renewal replaced it', async () => {
     if (previous != null) {
       await f.accept(previous.built, previous.publishID)
       previous = undefined
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       await f.accept(built, await f.put(built))
       return {}
     }
-    const built = await build()
+    const built = await buildRequiredCommit(build)
     previous = { built, publishID: await f.put(built) }
     throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
   }
@@ -715,7 +716,7 @@ test.each([false, true])(
         throw error
       })
     f.peer.commit = async ({ build }) => {
-      await f.put(await build())
+      await f.put(await buildRequiredCommit(build))
       if (!waiting) await f.commits.journal.clear({ publishID: 'attempt-1', outcome: 'lost' })
       else throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
       return {}
@@ -742,7 +743,7 @@ test.each(['recovery', 'restart', 'ledger bootstrap'] as const)(
     const params = await f.bindingFor({ member: f.member, manager, kind: 'management' })
     let bodies: Array<string> = []
     f.peer.commit = async ({ build }) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       bodies = built.bodies
       await f.put(built)
       throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
@@ -867,7 +868,7 @@ test.each([true, false])(
     const error = new Error('replacement put acknowledgement lost')
     let attempts = 0
     f.peer.commit = async ({ build }) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       if (++attempts === 1) {
         await f.commits.journal.clear({ publishID: await f.put(built), outcome: 'lost' })
         return {}
@@ -937,13 +938,13 @@ test('a dropped claim cannot build another attempt after rebuilding', async () =
   let builds = 0
   let built: PendingCommit | undefined
   f.peer.commit = async ({ build }) => {
-    built = await build()
+    built = await buildRequiredCommit(build)
     builds++
     const publishID = await f.put(built)
     entered.resolve()
     await released.promise
     await f.commits.journal.clear({ publishID, outcome: 'rebuilding' })
-    built = await build()
+    built = await buildRequiredCommit(build)
     builds++
     await f.put(built)
     return {}
@@ -970,7 +971,7 @@ test.each([true, false])(
     const f = await renewalFixture()
     let built: PendingCommit | undefined
     f.peer.commit = async ({ build }) => {
-      built = await build()
+      built = await buildRequiredCommit(build)
       await f.put(built)
       throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
     }
@@ -1010,7 +1011,7 @@ test.each([true, false])(
     const commit = f.peer.commit
     let built: PendingCommit | undefined
     f.peer.commit = async ({ build }) => {
-      built = await build()
+      built = await buildRequiredCommit(build)
       await f.put(built)
       throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
     }

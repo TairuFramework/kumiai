@@ -33,7 +33,7 @@ type Step = { error: unknown } | { result: LaneResult }
 function fixture(params: { steps: Array<Step>; recovery?: PeerRecoveryResult }) {
   const events: Array<string> = []
   const steps = [...params.steps]
-  const commit = vi.fn(async ({ build }: { build: () => Promise<PendingCommit> }) => {
+  const commit = vi.fn(async ({ build }: { build: () => Promise<PendingCommit | null> }) => {
     await build()
     events.push('commit')
     const step = steps.shift()

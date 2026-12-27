@@ -1,5 +1,5 @@
 import { createCrashingStorage } from '@kumiai/device-testing'
-import { DEVICE_ENTRY_TYPE, publishControllerLog } from '@kumiai/mls'
+import { DEVICE_ENTRY_TYPE, publishControllerLog, revokeWithProof } from '@kumiai/mls'
 import type { GroupPeerCommitParams } from '@kumiai/rpc'
 import { decodeOwedIntent, encodeOwedIntent } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
@@ -9,6 +9,7 @@ import type { DeviceCommitNotice } from '../src/commit-journal.js'
 import { encodeCommitRecord } from '../src/commit-record.js'
 import { createDeviceGroupCommits } from '../src/commits.js'
 import { createDeviceGroupRegistry } from '../src/group-registry.js'
+import { buildRequiredCommit } from './fixtures/commit.js'
 import { createControllerTeam } from './fixtures/controller-team.js'
 import { active, groupOf, waitFor } from './fixtures/team.js'
 
@@ -34,7 +35,7 @@ test('a log entry in a stored ledger receipt is sent again', async () => {
     catchUpCommits: async () => 'current' as const,
     releaseReenact: async () => {},
     commit: async ({ build }: GroupPeerCommitParams) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       const { commit, tokens, bodies, kind, journal } = built
       const publishID = first ? 'losing' : 'reenacted'
       written.push(bodies)
@@ -146,79 +147,108 @@ test('renewal settlement recognises exactly the installed binding', async () => 
   await registry.registry.dispose()
 })
 
-test('an entry withheld before a crash is withheld again after it', async () => {
-  const f = await createControllerTeam({ kinds: ['controller', 'management'] })
-  const creator = f.members[0]
-  const device = f.devices[0]
-  const other = f.groups[1]
-  if (creator == null || device == null || other == null) throw new Error('Missing creator')
-  await device.dispose()
-  const { log } = await f.extendLog()
-  const result = await publishControllerLog({
-    group: await creator.handle(f.groupID),
-    identity: creator.identity,
-    log,
-  })
-  if (result == null) throw new Error('Missing log delta')
-  const withheld = result.newGroup.ledger
-    .filter(
-      ({ verified }) =>
-        verified.entry.type === DEVICE_ENTRY_TYPE &&
-        verified.entry.value != null &&
-        typeof verified.entry.value === 'object' &&
-        'op' in verified.entry.value &&
-        verified.entry.value.op === 'log',
-    )
-    .map(({ token }) => token)
-  expect(withheld.length).toBeGreaterThan(0)
-  let interrupted = 0
-  for (let boundary = 1; ; boundary++) {
-    const app = await creator.sign(f.groupID, {
-      type: 'app',
-      subject: creator.did,
-      value: `crash-${boundary}`,
-    })
-    const { recoveryJournal } = await creator.ports(f.groupID)
-    await recoveryJournal.putIntent(
-      encodeOwedIntent({ owed: [...withheld, app], awaitingBootstrap: null }),
-    )
-    const crash = createCrashingStorage(creator.base)
-    crash.crashAfter(boundary)
-    const storage = {
-      ...crash.storage,
-      resolveControllerChain: creator.base.resolveControllerChain,
-    }
-    const opened = await creator.open({ storage }).catch(() => null)
-    const crashed = () =>
-      crash.storage.device(crash.storage.base).then(
-        () => false,
-        () => true,
+test.each(['log', 'revoke', 'reset'] as const)(
+  'a %s entry withheld before a crash is withheld again after it',
+  async (operation) => {
+    const f = await createControllerTeam({ kinds: ['controller', 'management'] })
+    const creator = f.members[0]
+    const device = f.devices[0]
+    const other = f.groups[1]
+    if (creator == null || device == null || other == null) throw new Error('Missing creator')
+    await device.dispose()
+    const log =
+      operation === 'log'
+        ? (await f.extendLog()).log
+        : operation === 'revoke'
+          ? (await f.removeManager()).log
+          : await f.resetLog(2)
+    if (operation === 'reset') {
+      const preparationDevice = await creator.open()
+      await groupOf(preparationDevice, f.groupID).renewBinding(
+        await f.bindingFor({ member: creator, kind: 'controller' }),
       )
-    await waitFor(async () => {
-      if (await crashed()) return
-      const intent = await recoveryJournal.getIntent()
-      expect(intent == null ? [] : (decodeOwedIntent(intent).owed ?? [])).toEqual([])
-      expect(opened?.group(f.groupID)?.health().activation).toBe('active')
-    })
-    const isCrashed = await crashed()
-    await opened?.dispose().catch(() => {})
-    const intent = await recoveryJournal.getIntent()
-    if (intent != null && withheld.some((token) => decodeOwedIntent(intent).owed?.includes(token)))
-      interrupted++
-    const restarted = await creator.open()
-    await active(groupOf(restarted, f.groupID))
-    await waitFor(async () => {
-      const intent = await recoveryJournal.getIntent()
-      expect(intent == null ? [] : (decodeOwedIntent(intent).owed ?? [])).toEqual([])
-      expect((await other.snapshot()).ledger.map(({ token }) => token)).toContain(app)
-    })
-    const tokens = (await groupOf(restarted, f.groupID).snapshot()).ledger.map(({ token }) => token)
-    expect(tokens.some((token) => withheld.includes(token))).toBe(false)
-    expect(creator.lost).toEqual([])
-    await restarted.dispose()
-    if (!isCrashed) {
-      expect(interrupted).toBeGreaterThan(0)
-      break
+      await preparationDevice.dispose()
     }
-  }
-}, 180_000)
+    const held = await creator.handle(f.groupID)
+    const result =
+      operation === 'log'
+        ? await publishControllerLog({ group: held, identity: creator.identity, log })
+        : await revokeWithProof({
+            group: held,
+            identity: creator.identity,
+            log,
+            ...(operation === 'reset'
+              ? { reset: true }
+              : { remove: [{ did: f.first.member.did, add: f.first.add }] }),
+          }).then((built) => {
+            if (built.status !== 'built') throw new Error('Missing proof')
+            return built.result
+          })
+    if (result == null) throw new Error('Missing log delta')
+    const withheld = result.newGroup.ledger
+      .slice(held.ledger.length)
+      .filter(({ verified }) => verified.entry.type === DEVICE_ENTRY_TYPE)
+      .map(({ token }) => token)
+    expect(withheld.length).toBeGreaterThan(0)
+    let interrupted = 0
+    for (let boundary = 1; ; boundary++) {
+      const app = await creator.sign(f.groupID, {
+        type: 'app',
+        subject: creator.did,
+        value: `crash-${boundary}`,
+      })
+      const { recoveryJournal } = await creator.ports(f.groupID)
+      await recoveryJournal.putIntent(
+        encodeOwedIntent({ owed: [...withheld, app], awaitingBootstrap: null }),
+      )
+      const crash = createCrashingStorage(creator.base)
+      crash.crashAfter(boundary)
+      const storage = {
+        ...crash.storage,
+        resolveControllerChain: creator.base.resolveControllerChain,
+      }
+      const opened = await creator.open({ storage }).catch(() => null)
+      const crashed = () =>
+        crash.storage.device(crash.storage.base).then(
+          () => false,
+          () => true,
+        )
+      await waitFor(async () => {
+        if (await crashed()) return
+        const intent = await recoveryJournal.getIntent()
+        expect(intent == null ? [] : (decodeOwedIntent(intent).owed ?? [])).toEqual([])
+        expect(opened?.group(f.groupID)?.health().activation).toBe('active')
+      })
+      const isCrashed = await crashed()
+      await opened?.dispose().catch(() => {})
+      const intent = await recoveryJournal.getIntent()
+      if (
+        intent != null &&
+        withheld.some((token) => decodeOwedIntent(intent).owed?.includes(token))
+      )
+        interrupted++
+      const restarted = await creator.open()
+      await active(groupOf(restarted, f.groupID))
+      await waitFor(async () => {
+        const intent = await recoveryJournal.getIntent()
+        expect(intent == null ? [] : (decodeOwedIntent(intent).owed ?? [])).toEqual([])
+        expect((await other.snapshot()).ledger.map(({ token }) => token)).toContain(app)
+      })
+      const tokens = (await groupOf(restarted, f.groupID).snapshot()).ledger.map(
+        ({ token }) => token,
+      )
+      expect(tokens.some((token) => withheld.includes(token))).toBe(false)
+      expect(tokens.filter((token) => token === app)).toEqual([app])
+      const received = (await other.snapshot()).ledger.map(({ token }) => token)
+      expect(received.filter((token) => token === app)).toEqual([app])
+      expect(received.some((token) => withheld.includes(token))).toBe(false)
+      expect(creator.lost).toEqual([])
+      await restarted.dispose()
+      if (!isCrashed) {
+        expect(interrupted).toBeGreaterThan(0)
+        break
+      }
+    }
+  },
+  180_000,
+)

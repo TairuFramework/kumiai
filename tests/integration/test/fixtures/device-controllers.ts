@@ -4,10 +4,13 @@ import {
   createAdd,
   createControllerIdentity,
   createInception,
+  createRemove,
+  createReset,
   didFromInception,
   digestOf,
   epochHeads,
   foldLog,
+  snapshotOf,
 } from '@kokuin/controller'
 import { encodePublicKey, normalizeDID } from '@kokuin/token'
 import {
@@ -60,8 +63,15 @@ export const controllerTogether = (...groups: Array<ControllerTestGroup>) =>
     { timeout: 25_000 },
   )
 
-export async function deviceControllerFixture(cleanup: Array<() => Promise<unknown>>) {
-  const wire = wireFixture(cleanup, { chains: false, authorize: () => true })
+export async function deviceControllerFixture(
+  cleanup: Array<() => Promise<unknown>>,
+  { initialMembers = 4 }: { initialMembers?: number } = {},
+) {
+  const wire = wireFixture(cleanup, {
+    chains: false,
+    authorize: () => true,
+    clock: () => Math.floor(Date.now() / 1000),
+  })
   const seed = crypto.getRandomValues(new Uint8Array(32))
   const inception = await createInception({ seed, profile: 0 })
   const controllerID = didFromInception(inception.event)
@@ -86,18 +96,22 @@ export async function deviceControllerFixture(cleanup: Array<() => Promise<unkno
           lease: Math.floor(Date.now() / 1000) + 86_400,
         },
       })
-      log.events.push(add)
-      members[index] = digestOf(add.event)
+      if (index < initialMembers) {
+        log.events.push(add)
+        members[index] = digestOf(add.event)
+      }
       const opened = await createMemoryDeviceWorld().open()
       const base: ControllerTestStorage = opened
       base.resolveControllerChain =
         () =>
-        async ({ controllerID: requested, head: wanted }) =>
-          normalizeDID(requested) === normalizeDID(controllerID) &&
-          wanted.sequence === head.sequence &&
-          wanted.digest === head.digest
-            ? structuredClone(log.chain)
+        async ({ controllerID: requested, head: wanted }) => {
+          const index = log.chain.findIndex(
+            ({ event }) => event.s === wanted.sequence && digestOf(event) === wanted.digest,
+          )
+          return normalizeDID(requested) === normalizeDID(controllerID) && index >= 0
+            ? structuredClone(log.chain.slice(0, index + 1))
             : null
+        }
       return base
     }),
   )
@@ -107,28 +121,36 @@ export async function deviceControllerFixture(cleanup: Array<() => Promise<unkno
   )
   const bindingFor = async (
     index: number,
-    kind: 'membership' | 'controller' | 'management' | 'delegated' = 'membership',
+    kind:
+      | 'membership'
+      | 'controller'
+      | 'management'
+      | 'delegated'
+      | 'survivor'
+      | 'short' = 'membership',
   ): Promise<{ binding: ControllerBinding; capabilityTokens: Array<string> }> => {
     const identity = identities[index]
     const member = members[index]
     if (identity == null || member == null) throw new Error('Missing member')
     const issuedAt = Date.now()
     const now = () => issuedAt
-    const base = { id: controllerID, head }
+    const last = log.chain.at(-1)?.event
+    if (last == null) throw new Error('Missing head')
+    const base = { id: controllerID, head: { sequence: last.s, digest: digestOf(last) } }
     if (kind === 'membership')
       return {
         binding: {
           ...base,
-          member: { add: member, g: 0 },
+          member: { add: member, g: last.g },
           iat: Math.floor(issuedAt / 1000),
         } satisfies ControllerBinding,
         capabilityTokens: [],
       }
     const signer = await createControllerIdentity({ seed, profile: 0, log })
-    const manager = identities[index === 0 ? 1 : 0]
-    const managerAdd = members[index === 0 ? 1 : 0]
+    const manager = identities[kind === 'survivor' || index === 0 ? 1 : 0]
+    const managerAdd = members[kind === 'survivor' || index === 0 ? 1 : 0]
     if (manager == null || managerAdd == null) throw new Error('Missing manager')
-    const exp = Math.floor(issuedAt / 1000) + 3600
+    const exp = Math.floor(issuedAt / 1000) + (kind === 'short' ? 60 : 3600)
     const parent =
       kind === 'delegated'
         ? await mintTrustedGrant({
@@ -148,7 +170,9 @@ export async function deviceControllerFixture(cleanup: Array<() => Promise<unkno
       leafKey: identity.writeKey.publicKey,
       exp,
       ...(parent == null ? {} : { parent }),
-      ...(kind === 'management' ? { member: { add: managerAdd, g: 0 } } : {}),
+      ...(kind === 'management' || kind === 'survivor' || kind === 'short'
+        ? { member: { add: managerAdd, g: last.g } }
+        : {}),
     })
     const holder =
       parent == null
@@ -206,5 +230,45 @@ export async function deviceControllerFixture(cleanup: Array<() => Promise<unkno
     cleanup.push(() => device.dispose().catch(() => {}))
     return device
   }
-  return { wire, seed, identities, log, head, storage, notes, lost, bindingFor, open, controllerID }
+  const removeManager = async (index: number) => {
+    const folded = await foldLog({ did: controllerID, input: log })
+    const add = members[index]
+    const identity = identities[index]
+    if (!folded.ok || add == null || identity == null) throw new Error('Missing manager')
+    log.events.push(
+      await createRemove({
+        did: controllerID,
+        head: folded.head,
+        parents: await epochHeads({ did: controllerID, log }),
+        signer: { root: { seed, profile: 0 } },
+        add,
+      }),
+    )
+    return { log: structuredClone(log), remove: [{ did: identity.id, add }] }
+  }
+  const resetLog = async (gen: number) => {
+    const folded = await foldLog({ did: controllerID, input: log })
+    if (!folded.ok) throw new Error(folded.reason)
+    log.chain.push(
+      await createReset({ seed, profile: 0, gen, snapshot: snapshotOf({ state: folded.head }) }),
+    )
+    log.events = []
+    return structuredClone(log)
+  }
+  return {
+    removeManager,
+    resetLog,
+    members,
+    wire,
+    seed,
+    identities,
+    log,
+    head,
+    storage,
+    notes,
+    lost,
+    bindingFor,
+    open,
+    controllerID,
+  }
 }

@@ -2,7 +2,7 @@ import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { FakeHub, type FakeHubOptions } from '@kumiai/rpc-testing'
 import { onTestFinished, vi } from 'vitest'
 
-import type { CommitReadmission, JournalEntry } from '../../src/commit.js'
+import type { CommitKind, CommitReadmission, JournalEntry } from '../../src/commit.js'
 import { commitTopic } from '../../src/topic.js'
 import { createMemoryCommitJournal } from './journal.js'
 import { buildLedgerCommit, type MakeMLSPeerOptions, makeMLSPeer, type TestPeer } from './peer.js'
@@ -10,12 +10,16 @@ import { buildLedgerCommit, type MakeMLSPeerOptions, makeMLSPeer, type TestPeer 
 export const storedToken = 'signed-token: carol is an admin'
 
 export type StoredCommitOptions = {
+  replay?: boolean
+  kind?: CommitKind
   hub?: FakeHubOptions
   isAccepted?: boolean
   isFirst?: boolean
 }
 
 export async function storeCommit({
+  replay,
+  kind = 'ledger',
   hub: hubOptions,
   isAccepted = false,
   isFirst = false,
@@ -46,8 +50,9 @@ export async function storeCommit({
     if (isAccepted) await publish(params)
     throw new Error('No answer from the hub')
   })
+  const build = buildLedgerCommit({ member: seed, tokens: [storedToken] })
   const outcome = await seed.peer
-    .commit({ build: buildLedgerCommit({ member: seed, tokens: [storedToken] }) })
+    .commit({ build: async () => ({ ...(await build()), kind, replay }) })
     .catch((error: unknown) => error)
   if (!(outcome instanceof Error)) throw new Error('The commit was not interrupted')
   await seed.peer.dispose()
@@ -66,6 +71,7 @@ export async function storeCommit({
     entry,
     asked,
     publications,
+    original: interrupted[0],
     arrive: () => publish(interrupted[0] as HubPublishParams),
     commits: () => hub.published.filter(({ topicID }) => topicID === commitTopic(recoverySecret)),
     decide: (next: typeof decide) => {

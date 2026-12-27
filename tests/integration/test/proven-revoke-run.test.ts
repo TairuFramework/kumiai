@@ -533,6 +533,7 @@ test('the revoke commit signs a rotation from the live epoch key to the adopted 
             ...params,
             build: async () => {
               const pending = await params.build()
+              if (pending == null) throw new Error('Expected a revoke commit')
               captured = pending
               if (pending.signRotation == null) throw new Error('Missing signRotation')
               first = await pending.signRotation(transcript)

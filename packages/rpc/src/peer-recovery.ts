@@ -473,7 +473,9 @@ export function createRecovery(params: RecoveryParams): Recovery {
               ...new Set([
                 ...(state.inFlightEntries ?? state.awaitingBootstrap?.entries ?? []),
                 ...(await port.getLedger()),
-                ...(pendingCommit == null || pendingCommit.kind === 'renew'
+                ...(pendingCommit == null ||
+                pendingCommit.kind === 'renew' ||
+                pendingCommit.replay === false
                   ? []
                   : pendingCommit.bodies),
               ]),

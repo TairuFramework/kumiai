@@ -128,6 +128,30 @@ export function createDeviceGroupView<Protocols extends DeviceProtocols>({
           build: (params) => builders.run(() => input.build(params)),
         }),
       ),
+    dependentsOf: async (add) => {
+      check()
+      return commits.dependentsOf(add)
+    },
+    applyReset: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.applyReset(peer, params))
+    },
+    revoke: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.revoke(peer, params))
+    },
+    publishLog: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.publishLog(peer, params))
+    },
+    attestTime: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.attestTime(peer, params))
+    },
+    removeLapsed: (input) => {
+      const params = structuredClone(input)
+      return command((peer) => commits.removeLapsed(peer, params))
+    },
     renewBinding: (input) => {
       const params = structuredClone(input)
       return command((peer, signal) => commits.renew({ peer, params, signal }))

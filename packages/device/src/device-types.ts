@@ -6,11 +6,13 @@ import type {
   CommitInviteResult,
   CommitLedgerEntriesResult,
   ControllerBinding,
+  ControllerHeadRef,
   CreateGroupParams,
   GroupHandle,
+  RemovalEvidence,
   RemoveMemberParams,
 } from '@kumiai/mls'
-import type { RecoveryBinding } from '@kumiai/mls-rpc'
+import type { RecoveryBinding, RecoveryPolicy } from '@kumiai/mls-rpc'
 import type {
   AppDeliveryStalled,
   ControllerSigner,
@@ -53,7 +55,7 @@ export type CreateDeviceParams<TScope, Protocols extends DeviceProtocols> = {
     dialURL: string
     signal: AbortSignal
   }) => ReturnType<AuthenticatedHubParams['createTransport']>
-  controllers?: { renew?: RecoveryBinding }
+  controllers?: RecoveryPolicy<TScope> & { renew?: RecoveryBinding }
   controllerSigner?: ControllerSigner
   identity: MultiKeyIdentity
   storage: DeviceStorage<TScope>
@@ -119,13 +121,32 @@ export type RemoveParams = {
   appData?: Uint8Array
   hubHandover?: RemoveMemberParams['hubHandover']
 }
-export type DeviceCommitResult =
+export type DeviceRemovalRequest = {
+  deny: Array<string>
+  remove: Array<{ did: string; add: string }>
+  alsoRemove: Array<string>
+}
+export type DeviceResetRequest = { generation: number; head: ControllerHeadRef }
+export type ApplyResetParams = { log: ControllerLog }
+export type RevokeParams = {
+  log: ControllerLog
+  deny?: Array<string>
+  remove?: Array<{ did: string; add: string }>
+  survivors?: Array<string>
+  alsoRemove?: Array<string>
+  evidence?: Array<RemovalEvidence>
+}
+export type PublishLogParams = { log: ControllerLog }
+export type AttestTimeParams = { ifOlderThanMs?: number }
+export type RemoveLapsedParams = { dids?: Array<string> }
+export type DeviceCommitResult = (
   | { kind: 'ledger' | 'remove'; result: CommitLedgerEntriesResult }
   | { kind: 'invite'; result: CommitInviteResult; invite: Uint8Array }
+) & { replay?: boolean }
 export type DeviceCommitBuild = (params: {
   group: GroupHandle
   snapshot: GroupSnapshot
-}) => Promise<DeviceCommitResult>
+}) => Promise<DeviceCommitResult | null>
 export type DeviceCommitParams = {
   build: DeviceCommitBuild
   appData?: Uint8Array
@@ -174,6 +195,12 @@ export type DeviceGroup<Protocols extends DeviceProtocols> = {
   commitLedger(params: DeviceLedgerCommitParams): Promise<void>
   commit(params: DeviceCommitParams): Promise<void>
   renewBinding(params: RenewBindingParams): Promise<void>
+  dependentsOf(add: string): Promise<Array<{ did: string; leafKey: Uint8Array }>>
+  applyReset(params: ApplyResetParams): Promise<void>
+  revoke(params: RevokeParams): Promise<'revoked' | 'already-revoked'>
+  publishLog(params: PublishLogParams): Promise<void>
+  attestTime(params?: AttestTimeParams): Promise<void>
+  removeLapsed(params?: RemoveLapsedParams): Promise<void>
   tunnel<Tunnel extends ProtocolDefinition>(
     params: OpenTunnelRequest,
   ): Promise<ClientTransportOf<Tunnel>>

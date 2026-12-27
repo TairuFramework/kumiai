@@ -453,16 +453,20 @@ describe('a final refusal with a hub anchor', { concurrent: false }, () => {
   })
 
   test.each([
-    { kind: 'renew', inFlight: [] },
-    { kind: 'ledger', inFlight: ['pending entry'] },
+    { kind: 'renew', replay: true, inFlight: [] },
+    { kind: 'ledger', replay: undefined, inFlight: ['pending entry'] },
+    { kind: 'ledger', replay: false, inFlight: [] },
+    { kind: 'invite', replay: false, inFlight: [] },
+    { kind: 'remove', replay: false, inFlight: [] },
   ] as const)(
-    'an anchored recovery keeps the entries of a pending commit by its kind: $kind',
-    async ({ kind, inFlight }) => {
+    'an anchored recovery keeps the entries of a pending commit by its kind and replay flag: $kind $replay',
+    async ({ kind, replay, inFlight }) => {
       const f = await refusedPeers()
       const { s } = f
       f.offers(1)
       await f.needAnchorRecovery()
       await s.alice.journal.put({
+        replay,
         publishID: 'pending-commit',
         expectedHead: null,
         epoch: 1,

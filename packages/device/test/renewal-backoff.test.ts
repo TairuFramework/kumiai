@@ -7,6 +7,7 @@ import { expect, test, vi } from 'vitest'
 import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
 import { createGroupRuntime } from '../src/group-runtime.js'
 import { createLocalLogHub } from '../src/local-log-hub.js'
+import { buildRequiredCommit } from './fixtures/commit.js'
 import { createControllerTeam } from './fixtures/controller-team.js'
 import { renewalFixture } from './fixtures/renewal.js'
 
@@ -18,7 +19,7 @@ test('a failed ended-binding read waits for the renewal delay before reading aga
   let failing = true
   let reads = 0
   f.peer.commit = async ({ build }) => {
-    const built = await build()
+    const built = await buildRequiredCommit(build)
     await f.put(built)
     await f.registry.replaceRecovery({
       groupID: f.group.groupID,
@@ -180,7 +181,7 @@ test.each([
   let attempts = 0
   peer.commit = async ({ build }) => {
     if (failure === 'unstored attempt') throw HubClientErrors.create('HUB_UNREACHABLE')
-    const built = await build()
+    const built = await buildRequiredCommit(build)
     const publishID = await f.put(built)
     if (++attempts > 1) throw error
     if (failure === 'storage read') {
@@ -293,7 +294,7 @@ test.each(['installed', 'beaten', 'ended', 'aborted'] as const)(
     const f = await renewalFixture()
     let attempts = 0
     f.peer.commit = async ({ build }) => {
-      const built = await build()
+      const built = await buildRequiredCommit(build)
       const publishID = await f.put(built)
       if (++attempts === 1) throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
       await f.accept(built, publishID)
@@ -352,7 +353,7 @@ test('new loss evidence resets the delay before another failed attempt', async (
   let attempts = 0
   f.peer.commit = async ({ build }) => {
     if (++attempts === 2) throw HubClientErrors.create('HUB_UNREACHABLE')
-    const built = await build()
+    const built = await buildRequiredCommit(build)
     const publishID = await f.put(built)
     if (attempts === 1) throw PeerErrors.create('COMMIT_OUTCOME_UNKNOWN')
     await f.accept(built, publishID)
@@ -418,7 +419,7 @@ test('a waiting renewal preserves the runtime retry through its maximum delay', 
   })
   f.reconcile.mockImplementation((options) => runtime.reconcile(options))
   f.peer.commit = async ({ build }) => {
-    await f.put(await build())
+    await f.put(await buildRequiredCommit(build))
     return {}
   }
   vi.useFakeTimers()
@@ -470,7 +471,7 @@ test('installation during a failed retry delay resolves before another attempt',
   let attempts = 0
   f.peer.commit = async ({ build }) => {
     if (++attempts === 1) {
-      first = await build()
+      first = await buildRequiredCommit(build)
       const publishID = await f.put(first)
       stored = (await f.commits.journal.get()) ?? undefined
       await f.commits.journal.clear({ publishID, outcome: 'rebuilding' })

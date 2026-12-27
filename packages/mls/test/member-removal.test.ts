@@ -26,6 +26,7 @@ import {
   type DIDString,
   encodePublicKey,
   type MultiKeyIdentity,
+  normalizeDID,
   stringifyToken,
 } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
@@ -3040,4 +3041,75 @@ test('a denial lifted by a later settlement is still an effect of an update', as
   })
   for (const group of [result.newGroup, f.receiver])
     expect(group.registry.devices.get(f.device.id)?.status).toBe('revoked')
+})
+
+test('a proof with unnamed effects can be built from its log', async () => {
+  const f = await fixture('membership')
+  const result = built(
+    await api.revokeWithProof({ identity: f.identity, group: f.group, log: f.removedLog }),
+  )
+  expect(result.newGroup.registry.controllers.get(f.did)?.removedMembers.has(f.a.add)).toBe(true)
+})
+
+test('an applied requested removal does not hide another effect in the log', async () => {
+  const f = await fixture('membership')
+  const removed = built(await f.build()).newGroup
+  const extra = await createRemove({
+    did: f.did,
+    head: await head(f.did, f.removedLog),
+    parents: await epochHeads({ did: f.did, log: f.removedLog }),
+    signer: { member: f.b },
+    add: f.c.add,
+  })
+  const result = await api.revokeWithProof({
+    identity: f.identity,
+    group: removed,
+    log: { ...f.removedLog, events: [...f.removedLog.events, extra] },
+    remove: f.remove,
+  })
+  expect(result.status).toBe('built')
+  if (result.status !== 'built') throw new Error('Missing second removal')
+  expect(result.effects).toContainEqual(
+    expect.objectContaining({
+      kind: 'remove',
+      member: { did: normalizeDID(f.c.did), add: f.c.add },
+    }),
+  )
+})
+
+test('an effect-free controller update cannot build an empty revoke', async () => {
+  const f = await fixture('membership')
+  const identity = await agent(89)
+  const add = await createAdd({
+    seed: f.seed,
+    profile: 0,
+    did: f.did,
+    head: f.head,
+    parents: await epochHeads({ did: f.did, log: f.log }),
+    member: {
+      did: identity.longForm,
+      key: encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' }),
+      lease: 2000,
+    },
+  })
+  expect(
+    await api.revokeWithProof({
+      identity: f.identity,
+      group: f.group,
+      log: { ...f.log, events: [...f.log.events, add] },
+    }),
+  ).toEqual({ status: 'not-provable', reason: 'no-rev' })
+})
+
+test('an applied add cannot stand as proof for a different requested DID', async () => {
+  const f = await fixture('membership')
+  const removed = built(await f.build()).newGroup
+  expect(
+    await api.revokeWithProof({
+      identity: f.identity,
+      group: removed,
+      log: f.removedLog,
+      remove: [...f.remove, { did: f.c.did, add: f.a.add }],
+    }),
+  ).toEqual({ status: 'not-provable', reason: 'no-rev' })
 })

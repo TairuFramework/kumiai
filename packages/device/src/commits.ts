@@ -41,14 +41,22 @@ import {
   encodeCommitRecord,
   isSameBinding,
 } from './commit-record.js'
+import { createControllerLifecycle } from './controller-lifecycle.js'
 import type {
+  ApplyResetParams,
+  AttestTimeParams,
   CreateDeviceParams,
   DeviceCommitParams,
   DeviceLedgerCommitParams,
   DeviceProtocols,
+  DeviceRemovalRequest,
+  DeviceResetRequest,
   InviteParams,
+  PublishLogParams,
+  RemoveLapsedParams,
   RemoveParams,
   RenewBindingParams,
+  RevokeParams,
 } from './device-types.js'
 import { decodeRequest, signInvite } from './envelope.js'
 import { DeviceErrors } from './error-registry.js'
@@ -83,6 +91,12 @@ export type ReplayPeer = Pick<GroupPeer<DeviceProtocols>, 'replay'> & Settlement
 
 export type DeviceGroupCommits = {
   journal: CommitJournal
+  dependentsOf(add: string): Promise<Array<{ did: string; leafKey: Uint8Array }>>
+  applyReset(peer: SettlementPeer, params: ApplyResetParams): Promise<void>
+  revoke(peer: SettlementPeer, params: RevokeParams): Promise<'revoked' | 'already-revoked'>
+  publishLog(peer: SettlementPeer, params: PublishLogParams): Promise<void>
+  attestTime(peer: SettlementPeer, params?: AttestTimeParams): Promise<void>
+  removeLapsed(peer: SettlementPeer, params?: RemoveLapsedParams): Promise<void>
   drained(): Promise<void>
   changed(): void
   hold(error: Error): () => void
@@ -156,14 +170,16 @@ type RetainReenactParams = {
   membership?: number
 }
 class ReceiptSettledError extends Error {}
+type InternalCommitResult = (
+  | NonNullable<Awaited<ReturnType<DeviceCommitParams['build']>>>
+  | { kind: 'renew'; result: DeviceWriteResult; renewal: DeviceRenewal; replay?: false }
+) & { removal?: DeviceRemovalRequest; reset?: DeviceResetRequest }
 type InternalCommitParams = Omit<DeviceCommitParams, 'build'> & {
   claim?: RenewalClaim
+  lifecycle?: boolean
   build: (
     params: Parameters<DeviceCommitParams['build']>[0],
-  ) => Promise<
-    | Awaited<ReturnType<DeviceCommitParams['build']>>
-    | { kind: 'renew'; result: DeviceWriteResult; renewal: DeviceRenewal }
-  >
+  ) => Promise<InternalCommitResult | null>
 }
 
 type LedgerLoss = Pick<CommitReceipt, 'publishID' | 'bodies'>
@@ -256,7 +272,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const pending = async (
     input: InternalCommitParams,
     roles: CommandRoles,
-  ): Promise<PendingCommit> =>
+  ): Promise<PendingCommit | null> =>
     registry.access(groupID).read(async (live) => {
       const assertActive = () => {
         if (input.claim?.active === false)
@@ -279,6 +295,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       assertActive()
       const built = await input.build({ group: live.clone(), snapshot: structuredClone(before) })
       assertActive()
+      if (built == null) return null
+      const replay = built.kind === 'renew' ? false : built.replay
       const next = built.result.newGroup
       if (
         next.groupID !== groupID ||
@@ -304,6 +322,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       roles.known = { ...knownRolesOf({ ledger: next.ledger, tokens: bodies }), ...roles.known }
       const blob = encodeCommitRecord({
         kind: built.kind,
+        replay,
+        ...(replay === false ? { bodies } : {}),
+        lifecycle: input.lifecycle,
+        removal: built.removal,
+        reset: built.reset,
         knownRoles: roles.known,
         ...(built.kind === 'renew'
           ? {
@@ -326,6 +349,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         child: next,
         pending: {
           kind: built.kind,
+          replay,
           controllerChains,
           commit: built.result.commitMessage,
           bodies,
@@ -351,7 +375,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       known,
       crypto: device.crypto,
     })
-  const reissue = async ({ known, onRefused, ...input }: ReissueParams): Promise<PendingCommit> => {
+  const reissue = async ({
+    known,
+    onRefused,
+    ...input
+  }: ReissueParams): Promise<PendingCommit | null> => {
     const build: DeviceCommitParams['build'] = async ({ group }) => {
       const tokens = await unsettledTokens({ group, tokens: input.tokens, known })
       if (tokens.length === 0) refuseReplaced()
@@ -455,7 +483,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         isSameBinding(handle.bindingOfDID(device.identity.id), record.renewal.binding)
       )
     const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
-    const tokens = [...receipt.bodies, ...(record.droppedTokens ?? [])]
+    const tokens = [
+      ...(record.replay === false ? (record.bodies ?? []) : receipt.bodies),
+      ...(record.droppedTokens ?? []),
+    ]
     return (
       (tokens.length > 0 || record.added.length > 0 || record.removed.length > 0) &&
       withoutHeld({ ledger: handle.ledger, tokens }).length === 0 &&
@@ -491,6 +522,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         if (
           peer != null &&
           record.kind === 'ledger' &&
+          record.replay !== false &&
           receipt.outcome !== 'refused' &&
           receipt.bodies.length > 0
         ) {
@@ -558,7 +590,19 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               missing = !effective(receipt, handle)
               droppedTokens = withoutHeld({
                 ledger: handle.ledger,
-                tokens: [...receipt.bodies, ...(record.droppedTokens ?? [])],
+                tokens:
+                  record.kind === 'renew' ||
+                  record.lifecycle === true ||
+                  record.removal != null ||
+                  record.reset != null
+                    ? []
+                    : [
+                        ...new Set([
+                          ...receipt.bodies,
+                          ...(record.bodies ?? []),
+                          ...(record.droppedTokens ?? []),
+                        ]),
+                      ],
               })
             },
           })
@@ -569,6 +613,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 groupID,
                 publishID: receipt.publishID,
                 kind: record.kind,
+                ...(record.removal == null ? {} : { removal: structuredClone(record.removal) }),
+                ...(record.reset == null ? {} : { reset: structuredClone(record.reset) }),
                 ...(record.renewal == null
                   ? {}
                   : {
@@ -607,14 +653,30 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       delay: 30_000,
       error: () => new HubUnavailableError(groupID, { outcomeUnknown: published }),
     })
+  const isKnownNoOp = async (input: InternalCommitParams): Promise<boolean> => {
+    try {
+      const { recoveryJournal } = await storage.group(storage.base, groupID)
+      if (
+        (await journal.get()) != null ||
+        (await recoveryJournal.get()) != null ||
+        (await recoveryJournal.getIntent()) != null
+      )
+        return false
+      return (await pending(input, createCommandRoles())) == null
+    } catch {
+      return false
+    }
+  }
   const commit = ({
     peer,
     input,
     roles = createCommandRoles(),
+    preview = false,
   }: {
     peer: SettlementPeer
     input: InternalCommitParams
     roles?: CommandRoles
+    preview?: boolean
   }): Promise<void> => {
     const refused = refusal()
     if (refused != null) return Promise.reject(refused)
@@ -628,6 +690,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             ? new HubUnavailableError(groupID, { cause: error })
             : error
         }
+        if (preview && (await isKnownNoOp(input))) return
         let lost = false
         let installed = false
         const attempted = new Set<string>()
@@ -679,7 +742,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           await commitThroughPeer({
             peer,
             build: async () => {
-              let built: PendingCommit
+              let built: PendingCommit | null
               try {
                 built = await pending(input, roles)
               } catch (error) {
@@ -687,7 +750,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                   claims.fail(input.claim, error)
                   throw error
                 }
-                if (hasCategory(error, 'unavailable')) throw error
+                if (
+                  hasCategory(error, 'unavailable') ||
+                  DeviceErrors.isDirect(error, 'UNEXPECTED_REMOVALS')
+                )
+                  throw error
                 const current = await (await storage.device(storage.base)).groups.get(groupID)
                 if (
                   roles.dropped.size > 0 ||
@@ -697,6 +764,26 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 )
                   throw await createLost(error)
                 throw error
+              }
+              if (built == null) {
+                await storage.withTransaction(storage.base, async (tx) => {
+                  const records = (await storage.device(tx)).groups
+                  const current = await records.get(groupID)
+                  if (current == null)
+                    throw DeviceErrors.create('GROUP_RECORD_MISSING', {
+                      message: 'Group record missing',
+                    })
+                  const receipts = current.receipts.filter(
+                    (receipt) => receipt.outcome !== 'rebuilding' || !waiting(receipt.journal),
+                  )
+                  if (
+                    receipts.length !== current.receipts.length &&
+                    !(await records.replace({ ...current, receipts }))
+                  )
+                    throw new GroupRecordConflictError(groupID)
+                })
+                installed = true
+                return null
               }
               callerRecords.add(toB64U(built.journal))
               for (const body of built.bodies) attempted.add(body)
@@ -982,7 +1069,15 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       claims.drop(claim)
     }
   }
+  const lifecycle = createControllerLifecycle({
+    identity: device.identity,
+    now: () => device.runtime.now(),
+    access: registry.access(groupID),
+    commit: (peer, { preview, ...input }) =>
+      commit({ peer, input: { ...input, lifecycle: true }, preview }),
+  })
   return {
+    ...lifecycle,
     journal,
     changed: claims.wake,
     renew,

@@ -836,3 +836,13 @@ test.each([false, true])(
     expect(allow).not.toHaveBeenCalled()
   },
 )
+
+test('a recorded removed manager is reported as removed without asking for renewal', async () => {
+  const f = await world({ resolveControllerChain: fixtureResolveControllerChain })
+  await f.publish(f.logOf(2), { from: f.helper, to: [f.own] })
+  await excludeSecond(f, { kind: 'removed', to: [] })
+  const host = vi.fn(async () => null)
+  const removed = createSide({ identity: f.second.identity, handle: f.helper.handle.clone(), host })
+  await expect(removed.mls.prepareRecovery()).rejects.toMatchObject({ detail: 'member-removed' })
+  expect(host).not.toHaveBeenCalled()
+})
