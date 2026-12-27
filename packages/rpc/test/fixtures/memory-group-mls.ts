@@ -97,6 +97,23 @@ function effectiveMember(log: MemoryControllerLog | undefined, member: { add: st
   )
 }
 
+function isRemovedManager(log: MemoryControllerLog | undefined, did: string): boolean {
+  const removed = new Set(
+    log?.events.filter((event) => event.op === 'remove').map((event) => event.target),
+  )
+  const adds =
+    log?.events.filter(
+      (event) =>
+        event.op === 'add' &&
+        event.member != null &&
+        normalizeDID(event.member.did) === normalizeDID(did),
+    ) ?? []
+  return (
+    adds.some((event) => removed.has(event.target)) &&
+    adds.every((event) => removed.has(event.target))
+  )
+}
+
 function projectControllerLog(log: MemoryControllerLog | undefined, tokens: Array<string>) {
   const candidate = log == null ? undefined : structuredClone(log)
   for (const token of tokens) {
@@ -621,7 +638,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     key,
     log,
   }: BindingRefusalParams): 'invalid' | 'binding' | undefined => {
-    if (did == null) return 'binding'
+    if (did == null || isRemovedManager(log, did)) return 'binding'
     if (
       log?.events.some(
         (event) => event.op === 'deny' && normalizeDID(event.target) === normalizeDID(did),
@@ -719,6 +736,8 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     ) {
       throw new Error(`${label}: the request is malformed`)
     }
+    if (isRemovedManager(controllerLog, parsed.requesterDID))
+      throw new Error(`${label}: the requester has a recorded management removal`)
     if (requireMember && !slotHas(parsed.requesterDID)) {
       throw new Error(`${label}: ${parsed.requesterDID} has no leaf in the current tree`)
     }

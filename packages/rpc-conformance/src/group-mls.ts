@@ -1906,9 +1906,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             purpose: 'rejoin',
             requestID: 'removed-root',
           })
-          const sealed = await responder.sealGroupInfo(request)
-          const candidate = await requester.applyRecovery({ sealed, requestID: 'removed-root' })
-          expect(candidate == null || 'renewalRequired' in candidate).toBe(true)
+          if (binding === 'membership') {
+            await expect(responder.sealGroupInfo(request)).rejects.toThrow()
+            await expect(responder.sealLedger(request)).rejects.toThrow()
+          } else {
+            const sealed = await responder.sealGroupInfo(request)
+            const candidate = await requester.applyRecovery({ sealed, requestID: 'removed-root' })
+            expect(candidate == null || 'renewalRequired' in candidate).toBe(true)
+          }
           expect(await requester.readEpoch()).toBe(epoch)
           expect(await requester.rosterEntries()).toEqual(roster)
           expect(await requester.getLedger()).toEqual(ledger)

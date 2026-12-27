@@ -18,6 +18,7 @@ import {
   registryApply,
 } from './registry.js'
 import { REMOVAL_ENTRY_TYPE } from './removal-entry.js'
+import { isRemovedManager } from './removed-manager.js'
 import {
   adminCount,
   isRoleValue,
@@ -78,6 +79,17 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
       return { ok: false, reason: 'cross-group entry', entryID }
     }
 
+    if (
+      anchor.controller != null &&
+      (await isRemovedManager({
+        registry: workingRegistry,
+        controller: anchor.controller,
+        did: issuer,
+        crypto,
+        yield: params.yield,
+      }))
+    )
+      return { ok: false, reason: 'member-removed', entryID }
     const rule = checkCreatorRule({
       anchor,
       roster: workingRoster,

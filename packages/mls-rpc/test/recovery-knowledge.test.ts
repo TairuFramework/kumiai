@@ -263,7 +263,7 @@ test('a settlement that leaves the known epoch open cannot supersede its applied
   ).rejects.toThrow(new mls.RecoveryKnowledgeError('epoch-event'))
 })
 
-test("reply carrying a reset above the omitted removal's generation is accepted", async () => {
+test("a reset above the omitted removal's generation is refused", async () => {
   const f = await removal()
   const candidate = await mls.registryForLog({
     controller: f.did,
@@ -274,7 +274,7 @@ test("reply carrying a reset above the omitted removal's generation is accepted"
   })
   await expect(
     mls.assertRetainsKnownEffects({ controller: f.did, known: f.known, candidate }),
-  ).resolves.not.toThrow()
+  ).rejects.toThrow(new mls.RecoveryKnowledgeError('removal'))
 })
 
 test('a reset at the same generation cannot supersede an omitted removal', async () => {

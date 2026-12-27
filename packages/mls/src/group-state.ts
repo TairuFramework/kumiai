@@ -33,6 +33,7 @@ import { treeBindings } from './group-tokens.js'
 import { decodeLedgerHead, extendHead, genesisHead, headsMatch } from './head.js'
 import { isRecord } from './is-record.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
+import { assertRetainedManagers } from './removed-manager.js'
 
 const INVALID_CREDENTIAL = 'Could not decode persisted group credential'
 const INVALID_LEDGER_TOKENS = 'Could not decode persisted control-ledger tokens'
@@ -149,7 +150,9 @@ function isMemberCredential(value: unknown): value is MemberCredential {
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
-  return restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+  const group = await restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+  await assertRetainedManagers({ group, yield: params.yield })
+  return group
 }
 
 export async function restoreGroupStateForDeletion(

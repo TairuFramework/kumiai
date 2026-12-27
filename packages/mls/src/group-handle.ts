@@ -158,6 +158,7 @@ import {
   revocationOf,
 } from './registry.js'
 import { type EnactedRemoval, enactedRemovalsIn } from './removal-entry.js'
+import { assertRetainedManagers, isRemovedManager } from './removed-manager.js'
 import type { RosterState } from './roster.js'
 import type {
   CommitPolicy,
@@ -191,6 +192,19 @@ async function computeAdmission(
 ): Promise<SendAdmission> {
   const leaf = ownLeaf(view.state)
   const epoch = Number(stateEpoch(view.state))
+  if (
+    leaf != null &&
+    view.anchor.controller != null &&
+    leaf.identity != null &&
+    (await isRemovedManager({
+      registry: view.registry,
+      controller: view.anchor.controller,
+      did: parseMLSCredentialIdentity(leaf.identity).id,
+      crypto: view.crypto,
+      yield: view.yield,
+    }))
+  )
+    throw new LeafBindingError('member-removed')
   return Object.freeze(
     leaf != null &&
       (await isLapsed({
@@ -1143,12 +1157,16 @@ export class GroupHandle {
       ...params,
       controllerHeadCache: params.controllerHeadCache ?? createControllerHeadCache(),
     }
-    const folded = await this.#bootstrapLedger(options)
+    const folded = await this.#bootstrapLedger({ ...options, checkTree: false })
     await pending.#bootstrapLedger(options, folded)
   }
 
   async #bootstrapLedger(
-    { tokens, ...opts }: GroupHandleBootstrapLedgerParams,
+    {
+      tokens,
+      checkTree = true,
+      ...opts
+    }: GroupHandleBootstrapLedgerParams & { checkTree?: boolean },
     sharedFold?: FoldControlResult,
   ): Promise<FoldControlResult> {
     const controllerHeadCache = opts.controllerHeadCache ?? createControllerHeadCache()
@@ -1238,6 +1256,7 @@ export class GroupHandle {
           yield: opts?.yield,
         },
       })
+      if (checkTree) await assertRetainedManagers({ group: this, registry, yield: opts?.yield })
       const admission = await computeAdmission({
         controllerHeadCache,
         resolveControllerChain: this.#resolveControllerChain,
@@ -1411,6 +1430,16 @@ export class GroupHandle {
     this.#assertEncryptionPermitted(permit)
     return mutexFor(this).run(async () => {
       const own = ownLeaf(this.#checkpoint.state)
+      if (
+        this.#anchor.controller != null &&
+        (await isRemovedManager({
+          registry: this.registry,
+          controller: this.#anchor.controller,
+          did: this.#credential.id,
+          crypto: this.#crypto,
+        }))
+      )
+        throw new LeafBindingError('member-removed')
       if (
         own != null &&
         (await isLapsed({

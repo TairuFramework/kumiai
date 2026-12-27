@@ -173,7 +173,12 @@ export async function publishControllerLog({
       crypto: group.crypto,
       yield: options.yield,
     })
-    const effects = effectDelta({ before: ingested.before?.head, after: ingested.after.head })
+    const effects = effectDelta({
+      before: ingested.before?.head,
+      after: ingested.after.head,
+      states: ingested.after.states,
+      removedMembers: group.registry.controllers.get(normalizeDID(controller))?.removedMembers,
+    })
     if (effects.generation || effects.denied.length > 0 || effects.removed.length > 0)
       throw new RevokeProofError('effects-mismatch')
     const token = await signLedgerEntry({
@@ -531,19 +536,27 @@ export type RemoveLapsedLeavesParams = YieldOptions & {
   group: GroupHandle
   identity: AuthorityIdentity
   hubHandover?: SignedHubStatement
+  dids?: Array<string>
 }
 
 export async function removeLapsedLeaves({
   group,
   identity,
+  dids,
   ...options
 }: RemoveLapsedLeavesParams): Promise<RemoveLapsedLeavesResult> {
+  const selected = dids == null ? undefined : new Set(dids.map(normalizeDID))
   assertGroupAuthority({ identity, memberDID: group.credential.id })
   const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const removed: Array<string> = []
     const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
+      if (
+        member.leafIndex === group.ownLeafIndex ||
+        (selected != null && !selected.has(normalizeDID(member.id)))
+      )
+        continue
       const leaf = stateLeaf(engineStateFor(group), member.leafIndex)
       if (
         leaf == null ||
@@ -698,7 +711,7 @@ export async function revokeWithProof({
         group,
         log: params.log,
       })
-      if (!reset && params.evidence != null && proof != null) {
+      if (!reset && params.evidence != null) {
         const evidence = params.evidence.filter(
           (held) =>
             normalizeDID(held.controller) === normalizeDID(controller) &&
@@ -711,14 +724,14 @@ export async function revokeWithProof({
         )
         const supplied = await mergeLifecycleProofLogs({
           controller,
-          first: { chain: params.log.chain, events: proof.events },
+          first: { chain: params.log.chain, events: proof?.events ?? [] },
           second: {
             chain: params.log.chain,
             events: evidence.flatMap(({ closure }) => closure.events),
           },
           options,
         })
-        proof = { ...proof, events: supplied.events }
+        proof = { chain: proof?.chain ?? [], events: supplied.events }
       }
       const ingested =
         proof == null
@@ -765,6 +778,7 @@ export async function revokeWithProof({
       const effects = await claimsFor({
         controller,
         recorded: projection?.recordedLog,
+        removedMembers: projection?.removedMembers,
         merged: await lifecycleProofLog({ controller, ingested, proof, options }),
         genFloor: projection?.genFloor ?? 0,
         ...options,

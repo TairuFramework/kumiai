@@ -247,18 +247,22 @@ Lifecycle groups bind every leaf to one controller. Creation requires `controlle
 `createGroup({ directGrantsOnly: true })` states in the group anchor that only direct grants count. The setting needs a controller and is fixed when the group is created.
 A direct grant is a capability that the controller or one of its management devices signed for the device itself, without a delegation in between; a binding that rests on a membership also counts.
 The first ledger entry seeds the registry, including existing denials and removed incarnations.
-`ControllerBinding` carries a chain-only `prefix` and either `capability` or `member: { add, g }` plus ordering-only `iat`.
+`ControllerBinding` carries a signed `head` reference and either `capabilityDigest` or `member: { add, g }` plus ordering-only `iat`. Grant strings travel in the capability token set.
 Member-issued capabilities carry `mbr: { add, g }`. The registry-held log supplies their pinned keys and leases.
 Member roots are supported only in lifecycle groups. Admission refuses removed or unavailable roots.
 
 `publishControllerLog` publishes effect-free log changes and settlement.
 `createInvite` and `renewLeaf` can bundle `controllerLog` changes.
-`revokeWithProof(group, { log, deny?, remove?, survivors?, evidence? })` proves denials or incarnation removals.
+Logs that reveal a removal, including an unseen add or an already denied manager, require `revokeWithProof` naming its DID and add; this includes intermediate settlements, but excludes removals already recorded by the group.
+Earlier `log` entries containing these effects are dropped on ledger replay.
+`revokeWithProof({ group, identity, log, deny?, remove?, survivors?, evidence? })` proves denials or incarnation removals.
 The reset form is `{ reset: true, log }`. Proofs carry `ControllerLog` and exact `EffectClaim` references.
 References identify a chain index, epoch event or reset snapshot.
-Removing an incarnation cascades through its rooted leaves. Valid holder or survivor grants can preserve them until their substitute expiry.
-A settlement that keeps the removed incarnation as a tombstone (`snapshotOf`'s default) proves the removal itself, for receivers on 0.12.1 or later.
-`removalEvidence` captures the removal's epoch proof before settlement. A host needs it when the settlement drops that tombstone, or while any group member runs 0.12.0.
+Removing an incarnation cascades through its rooted leaves. Valid holder grants or direct member-signed survivor grants can preserve eligible dependents until their substitute expiry. Controller-signed and delegated survivor grants are refused; a dependent can first renew its leaf with a controller grant to survive a later manager removal.
+A settlement that keeps the removed incarnation as a tombstone (`snapshotOf`'s default) proves the removal itself.
+`removalEvidence` captures the removal's epoch proof before settlement; pass it as `evidence` when no chain state proves the removal, otherwise an unseen removal omitted by settlement cannot be detected.
+A seed learns no removal from settlement tombstones alone.
+A settlement that omits an event-added manager without an `rmv` cannot be accepted; a denial or reset allows progress.
 
 Tree time combines a preserved floor, root-issued token times and effective-member attestations over distinct pinned keys.
 The quorum uses the second-highest attestation, or the highest for one effective key.
@@ -266,6 +270,14 @@ Membership leaves advance time through `attestTreeTime`, without attesting their
 Member-rooted admission is capped at 32 applied epoch events. `settleAdvisory()` prompts from 24 and blocks above 32.
 Existing leaves, Welcome trees, root-issued admission and lifecycle entries are exempt.
 Recovery refuses candidates that discard known lifecycle effects, floors or effective-key attestations.
+
+`isRemovedManager({ registry, controller, did })` checks recorded membership removals. A removed management DID stays out until the recorded controller log contains a distinct effective add that has not itself been removed. Short and long DIDs agree. An old removal replay, an ineffective add, a fetched log, a restored tombstoned add and a reset cannot lift this block. A distinct concurrent effective add suffices; afterwards any otherwise valid grant for the DID can work again. Bans remain final. Reset-only leaf removal, lapse and leaf replacement create no management tombstone. After a reset that omits a previously qualifying add, the device stays blocked until the controller log records a new effective add in the new generation.
+
+The rule applies to every binding form, including controller grants, holder evidence and survivors, at admission, renewal, Welcome, restore, external rejoin and recovery. Blocked leaves are removed without a ban. Recovery cannot disclose group information, ledger entries or verdicts to a blocked requester, and cannot discard known removals across a reset unless a qualifying add is recorded. A blocked recovery requester gets no answer. Removed state remains available for deletion; messages from an earlier authorised epoch retain their historical judgement. All members of a controller group must upgrade together. Groups without a controller keep their existing rules.
+
+`managerEntries(group)` returns a detached set of ledger entry IDs whose issuer was an effective, unremoved management device immediately before that entry. It makes one ordered pass over the recorded ledger. The first occurrence of a repeated entry ID decides whether it counts, even if that occurrence was dropped or had no effect. The seed has no preceding manager authority. Entries before a removal keep counting; a new effective add allows later entries to count again. No clock, current tree, leaf grant or fetched log changes this history. Groups without a controller return an empty set.
+
+`removeLapsedLeaves({ group, identity, dids? })` optionally selects normalised DIDs and always keeps the caller. An empty selection or no lapsed target produces no commit. Expiry still uses attested tree time.
 
 The [lifecycle reference](../../docs/reference/mls-lifecycle.md) defines binding, proof, time and recovery contracts.
 
@@ -316,7 +328,7 @@ An external commit is enforced as a **resync of an existing roster member**, nev
 
 ### ⚠️ Security: removal is not revocation
 
-MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it does not erase the removed DID's `kumiai.role` grant - its role in the group - which lives in the roster independently of MLS membership. So a device that retains its `MemberCredential` can rejoin via `joinGroupExternal` **even after being removed** - its DID is still a roster member, so the external-commit policy admits the resync - provided it can still obtain a fresh `GroupInfo`. (The policy stops _strangers_, who are in no roster; it does not stop a removed member.) Consumers must assume a removed member can rejoin until role revocation lands in a follow-up spec. Mitigations available today:
+In ordinary groups without a controller or `creatorManaged`, MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it does not erase the removed DID's `kumiai.role` grant - its role in the group - which lives in the roster independently of MLS membership. So a device that retains its `MemberCredential` can rejoin via `joinGroupExternal` **even after being removed** - its DID is still a roster member, so the external-commit policy admits the resync - provided it can still obtain a fresh `GroupInfo`. (The policy stops _strangers_, who are in no roster; it does not stop a removed member.) Consumers must assume a removed member can rejoin until role revocation lands in a follow-up spec. Mitigations available today:
 - Rotate the group: create a new group, migrate non-removed members via fresh invites, abandon the old group.
 - Enforce access control outside MLS: block the removed device at the transport layer (e.g. hub auth).
 

@@ -71,6 +71,7 @@ import {
   recordedKeyDenials,
   recordedLogOf,
 } from '../registry.js'
+import { isRemovedManager } from '../removed-manager.js'
 import type { YieldOptions } from '../types.js'
 import type { LeafCredentialFacts } from './incoming.js'
 import { basicCredentialIdentity } from './lifecycle.js'
@@ -459,6 +460,12 @@ export async function verifyLeafCredential({
     : denied
   const binding = parsed.controller
   if (binding == null) return
+  if (
+    !structural &&
+    registry != null &&
+    (await isRemovedManager({ registry, controller: binding.id, did: parsed.id, ...options }))
+  )
+    throw new LeafBindingError('member-removed')
   if (deps.directGrantsOnly()) assertDirectGrant({ binding, tokens })
   const prefix = await resolveControllerHead({
     ...options,
@@ -781,6 +788,16 @@ export async function verifyManagementCapability(
 ): Promise<boolean> {
   if (params.capability == null) return false
   try {
+    if (
+      params.registry != null &&
+      (await isRemovedManager({
+        ...params,
+        registry: params.registry,
+        controller: params.controllerID,
+        did: params.audience,
+      }))
+    )
+      return false
     if (readCapability(params.capability).payload.mbr != null) return false
     const options = {
       ...params,

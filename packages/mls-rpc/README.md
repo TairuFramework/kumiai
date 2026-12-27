@@ -369,6 +369,8 @@ confirmation key. An unconfirmed candidate is retained and asked about again whi
 answering after the wait may inform the next wait for the same commit, but cannot change the finished result. Host callback
 promises themselves cannot be cancelled.
 
+MLS always checks recorded management removals before disclosure and signer authority. An approving app policy cannot admit a blocked requester or signer, even under a controller grant. Every candidate installation rechecks known removals against live state inside replacement, including a cached confirmation retry. A reset cannot discard them; only a distinct effective, untombstoned recorded add permits the exception. Unknown installation outcomes are read before another guarded replacement. Controller-group members must upgrade together; groups without a controller keep their existing behaviour.
+
 `assertCurrent(tx, signers)` runs in the installing transaction with the signers whose confirmations counted. It can run
 more than once and must use only that transaction. An empty list refuses the candidate. Throw
 `RecoveryAuthorityLostError(message?, { cause? })` to end the attempt with `RECOVERY_CANDIDATE_REFUSED`. Any other error is
