@@ -13,6 +13,7 @@ import {
 import { LRUCache } from '@sozai/cache'
 
 import { authorityIdentity } from './identity.js'
+import { freezeSnapshot } from './snapshot.js'
 import type { YieldOptions } from './types.js'
 
 const textEncoder = new TextEncoder()
@@ -125,7 +126,7 @@ export async function verifyLedgerEntry<TValue = unknown>({
   ) {
     return null
   }
-  return {
+  return freezeSnapshot({
     issuer: normalizeDID(iss),
     entry: {
       type,
@@ -134,7 +135,7 @@ export async function verifyLedgerEntry<TValue = unknown>({
       value: value as TValue,
       ...(ord === undefined ? {} : { ord }),
     },
-  }
+  })
 }
 
 export function ledgerEntryDigest(signedToken: string): string {

@@ -121,7 +121,7 @@ test('mutating the creation input changes no anchor', async () => {
   const { group } = await creating
   expect(group.anchor.app).toEqual({ nested: ['original'] })
   const read = group.anchor.app as typeof anchorApp
-  read.nested.push('also changed')
+  expect(() => read.nested.push('also changed')).toThrow(TypeError)
   expect(group.anchor.app).toEqual({ nested: ['original'] })
 })
 

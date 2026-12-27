@@ -420,7 +420,10 @@ test('a chained GroupInfo signer with a denied issuer is refused', async () => {
     requestID: 'issuer-attestation',
   })
   const reply = await s.responder.sealGroupInfo(request)
-  const known = s.group().registry.devices as Map<string, { controller: string; status: 'revoked' }>
+  const group = s.group()
+  const registry = structuredClone(group.registry)
+  vi.spyOn(group, 'registry', 'get').mockReturnValue(registry)
+  const known = registry.devices as Map<string, { controller: string; status: 'revoked' }>
   known.set(issuer.id, { controller: fixture.controllerID, status: 'revoked' })
   expect(await s.mls.applyRecovery({ sealed: reply, requestID: 'issuer-attestation' })).toBeNull()
 })

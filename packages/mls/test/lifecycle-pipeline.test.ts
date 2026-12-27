@@ -969,13 +969,25 @@ describe('lifetime and admission boundaries', () => {
   })
 
   test('entry refuses a revoked subject even when its leaf is floating in a standard group', async () => {
-    const { group } = await pipelineGroup({ standard: true })
+    const { group, identity: admin } = await pipelineGroup({ standard: true })
     const identity = await agent(61)
     const bundle = await rawAdd({ group, identity })
-    ;(group.registry.devices as Map<string, { status: 'revoked'; controller: string }>).set(
-      identity.id,
-      { status: 'revoked', controller: controllerID },
-    )
+    const tokens = []
+    for (const op of ['register', 'revoke']) {
+      tokens.push(
+        await signLedgerEntry({
+          identity: admin,
+          entry: {
+            type: DEVICE_ENTRY_TYPE,
+            groupID: group.groupID,
+            subject: identity.id,
+            value: { op, controller: controllerID },
+          },
+        }),
+      )
+    }
+    await group.applyLedgerEntries(tokens)
+    expect(group.registry.devices.get(identity.id)?.status).toBe('revoked')
     await expect(
       group.processMessage({
         resolveCarriedTokens: async () => fixtureCarriedTokens(bundle.message),

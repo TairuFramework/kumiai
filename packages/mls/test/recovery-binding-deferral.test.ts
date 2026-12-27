@@ -192,6 +192,8 @@ async function setup({
       controllerLog: log,
     }),
   )
+  const registry = structuredClone(group.registry)
+  vi.spyOn(group, 'registry', 'get').mockReturnValue(registry)
   return { group, identity }
 }
 
@@ -204,8 +206,10 @@ function changeProjection(group: GroupHandle, change: Partial<ControllerProjecti
 }
 
 function deny(group: GroupHandle, did: string): void {
-  const devices = group.registry.devices as Map<string, DeviceRecord>
+  const registry = structuredClone(group.registry)
+  const devices = registry.devices as Map<string, DeviceRecord>
   devices.set(normalizeDID(did), { controller: normalizeDID(epoch.did), status: 'revoked' })
+  vi.spyOn(group, 'registry', 'get').mockReturnValue(registry)
 }
 
 function check(params: Omit<AssertRecoveryBindingParams, 'now'>) {

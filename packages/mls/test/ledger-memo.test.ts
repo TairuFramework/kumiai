@@ -160,7 +160,9 @@ describe('verified ledger replay', () => {
     const first = await restore(tokens)
     const held = first.ledger[0]
     if (held == null) throw new Error('missing entry')
-    held.verified.entry.value = 'forged'
+    expect(() => {
+      held.verified.entry.value = 'forged'
+    }).toThrow(TypeError)
     expect((await restore(first.ledgerTokens)).ledger[0]?.verified.entry.value).toBe('one')
   })
 
@@ -173,7 +175,9 @@ describe('verified ledger replay', () => {
     expect(verify).not.toHaveBeenCalled()
     const held = reopened.ledger[0]
     if (held == null) throw new Error('missing entry')
-    held.verified.entry.value = 'forged'
+    expect(() => {
+      held.verified.entry.value = 'forged'
+    }).toThrow(TypeError)
     expect((await restore(first.ledgerTokens)).ledger[0]?.verified.entry.value).toBe('one')
     expect(verify).not.toHaveBeenCalled()
   })
@@ -244,7 +248,9 @@ describe('verified ledger replay', () => {
     await receiver.processMessage({ message: first.commitMessage })
     const held = receiver.ledger.find((entry) => entry.token === token)
     if (held == null) throw new Error('missing entry')
-    held.verified.entry.value = 'forged-value'
+    expect(() => {
+      held.verified.entry.value = 'forged-value'
+    }).toThrow(TypeError)
 
     const second = await commitLedgerEntries({
       identity: identityForGroup(first.newGroup),

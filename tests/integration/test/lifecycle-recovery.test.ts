@@ -1025,10 +1025,10 @@ async function ineligibleReply(s: Setup, kind: 'leafless' | 'revoked' | 'issuer'
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = kind === 'leafless' ? await fixture.agent(81) : s.alice
   if (kind !== 'leafless') {
-    const devices = s.bobGroup().registry.devices as Map<
-      string,
-      { controller: string; status: 'revoked' }
-    >
+    const group = s.bobGroup()
+    const registry = structuredClone(group.registry)
+    vi.spyOn(group, 'registry', 'get').mockReturnValue(registry)
+    const devices = registry.devices as Map<string, { controller: string; status: 'revoked' }>
     devices.set(kind === 'issuer' ? (await fixture.agent(65)).id : s.alice.id, {
       controller: fixture.controllerID,
       status: 'revoked',
