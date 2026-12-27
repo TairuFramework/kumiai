@@ -1,3 +1,5 @@
+import { isReplyAuthenticationFailure } from '@kumiai/hub-client'
+import { getHubErrorReason, hubRetryKind } from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
   HubConnectionGate,
@@ -5,16 +7,24 @@ import type {
   HubReceiveSubscription,
   LogHub,
 } from '@kumiai/hub-tunnel'
-import { raceSignal } from '@sozai/async'
+import { getBackoffDelay, raceSignal, sleep } from '@sozai/async'
+import { hasCategory } from '@sozai/error'
 
 import { DeviceErrors } from './error-registry.js'
 import { DeviceDisposedError } from './errors.js'
 
-export type GroupHub = { hub: LogHub; close(error?: unknown): void }
+export type GroupHub = { hub: LogHub; retry(): void; close(error?: unknown): void }
+
+function isTemporary(error: unknown): boolean {
+  const reason = getHubErrorReason(error)
+  if (reason != null) return hubRetryKind(reason) === 'same'
+  return !isReplyAuthenticationFailure(error) && hasCategory(error, 'unavailable', 'outcomeUnknown')
+}
 
 export function createGroupHub(hub: LogHub): GroupHub {
   const owner = new AbortController()
   const { signal } = owner
+  const retries = new Set<{ attempt: number; wake: AbortController }>()
   const subscriptions = new Set<HubReceiveSubscription>()
   const bindings = new Map<string, { original?: AbortSignal; signal: AbortSignal }>()
   const gates = new WeakMap<HubConnectionGate, HubConnectionGate>()
@@ -92,13 +102,52 @@ export function createGroupHub(hub: LogHub): GroupHub {
         const binding = { original: options.ownerSignal, signal: ownerSignal }
         bindings.set(key, binding)
         try {
-          await hub.subscribe({
-            ...options,
-            subscriberDID,
-            topicID,
-            ownerSignal,
-            proof: proof(options.proof),
-          })
+          const factory = proof(options.proof)
+          const retry = { attempt: 0, wake: new AbortController() }
+          retries.add(retry)
+          try {
+            for (;;) {
+              ownerSignal.throwIfAborted()
+              let proofFailed = false
+              try {
+                await raceSignal(
+                  Promise.resolve(
+                    hub.subscribe({
+                      ...options,
+                      subscriberDID,
+                      topicID,
+                      ownerSignal,
+                      proof:
+                        factory == null
+                          ? undefined
+                          : async () => {
+                              try {
+                                return await factory()
+                              } catch (error) {
+                                proofFailed = true
+                                throw error
+                              }
+                            },
+                    }),
+                  ),
+                  ownerSignal,
+                )
+                break
+              } catch (error) {
+                ownerSignal.throwIfAborted()
+                if (proofFailed || !isTemporary(error)) throw error
+                const pause = AbortSignal.any([ownerSignal, retry.wake.signal])
+                const delay = getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++retry.attempt)
+                await sleep(
+                  getBackoffDelay({ initialMs: delay, maxMs: 20_000, jitter: { ratio: 0.2 } }, 1),
+                  pause,
+                ).catch(() => {})
+                retry.wake = new AbortController()
+              }
+            }
+          } finally {
+            retries.delete(retry)
+          }
         } catch (error) {
           if (bindings.get(key) === binding) bindings.delete(key)
           throw error
@@ -150,6 +199,12 @@ export function createGroupHub(hub: LogHub): GroupHub {
   if (!('connectionGate' in hub)) delete view.connectionGate
   return {
     hub: view,
+    retry: () => {
+      for (const retry of retries) {
+        retry.attempt = 0
+        retry.wake.abort()
+      }
+    },
     close: (error = new DeviceDisposedError()) => {
       if (signal.aborted) return
       owner.abort(error)

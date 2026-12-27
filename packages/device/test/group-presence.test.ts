@@ -50,10 +50,10 @@ test('announce and query advertise the same selected services, including tunnel-
   expect(f.changed).toHaveBeenCalledTimes(1)
 })
 
-test('no selector preserves opaque capabilities and never reserves a clock', async () => {
+test('no selector with a matching announcement preserves opaque capabilities without reserving a clock', async () => {
   const f = await fixture()
   const before = f.local.get()
-  const projected = await f.project(null, { protocols: [], filterPresence: false })
+  const projected = await f.project(before, { protocols: [], filterPresence: false })
   expect(projected.get()).toEqual(before)
   expect(f.local.get()).toEqual(before)
   await f.local.set({ ...profile, label: 'updated' })
@@ -236,4 +236,30 @@ test('removing the selector advances the clock when the announced services chang
   expect(open?.profile).toEqual(profile)
   expect((open?.clock ?? '') > (filtered?.clock ?? '')).toBe(true)
   expect((await f.project(open, { filterPresence: false })).get()).toEqual(open)
+})
+
+test.each(['missing', 'different clock and profile'] as const)(
+  'unfiltered presence reserves a clock for a %s announcement',
+  async (scenario) => {
+    const f = await fixture()
+    const announced = f.local.get()
+    if (announced == null) throw new Error('Missing local presence')
+    await f.local.advanceClock()
+    const before = f.local.get()?.clock ?? ''
+    const projected = await f.project(
+      scenario === 'missing' ? null : { ...announced, profile: { ...profile, label: 'older' } },
+      { filterPresence: false },
+    )
+    expect((projected.get()?.clock ?? '') > before).toBe(true)
+    expect(projected.get()?.profile).toEqual(profile)
+  },
+)
+
+test('unfiltered presence with no local profile reserves no clock', async () => {
+  const f = await fixture()
+  await f.local.set(null)
+  const advance = vi.spyOn(f.local, 'advanceClock')
+  const projection = await f.project(null, { filterPresence: false })
+  expect(projection.get()).toBeNull()
+  expect(advance).not.toHaveBeenCalled()
 })

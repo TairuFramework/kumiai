@@ -589,6 +589,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
     retryHubs: () =>
       work.run(async () => {
+        for (const runtime of runtimes.values()) runtime.retrySubscriptions?.()
         if (retrying == null) retrying = runRetries()
         else if ([...failures.keys()].some((groupID) => pass?.covers(groupID) !== true))
           retryAgain = true

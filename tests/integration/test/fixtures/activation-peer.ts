@@ -127,6 +127,7 @@ export async function activationScenario(params: {
   approveController?: boolean
   durablePending?: boolean
   unanchored?: boolean
+  ackFlushMs?: number
   authorize?: AuthorizeHook
   pinHubIdentity?: boolean
   associateSource?: (associate: () => Promise<SourceAssociation>) => Promise<SourceAssociation>
@@ -137,6 +138,7 @@ export async function activationScenario(params: {
     clock: params.clock,
     authorize: params.authorize,
     registry: params.hubRegistry,
+    ackFlushMs: params.ackFlushMs,
   })
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(63))
   const creatorIdentity = params.identity ?? (await deviceIdentity())

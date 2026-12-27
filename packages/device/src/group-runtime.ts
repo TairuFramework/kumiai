@@ -32,6 +32,7 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
     stopped: boolean
     closed: boolean
   }
+  retrySubscriptions?(): void
   refusal(): unknown
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
@@ -139,6 +140,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       stopped: work.signal.aborted,
       closed: params.isLogClosed?.() === true,
     }),
+    retrySubscriptions: () => hubView?.retry(),
     refusal: () => refusal,
     run: (fn) => call(fn),
     start: () => {

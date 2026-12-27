@@ -1287,6 +1287,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           invite: extendedInvite,
           keyPackage,
           now: device.runtime.now,
+        }).catch((error: unknown) => {
+          if (
+            handle.findMemberLeafIndex(recipient) != null &&
+            error instanceof Error &&
+            error.message === 'signature keys not unique'
+          )
+            throw DeviceErrors.create('MEMBER_ALREADY_PRESENT', {
+              message: 'Remove the listed member before inviting it again',
+              cause: error,
+            })
+          throw error
         })
         const epoch = Number(handle.epoch)
         encoded = await signInvite({

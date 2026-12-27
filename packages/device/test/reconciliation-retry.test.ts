@@ -72,3 +72,63 @@ test.each(['reconnect', 'recovery advanced'] as const)(
     }
   },
 )
+
+test('retryHubs wakes a temporary subscription pause and forgetting clears pending retries', async () => {
+  const f = await setup()
+  const { device } = await f.open()
+  useFakeClock()
+  const requests = vi.fn()
+  let failing = true
+  f.hub.beforeSubscribe = async () => {
+    requests()
+    if (failing) throw HubClientErrors.create('HUB_UNREACHABLE')
+  }
+  let group: Awaited<ReturnType<typeof device.createGroup>> | undefined
+  try {
+    group = await device.createGroup({ hub: hubURL, anchored: false })
+    await until(() => requests.mock.calls.length > 0)
+    await pass(0)
+    const before = requests.mock.calls.length
+    failing = false
+    await device.retryHubs()
+    await until(() => requests.mock.calls.length > before)
+    await until(() => group?.health().activation === 'active')
+    await device.forget(group.id)
+    const stopped = requests.mock.calls.length
+    await pass(60000)
+    expect(requests).toHaveBeenCalledTimes(stopped)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    failing = false
+    await device.dispose()
+    vi.useRealTimers()
+  }
+})
+
+test.each(['forget', 'dispose'] as const)(
+  '%s during a subscription pause cancels every retry',
+  async (action) => {
+    const f = await setup()
+    const { device } = await f.open()
+    useFakeClock()
+    const requests = vi.fn()
+    f.hub.beforeSubscribe = async () => {
+      requests()
+      throw HubClientErrors.create('HUB_UNREACHABLE')
+    }
+    try {
+      const group = await device.createGroup({ hub: hubURL, anchored: false })
+      await until(() => requests.mock.calls.length > 0)
+      await pass(0)
+      if (action === 'forget') await device.forget(group.id)
+      else await device.dispose()
+      const before = requests.mock.calls.length
+      await pass(60000)
+      expect(requests).toHaveBeenCalledTimes(before)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      await device.dispose()
+      vi.useRealTimers()
+    }
+  },
+)

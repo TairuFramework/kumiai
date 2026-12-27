@@ -108,6 +108,7 @@ async function setup(anchored: boolean, controls: Controls = {}, helper: Control
     clock: () => Math.floor(Date.now() / 1000),
     authorize: () => true,
     unanchored: !anchored,
+    ackFlushMs: 0,
     creatorHooks: hooks(helper),
   })
   await f.creator.peer.resync()
@@ -606,6 +607,7 @@ for (const anchored of [false, true])
       })
       expect(await recovering).toHaveProperty('advanced', false)
     }
+    const refusals = applied.length
     expect(publications(s)).toHaveLength(initial)
     expect(put).not.toHaveBeenCalled()
     expect(await s.bob.recoveryJournal.abandoned()).toEqual([])
@@ -613,14 +615,13 @@ for (const anchored of [false, true])
     expect(await (await outdated.stores.reopen()).anchorStore.load()).toEqual(beforeAnchor)
     await carol.connection.goOnline()
     await carol.peer.resync()
-    const previous = applied.length
     done = false
     const current = s.bob.peer.recover().finally(() => {
       done = true
     })
     void current.catch(() => {})
     await drainUntil({
-      done: () => applied.length >= previous + 2,
+      done: () => applied.length > refusals,
       description: 'the outdated helper ahead of the current member',
     })
     await completeDelayedRecovery({ done: () => done, scheduled: () => scheduled })

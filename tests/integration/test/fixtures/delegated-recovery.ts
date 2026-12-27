@@ -123,6 +123,7 @@ export function wireFixture(
     registry?: HubRegistry
     chains?: boolean
     signReply?: boolean
+    ackFlushMs?: number
   } = {},
 ) {
   let now = options.now ?? Math.floor(Date.now() / 1000)
@@ -264,6 +265,7 @@ export function wireFixture(
       backoffBaseMs: 1,
       backoffMaxMs: 1,
       backoffJitter: 0,
+      ackFlushMs: options.ackFlushMs,
       pacer: { acquire: async () => {} },
     })
     cleanup.push(async () => {
