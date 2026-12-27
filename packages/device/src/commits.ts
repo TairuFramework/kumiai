@@ -12,6 +12,7 @@ import {
   MLSErrors,
   parseMLSCredentialIdentity,
   readKeyPackageInfo,
+  recordedController,
   renewLeaf,
   resolveControllerHead,
   restoreGroupState,
@@ -176,6 +177,7 @@ type InternalCommitResult = (
 ) & { removal?: DeviceRemovalRequest; reset?: DeviceResetRequest }
 type InternalCommitParams = Omit<DeviceCommitParams, 'build'> & {
   claim?: RenewalClaim
+  lifecycle?: boolean
   build: (
     params: Parameters<DeviceCommitParams['build']>[0],
   ) => Promise<InternalCommitResult | null>
@@ -323,6 +325,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         kind: built.kind,
         replay,
         ...(replay === false ? { bodies } : {}),
+        lifecycle: input.lifecycle,
         removal: built.removal,
         reset: built.reset,
         knownRoles: roles.known,
@@ -473,13 +476,42 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     await storeLosses(membership)
     await notes.release(peer)
   }
-  const effective = (receipt: CommitReceipt, handle: GroupHandle) => {
+  const effective = async (receipt: CommitReceipt, handle: GroupHandle) => {
     const record = decodeCommitRecord(receipt.journal)
     if (record.kind === 'renew')
       return (
         record.renewal != null &&
         isSameBinding(handle.bindingOfDID(device.identity.id), record.renewal.binding)
       )
+    if (handle.anchor.controller != null) {
+      if (record.reset != null) {
+        const recorded = await recordedController(handle)
+        return (
+          recorded?.generation === record.reset.generation &&
+          recorded.head?.sequence === record.reset.head.sequence &&
+          recorded.head.digest === record.reset.head.digest
+        )
+      }
+      if (record.removal != null) {
+        const projection = handle.registry.controllers.get(normalizeDID(handle.anchor.controller))
+        const { terminalRevokedDIDs } = snapshotOf(handle)
+        const recorded = new Set([
+          ...terminalRevokedDIDs,
+          ...record.removed,
+          ...[...(projection?.removedMembers.values() ?? [])].map(({ did }) => normalizeDID(did)),
+        ])
+        return (
+          record.removal.deny.every((did) => terminalRevokedDIDs.has(normalizeDID(did))) &&
+          record.removal.remove.every(
+            ({ did, add }) =>
+              normalizeDID(projection?.removedMembers.get(add)?.did ?? '') === normalizeDID(did),
+          ) &&
+          record.removal.alsoRemove.every(
+            (did) => handle.findMemberLeafIndex(did) == null && recorded.has(normalizeDID(did)),
+          )
+        )
+      }
+    }
     const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
     const tokens = [
       ...(record.replay === false ? (record.bodies ?? []) : receipt.bodies),
@@ -584,11 +616,23 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           await registry.registry.readHandle({
             groupID,
             scope: tx,
-            fn: (handle) => {
-              missing = !effective(receipt, handle)
+            fn: async (handle) => {
+              missing = !(await effective(receipt, handle))
               droppedTokens = withoutHeld({
                 ledger: handle.ledger,
-                tokens: [...receipt.bodies, ...(record.droppedTokens ?? [])],
+                tokens:
+                  record.kind === 'renew' ||
+                  record.lifecycle === true ||
+                  record.removal != null ||
+                  record.reset != null
+                    ? []
+                    : [
+                        ...new Set([
+                          ...receipt.bodies,
+                          ...(record.bodies ?? []),
+                          ...(record.droppedTokens ?? []),
+                        ]),
+                      ],
               })
             },
           })
@@ -752,6 +796,22 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                 throw error
               }
               if (built == null) {
+                await storage.withTransaction(storage.base, async (tx) => {
+                  const records = (await storage.device(tx)).groups
+                  const current = await records.get(groupID)
+                  if (current == null)
+                    throw DeviceErrors.create('GROUP_RECORD_MISSING', {
+                      message: 'Group record missing',
+                    })
+                  const receipts = current.receipts.filter(
+                    (receipt) => receipt.outcome !== 'rebuilding' || !waiting(receipt.journal),
+                  )
+                  if (
+                    receipts.length !== current.receipts.length &&
+                    !(await records.replace({ ...current, receipts }))
+                  )
+                    throw new GroupRecordConflictError(groupID)
+                })
                 installed = true
                 return null
               }
@@ -1043,7 +1103,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     identity: device.identity,
     now: () => device.runtime.now(),
     access: registry.access(groupID),
-    commit: (peer, input) => commit({ peer, input, preview: true }),
+    commit: (peer, { preview, ...input }) =>
+      commit({ peer, input: { ...input, lifecycle: true }, preview }),
   })
   return {
     ...lifecycle,

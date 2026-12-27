@@ -56,7 +56,8 @@ A handler must not await `group.forget()` for its own group, because forgetting 
 Removing an admin also demotes them in the same commit, because other members refuse it otherwise. A custom build must add that role entry itself.
 `group.commit({ build, appData })` builds a custom MLS commit from a cloned handle and snapshot.
 Its builder returns `{ kind, result }`, plus an encoded `invite` for the invite kind, or `null` when the wanted state is already reached.
-A null build stores no commit and publishes nothing; earlier receipts still settle. A retry that returns null also resolves.
+A null build drops its call's earlier attempts without sending or reporting their entries; other receipts still settle.
+A crash before the null build leaves the earlier attempt to settle as an ordinary lost commit after restart.
 `replay: false` keeps entries in the original commit but prevents sending them alone after loss, including after a restart.
 The opaque record retains those entries for outcome checks. The default allows ordinary ledger settlement.
 After installation and journal clearance, a custom entry is an ordinary ledger entry during recovery; its replay preference is not retained.
@@ -136,7 +137,7 @@ An app that wants the latest decision to win must therefore set `ord` on every r
 If the device no longer knows what the author had seen, for example after a restart during a recovery, every other role entry for that member counts as not seen.
 
 Only the replaced role entries are left out. The other entries of the same commit are still resent.
-The app always learns which entries were left out, from `droppedTokens`: the ledger entries of the commit that are not in the group.
+For custom and ledger commits, `droppedTokens` lists entries left out of the group, except attempts discarded by a null build.
 
 - `commitLost` runs once for the lost commit, also if only some of its entries were dropped. Entries that `droppedTokens` does not list are in the group.
   It also runs once for entries that an earlier attempt of `commitLedger` left out, if the call ended with an unknown outcome and the entries are still not in the group. The other entries can be in the group by then.
@@ -507,7 +508,8 @@ If no helper knows the granting manager, recovery produces no candidate and retr
 `controllers.authorizeRequester({ group, requesterDID })` can refuse recovery disclosure.
 `controllers.openCandidate({ group })` returns an authority with `isSignerAllowed(signer)` and `assertCurrent(tx, signers)`, or null.
 Snapshots and signers are copied. The transaction callback uses the device storage scope and runs on each installation attempt.
-These callbacks can restrict MLS decisions. They share renewal's tracking and stop behaviour; stopping never waits for a missing answer.
+These callbacks can restrict MLS decisions. Requester authorisation has separate tracking and allows `catchUp()` while awaiting an answer.
+All share renewal's stop behaviour; stopping never waits for a missing answer.
 A database denial after requester authorisation may be missed by that reply. A recorded removed management device gets
 `LeafBindingError` with detail `member-removed`, rather than a request for a new binding.
 
@@ -529,8 +531,10 @@ To replace a lost desktop from the phone:
 Retain `removalEvidence` from `@kumiai/mls` before settlement drops the removal proof, and pass it in `evidence` when needed.
 A recorded removed management DID stays out under every grant until a distinct effective membership add is recorded.
 A ban (`rev`) is final in a group that recorded it, even if the controller later lifts it.
+Bans require `deny`; membership removals require the exact `remove` add or the DID in `alsoRemove`.
+Other removed leaves require their DID in any consent list. Already recorded effects need no consent.
 
-`group.applyReset({ log })` applies a newer reset after preparation; an already known compatible reset succeeds without a commit.
+`group.applyReset({ log })` applies a newer reset with every ban in its log after preparation; an already known compatible reset succeeds without a commit.
 To reset with the recovery phrase:
 
 1. In the app, sign a direct controller grant for one device's existing identity and leaf key at the target generation and branch.
@@ -551,7 +555,8 @@ A long lease delays lapse; use `revoke` for immediate removal.
 The app chooses whether and when to schedule attestation and lapse removal.
 
 These methods require a controller. Every lifecycle commit passes `admitCommit` before storage or publication; no-ops skip admission.
-Lost stored operations report `commitLost` once, with requested removal or reset details, and are not rebuilt automatically; read current state and decide again.
+Lost stored operations report `commitLost` once, with requested removal or reset details; a revoke or reset already recorded is silent.
+They are not rebuilt automatically; read current state and decide again.
 An uncertain publication can still be accepted after a refusal or a changed app decision, including after restart; it installs the original change and emits `stateChanged`.
 
 Named lifecycle commits use `replay: false`: entries from their stored commits and receipts are never sent separately.
@@ -563,8 +568,9 @@ Attested clock entries and replayable ledger receipts keep their usual settlemen
 | Error reason | Action |
 | --- | --- |
 | `GROUP_OPERATION_UNSUPPORTED` | Use a controller group |
+| `CONTROLLER_CHAINS_MISSING` | Configure `storage.resolveControllerChain` |
 | `CONTROLLER_LOG_MISSING` | Supply the log before retrying |
-| `UNEXPECTED_REMOVALS` | Obtain consent or survivor grants for the sorted `dids` |
+| `UNEXPECTED_REMOVALS` | Obtain consent or survivor grants for sorted `dids`; sorted `bans` need `deny` |
 | `CONTROLLER_GRANT_REQUIRED` | Complete reset preparation on the target generation and branch |
 | `ATTEST_INTERVAL_INVALID` | Supply a finite non-negative interval |
 | `REVOKE_PROOF_INVALID` | Correct the proof or branch; `no-rev` may need retained evidence, `needs-reset` needs reset preparation |

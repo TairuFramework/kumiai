@@ -248,12 +248,19 @@ test('revoke refuses ordinary groups and missing log inputs before storing', asy
 
 test('unexpected removal errors normalise and detach their DID list', () => {
   const dids = ['did:key:z6MkiTBz1yC3BN5jUJPPiU7nSZy7itxg7jfiQDRJzNUwAcji', 'z', 'z']
-  const error = new UnexpectedRemovalsError({ dids })
+  const bans = [...dids]
+  const error = new UnexpectedRemovalsError({ dids, bans })
   const expected = [...new Set(dids.map(normalizeDID))].sort()
   dids.length = 0
-  expect(error).toMatchObject({ reason: 'UNEXPECTED_REMOVALS', data: { dids: expected } })
+  bans.length = 0
+  expect(error).toMatchObject({
+    reason: 'UNEXPECTED_REMOVALS',
+    data: { dids: expected, bans: expected },
+  })
   error.dids.length = 0
   expect(error.dids).toEqual(expected)
+  error.bans.length = 0
+  expect(error.bans).toEqual(expected)
 })
 
 test('removal evidence supplies a proof that settlement no longer contains', async () => {
@@ -440,4 +447,62 @@ test('an effect-free log belongs in publishLog instead of an empty revoke', asyn
     detail: 'no-rev',
   })
   expect(f.hub.commits).toHaveLength(count)
+})
+
+test.each([false, true])('removal consent never accepts a ban: present=%s', async (present) => {
+  const f = await fixture('controller')
+  const target = present ? f.first : await f.addManager(await f.addMember())
+  const params = await f.removeManager(target)
+  const log = await f.denyMember(target.member.did)
+  const count = f.hub.commits.length
+  for (const consent of [{ remove: params.remove }, { alsoRemove: [target.member.did] }]) {
+    await expect(f.phoneGroup.revoke({ log, ...consent })).rejects.toMatchObject({
+      reason: 'UNEXPECTED_REMOVALS',
+      dids: [target.member.did],
+      bans: [target.member.did],
+    })
+    expect(f.hub.commits).toHaveLength(count)
+    expect(await (await f.phone.ports(f.groupID)).commitJournal.get()).toBeNull()
+  }
+  await expect(
+    f.phoneGroup.revoke({ log, remove: params.remove, deny: [target.member.identity.longForm] }),
+  ).resolves.toBe('revoked')
+  expect((await f.phoneGroup.snapshot()).terminalRevokedDIDs.has(target.member.did)).toBe(true)
+  await expect(f.phoneGroup.revoke({ log })).resolves.toBe('already-revoked')
+})
+
+test('removing an older add does not consent to removing a newer add of the same DID', async () => {
+  const f = await fixture('controller')
+  const old = await f.removeManager()
+  const newer = await f.addManager(f.desktop)
+  const params = await f.removeManager(newer)
+  await expect(f.phoneGroup.revoke({ log: params.log, remove: old.remove })).rejects.toMatchObject({
+    reason: 'UNEXPECTED_REMOVALS',
+    dids: [f.desktop.did],
+    bans: [],
+  })
+  await expect(f.phoneGroup.revoke({ log: params.log, alsoRemove: [f.desktop.did] })).resolves.toBe(
+    'revoked',
+  )
+  await expect(f.phoneGroup.revoke({ log: params.log })).resolves.toBe('already-revoked')
+})
+
+test('consent with an offline ban is checked again after a race changes dependent leaves', async () => {
+  const f = await fixture('controller')
+  const binding = await f.bindingFor({ member: f.child, kind: 'management' })
+  const banned = await f.addMember()
+  const removal = await f.removeManager()
+  const params = { ...removal, log: await f.denyMember(banned.did), deny: [banned.did] }
+  const count = f.hub.commits.length
+  f.hub.beforeCommit = async () => {
+    f.hub.beforeCommit = async () => {}
+    await f.childGroup.renewBinding(binding)
+  }
+  await expect(f.phoneGroup.revoke(params)).rejects.toMatchObject({
+    reason: 'UNEXPECTED_REMOVALS',
+    dids: [f.child.did],
+    bans: [],
+  })
+  expect(f.hub.commits).toHaveLength(count + 1)
+  expect(await (await f.phone.ports(f.groupID)).commitJournal.get()).toBeNull()
 })

@@ -48,8 +48,9 @@ export function trackControllers<TScope>({
   signal?: AbortSignal
 }): (RecoveryPolicy<TScope> & { renew?: RecoveryBinding }) | undefined {
   if (controllers == null) return undefined
-  const run = <TValue>(fn: () => Promise<TValue>): Promise<TValue> =>
-    calls.run(async () => {
+  const requesterCalls = createHostCalls()
+  const run = <TValue>(fn: () => Promise<TValue>, tracker = calls): Promise<TValue> =>
+    tracker.run(async () => {
       signal?.throwIfAborted()
       const result = fn()
       const value = await (signal == null ? result : raceSignal(result, signal))
@@ -65,7 +66,7 @@ export function trackControllers<TScope>({
     authorizeRequester:
       authorizeRequester == null
         ? undefined
-        : (request) => run(() => authorizeRequester(structuredClone(request))),
+        : (request) => run(() => authorizeRequester(structuredClone(request)), requesterCalls),
     openCandidate:
       openCandidate == null
         ? undefined

@@ -458,3 +458,55 @@ test('a known removed granting manager retains the renewalRequired outcome', asy
   expect(group.health().recovery).toBe('renewalRequired')
   expect((await group.snapshot()).bindings.get(f.own.did)).toEqual(before.bindings.get(f.own.did))
 })
+
+test.each(['dispose', 'forget', 'stop'] as const)(
+  'an unanswered requester allows catchUp and ends on %s',
+  async (end) => {
+    const f = await createControllerTeam({ kinds: ['controller', 'management'] })
+    const responder = f.members[1]
+    const prior = f.devices[1]
+    const requester = f.groups[0]
+    if (responder == null || prior == null || requester == null) throw new Error('Missing members')
+    await prior.dispose()
+    let fail = (_error: Error) => {}
+    const makeRuntime = runtimeModule.createGroupRuntime
+    vi.spyOn(runtimeModule, 'createGroupRuntime').mockImplementation((params) => {
+      if (params.groupID === f.groupID) fail = (error) => params.onFailure?.(error)
+      return makeRuntime(params)
+    })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<boolean>()
+    const helping = await responder.open({
+      controllers: {
+        authorizeRequester: async () => {
+          entered.resolve()
+          return release.promise
+        },
+      },
+    })
+    const group = groupOf(helping, f.groupID)
+    const other = await helping.createGroup()
+    await active(group, other)
+    const recovering = requester.recover().catch(() => {})
+    await entered.promise
+    try {
+      expect(await other.catchUp()).toBe('current')
+      expect(await group.catchUp()).toBe('current')
+      if (end === 'dispose') await helping.dispose()
+      else if (end === 'forget') await group.forget()
+      else {
+        fail(new Error('stopped'))
+        await vi.waitFor(() => expect(group.health().running).toBe(false))
+      }
+      const before = await responder.stored(f.groupID).catch(() => null)
+      release.resolve(true)
+      await Promise.resolve()
+      expect(await responder.stored(f.groupID).catch(() => null)).toEqual(before)
+    } finally {
+      release.resolve(false)
+      await f.devices[0]?.dispose()
+      await recovering
+      await helping.dispose()
+    }
+  },
+)

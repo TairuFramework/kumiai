@@ -309,3 +309,68 @@ test('attestation uses the device runtime clock', async () => {
       []),
   ]).toContain(initial / 1000 + 1)
 })
+
+test.each([undefined, 'selected'] as const)(
+  'removeLapsed catches up before deciding there is no work: %s',
+  async (selection) => {
+    const { initial, clock } = fixedClock()
+    const f = await createControllerTeam({
+      kinds: ['membership', 'membership', 'management'],
+      managers: true,
+    })
+    const first = f.groups[0]
+    const second = f.groups[1]
+    const own = f.members[0]
+    const child = f.members[2]
+    if (first == null || second == null || own == null || child == null)
+      throw new Error('Missing members')
+    clock.mockReturnValue(initial + 4_000_000)
+    await first.attestTime({ ifOlderThanMs: 0 })
+    await together(...f.groups)
+    const before = await first.snapshot()
+    f.hub.muted.add(own.did)
+    await second.attestTime({ ifOlderThanMs: 0 })
+    expect((await first.snapshot()).epoch).toBe(before.epoch)
+    await first.removeLapsed(selection == null ? {} : { dids: [child.did] })
+    expect((await first.snapshot()).members.map(({ id }) => id)).not.toContain(child.did)
+  },
+)
+
+test('a default replay build returning null after a hub race drops its own entry permanently', async () => {
+  const f = await createControllerTeam({ kinds: ['membership', 'membership'], managers: true })
+  const own = f.members[0]
+  const group = f.groups[0]
+  const other = f.groups[1]
+  if (own == null || group == null || other == null) throw new Error('Missing members')
+  const token = await own.sign(f.groupID, {
+    type: 'app',
+    subject: own.did,
+    value: 'cancelled race',
+  })
+  const count = f.hub.commits.length
+  f.hub.beforeCommit = async () => {
+    f.hub.beforeCommit = async () => {}
+    await other.attestTime({ ifOlderThanMs: 0 })
+  }
+  let builds = 0
+  await group.commit({
+    build: async ({ group }) => {
+      if (++builds > 1) return null
+      return {
+        kind: 'ledger',
+        result: await commitLedgerEntries({ group, identity: own.identity, tokens: [token] }),
+      }
+    },
+  })
+  expect(builds).toBe(2)
+  expect(f.hub.commits).toHaveLength(count + 1)
+  expect((await group.snapshot()).ledger.map(({ token }) => token)).not.toContain(token)
+  expect(own.lost).toEqual([])
+  await f.devices[0]?.dispose()
+  const restarted = groupOf(await own.open(), f.groupID)
+  await active(restarted)
+  await restarted.catchUp()
+  expect(f.hub.commits).toHaveLength(count + 1)
+  expect((await restarted.snapshot()).ledger.map(({ token }) => token)).not.toContain(token)
+  expect(own.lost).toEqual([])
+})
