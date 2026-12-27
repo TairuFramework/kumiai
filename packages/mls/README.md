@@ -266,7 +266,8 @@ A settlement that omits an event-added manager without an `rmv` cannot be accept
 
 Tree time combines a preserved floor, root-issued token times and effective-member attestations over distinct pinned keys.
 The quorum uses the second-highest attestation, or the highest for one effective key.
-Membership leaves advance time through `attestTreeTime`, without attesting their binding `iat`; fresh installed management grants count too. With two management keys, one lost key holds time still until its membership is removed. Scheduling attestations and calling lapse removal belong to the app.
+Membership leaves advance time through `attestTreeTime`, without attesting their binding `iat`; fresh installed management grants count too.
+With two management keys, a lost key can hold the quorum still until its membership is removed. Scheduling attestations and lapse removal belong to the app.
 Member-rooted admission is capped at 32 applied epoch events. `settleAdvisory()` prompts from 24 and blocks above 32.
 Existing leaves, Welcome trees, root-issued admission and lifecycle entries are exempt.
 Recovery refuses candidates that discard known lifecycle effects, floors or effective-key attestations.

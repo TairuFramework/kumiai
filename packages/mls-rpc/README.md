@@ -402,9 +402,9 @@ starts at once.
 | `recorded` | `{ head, generation }` of the controller log that the asking group has recorded; `head` is `null` without a usable log |
 
 The asking group is the own group in `prepareRecovery` and the recovered group in `applyRecovery`.
-The recovered group judges the binding in full. If it does not know the granting member yet, that reply is refused and
-the binding is kept for the next reply. As long as no group knows the membership, attempts repeat with the normal pause
-of up to 60 seconds, and each attempt asks the host once; another member must publish the log before that manager can qualify, and a later helper is still tried after an unknown-manager reply. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
+The recovered group judges the binding in full. An unknown granting member produces no candidate; the binding is kept for the next helper.
+If no helper knows the membership, attempts repeat with the normal pause of up to 60 seconds, asking the host once per attempt,
+until another member publishes the log. See [MLS lifecycle](../../docs/reference/mls-lifecycle.md#recovery-and-trust-residuals).
 
 ## Durable logged app delivery
 

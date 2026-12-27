@@ -1,5 +1,6 @@
 import { HubClientErrors } from '@kumiai/hub-client'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
+import type { GroupPeerCommitParams } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test } from 'vitest'
 
@@ -264,4 +265,96 @@ test('a locally empty lifecycle build still settles a stored attempt before skip
   expect(await f.journal.get()).toBeNull()
   expect((await f.own.read(f.groupID)).receipts).toEqual([])
   await registry.registry.dispose()
+})
+
+test('a consent-changing race leaves the stored revoke lost on restart', async () => {
+  const f = await parked('revoke')
+  const helper = f.groups[1]
+  if (helper == null) throw new Error('Missing helper')
+  const child = await f.addMember()
+  const binding = await f.bindingFor({ member: child, kind: 'management', manager: f.second })
+  const joining = await child.open()
+  const { request } = await joining.prepareJoin({
+    controller: { ...binding, controllerLog: f.knownLog },
+  })
+  const joined = await joining.join(await helper.invite(request))
+  await active(joined)
+  const count = f.hub.commits.length
+  const device = await f.own.open()
+  const group = groupOf(device, f.groupID)
+  await active(group)
+  await waitFor(() => expect(f.own.lost).toHaveLength(1))
+  expect(f.hub.commits).toHaveLength(count)
+  expect((await group.snapshot()).members.map(({ id }) => id)).toContain(child.did)
+  expect((await group.snapshot()).members.map(({ id }) => id)).toContain(f.second.member.did)
+  expect(f.own.lost[0]).toMatchObject({
+    kind: 'remove',
+    publishID: f.entry.publishID,
+    droppedTokens: [],
+    removal: { remove: 'remove' in f.params ? f.params.remove : [] },
+  })
+  expect(await f.journal.get()).toBeNull()
+  await expect(group.revoke(f.params)).rejects.toMatchObject({
+    reason: 'UNEXPECTED_REMOVALS',
+    dids: [child.did],
+  })
+  expect(f.hub.commits).toHaveLength(count)
+  await device.dispose()
+  const restarted = await f.own.open()
+  await active(groupOf(restarted, f.groupID))
+  expect(f.own.lost).toHaveLength(1)
+})
+
+test('a failed no-op storage check falls back to the normal commit path', async () => {
+  const f = await createControllerTeam({ kinds: ['membership'], managers: true })
+  const member = f.members[0]
+  const device = f.devices[0]
+  if (member == null || device == null) throw new Error('Missing caller')
+  await device.dispose()
+  const base = member.base
+  let failed = false
+  const storage = {
+    ...base,
+    group: async (scope: typeof base.base, groupID: string) => {
+      const ports = await base.group(scope, groupID)
+      return {
+        ...ports,
+        recoveryJournal: {
+          ...ports.recoveryJournal,
+          getIntent: async () => {
+            if (!failed) {
+              failed = true
+              throw new Error('preview read unavailable')
+            }
+            return ports.recoveryJournal.getIntent()
+          },
+        },
+      }
+    },
+  }
+  const runtime = createRuntime()
+  const registry = createDeviceGroupRegistry({ storage, runtime })
+  const commits = createDeviceGroupCommits({
+    device: { identity: member.identity, storage, runtime, protocols: {}, handlers: () => ({}) },
+    registry,
+    groupID: f.groupID,
+    controlled: true,
+  })
+  let calls = 0
+  const peer = {
+    catchUpCommits: async () => 'current' as const,
+    releaseReenact: async () => {},
+    commit: async ({ build }: GroupPeerCommitParams) => {
+      calls++
+      expect(await build()).toBeNull()
+      return {}
+    },
+  }
+  try {
+    await commits.publishLog(peer, { log: f.log })
+    expect(failed).toBe(true)
+    expect(calls).toBe(1)
+  } finally {
+    await registry.registry.dispose()
+  }
 })

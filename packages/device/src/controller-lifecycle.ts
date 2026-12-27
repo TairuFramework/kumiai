@@ -25,6 +25,7 @@ import { UnexpectedRemovalsError } from './errors.js'
 
 export type ControllerLifecycleParams = {
   identity: MultiKeyIdentity
+  now: () => number
   access: HandleAccess
   commit(peer: SettlementPeer, input: DeviceCommitParams): Promise<void>
 }
@@ -38,6 +39,7 @@ function assertController(group: GroupHandle): void {
 
 export function createControllerLifecycle({
   identity,
+  now,
   access,
   commit,
 }: ControllerLifecycleParams): Pick<
@@ -193,9 +195,9 @@ export function createControllerLifecycle({
           )
           const key = encodePublicKey({ publicKey: identity.writeKey.publicKey, alg: 'EdDSA' })
           const previous = projection?.attestations.get(key)
-          const now = Date.now()
-          if (previous != null && now - previous * 1000 < interval) return null
-          const result = await attestTreeTime({ group, identity, now: () => now })
+          const time = now()
+          if (previous != null && time - previous * 1000 < interval) return null
+          const result = await attestTreeTime({ group, identity, now: () => time })
           return result == null ? null : { kind: 'ledger', replay: false, result }
         },
       })

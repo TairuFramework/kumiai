@@ -640,14 +640,14 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       error: () => new HubUnavailableError(groupID, { outcomeUnknown: published }),
     })
   const isKnownNoOp = async (input: InternalCommitParams): Promise<boolean> => {
-    const { recoveryJournal } = await storage.group(storage.base, groupID)
-    if (
-      (await journal.get()) != null ||
-      (await recoveryJournal.get()) != null ||
-      (await recoveryJournal.getIntent()) != null
-    )
-      return false
     try {
+      const { recoveryJournal } = await storage.group(storage.base, groupID)
+      if (
+        (await journal.get()) != null ||
+        (await recoveryJournal.get()) != null ||
+        (await recoveryJournal.getIntent()) != null
+      )
+        return false
       return (await pending(input, createCommandRoles())) == null
     } catch {
       return false
@@ -1041,6 +1041,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   }
   const lifecycle = createControllerLifecycle({
     identity: device.identity,
+    now: () => device.runtime.now(),
     access: registry.access(groupID),
     commit: (peer, input) => commit({ peer, input, preview: true }),
   })

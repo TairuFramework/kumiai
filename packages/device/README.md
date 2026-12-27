@@ -526,7 +526,7 @@ To replace a lost desktop from the phone:
    including after a race and for offline targets; `alsoRemove` authorises no removal without proof.
 5. Add the replacement desktop to the controller log, then use `prepareJoin`, `invite` and `join`.
 
-Retain `removalEvidence` from `@kumiai/mls` and supply `evidence` when settlement no longer proves a removal.
+Retain `removalEvidence` from `@kumiai/mls` before settlement drops the removal proof, and pass it in `evidence` when needed.
 A recorded removed management DID stays out under every grant until a distinct effective membership add is recorded.
 A ban (`rev`) is final in a group that recorded it, even if the controller later lifts it.
 
@@ -542,18 +542,19 @@ To reset with the recovery phrase:
 5. The prepared device can renew back to its retained membership binding.
 
 `group.publishLog({ log })` publishes new effect-free knowledge, succeeds without a commit for known content, and refuses removal or reset effects.
-`group.attestTime({ ifOlderThanMs? })` publishes this management device's time only when its recorded attestation is at least that old,
+`group.attestTime({ ifOlderThanMs? })` uses the device runtime clock and publishes only when this management device's recorded attestation is at least that old,
 by default one day; zero allows any increase, and non-management callers publish nothing.
 `group.removeLapsed({ dids? })` removes lapsed members in the optional selection, keeping the caller; no lapsed target means no commit.
-Expiry uses attested group time: with multiple management keys the second-highest time counts, so two managers stall when one is lost until it is removed.
-Fresh management grants also advance time; memberships alone attest nothing. A very long lease needs explicit removal.
+Expiry uses a preserved time floor, controller grant times and the management quorum: with multiple management keys the second-highest time counts.
+A lost manager can hold the quorum still until removed. Fresh management grants also advance time; memberships alone attest nothing.
+A long lease delays lapse; use `revoke` for immediate removal.
 The app chooses whether and when to schedule attestation and lapse removal.
 
-These methods require a controller and pass every non-null build through `admitCommit`. A refusal stores and publishes nothing from that build.
+These methods require a controller. Every lifecycle commit passes `admitCommit` before storage or publication; no-ops skip admission.
 Lost stored operations report `commitLost` once, with requested removal or reset details, and are not rebuilt automatically; read current state and decide again.
 An uncertain publication can still be accepted after a refusal or a changed app decision, including after restart; it installs the original change and emits `stateChanged`.
 
-Named lifecycle commits use `replay: false`: their entries are never sent separately from the stored commit or its receipts.
+Named lifecycle commits use `replay: false`: entries from their stored commits and receipts are never sent separately.
 Custom `commit({ build })` may return null for success without a commit; `replay` defaults to true, and false has the same stored-commit scope.
 After installation, custom entries are ordinary ledger entries. Recovery withholds old-only `log`, `revoke`, `reset` and unattested `clock` entries,
 without a notice; their original authorship disappears from history while known effects remain. Resupplying known log content does not restore that history.
@@ -571,10 +572,8 @@ Attested clock entries and replayable ledger receipts keep their usual settlemen
 | `LEAF_LAPSED` / `RENEWAL_LOG_REFUSED` | Renew first; have an eligible member publish any needed log |
 | `CONTROLLER_HEAD_UNAVAILABLE` | Restore chain availability and retry |
 | `COMMIT_DENIED` | Choose a caller unaffected by the removal |
-| `COMMIT_LOST` | Read current state and decide again |
-| `COMMIT_OUTCOME_UNKNOWN` / `SETTLEMENT_PENDING` | Retain storage and let settlement decide before retrying |
-| `HUB_UNAVAILABLE` / stop errors | Reconnect or reopen and inspect the outcome |
-| Admission hook error / `SETTLEMENT_HOOK_FAILED` | Fix the app refusal or failed hook transaction and let settlement retry |
+
+Shared commit, hook, hub and stop errors follow the [usual commit outcomes](#errors).
 
 ## Groups managed by their creator
 

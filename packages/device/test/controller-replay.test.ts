@@ -238,6 +238,10 @@ test.each(['log', 'revoke', 'reset'] as const)(
         ({ token }) => token,
       )
       expect(tokens.some((token) => withheld.includes(token))).toBe(false)
+      expect(tokens.filter((token) => token === app)).toEqual([app])
+      const received = (await other.snapshot()).ledger.map(({ token }) => token)
+      expect(received.filter((token) => token === app)).toEqual([app])
+      expect(received.some((token) => withheld.includes(token))).toBe(false)
       expect(creator.lost).toEqual([])
       await restarted.dispose()
       if (!isCrashed) {

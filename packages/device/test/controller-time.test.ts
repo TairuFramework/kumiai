@@ -1,7 +1,8 @@
-import { DEVICE_ENTRY_TYPE } from '@kumiai/mls'
+import { commitLedgerEntries, DEVICE_ENTRY_TYPE } from '@kumiai/mls'
 import { expect, test, vi } from 'vitest'
 
 import { decodeCommitRecord } from '../src/commit-record.js'
+import type { DeviceCommitBuild } from '../src/device-types.js'
 import { createControllerTeam } from './fixtures/controller-team.js'
 import { active, createTeam, groupOf, together } from './fixtures/team.js'
 
@@ -242,4 +243,69 @@ test('known lifecycle no-ops add no hub requests', async () => {
   await group.publishLog({ log: f.log })
   await group.removeLapsed({ dids: [] })
   expect(f.hub.count(member.did)).toBe(count)
+})
+
+test('a custom commit builder runs exactly once without a race', async () => {
+  const f = await createControllerTeam({ kinds: ['membership'], managers: true })
+  const group = f.groups[0]
+  const member = f.members[0]
+  if (group == null || member == null) throw new Error('Missing caller')
+  const token = await member.sign(f.groupID, {
+    type: 'app',
+    subject: member.did,
+    value: 'once',
+  })
+  const build = vi.fn(async ({ group }: Parameters<DeviceCommitBuild>[0]) => ({
+    kind: 'ledger' as const,
+    result: await commitLedgerEntries({ group, identity: member.identity, tokens: [token] }),
+  }))
+  const count = f.hub.commits.length
+  await group.commit({ build })
+  expect(build).toHaveBeenCalledTimes(1)
+  expect(f.hub.commits).toHaveLength(count + 1)
+  expect((await group.snapshot()).ledger.map(({ token }) => token)).toContain(token)
+})
+
+test('a controller preview refusal on stale state succeeds after catching up', async () => {
+  const f = await createControllerTeam({ kinds: ['membership', 'membership'], managers: true })
+  const first = f.groups[0]
+  const second = f.groups[1]
+  const member = f.members[0]
+  if (first == null || second == null || member == null) throw new Error('Missing caller')
+  const log = await f.resetLog(2)
+  for (const [index, group] of f.groups.entries()) {
+    const member = f.members[index]
+    if (member == null) throw new Error('Missing member')
+    await group.renewBinding(await f.bindingFor({ member, kind: 'controller' }))
+    await together(...f.groups)
+  }
+  const before = await first.snapshot()
+  f.hub.muted.add(member.did)
+  await second.applyReset({ log })
+  expect((await first.snapshot()).epoch).toBe(before.epoch)
+  const count = f.hub.commits.length
+  await first.publishLog({ log })
+  expect((await first.snapshot()).epoch).toBe((await second.snapshot()).epoch)
+  expect(f.hub.commits).toHaveLength(count)
+  expect(member.lost).toEqual([])
+})
+
+test('attestation uses the device runtime clock', async () => {
+  const { initial } = fixedClock()
+  const f = await createControllerTeam({ kinds: ['membership'], managers: true })
+  const member = f.members[0]
+  const device = f.devices[0]
+  const original = f.groups[0]
+  if (member == null || device == null || original == null) throw new Error('Missing caller')
+  await original.attestTime({ ifOlderThanMs: 0 })
+  await device.dispose()
+  const group = groupOf(await member.open({ now: () => initial + 1000 }), f.groupID)
+  await active(group)
+  const count = f.hub.commits.length
+  await group.attestTime({ ifOlderThanMs: 0 })
+  expect(f.hub.commits).toHaveLength(count + 1)
+  expect([
+    ...((await group.snapshot()).registry.controllers.get(f.controllerID)?.attestations.values() ??
+      []),
+  ]).toContain(initial / 1000 + 1)
 })
