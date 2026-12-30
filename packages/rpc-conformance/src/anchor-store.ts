@@ -59,7 +59,8 @@ export function testAnchorStoreConformance(params: AnchorStoreConformanceParams)
       loaded.pending?.rosterBefore.push('changed output')
       loaded.pending?.admissionsBefore?.push('changed output')
       expect(await reopened.load()).toEqual(expected)
-      expect(await (await store.reopen()).load()).toEqual(expected)
+      const reopenedAgain = await store.reopen()
+      expect(await reopenedAgain.load()).toEqual(expected)
       loaded.proved = null
       await store.save({
         ...(await store.load()),
@@ -90,7 +91,8 @@ export function testAnchorStoreConformance(params: AnchorStoreConformanceParams)
       }
       await reopened.save(replacement)
       replacement.proved.nodeID = 'mutated'
-      expect(await (await store.reopen()).load()).toEqual({
+      const reopenedAgain = await store.reopen()
+      expect(await reopenedAgain.load()).toEqual({
         ...slot,
         proved: { audience: 'other-hub', chainID: 'other-chain', nodeID: 'three', epoch: 3 },
       })

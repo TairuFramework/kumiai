@@ -52,7 +52,8 @@ export function testAppCursorStoreConformance(params: AppCursorStoreConformanceP
         const next = landed ? '000000000003' : '000000000002'
         fixture.rejectNext({ landed })
         await expect(store.save({ ...exactKey, position: next })).rejects.toThrow()
-        expect(await (await fixture.reopen()).load(exactKey)).toBe(landed ? next : position)
+        const reopenedStore = await fixture.reopen()
+        expect(await reopenedStore.load(exactKey)).toBe(landed ? next : position)
       }
     })
   })

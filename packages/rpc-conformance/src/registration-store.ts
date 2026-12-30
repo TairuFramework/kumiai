@@ -34,16 +34,19 @@ export function testRegistrationStoreConformance(params: RegistrationStoreConfor
       for (const landed of [false, true]) {
         fixture.rejectNext({ method: 'clear', landed })
         await expect(store.clear()).rejects.toThrow()
-        expect(await (await fixture.reopen()).get()).toEqual(landed ? null : originalGenesis)
+        const afterClear = await fixture.reopen()
+        expect(await afterClear.get()).toEqual(landed ? null : originalGenesis)
         await store.clear()
         fixture.rejectNext({ method: 'put', landed })
         await expect(store.put(originalGenesis)).rejects.toThrow()
-        expect(await (await fixture.reopen()).get()).toEqual(landed ? originalGenesis : null)
+        const afterPut = await fixture.reopen()
+        expect(await afterPut.get()).toEqual(landed ? originalGenesis : null)
         await store.put(originalGenesis)
       }
       await store.clear()
       await store.clear()
-      expect(await (await fixture.reopen()).get()).toBeNull()
+      const reopenedEmpty = await fixture.reopen()
+      expect(await reopenedEmpty.get()).toBeNull()
     })
   })
 }

@@ -305,7 +305,8 @@ export function createMemoryDeviceWorld(params?: MemoryDeviceWorldParams): {
       ])
         await touch(scope, groupUnit(id, field))
       const d = groupData(scope, id)
-      const frames = await (await scopes.store(scope)).listOpened(id)
+      const store = await scopes.store(scope)
+      const frames = await store.listOpened(id)
       const maximum = Math.max(
         0,
         ...frames.map((r) => d.detached.get(r.frame.id)?.segment ?? r.frame.segment),
