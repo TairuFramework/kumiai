@@ -107,6 +107,12 @@ function decodeTransition(
   }
 }
 
+type ConnectTransportParams = {
+  authenticatedHub: AuthenticatedHubParams
+  serverID: string
+  transport: ClientTransportOf<HubProtocol>
+}
+
 type SelectCandidateParams = {
   authenticatedHub: AuthenticatedHubParams
   serverID: string
@@ -246,14 +252,7 @@ class HubLikeAdapter {
               this.#closeTransport(transport)
               signal.throwIfAborted()
             }
-            return new Client<HubProtocol>({
-              identity: authenticatedHub.identity,
-              crypto: authenticatedHub.crypto,
-              serverID,
-              transport,
-              verifyReply: isVerifiableHubProcedure,
-              requestTimeoutMs: authenticatedHub.requestTimeoutMs,
-            })
+            return this.#connectTransport({ authenticatedHub, serverID, transport })
           }
         : params.createClient
     this.#localDID = params.localDID
@@ -360,14 +359,7 @@ class HubLikeAdapter {
           this.#closeTransport(transport)
           candidateSignal.throwIfAborted()
         }
-        client = new Client<HubProtocol>({
-          identity: authenticatedHub.identity,
-          crypto: authenticatedHub.crypto,
-          serverID,
-          transport,
-          verifyReply: isVerifiableHubProcedure,
-          requestTimeoutMs: authenticatedHub.requestTimeoutMs,
-        })
+        client = this.#connectTransport({ authenticatedHub, serverID, transport })
         const info = await new HubClient({ client }).info()
         candidateSignal.throwIfAborted()
         const gate = this.#connectionGate
@@ -430,6 +422,26 @@ class HubLikeAdapter {
       message: 'No hub candidate accepted',
       cause: new AggregateError(errors),
     })
+  }
+
+  #connectTransport({
+    authenticatedHub,
+    serverID,
+    transport,
+  }: ConnectTransportParams): Client<HubProtocol> {
+    try {
+      return new Client<HubProtocol>({
+        identity: authenticatedHub.identity,
+        crypto: authenticatedHub.crypto,
+        serverID,
+        transport,
+        verifyReply: isVerifiableHubProcedure,
+        requestTimeoutMs: authenticatedHub.requestTimeoutMs,
+      })
+    } catch (error) {
+      this.#closeTransport(transport)
+      throw error
+    }
   }
 
   #closeTransport(transport: ClientTransportOf<HubProtocol>): void {

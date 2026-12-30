@@ -22,7 +22,7 @@ import { fromB64U, fromUTF, toB64U } from '@sozai/codec'
 import { defineErrors } from '@sozai/error'
 import { EventEmitter } from '@sozai/event'
 import { createRuntime, getScheduler } from '@sozai/runtime'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import { createAdoptionCoordinator } from '../src/adoption.js'
 import type {
@@ -487,6 +487,11 @@ async function composeStartupHistory(f: Fixture) {
     loadTrustedCursor: async () => null,
     signal: f.abort.signal,
   })
+  const rollbacks: Array<unknown> = []
+  bindings.events.on('rollbackSuspected', (position) => {
+    rollbacks.push(position)
+  })
+  onTestFinished(() => expect(rollbacks).toEqual([]))
   const prepare = bindings.prepare
   vi.spyOn(bindings, 'prepare').mockImplementation(async (query) => {
     const result = await prepare(query)
@@ -632,6 +637,11 @@ async function composeStartupHistory(f: Fixture) {
     onStatus: () => {},
     signal: f.abort.signal,
   })
+  const failedChecks: Array<unknown> = []
+  historyWatcher.events.on('checkFailed', ({ error }) => {
+    failedChecks.push(error)
+  })
+  onTestFinished(() => expect(failedChecks).toEqual([]))
   const outbox = createMemoryAppOutbox()
   const walker = createAnchoredCommitWalker({
     source,
@@ -1851,6 +1861,11 @@ test('binding evidence never substitutes for a successful subscription on repair
     loadTrustedCursor: async () => null,
     signal: f.abort.signal,
   })
+  const rollbacks: Array<unknown> = []
+  bindings.events.on('rollbackSuspected', (position) => {
+    rollbacks.push(position)
+  })
+  onTestFinished(() => expect(rollbacks).toEqual([]))
   f.prepare.mockImplementation(async () => {
     await bindings.prepare({ tag: f.identity.commitTag, historical: true })
   })

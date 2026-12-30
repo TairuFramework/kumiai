@@ -299,6 +299,11 @@ export async function recoveryFlowFixture(
       loadTrustedCursor: async () => null,
       signal: controller.signal,
     })
+    const rollbacks: Array<unknown> = []
+    bindings.events.on('rollbackSuspected', (position) => {
+      rollbacks.push(position)
+    })
+    onTestFinished(() => expect(rollbacks).toEqual([]))
     const watcher: InstalledNodeWatcher = {
       replace: () => {},
       trigger: () => {},

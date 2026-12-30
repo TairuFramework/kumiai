@@ -111,14 +111,21 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     },
     readStoreID: async ({ hubURL, serverDID, signal, address }) => {
       const owner = AbortSignal.any([signal ?? lifetime.signal, AbortSignal.timeout(5000)])
-      const client = new Client<HubProtocol>({
-        transport: await transport({ hubURL, signal: owner, address }),
-        identity: params.identity,
-        crypto: params.crypto,
-        serverID: serverDID,
-        verifyReply: isVerifiableHubProcedure,
-        embedLongForm: true,
-      })
+      const wire = await transport({ hubURL, signal: owner, address })
+      let client: Client<HubProtocol>
+      try {
+        client = new Client<HubProtocol>({
+          transport: wire,
+          identity: params.identity,
+          crypto: params.crypto,
+          serverID: serverDID,
+          verifyReply: isVerifiableHubProcedure,
+          embedLongForm: true,
+        })
+      } catch (error) {
+        await wire.dispose()
+        throw error
+      }
       const hub = new HubClient({ client })
       try {
         return (await raceSignal(hub.info(), owner)).storeID
