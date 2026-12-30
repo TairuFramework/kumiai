@@ -1,3 +1,5 @@
+import { getReporter } from '@sozai/log'
+
 import type { SendAdmission } from './crypto.js'
 import {
   AppEntryTooLargeError,
@@ -6,6 +8,8 @@ import {
   PeerRemovedError,
   SendNotAdmissibleError,
 } from './errors.js'
+
+const report = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
 
 export const MAX_APP_ENTRY_BYTES = 524_288
 
@@ -58,6 +62,7 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
   const reservations = new Set<number>()
   let nextSeq = 0
   let listed = false
+  let reported = false
   let waiting = 0
   let closed = false
   let stopped = false
@@ -77,11 +82,18 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
       }
       listed = true
       resolveReady()
-    } catch {
-      if (!closed)
-        retry = setTimeout(() => {
-          void load()
-        }, 1000)
+    } catch (error) {
+      if (closed) return
+      retry = setTimeout(() => {
+        void load()
+      }, 1000)
+      if (!reported) {
+        reported = true
+        report(
+          'The stored outgoing messages cannot be read. Sending waits until a retry works.',
+          error,
+        )
+      }
     }
   }
   void load()

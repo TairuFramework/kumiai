@@ -144,6 +144,66 @@ test('pre-init calls resume in order after a failed listing without losing calls
   }
 })
 
+const listingFailure =
+  'The stored outgoing messages cannot be read. Sending waits until a retry works.'
+
+test('an outbox that cannot be read is reported once and still opens later', async () => {
+  vi.useFakeTimers()
+  const output = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const store = createMemoryAppOutbox()
+  const list = vi
+    .fn(store.list)
+    .mockRejectedValueOnce(new Error('first failure'))
+    .mockRejectedValueOnce(new Error('second failure'))
+    .mockRejectedValueOnce(new Error('third failure'))
+  const queue = createAppOutboxAcceptance({
+    outbox: { ...store, list },
+    limit: 1,
+    admission: admissible,
+  })
+  try {
+    const first = queue.accept(entry('first'))
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(queue.entries()).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(list).toHaveBeenCalledTimes(4)
+    const reports = output.mock.calls.filter(([message]) =>
+      String(message).includes(listingFailure),
+    )
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.[1]).toMatchObject({ message: 'first failure' })
+    await expect(first).resolves.toBeUndefined()
+  } finally {
+    queue.close()
+    output.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+test('a listing that fails after close is not reported', async () => {
+  vi.useFakeTimers()
+  const output = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const listing = Promise.withResolvers<Array<AppOutboxEntry>>()
+  const queue = createAppOutboxAcceptance({
+    outbox: { ...createMemoryAppOutbox(), list: () => listing.promise },
+    limit: 1,
+    admission: admissible,
+  })
+  try {
+    queue.close()
+    listing.reject(new Error('late failure'))
+    await vi.advanceTimersByTimeAsync(1000)
+    const reports = output.mock.calls.filter(([message]) =>
+      String(message).includes(listingFailure),
+    )
+    expect(reports).toHaveLength(0)
+  } finally {
+    output.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
 test('entry bound rejects before allocating a sequence and accepts the exact boundary', async () => {
   const store = createMemoryAppOutbox()
   const queue = createAppOutboxAcceptance({ outbox: store, limit: 2, admission: admissible })
