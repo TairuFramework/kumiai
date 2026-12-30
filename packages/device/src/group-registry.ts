@@ -11,6 +11,8 @@ import {
   type TransactionalHandleAccess,
 } from '@kumiai/mls-rpc'
 import { equalBytes } from '@sozai/bytes'
+import { EventEmitter, type EventsSource } from '@sozai/event'
+import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
 import type { DeviceControllerChains } from './device-types.js'
@@ -52,11 +54,14 @@ export type DeviceGroupRegistryParams<TScope> = {
   hooks?: RegistryDeviceHooks<TScope>
   addresses?: Pick<HubAddresses, 'canonical'>
   beforeDelete?(tx: TScope, last: GroupSnapshot): void
-  onHubChange?(change: SavedHubChange): void
-  onUnconfirmedWrite?(groupID: string): void
-  onReloadFailed?(groupID: string, error: unknown): void
+  logger?: Logger
 }
 export type SavedHubChange = { groupID: string; hubChange: HubChange | null; revision: number }
+export type DeviceGroupRegistryEvents = {
+  hubChanged: SavedHubChange
+  unconfirmedWrite: { groupID: string }
+  reloadFailed: { groupID: string; error: unknown }
+}
 export type InstallGroupParams<TScope> = {
   groupID: string
   handle: GroupHandle
@@ -94,6 +99,7 @@ export type DeviceHandleAccess<TScope> = TransactionalHandleAccess<TScope> & {
   controllerChains(chains: DeviceControllerChains): void
 }
 export type DeviceGroupRegistry<TScope> = {
+  events: EventsSource<DeviceGroupRegistryEvents>
   withTransaction: DeviceStorage<TScope>['withTransaction']
   registry: GroupHandleRegistry<TScope>
   stateHooks: GroupStateHooks<TScope>
@@ -133,6 +139,7 @@ export function createDeviceGroupRegistry<TScope>(
   params: DeviceGroupRegistryParams<TScope>,
 ): DeviceGroupRegistry<TScope> {
   const { storage } = params
+  const events = new EventEmitter<DeviceGroupRegistryEvents>({ logger: params.logger })
   const addresses = params.addresses ?? createHubAddresses()
   const canonical = (url: string): string | null => {
     try {
@@ -170,7 +177,7 @@ export function createDeviceGroupRegistry<TScope>(
     failedReloads.delete(groupID)
     uncertain.delete(groupID)
     forgetCommitted(groupID)
-    params.onUnconfirmedWrite?.(groupID)
+    events.fire('unconfirmedWrite', { groupID })
   }
   const written = new Map<TScope, Set<string>>()
   const withTransaction: DeviceStorage<TScope>['withTransaction'] = async (scope, fn) => {
@@ -192,7 +199,7 @@ export function createDeviceGroupRegistry<TScope>(
       for (const groupID of finished ? touched : []) {
         uncertain.add(groupID)
         forgetCommitted(groupID)
-        void reload(groupID).catch((error) => params.onReloadFailed?.(groupID, error))
+        void reload(groupID).catch((error) => events.fire('reloadFailed', { groupID, error }))
       }
       throw error
     }
@@ -237,7 +244,9 @@ export function createDeviceGroupRegistry<TScope>(
     const deviceStore = await storage.device(tx)
     if (!(await deviceStore.groups.replace({ ...record, hubChange })))
       throw new GroupRecordConflictError(groupID)
-    storage.onCommit(tx, () => params.onHubChange?.({ groupID, hubChange, revision: revision + 1 }))
+    storage.onCommit(tx, () =>
+      events.fire('hubChanged', { groupID, hubChange, revision: revision + 1 }),
+    )
   }
   const validate = async ({ tx, handle, hubStoreID }: ValidateGroupParams<TScope>) => {
     const deviceStore = await storage.device(tx)
@@ -417,6 +426,7 @@ export function createDeviceGroupRegistry<TScope>(
     })
   }
   return {
+    events,
     withTransaction,
     registry,
     stateHooks,

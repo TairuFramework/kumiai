@@ -173,9 +173,9 @@ async function openCommits(f: Team, creatorManaged: boolean) {
     registry,
     groupID: f.groupID,
     creatorManaged,
-    onProof: (state) => {
-      events.push(state)
-    },
+  })
+  commits.events.on('proofChecked', ({ state }) => {
+    events.push(state)
   })
   const publish = async (build: GroupPeerCommitParams['build']): Promise<Array<string>> => {
     const { commit, bodies, tokens, kind, journal, onAccepted } = await buildRequiredCommit(build)

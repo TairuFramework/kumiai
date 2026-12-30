@@ -152,7 +152,7 @@ test.each([true, false])(
       },
     })
     const signal = new AbortController().signal
-    const input = { user: {}, hubURL, signal, resolveDID: true, onStatus: () => {} }
+    const input = { user: {}, hubURL, signal, resolveDID: true }
     const first = await connections.acquire(input)
     const second = await connections.acquire(input)
     expect(second).toBe(first)
@@ -207,7 +207,6 @@ test('disposal during storage lookup cannot create a late lease', async () => {
     user: {},
     hubURL: 'https://hub.example/',
     signal: new AbortController().signal,
-    onStatus: () => {},
   })
   await started.promise
   await connections.dispose()
@@ -253,7 +252,6 @@ test('an unmapped single address keeps the legacy adapter path', async () => {
     user: {},
     hubURL,
     signal: new AbortController().signal,
-    onStatus: () => {},
   })
   if (adapter == null) throw new Error('Missing adapter')
   expect(adapter.authenticatedHub.candidates).toBeUndefined()
@@ -298,7 +296,6 @@ test('an invalid stored address cannot regain preference through a candidate lis
       user: {},
       hubURL,
       signal: new AbortController().signal,
-      onStatus: () => {},
     })
     if (adapter == null) throw new Error('Missing adapter')
     const signal = new AbortController().signal
@@ -350,7 +347,6 @@ test('a lease lasts until its last user and the next one waits for its end', asy
       user,
       hubURL: url,
       signal,
-      onStatus: () => {},
     })
   const lease = await acquire(first)
   expect(await acquire(second)).toBe(lease)

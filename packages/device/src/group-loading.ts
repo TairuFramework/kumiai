@@ -2,6 +2,7 @@ import { isRatchetWindowExceeded } from '@kumiai/mls'
 import type { DecryptFailure } from '@kumiai/mls-rpc'
 import { type AppDeliveryStalled, PeerErrors, type ProtocolSurface } from '@kumiai/rpc'
 import { raceSignal } from '@sozai/async'
+import type { Scheduler } from '@sozai/runtime'
 
 import { createGroupCatchUp } from './catch-up.js'
 import { decodeCommitRecord } from './commit-record.js'
@@ -55,6 +56,7 @@ export type GroupLoaderParams<TScope, Protocols extends DeviceProtocols> = {
   registry: DeviceGroupRegistry<TScope>
   hubs: DeviceHubConnections
   work: TaskScope
+  scheduler: Scheduler
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   start: (groupID: string, runtime: GroupRuntime<Protocols>) => Promise<void>
   fail: (failure: GroupRuntimeFailure<Protocols>) => Promise<void>
@@ -90,6 +92,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
   mover,
   tunnelSlots,
   work,
+  scheduler,
   emit,
   start,
   fail,
@@ -162,13 +165,13 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       groupID: record.groupID,
       creatorManaged,
       controlled: isControlled(record),
-      onReconcile: (options): void => runtime.reconcile(options),
-      onProof: (state): void => {
-        if (state === 'current') runtime.recovery?.caughtUp()
-        else if (state === 'stranded') load.report(record.groupID, 'unproven')
-      },
       isLogClosed: (): boolean => runtime.status().closed,
       isRecovering: (): boolean => runtime.recovery?.state().recovery === 'running',
+    })
+    commits.events.on('settlementNeeded', (options) => runtime.reconcile(options))
+    commits.events.on('proofChecked', ({ state }) => {
+      if (state === 'current') runtime.recovery?.caughtUp()
+      else if (state === 'stranded') load.report(record.groupID, 'unproven')
     })
     let presenceSurface: ProtocolSurface<typeof presenceProtocol> | undefined
     const membership = { acceptedAt: params.runtime.monotonicNow() }
@@ -237,6 +240,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
         )
       }
       const created: GroupRuntime<Protocols> = createGroupRuntime<Protocols>({
+        scheduler,
         groupID: record.groupID,
         hubURL: record.designatedHubURL ?? undefined,
         logger: params.logger,
@@ -290,9 +294,6 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
               hint: record.hubServerDIDHint,
               hubStoreID: record.source?.hubStoreID ?? record.hubStoreID ?? undefined,
               signal,
-              onStatus: (status) => {
-                emit('hubStatus', { hubURL, status })
-              },
             })
             hubStatus = hub.connected ? 'connected' : 'connecting'
             if (hub.connected) created.presence?.connected()
@@ -376,7 +377,6 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
                 hint: record.hubServerDIDHint,
                 hubStoreID: record.source?.hubStoreID ?? undefined,
                 signal,
-                onStatus: () => {},
               })
               await hubs.source({ hubURL, lease: hub, signal })
               await hubs.confirm(hubURL)
@@ -501,6 +501,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           presenceRecords.markAnnounced({ ...value, groupID: record.groupID }),
         membership,
         now: () => params.runtime.monotonicNow(),
+        scheduler,
         logger: params.logger,
       })
       if (selected != null)
@@ -512,6 +513,7 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
           allDefinitions: params.tunnels ?? {},
           slots: tunnelSlots,
           runtime: params.runtime,
+          scheduler,
           logger: params.logger,
           group: () => view,
           groupEpoch: () => registry.registry.groupEpoch(record.groupID),
@@ -522,10 +524,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
       created.recovery = createDeviceRecovery({
         groupID: record.groupID,
         runtime: params.runtime,
+        scheduler,
         epoch: () => registry.registry.groupEpoch(record.groupID),
         eligible,
         isLocal: record.designatedHubURL == null,
-        onAdvanced: () => created.reconcile(),
         run: () =>
           work.run(() =>
             created.run(async (peer) => {
@@ -536,9 +538,10 @@ export function createDeviceGroupLoader<TScope, Protocols extends DeviceProtocol
               return commits.recover(peer, usable)
             }),
           ),
-        onChange: () => notify(),
         logger: params.logger,
       })
+      created.recovery.events.on('changed', () => notify())
+      created.recovery.events.on('advanced', () => created.reconcile())
       return created
     }
     let runtime = await buildRuntime()

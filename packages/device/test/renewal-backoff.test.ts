@@ -2,6 +2,7 @@ import { HubClientErrors } from '@kumiai/hub-client'
 import { HubErrors } from '@kumiai/hub-protocol'
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import { type JournalEntry, PeerErrors, type PendingCommit } from '@kumiai/rpc'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
@@ -145,6 +146,7 @@ test.each([
   }
   let settlements = 0
   const runtime = createGroupRuntime({
+    scheduler: getScheduler(createRuntime()),
     source: async () => ({ hub: createLocalLogHub({ store: ports.localLog }), logSource: 'local' }),
     build: async () => peer,
     retry: () => true,
@@ -391,6 +393,7 @@ test('a waiting renewal preserves the runtime retry through its maximum delay', 
   let settlements = 0
   let failing = true
   const runtime = createGroupRuntime({
+    scheduler: getScheduler(createRuntime()),
     source: async () => ({ hub: createLocalLogHub({ store: ports.localLog }), logSource: 'local' }),
     build: async () => ({
       ...f.peer,

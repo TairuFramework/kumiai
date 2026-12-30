@@ -1,4 +1,5 @@
 import { getBackoffDelay, onAbort, raceSignal } from '@sozai/async'
+import type { Scheduler } from '@sozai/runtime'
 
 import type { DeviceGroupCommits } from './commits.js'
 import type {
@@ -45,6 +46,7 @@ export type HubMoverParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   hubs: HubSwitch<TScope, Protocols>
   work: TaskScope
+  scheduler: Scheduler
   control<TValue>(groupID: string, fn: () => Promise<TValue>): Promise<TValue>
   canonical(url: string): string
   commits: Map<string, DeviceGroupCommits>
@@ -56,13 +58,14 @@ export type HubMoverParams<TScope, Protocols extends DeviceProtocols> = {
   stop(params: StopGroupRuntimeParams<Protocols>): Promise<void>
 }
 type MoveHealth = NonNullable<GroupHealth['move']>
+type RetryAlarm = { set(delayMs: number): void; clear(): void; cancel(): void }
 type MoveState = {
   owner: AbortController
   attempt?: AbortController
   running: boolean
   again: boolean
   failures: number
-  timer?: ReturnType<typeof setTimeout>
+  retry: RetryAlarm
   health?: MoveHealth
 }
 type Waiter = {
@@ -91,6 +94,7 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
   device,
   hubs,
   work,
+  scheduler,
   control,
   canonical,
   commits,
@@ -308,10 +312,7 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
           device.logger?.debug('Group move will retry', { groupID, error })
           if (state.again) continue
           state.failures++
-          state.timer = setTimeout(
-            () => mover.wake(groupID),
-            getBackoffDelay({ initialMs: 1000, maxMs: 60_000 }, state.failures),
-          )
+          state.retry.set(getBackoffDelay({ initialMs: 1000, maxMs: 60_000 }, state.failures))
           return
         }
       }
@@ -324,10 +325,19 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
       if (work.signal.aborted) return
       let state = states.get(groupID)
       if (state == null) {
-        state = { owner: new AbortController(), running: false, again: false, failures: 0 }
+        state = {
+          owner: new AbortController(),
+          running: false,
+          again: false,
+          failures: 0,
+          retry: scheduler.alarm(() => mover.wake(groupID), {
+            name: 'hub move retry',
+            keepAlive: true,
+          }),
+        }
         states.set(groupID, state)
       }
-      clearTimeout(state.timer)
+      state.retry.clear()
       if (state.running) {
         state.again = true
         return
@@ -357,7 +367,7 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
     drop: (groupID, error) => {
       const state = states.get(groupID)
       states.delete(groupID)
-      clearTimeout(state?.timer)
+      state?.retry.cancel()
       state?.owner.abort(error)
       for (const waiter of waiting(groupID)) settle(waiter, error)
     },
@@ -401,7 +411,7 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
     },
   }
   onAbort(work.signal, () => {
-    for (const state of states.values()) clearTimeout(state.timer)
+    for (const state of states.values()) state.retry.cancel()
     states.clear()
     for (const waiter of waiters) settle(waiter, work.signal.reason)
   })

@@ -2,7 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 
 import type { DeviceGroupCommits } from './commits.js'
 import { isCreatorManaged } from './creator-managed.js'
-import type { CreateDeviceParams, DeviceEventMap, DeviceProtocols } from './device-types.js'
+import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import {
   GroupRecordConflictError,
@@ -24,7 +24,6 @@ export type HubSwitchParams<TScope, Protocols extends DeviceProtocols> = {
   hubs: DeviceHubConnections
   work: TaskScope
   restarts: Map<string, RestartGroup>
-  emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   update(groupID: string, changes: Partial<GroupRecord>): void
   stop(params: StopGroupRuntimeParams<Protocols>): Promise<void>
   failed(groupID: string, error: unknown): void
@@ -65,7 +64,6 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
   hubs,
   work,
   restarts,
-  emit,
   update,
   stop,
   failed,
@@ -170,7 +168,6 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
             hubURL,
             ...(expected == null ? { resolveDID: true } : { hint: expected.serverDID }),
             signal,
-            onStatus: (status) => emit('hubStatus', { hubURL, status }),
           })
           const source = await hubs.source({ hubURL, lease: hub, signal })
           signal.throwIfAborted()

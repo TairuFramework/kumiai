@@ -36,6 +36,7 @@ import { createMutex, getBackoffDelay, raceSignal } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
+import { EventEmitter, type EventsSource } from '@sozai/event'
 
 import { createDeviceCommitJournal } from './commit-journal.js'
 import {
@@ -76,7 +77,12 @@ import {
 import type { AdoptJournalledParams, DeviceGroupRegistry } from './group-registry.js'
 import { settlementHook } from './hook-errors.js'
 import { buildMemberRemoval } from './member-removal.js'
-import { createProvenState, createUnprovenError, type ProvingPeer } from './proven-state.js'
+import {
+  createProvenState,
+  createUnprovenError,
+  type ProvenStateEvents,
+  type ProvingPeer,
+} from './proven-state.js'
 import type { CommitReceipt } from './records.js'
 import { createRemovalNotes, type OwedEntriesPeer } from './removal-notes.js'
 import {
@@ -96,6 +102,7 @@ export type DeviceRecoveryPeer = RecoveryDriverPeer & SettlementPeer
 export type ReplayPeer = Pick<GroupPeer<DeviceProtocols>, 'replay'> & SettlementPeer
 
 export type DeviceGroupCommits = {
+  events: EventsSource<DeviceGroupCommitsEvents>
   journal: CommitJournal
   dependentsOf(add: string): Promise<Array<{ did: string; leafKey: Uint8Array }>>
   applyReset(peer: SettlementPeer, params: ApplyResetParams): Promise<void>
@@ -133,14 +140,15 @@ export type LeaveLogParams = {
   peer: Pick<GroupPeer<DeviceProtocols>, 'leaveLog'> & OwedEntriesPeer
   read: boolean
 }
+export type DeviceGroupCommitsEvents = ProvenStateEvents & {
+  settlementNeeded: { preserveRetry?: boolean }
+}
 export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   groupID: string
   creatorManaged?: boolean
   controlled?: boolean
-  onReconcile?(options?: { preserveRetry?: boolean }): void
-  onProof?(state: CommitCatchUp): void
   isLogClosed?(): boolean
   isRecovering?(): boolean
 }
@@ -210,17 +218,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   groupID,
   creatorManaged = false,
   controlled = false,
-  onReconcile,
-  onProof,
   isLogClosed = () => false,
   isRecovering = () => false,
 }: DeviceGroupCommitsParams<TScope, Protocols>): DeviceGroupCommits {
   const { storage } = device
+  const events = new EventEmitter<DeviceGroupCommitsEvents>({ logger: device.logger })
   const claims = createRenewalClaims()
   const observe: (params: ObserveRenewalParams) => void = (params) => {
     if (claims.find(params.record) == null) return
     claims.observe(params)
-    if (params.evidence.state === 'beaten' || params.evidence.state === 'ended') onReconcile?.()
+    if (params.evidence.state === 'beaten' || params.evidence.state === 'ended')
+      events.fire('settlementNeeded', {})
   }
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks, observe })
   const notes = createRemovalNotes({
@@ -229,7 +237,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     ownDID: device.identity.id,
     crypto: device.crypto,
   })
-  const proven = createProvenState({ storage, groupID, creatorManaged, onProof })
+  const proven = createProvenState({ storage, groupID, creatorManaged, events })
   const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
   const holds = new Set<{ error: Error }>()
@@ -782,7 +790,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           },
           onHousekeepingError: (error) => {
             device.logger?.warn('Commit settlement failed', { groupID, error })
-            onReconcile?.()
+            events.fire('settlementNeeded', {})
           },
         }
         try {
@@ -850,7 +858,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         } catch (error) {
           if (installed) {
             device.logger?.warn('Commit settlement failed', { groupID, error })
-            onReconcile?.()
+            events.fire('settlementNeeded', {})
             if (roles.dropped.size > 0) throw await createLost(error)
             return
           }
@@ -874,10 +882,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               )
                 throw new GroupRecordConflictError(groupID)
             })
-            if ((await journal.get()) != null) onReconcile?.()
+            if ((await journal.get()) != null) events.fire('settlementNeeded', {})
           } catch (cleanupError) {
             device.logger?.warn('Commit cleanup failed', { groupID, error: cleanupError })
-            onReconcile?.()
+            events.fire('settlementNeeded', {})
           }
           throw PeerErrors.isDirect(error, 'LOG_CLOSED') ? new HubChangingError(groupID) : error
         }
@@ -885,7 +893,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           await settleCaller()
         } catch (error) {
           device.logger?.warn('Commit settlement failed', { groupID, error })
-          onReconcile?.()
+          events.fire('settlementNeeded', {})
           if (!installed) {
             if (lost) throw await createLost(error)
             throw asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN')
@@ -1005,7 +1013,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     const reconcile = () => {
       if (reconciled === version) return
       reconciled = version
-      onReconcile?.({ preserveRetry: true })
+      events.fire('settlementNeeded', { preserveRetry: true })
     }
     try {
       for (;;) {
@@ -1128,6 +1136,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   })
   return {
     ...lifecycle,
+    events,
     journal,
     changed: claims.wake,
     renew,
@@ -1229,7 +1238,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           return { advanced: result.advanced }
         })
         .catch((error) => {
-          onReconcile?.()
+          events.fire('settlementNeeded', {})
           throw PeerErrors.isDirect(error, 'LOG_CLOSED')
             ? new HubChangingError(groupID, { interrupted: true })
             : error

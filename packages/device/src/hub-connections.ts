@@ -12,6 +12,7 @@ import {
 import { HubErrors, type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import { createKeyedQueue, defer, raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
+import { EventEmitter, type EventsSource } from '@sozai/event'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -29,15 +30,10 @@ export type HubLeaseParams = {
 }
 
 export function createDeviceHubConnections<TScope, Protocols extends DeviceProtocols>(
-  params: CreateDeviceParams<TScope, Protocols> & {
-    onHubIdentityChanged?: (change: {
-      hubURL: string
-      previousDID: string
-      serverDID: string
-    }) => void
-  },
+  params: CreateDeviceParams<TScope, Protocols>,
   onFailure: (hubURL: string, error: unknown) => Promise<void> = async () => {},
 ) {
+  const events = new EventEmitter<DeviceHubConnectionsEvents>({ logger: params.logger })
   const addresses = params.addresses ?? createHubAddresses()
   const registry = params.hubs ?? createHubRegistry({ addresses })
   const lifetime = new AbortController()
@@ -96,7 +92,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     addresses,
     signal: lifetime.signal,
     refreshIntervalMs: 0,
-    onChanged: params.onHubIdentityChanged,
+    onChanged: (change) => events.fire('identityChanged', change),
     runtime: params.runtime,
     logger: params.logger,
     records: async () => {
@@ -244,6 +240,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     for (const hubURL of before) closeUnused(hubURL)
   }
   return {
+    events,
     canonical: addresses.canonical,
     setUses,
     during: async <TValue>(
@@ -265,7 +262,6 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       resolveDID?: boolean
       hubStoreID?: string
       signal: AbortSignal
-      onStatus: (status: HubLikeEvent) => void
     }) => {
       const hubURL = addresses.canonical(input.hubURL)
       input.signal.throwIfAborted()
@@ -383,7 +379,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         terminal.delete(hubURL)
         const owned = lease
         lease.events?.on('status', (status) => {
-          input.onStatus(status)
+          events.fire('status', { hubURL: input.hubURL, status })
           if (status.type === 'connected') {
             const audience = owned.chain?.audience
             const did = pins.get(hubURL)
@@ -486,7 +482,13 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   }
 }
 
+export type DeviceHubConnectionsEvents = {
+  status: { hubURL: string; status: HubLikeEvent }
+  identityChanged: { hubURL: string; previousDID: string; serverDID: string }
+}
+
 export type DeviceHubConnections = {
+  events: EventsSource<DeviceHubConnectionsEvents>
   canonical: (url: string) => string
   setUses: (user: object | string, hubURLs: Array<string>) => void
   during: <TValue>(hubURL: string, fn: (user: object) => Promise<TValue>) => Promise<TValue>
@@ -497,7 +499,6 @@ export type DeviceHubConnections = {
     hint?: string
     resolveDID?: boolean
     signal: AbortSignal
-    onStatus: (status: HubLikeEvent) => void
   }) => Promise<ReconnectingDeviceHub>
   source: (params: HubLeaseParams) => Promise<LogSource>
   checkChains: (params: HubLeaseParams) => Promise<void>

@@ -1,3 +1,4 @@
+import { getScheduler } from '@sozai/runtime'
 import { expect, vi } from 'vitest'
 
 import type { DeviceProtocols } from '../../src/device-types.js'
@@ -40,6 +41,7 @@ export async function setupTunnelManagers({
       slots,
       logger,
       runtime: context.runtime,
+      scheduler: getScheduler(context.runtime),
       definitions: index === 0 ? (host ?? { [TUNNEL_PROTOCOL]: { serve } }) : member,
       group: () => HOST_GROUP,
       groupEpoch: context.groupEpoch,

@@ -46,12 +46,13 @@ export type ServicesFor<Protocols extends DeviceProtocols> = (group: {
   groupID: string
   anchor: GroupAnchor
 }) => GroupServiceSelection<Protocols>
+export type DeviceHandlerMap<Protocols extends DeviceProtocols> = {
+  [Name in keyof Protocols]: GroupProcedureHandlers<Protocols[Name]>
+}
 export type DeviceHandlers<Protocols extends DeviceProtocols> = (params: {
   group: DeviceGroup<Protocols>
   signal: AbortSignal
-}) => {
-  [Name in keyof Protocols]: GroupProcedureHandlers<Protocols[Name]>
-}
+}) => DeviceHandlerMap<Protocols>
 export type DeviceHooks<TScope> = RegistryDeviceHooks<TScope> &
   CommitHooks<TScope> & {
     forgotten?(tx: TScope, groupID: string, last?: GroupSnapshot): Promise<void>

@@ -2,6 +2,7 @@ import type { LogHub } from '@kumiai/hub-tunnel'
 import { type GroupPeer, PeerErrors } from '@kumiai/rpc'
 import { defer, getBackoffDelay, raceSignal } from '@sozai/async'
 import type { Logger } from '@sozai/log'
+import type { Scheduler } from '@sozai/runtime'
 
 import type { DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -52,6 +53,7 @@ export type StopGroupRuntimeParams<Protocols extends DeviceProtocols> = StopRunt
   error: Error
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
+  scheduler: Scheduler
   groupID?: string
   hubURL?: string
   logger?: Logger
@@ -80,7 +82,10 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
   let again = false
   let starting: Promise<void> | undefined
   let stopping: Promise<void> | undefined
-  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  const retry = params.scheduler.alarm(() => runtime.reconcile(), {
+    name: 'group settlement retry',
+    keepAlive: true,
+  })
   let attempt = 0
   let deadlines = 0
   const warnings = new Set<string>()
@@ -188,14 +193,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
             warnings.add(message)
             params.logger?.warn('Group settlement will retry', { groupID: params.groupID, error })
           }
-          clearTimeout(retryTimer)
-          retryTimer = setTimeout(
-            () => {
-              retryTimer = undefined
-              runtime.reconcile()
-            },
-            getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++attempt),
-          )
+          retry.set(getBackoffDelay({ initialMs: 250, maxMs: 20_000 }, ++attempt))
         }
       })
       const current = starting
@@ -217,13 +215,12 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
     },
     reconcile: (options) => {
       if (stopping != null || (settled && params.isLogClosed?.() === true)) return
-      if (options?.preserveRetry === true && retryTimer != null) return
+      if (options?.preserveRetry === true && retry.isSet) return
       if (reconciling) {
         again = true
         return
       }
-      clearTimeout(retryTimer)
-      retryTimer = undefined
+      retry.clear()
       starting = undefined
       if (settled) {
         settled = false
@@ -249,7 +246,7 @@ export function createGroupRuntime<Protocols extends DeviceProtocols>(
       ),
     stop: (error, options) => {
       runtime.presence?.dispose()
-      clearTimeout(retryTimer)
+      retry.cancel()
       if (stopping == null || error != null) {
         failure = error ?? new DeviceDisposedError()
         refusal = options?.refusal ?? asRefusal(failure)

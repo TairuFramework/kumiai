@@ -12,7 +12,6 @@ import { refuseAnchored } from './creator-managed.js'
 import type {
   CreateDeviceGroupParams,
   CreateDeviceParams,
-  DeviceEventMap,
   DeviceProtocols,
 } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -28,14 +27,12 @@ export type GroupCreationParams<TScope, Protocols extends DeviceProtocols> = {
   registry: DeviceGroupRegistry<TScope>
   hubs: DeviceHubConnections
   work: TaskScope
-  onStatus: (event: DeviceEventMap['hubStatus']) => void
 }
 export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtocols>({
   params,
   registry,
   hubs,
   work,
-  onStatus,
 }: GroupCreationParams<TScope, Protocols>) {
   const { storage } = params
   return async (input: CreateDeviceGroupParams, user: object): Promise<GroupRecord> => {
@@ -51,7 +48,6 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
         hubURL,
         resolveDID: true,
         signal: work.signal,
-        onStatus: (status) => onStatus({ hubURL, status }),
       })
       source = await hubs.source({ hubURL, lease: hub, signal: work.signal })
       await hubs.checkChains({ hubURL, lease: hub, signal: work.signal })
