@@ -3,6 +3,7 @@ import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { HubGroupIdentity } from '../src/hub-activation.js'
@@ -98,11 +99,14 @@ function fixture() {
   const errors: Array<unknown> = []
   const controller = new AbortController()
   const watcher = createInstalledNodeWatcher({
+    scheduler: getScheduler(createRuntime()),
     chain: () => current,
     identity,
     signal: controller.signal,
     onStatus: (status) => notices.push(status),
-    onError: (error) => errors.push(error),
+  })
+  watcher.events.on('checkFailed', ({ error }) => {
+    errors.push(error)
   })
   const position = {
     audience: chain.audience,

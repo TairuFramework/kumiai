@@ -1,5 +1,6 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { FakeHub } from '@kumiai/rpc-testing'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -22,6 +23,7 @@ test('delayed first insert fences later accepted entries in call order', async (
   const store = createMemoryAppOutbox()
   const gate = deferred<void>()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: {
       ...store,
       put: async (row) => {
@@ -58,6 +60,7 @@ test('rejected atomic put releases its reservation and capacity', async () => {
   const store = createMemoryAppOutbox()
   const gate = deferred<void>()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: {
       ...store,
       put: async (row) => {
@@ -88,6 +91,7 @@ test('one free slot accepts exactly one caller and counts unresolved puts', asyn
   await store.put({ ...entry('restored'), seq: 7, lastAttempt: null })
   const gate = deferred<void>()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: {
       ...store,
       put: async (row) => {
@@ -115,6 +119,7 @@ test('pre-init calls resume in order after a failed listing without losing calls
   const store = createMemoryAppOutbox()
   let failures = 1
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: {
       ...store,
       list: async () => {
@@ -157,6 +162,7 @@ test('an outbox that cannot be read is reported once and still opens later', asy
     .mockRejectedValueOnce(new Error('second failure'))
     .mockRejectedValueOnce(new Error('third failure'))
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: { ...store, list },
     limit: 1,
     admission: admissible,
@@ -186,6 +192,7 @@ test('a listing that fails after close is not reported', async () => {
   const output = vi.spyOn(console, 'error').mockImplementation(() => {})
   const listing = Promise.withResolvers<Array<AppOutboxEntry>>()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: { ...createMemoryAppOutbox(), list: () => listing.promise },
     limit: 1,
     admission: admissible,
@@ -206,7 +213,12 @@ test('a listing that fails after close is not reported', async () => {
 
 test('entry bound rejects before allocating a sequence and accepts the exact boundary', async () => {
   const store = createMemoryAppOutbox()
-  const queue = createAppOutboxAcceptance({ outbox: store, limit: 2, admission: admissible })
+  const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
+    outbox: store,
+    limit: 2,
+    admission: admissible,
+  })
   await queue.ready()
   expect(MAX_APP_ENTRY_BYTES).toBe(524_288)
   await expect(
@@ -221,6 +233,7 @@ test('entry bound rejects before allocating a sequence and accepts the exact bou
 test('lapsed sender is refused with its reason before allocating', async () => {
   const store = createMemoryAppOutbox()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: store,
     limit: 2,
     admission: () => ({ epoch: 9, admissible: false, reason: 'lapsed' }),
@@ -291,7 +304,12 @@ test('a live listing failure cannot erase accepted entries or pending reservatio
       await store.put(row)
     },
   }
-  const queue = createAppOutboxAcceptance({ outbox, limit: 3, admission: admissible })
+  const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
+    outbox,
+    limit: 3,
+    admission: admissible,
+  })
   await queue.ready()
   const first = queue.accept(entry('first'))
   await queue.accept(entry('second'))
@@ -384,6 +402,7 @@ test('disposal rejects pre-list callers and cancels listing retries', async () =
     throw new Error('offline')
   })
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: { ...store, list },
     limit: 1,
     admission: admissible,
@@ -406,6 +425,7 @@ test.each([1, 2])('listing handoff preserves call order with %i free slots', asy
   const store = createMemoryAppOutbox()
   const listing = deferred<Array<AppOutboxEntry>>()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: { ...store, list: () => listing.promise },
     limit,
     admission: admissible,
@@ -434,6 +454,7 @@ test.each([1, 2])('listing handoff preserves call order with %i free slots', asy
 
 test('removal refuses acceptance with a distinct error while disposal retains its error', async () => {
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: createMemoryAppOutbox(),
     limit: 2,
     admission: admissible,

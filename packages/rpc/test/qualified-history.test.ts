@@ -197,7 +197,6 @@ async function historyFixture() {
     localDID: readerIdentity.id,
     signal: new AbortController().signal,
     loadTrustedCursor: (key) => cursors.load(key),
-    onRollback: rollback,
     installedStatus: async () => {
       throw new Error('Historical preparation must not bind')
     },
@@ -217,6 +216,7 @@ async function historyFixture() {
       drained: async () => {},
     },
   })
+  bindings.events.on('rollbackSuspected', rollback)
   const mux = createHubMux({ hub: reader, localDID: readerIdentity.id })
   mux.start()
   const notices = vi.fn()

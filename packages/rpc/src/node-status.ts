@@ -2,12 +2,19 @@ import { normalizeDID } from '@kokuin/token'
 import { decodeHubStatement, decodeSignedHubStatement, deriveNodeID } from '@kumiai/hub-chain'
 import type { ChainNodeStatus, StoredMessage, TopicBinding } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
+import { getBackoffDelay } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
+import { EventEmitter, type EventsSource } from '@sozai/event'
+import { getLogger } from '@sozai/log'
+import type { Scheduler } from '@sozai/runtime'
 
 import type { ProvedPosition } from './adoption-types.js'
 import { canonicalID, protocol, requestedNodes, validateInfo } from './adoption-validation.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 
+const logger = getLogger(['kumiai', 'rpc'])
+
+export type InstalledNodeWatcherEvents = { checkFailed: { error: unknown } }
 export type InstalledNodeWatcher = {
   replace(position: ProvedPosition & { root: boolean }): void
   trigger(): void
@@ -15,11 +22,14 @@ export type InstalledNodeWatcher = {
   dispose(): void
   drained(): Promise<void>
 }
+export type ObservableNodeWatcher = InstalledNodeWatcher & {
+  events: EventsSource<InstalledNodeWatcherEvents>
+}
 export type InstalledNodeWatcherParams = {
+  scheduler: Scheduler
   chain: () => HubChainCapability | undefined
   identity: HubGroupIdentity
   onStatus: (status: ChainNodeStatus) => void
-  onError: (error: unknown) => void
   signal: AbortSignal
 }
 export type AnchoredCommitInspection = { parent: ChainNodeStatus; child: ChainNodeStatus }
@@ -67,7 +77,8 @@ export async function inspectAnchoredCommit(params: {
 }
 export function createInstalledNodeWatcher(
   params: InstalledNodeWatcherParams,
-): InstalledNodeWatcher {
+): ObservableNodeWatcher {
+  const events = new EventEmitter<InstalledNodeWatcherEvents>({ logger })
   const identity = structuredClone(params.identity)
   let generation = 0
   let position: (ProvedPosition & { root: boolean }) | undefined
@@ -75,14 +86,9 @@ export function createInstalledNodeWatcher(
   let disposed = false
   let dead = false
   let step = 0
-  let timer: ReturnType<typeof setTimeout> | undefined
   let pending: { generation: number; promise: Promise<ChainNodeStatus> } | undefined
   let tail: Promise<unknown> | undefined
   const work = new Set<Promise<unknown>>()
-  const clearTimer = () => {
-    clearTimeout(timer)
-    timer = undefined
-  }
   const valid = (version: number) =>
     !disposed &&
     !params.signal.aborted &&
@@ -91,22 +97,27 @@ export function createInstalledNodeWatcher(
     params.chain() === chain &&
     position != null &&
     normalizeDID(chain.audience) === position.audience
+  const recheck = params.scheduler.alarm(
+    () => {
+      if (!valid(generation) || dead) return
+      step = Math.min(step + 1, 10)
+      background()
+    },
+    { name: 'installed-node-check', keepAlive: true },
+  )
   const dispose = () => {
     disposed = true
     generation++
-    clearTimer()
+    recheck.clear()
     params.signal.removeEventListener('abort', dispose)
   }
   const schedule = (version: number) => {
     if (!valid(version) || dead || position?.root) return
-    clearTimer()
-    const delay = step < 4 ? 2000 * 2 ** step : Math.min(60000 * 2 ** (step - 4), 3600000)
-    timer = setTimeout(() => {
-      timer = undefined
-      if (!valid(version) || dead) return
-      step = Math.min(step + 1, 10)
-      background()
-    }, delay)
+    recheck.set(
+      step < 4
+        ? getBackoffDelay({ initialMs: 2000, maxMs: 16000 }, step + 1)
+        : getBackoffDelay({ initialMs: 60000, maxMs: 3600000 }, step - 3),
+    )
   }
   const check = (): Promise<ChainNodeStatus> => {
     const version = generation
@@ -125,18 +136,18 @@ export function createInstalledNodeWatcher(
         if (status == null) protocol('Missing installed node status')
         if (status.state === 'dead') {
           dead = true
-          clearTimer()
+          recheck.clear()
         }
         params.onStatus(status)
         return status
       } catch (error) {
-        if (valid(version)) params.onError(error)
+        if (valid(version)) events.fire('checkFailed', { error })
         throw error
       } finally {
         if (valid(version)) schedule(version)
       }
     }
-    clearTimer()
+    recheck.clear()
     const operation = tail == null ? lookup() : tail.then(lookup, lookup)
     pending = { generation: version, promise: operation }
     tail = operation
@@ -154,12 +165,13 @@ export function createInstalledNodeWatcher(
   }
   params.signal.addEventListener('abort', dispose, { once: true })
   return {
+    events,
     replace(next) {
       if (disposed || params.signal.aborted) return
       canonicalID(next.nodeID)
       if (next.chainID !== identity.chainID) protocol('Installed node chain differs')
       generation++
-      clearTimer()
+      recheck.clear()
       position = { ...next, audience: normalizeDID(next.audience) }
       chain = params.chain()
       step = 0
@@ -169,7 +181,7 @@ export function createInstalledNodeWatcher(
     trigger() {
       if (disposed || params.signal.aborted || dead) return
       step = 0
-      clearTimer()
+      recheck.clear()
       background()
     },
     check,

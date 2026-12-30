@@ -12,6 +12,7 @@ import {
 import { type ChainNodeStatus, NodeUnknownError, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult, LogHub } from '@kumiai/hub-tunnel'
 import { fromB64U, toB64U } from '@sozai/codec'
+import { EventEmitter } from '@sozai/event'
 import { expect, test, vi } from 'vitest'
 
 import { RollbackSuspectedError } from '../src/adoption-errors.js'
@@ -25,7 +26,7 @@ import { createHubMux } from '../src/hub-mux.js'
 import { createHubProofManager } from '../src/hub-proof.js'
 import type { InstalledNodeWatcher } from '../src/node-status.js'
 import type { StrandObservation } from '../src/peer-types.js'
-import type { TopicBindings } from '../src/topic-bindings.js'
+import type { TopicBindings, TopicBindingsEvents } from '../src/topic-bindings.js'
 import { createAdoptionStore } from './fixtures/adoption-store.js'
 import { createFakeCrypto, fakeEpochSecret, signFakeRotation } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
@@ -211,6 +212,7 @@ function fixture(epoch = 0) {
     drained: async () => {},
   }
   const bindings: TopicBindings = {
+    events: new EventEmitter<TopicBindingsEvents>(),
     prepare: vi.fn<TopicBindings['prepare']>(async ({ tag, historical }) => {
       if (tag !== identity.commitTag || !historical) throw new Error('unexpected preparation')
       trace.push('prepare')

@@ -1,4 +1,5 @@
 import { getReporter } from '@sozai/log'
+import type { Scheduler } from '@sozai/runtime'
 
 import type { SendAdmission } from './crypto.js'
 import {
@@ -43,6 +44,7 @@ export type AppOutboxAcceptanceParams = {
   outbox: AppOutbox
   limit: number
   admission: () => SendAdmission
+  scheduler: Scheduler
 }
 
 export type AppOutboxAcceptance = {
@@ -66,12 +68,17 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
   let waiting = 0
   let closed = false
   let stopped = false
-  let retry: ReturnType<typeof setTimeout> | undefined
   let resolveReady: () => void = () => {}
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve
   })
 
+  const retry = params.scheduler.alarm(
+    () => {
+      void load()
+    },
+    { name: 'app-outbox-load', keepAlive: true },
+  )
   const load = async (): Promise<void> => {
     try {
       const entries = await params.outbox.list()
@@ -84,9 +91,7 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
       resolveReady()
     } catch (error) {
       if (closed) return
-      retry = setTimeout(() => {
-        void load()
-      }, 1000)
+      retry.set(1000)
       if (!reported) {
         reported = true
         report(
@@ -152,7 +157,7 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
     },
     close: (): void => {
       closed = true
-      clearTimeout(retry)
+      retry.clear()
       resolveReady()
     },
   }

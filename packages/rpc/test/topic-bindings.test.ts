@@ -137,7 +137,6 @@ function fixture(input?: BindingsFixtureParams): BindingsFixture {
     localDID: 'alice',
     signal: abort.signal,
     loadTrustedCursor: load,
-    onRollback: notice,
     onRefusal: input?.onRefusal,
     installedStatus: async () => ({
       nodeID: position.nodeID,
@@ -162,6 +161,7 @@ function fixture(input?: BindingsFixtureParams): BindingsFixture {
       drained: async () => {},
     },
   })
+  bindings.events.on('rollbackSuspected', notice)
   return {
     abort,
     bindings,

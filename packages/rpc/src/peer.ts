@@ -6,7 +6,7 @@ import type { LogHub } from '@kumiai/hub-tunnel'
 import { fromB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
 import { getReporter } from '@sozai/log'
-import { createRuntime } from '@sozai/runtime'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 
 import { RollbackSuspectedError } from './adoption-errors.js'
 import { requestedNodes, validateInfo } from './adoption-validation.js'
@@ -201,6 +201,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   const localDID = normalizeDID(params.localDID)
   const platformRuntime = createRuntime(params.runtime)
   const { getRandomID, monotonicNow } = platformRuntime
+  const scheduler = getScheduler(params.runtime ?? platformRuntime).scope('group-peer', {
+    disposeTimeoutMs: false,
+  })
   const newPublishID = getRandomID
   const recoveryTimeoutMs = params.recovery?.timeoutMs ?? DEFAULT_RECOVERY_TIMEOUT_MS
   const recoveryDeadlineMs = params.recovery?.deadlineMs ?? DEFAULT_RECOVERY_DEADLINE_MS
@@ -247,6 +250,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     localDID,
     monotonicNow,
     appLogRetentionSeconds,
+    scheduler,
     resolveTopic,
     ready: () => ready,
     replayJournal: () => replayJournal(),
@@ -615,6 +619,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     ready: () => ready,
     replayJournal,
     owePass: pass.owe,
+    scheduler,
     rebuildEpoch,
     requestAppPull: pass.request,
     assertLive,
@@ -687,6 +692,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     appliedByEpoch,
     abort,
     platformRuntime,
+    scheduler,
     logSource,
     localDID,
     monotonicNow,
@@ -784,7 +790,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }
   }
   let isConfigured = false
-  let startTimer: ReturnType<typeof setTimeout> | undefined
+  const startRetry = scheduler.alarm(
+    () => {
+      if (state.disposed) return
+      if (!isConfigured) configured = configure()
+      ready = start()
+      watchStart()
+    },
+    { name: 'group-start-retry', keepAlive: true },
+  )
   let startBackoff = 1000
   const startFailed = (error: unknown): void => {
     if (
@@ -795,12 +809,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     )
       return
     report('The start of a group failed and will be tried again.', error)
-    startTimer = setTimeout(() => {
-      if (state.disposed) return
-      if (!isConfigured) configured = configure()
-      ready = start()
-      watchStart()
-    }, startBackoff)
+    startRetry.set(startBackoff)
     startBackoff = Math.min(startBackoff * 2, 60_000)
   }
   const watchStart = (): void => {
@@ -994,7 +1003,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       commitLane.discardPendingCommits()
       recovery.discardRecoveries()
       boundary.close()
-      clearTimeout(startTimer)
+      startRetry.clear()
       appDelivery.stopPendingRestore()
       appLane.dispose()
       pass.clear()
@@ -1002,6 +1011,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       mux.suspendPublishing()
       ledgerBootstrap.finishGathers()
       handshakes.closeConfirmations()
+      const stopped = scheduler.dispose()
       disposePromise = (async () => {
         await Promise.race([ready.catch(() => {}), appDelivery.pendingRestoreAborted])
         await Promise.allSettled([...ledgerBootstrap.inFlightBootstraps])
@@ -1020,6 +1030,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           disposeErrors.push(error)
         }
         epochRuntime.releaseInboxLane()
+        await stopped
         if (disposeErrors.length === 1) throw disposeErrors[0]
         if (disposeErrors.length > 1) throw new AggregateError(disposeErrors, 'Peer dispose failed')
       })()

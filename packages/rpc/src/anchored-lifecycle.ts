@@ -3,6 +3,7 @@ import { type ChainNodeStatus, getHubErrorReason } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { getBackoffDelay, raceSignal } from '@sozai/async'
 import { getReporter } from '@sozai/log'
+import type { Scheduler } from '@sozai/runtime'
 
 import {
   AdoptionProtocolError,
@@ -77,6 +78,7 @@ export type AnchoredLifecycleParams = {
   onRetryOwned?: (owned: boolean) => void
   onError?: LifecycleErrorSink
   onSecurityNotice?: OnSecurityNotice
+  scheduler: Scheduler
   signal: AbortSignal
 }
 export function createAnchoredLifecycle(params: AnchoredLifecycleParams): AnchoredLifecycle {
@@ -114,8 +116,15 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       }
     | undefined
   let hostRequest: { generation: number; promise: Promise<AdoptionResult> } | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
+  const activationRetry = params.scheduler.alarm(
+    () => {
+      if (disposed || !connected) return
+      attempt = Math.min(attempt + 1, 10)
+      void background('timer')
+    },
+    { name: 'anchored-activation-retry', keepAlive: true },
+  )
   let authorised:
     | { chain: NonNullable<LogHub['chain']>; audience: string; nodeID: string; epoch: number }
     | undefined
@@ -129,8 +138,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     return promise
   }
   const clearTimer = () => {
-    clearTimeout(timer)
-    timer = undefined
+    activationRetry.clear()
     params.onRetryOwned?.(!connected)
   }
   const retireWatcher = () => {
@@ -174,18 +182,12 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     notifyHost(onNotice, notice)
   }
   const schedule = () => {
-    if (timer != null || disposed || !connected || (securityBlocked && !repairing)) return
-    const version = generation
+    if (activationRetry.isSet || disposed || !connected || (securityBlocked && !repairing)) return
     const delay =
       attempt < 4
         ? getBackoffDelay({ initialMs: 2000, maxMs: 16000 }, attempt + 1)
         : getBackoffDelay({ initialMs: 60000, maxMs: 3600000 }, attempt - 3)
-    timer = setTimeout(() => {
-      timer = undefined
-      if (version !== generation || disposed || !connected) return
-      attempt = Math.min(attempt + 1, 10)
-      void background('timer')
-    }, delay)
+    activationRetry.set(delay)
     params.onRetryOwned?.(true)
   }
   const block = (error: unknown, audience: string) => {

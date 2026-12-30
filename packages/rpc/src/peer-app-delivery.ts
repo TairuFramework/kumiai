@@ -1,5 +1,6 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { defer } from '@sozai/async'
+import type { Scheduler } from '@sozai/runtime'
 
 import { RollbackSuspectedError } from './adoption-errors.js'
 import {
@@ -51,6 +52,7 @@ export type AppDeliveryParams = {
   localDID: string
   monotonicNow: () => number
   appLogRetentionSeconds: number
+  scheduler: Scheduler
   resolveTopic: (tag: string) => string
   ready: () => Promise<void>
   replayJournal: () => Promise<boolean>
@@ -84,6 +86,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     localDID,
     monotonicNow,
     appLogRetentionSeconds,
+    scheduler,
     resolveTopic,
     ready,
     replayJournal,
@@ -182,6 +185,7 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             outbox: host.appOutbox,
             limit: host.appOutboxLimit,
             admission: () => mls.sendAdmission(),
+            scheduler,
           })
 
     state.logDelivery =
@@ -190,7 +194,6 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
         : createLogDelivery({
             monotonicNow,
             queue: state.appOutboxAcceptance,
-            onPassFailed: (error) => state.lifecycle?.reportFailure(error),
             ready: async () => {
               await ready()
               if (heldJournalID() != null) {
@@ -292,9 +295,11 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
             deliveredWindowMs: appLogRetentionSeconds * 1000,
             deliveredLimit: host.appOutboxLimit,
           })
+    state.logDelivery?.events.on('passFailed', ({ error }) => {
+      state.lifecycle?.reportFailure(error)
+    })
   }
 
-  let pendingRestoreTimer: ReturnType<typeof setTimeout> | undefined
   let abortPendingRestore: (() => void) | undefined
   const pendingRestoreAborted = new Promise<void>((resolve) => {
     abortPendingRestore = resolve
@@ -314,13 +319,12 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
       } catch (error) {
         if (error instanceof RollbackSuspectedError) throw error
         if (state.disposed) return
-        await Promise.race([
-          new Promise<void>((resolve) => {
-            pendingRestoreTimer = setTimeout(resolve, backoff)
-          }),
-          pendingRestoreAborted,
-        ])
-        pendingRestoreTimer = undefined
+        const waited = defer<void>()
+        const retry = scheduler.after(backoff, () => waited.resolve(), {
+          name: 'pending-frames-restore',
+        })
+        await Promise.race([waited.promise, pendingRestoreAborted])
+        retry.cancel()
         backoff = Math.min(backoff * 2, 60_000)
       }
     }
@@ -333,7 +337,6 @@ export function createAppDelivery(params: AppDeliveryParams): AppDelivery {
     restorePending,
     stopPendingRestore: () => {
       abortPendingRestore?.()
-      if (pendingRestoreTimer != null) clearTimeout(pendingRestoreTimer)
     },
   }
 }

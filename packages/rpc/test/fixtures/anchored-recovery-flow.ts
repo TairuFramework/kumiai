@@ -297,9 +297,6 @@ export async function recoveryFlowFixture(
         return status
       },
       loadTrustedCursor: async () => null,
-      onRollback: (value) => {
-        throw new Error(`Rollback ${value.nodeID}`)
-      },
       signal: controller.signal,
     })
     const watcher: InstalledNodeWatcher = {
