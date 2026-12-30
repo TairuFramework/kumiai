@@ -158,11 +158,12 @@ export function createRecovery(params: RecoveryParams): Recovery {
   let attemptRefused = false
   let recoveryRetryTimer: ReturnType<typeof setTimeout> | undefined
   const recoveryBlock = () => state.recordBlock ?? state.consistencyBlock ?? state.intentBlock
-  const reportBlock = (
-    error: RecoveryConsistencyError | RecoveryRecordError,
-    source: 'record' | 'intent' | 'consistency',
-    ownFailure = false,
-  ): void => {
+  type ReportBlockParams = {
+    error: RecoveryConsistencyError | RecoveryRecordError
+    source: 'record' | 'intent' | 'consistency'
+    ownFailure?: boolean
+  }
+  const reportBlock = ({ error, source, ownFailure = false }: ReportBlockParams): void => {
     if (reportedBlocks.has(source) && reportedBlocks.get(source) === error.publishID) return
     if (state.commitTopicID == null || (state.activeRecovery != null && !ownFailure)) return
     reportedBlocks.set(source, error.publishID)
@@ -192,7 +193,10 @@ export function createRecovery(params: RecoveryParams): Recovery {
     state.openRecoveryRecord = null
     if (recoveryRetryTimer != null) state.healRequested = true
     clearRecoveryRetry()
-    reportBlock(error, error instanceof RecoveryConsistencyError ? 'consistency' : source)
+    reportBlock({
+      error,
+      source: error instanceof RecoveryConsistencyError ? 'consistency' : source,
+    })
   }
   let recoveryBackoff = 1000
   let adoptions = 0
@@ -942,15 +946,16 @@ export function createRecovery(params: RecoveryParams): Recovery {
       }
       if (!hasOnlyBootstrapLeft || recoveryBlock() != null) retryRecovery()
       if (error instanceof RecoveryConsistencyError || error instanceof RecoveryRecordError)
-        reportBlock(
+        reportBlock({
           error,
-          error === state.intentBlock
-            ? 'intent'
-            : error instanceof RecoveryConsistencyError
-              ? 'consistency'
-              : 'record',
-          true,
-        )
+          source:
+            error === state.intentBlock
+              ? 'intent'
+              : error instanceof RecoveryConsistencyError
+                ? 'consistency'
+                : 'record',
+          ownFailure: true,
+        })
       lane.emitRecovery({ ...base, phase: 'failed', reason: 'error', error })
       throw error
     }

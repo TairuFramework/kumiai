@@ -461,10 +461,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
       mux,
       commitTopicID: group.commitTopicID,
       signal: abort.signal,
-      publish: async (record) => ({
-        position: (await (await recoveryRecord.recoveryPublish(record, group.commitTopicID))())
-          .sequenceID,
-      }),
+      publish: async (record) => {
+        const publish = await recoveryRecord.recoveryPublish(record, group.commitTopicID)
+        const { sequenceID } = await publish()
+        return { position: sequenceID }
+      },
       confirm: async ({ record, pending, key }) => {
         const verified = await port.verifyRecoveryRequest(record.attempt.request)
         if (verified == null || record.position == null)

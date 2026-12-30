@@ -19,19 +19,20 @@ const STALLED_AFTER_DEADLINES = 3
 
 export type GroupSource = { hub: LogHub; logSource: string; hubStoreID?: string }
 export type StopRuntimeOptions = { refusal?: unknown }
+export type GroupRuntimeStatus = {
+  running: boolean
+  settled: boolean
+  replayed: boolean
+  activated: boolean
+  error?: unknown
+  stopped: boolean
+  closed: boolean
+}
 export type GroupRuntime<Protocols extends DeviceProtocols> = {
   presence?: DevicePresence
   recovery?: DeviceRecovery
   tunnels?: GroupTunnels
-  status(): {
-    running: boolean
-    settled: boolean
-    replayed: boolean
-    activated: boolean
-    error?: unknown
-    stopped: boolean
-    closed: boolean
-  }
+  status(): GroupRuntimeStatus
   refusal(): unknown
   run<TValue>(fn: (peer: GroupPeer<Protocols>) => Promise<TValue>): Promise<TValue>
   start(): Promise<void>
@@ -40,6 +41,15 @@ export type GroupRuntime<Protocols extends DeviceProtocols> = {
     fn: (peer: GroupPeer<Protocols>, signal: AbortSignal) => Promise<TValue>,
   ): Promise<TValue>
   stop(error?: unknown, options?: StopRuntimeOptions): Promise<void>
+}
+export type GroupRuntimeFailure<Protocols extends DeviceProtocols> = {
+  groupID: string
+  runtime: GroupRuntime<Protocols>
+  error: unknown
+}
+export type StopGroupRuntimeParams<Protocols extends DeviceProtocols> = StopRuntimeOptions & {
+  runtime: GroupRuntime<Protocols>
+  error: Error
 }
 export type GroupRuntimeParams<Protocols extends DeviceProtocols> = {
   groupID?: string

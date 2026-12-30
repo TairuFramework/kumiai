@@ -1,7 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { equalBytes } from '@sozai/bytes'
 import { fromB64U, fromUTF, toB64U } from '@sozai/codec'
+import { CodedError } from '@sozai/error'
 
+import { PeerErrors } from './error-registry.js'
 import type { OwedEntriesIntent, RecoveryRecord } from './recovery-journal.js'
 
 export type DelegatedAttempt = {
@@ -27,11 +29,16 @@ export type OpenRecoveryRecord = RecoveryRecord & { attempt: RecoveryAttempt }
 
 export type RecoveryRecordErrorParams = { publishID: string | null; cause: unknown }
 
-export class RecoveryRecordError extends Error {
+export class RecoveryRecordError extends CodedError {
   #publishID: string | null
 
   constructor({ publishID, cause }: RecoveryRecordErrorParams) {
-    super(`Invalid recovery record${publishID == null ? '' : ` ${publishID}`}`, { cause })
+    super(
+      PeerErrors.params('RECOVERY_RECORD_INVALID', {
+        message: `Invalid recovery record${publishID == null ? '' : ` ${publishID}`}`,
+        cause,
+      }),
+    )
     this.name = 'RecoveryRecordError'
     this.#publishID = publishID
   }

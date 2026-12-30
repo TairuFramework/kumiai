@@ -23,7 +23,7 @@ import { copyDeviceEvent } from './events.js'
 import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
-import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
+import type { GroupRuntime, GroupRuntimeFailure, StopGroupRuntimeParams } from './group-runtime.js'
 import { createHostCalls, trackHooks } from './host-calls.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
@@ -96,7 +96,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     onReloadFailed: (groupID, error): void => {
       params.logger?.error('Group state reload failed', { groupID, error })
       const runtime = runtimes.get(groupID)
-      if (runtime != null) void fail(groupID, runtime, error)
+      if (runtime != null) void fail({ groupID, runtime, error })
     },
     hooks: {
       joined: async (tx, event) => {
@@ -112,11 +112,13 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         })
       },
       stateChanged: async (tx, change) => {
-        if (change.added.length > 0)
-          await (await storage.device(tx)).presence.deleteAnnouncement({
+        if (change.added.length > 0) {
+          const deviceStore = await storage.device(tx)
+          await deviceStore.presence.deleteAnnouncement({
             groupID: change.after.groupID,
             memberDID: normalizeDID(params.identity.id),
           })
+        }
         await params.hooks?.stateChanged?.(tx, structuredClone(change))
         storage.onCommit(tx, () => {
           emitter.fire('stateChanged', change)
@@ -167,12 +169,13 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
   })
   const terminalRuntimes = new WeakSet<GroupRuntime<Protocols>>()
-  const fail = async (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => {
+  const fail = async ({ groupID, runtime, error }: GroupRuntimeFailure<Protocols>) => {
     if (work.signal.aborted || runtimes.get(groupID) !== runtime || terminalRuntimes.has(runtime))
       return
     let active = true
     try {
-      active = (await (await storage.device(storage.base)).groups.get(groupID))?.status === 'active'
+      const deviceStore = await storage.device(storage.base)
+      active = (await deviceStore.groups.get(groupID))?.status === 'active'
     } catch (error) {
       params.logger?.warn('Group status read failed', { groupID, error })
     }
@@ -193,8 +196,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     }
   }
   const broken = new WeakSet<GroupRuntime<Protocols>>()
-  const interrupt = async (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => {
-    if (!runtime.status().closed) return await fail(groupID, runtime, error)
+  const interrupt = async ({ groupID, runtime, error }: GroupRuntimeFailure<Protocols>) => {
+    if (!runtime.status().closed) return await fail({ groupID, runtime, error })
     broken.add(runtime)
     params.logger?.warn('Old hub failed while the group moves', { groupID, error })
   }
@@ -207,7 +210,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           .filter(([, view]) => view.hubURL === hubURL)
           .map(async ([groupID]) => {
             const runtime = runtimes.get(groupID)
-            if (runtime != null) await interrupt(groupID, runtime, error)
+            if (runtime != null) await interrupt({ groupID, runtime, error })
           }),
       )
     },
@@ -228,8 +231,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             runtimes.get(groupID) !== runtime
           )
             return
-          if (load.readsOldHub(groupID)) await interrupt(groupID, runtime, error)
-          else await fail(groupID, runtime, error)
+          if (load.readsOldHub(groupID)) await interrupt({ groupID, runtime, error })
+          else await fail({ groupID, runtime, error })
         }
       })
       .catch(() => {})
@@ -248,7 +251,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const forget = (groupID: string) =>
     work.run(() =>
       control(groupID, async () => {
-        const saved = await (await storage.device(storage.base)).groups.get(groupID)
+        const deviceStore = await storage.device(storage.base)
+        const saved = await deviceStore.groups.get(groupID)
         if (saved == null || saved.status === 'forgotten') throw new GroupForgottenError()
         try {
           await runtimes.get(groupID)?.stop(new GroupForgottenError({ interrupted: true }), {
@@ -293,9 +297,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
     )
-  const stop = (runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions) => {
+  const stop = ({ runtime, error, refusal }: StopGroupRuntimeParams<Protocols>) => {
     terminalRuntimes.add(runtime)
-    return runtime.stop(error, options)
+    return runtime.stop(error, { refusal })
   }
   const emit = <Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]) =>
     emitter.fire(name, event)
@@ -405,7 +409,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
         try {
           work.signal.throwIfAborted()
-          const before = await (await storage.device(storage.base)).groups.get(groupID)
+          const deviceStore = await storage.device(storage.base)
+          const before = await deviceStore.groups.get(groupID)
           const installed = await install()
           if (before != null && installed.membership !== before.membership) {
             mover.drop(
@@ -531,11 +536,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           creating.add(groupID)
         }
         try {
-          if (
-            groupID != null &&
-            (await (await storage.device(storage.base)).groups.get(groupID)) != null
-          )
-            throw new GroupRecordConflictError(groupID)
+          if (groupID != null) {
+            const deviceStore = await storage.device(storage.base)
+            const existing = await deviceStore.groups.get(groupID)
+            if (existing != null) throw new GroupRecordConflictError(groupID)
+          }
           const record = await create(input, user)
           work.signal.throwIfAborted()
           return await load(record)

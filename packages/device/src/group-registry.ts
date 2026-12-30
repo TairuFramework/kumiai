@@ -234,12 +234,14 @@ export function createDeviceGroupRegistry<TScope>(
     const hubChange = nextHubChange({ record, entry, previous, cause, canonical })
     if (sameHubChange(hubChange, record.hubChange)) return
     const { groupID, revision } = record
-    if (!(await (await storage.device(tx)).groups.replace({ ...record, hubChange })))
+    const deviceStore = await storage.device(tx)
+    if (!(await deviceStore.groups.replace({ ...record, hubChange })))
       throw new GroupRecordConflictError(groupID)
     storage.onCommit(tx, () => params.onHubChange?.({ groupID, hubChange, revision: revision + 1 }))
   }
   const validate = async ({ tx, handle, hubStoreID }: ValidateGroupParams<TScope>) => {
-    const record = await (await storage.device(tx)).groups.get(handle.groupID)
+    const deviceStore = await storage.device(tx)
+    const record = await deviceStore.groups.get(handle.groupID)
     if (record == null)
       throw DeviceErrors.create('GROUP_RECORD_MISSING', { message: 'Group record is missing' })
     if (
@@ -316,7 +318,8 @@ export function createDeviceGroupRegistry<TScope>(
             !(await device.groups.replace({ ...record, status: 'removed', hubChange: null }))
           )
             throw new GroupRecordConflictError(handle.groupID)
-          await (await storage.group(tx, handle.groupID)).appOutbox.clear()
+          const groupStore = await storage.group(tx, handle.groupID)
+          await groupStore.appOutbox.clear()
         }
       }
     }
@@ -512,12 +515,14 @@ export function createDeviceGroupRegistry<TScope>(
     replaceRecovery: (input) => install({ input, source: { cause: 'recovery' } }),
     adoptJournalled: ({ groupID, blob, restore }) =>
       withTransaction(storage.base, async (tx) => {
-        const entry = await (await storage.group(tx, groupID)).commitJournal.get()
+        const groupStore = await storage.group(tx, groupID)
+        const entry = await groupStore.commitJournal.get()
         if (entry == null || !equalBytes(entry.journal, blob))
           throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
             message: 'Commit journal blob differs',
           })
-        const record = await (await storage.device(tx)).groups.get(groupID)
+        const deviceStore = await storage.device(tx)
+        const record = await deviceStore.groups.get(groupID)
         if (record?.installedPublishID === entry.publishID) return
         const candidate = await restore(entry.journal.slice(), tx, entry.controllerChains)
         await install({

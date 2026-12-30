@@ -10,7 +10,7 @@ import {
   HubStoreMismatchError,
   HubUnavailableError,
 } from './errors.js'
-import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
+import type { GroupRuntime, StopGroupRuntimeParams } from './group-runtime.js'
 import type { DeviceHubConnections } from './hub-connections.js'
 import { sameHubChange } from './hub-move-record.js'
 import { moveCursor } from './proven-state.js'
@@ -26,7 +26,7 @@ export type HubSwitchParams<TScope, Protocols extends DeviceProtocols> = {
   restarts: Map<string, RestartGroup>
   emit<Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]): void
   update(groupID: string, changes: Partial<GroupRecord>): void
-  stop(runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions): Promise<void>
+  stop(params: StopGroupRuntimeParams<Protocols>): Promise<void>
   failed(groupID: string, error: unknown): void
 }
 export type CheckHubParams = {
@@ -72,10 +72,12 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
 }: HubSwitchParams<TScope, Protocols>): HubSwitch<TScope, Protocols> {
   const { storage } = device
   const readMovedCursor = async ({ tx, groupID, logSource }: MovedCursorParams<TScope>) => {
-    const row = await (await storage.store(tx)).get(groupID)
+    const handleStore = await storage.store(tx)
+    const row = await handleStore.get(groupID)
     if (row == null || row.deleted)
       throw DeviceErrors.create('GROUP_HANDLE_MISSING', { message: 'Group state missing' })
-    const cursor = await (await storage.group(tx, groupID)).appOutbox.getCommitCursor()
+    const groupStore = await storage.group(tx, groupID)
+    const cursor = await groupStore.appOutbox.getCommitCursor()
     return moveCursor({ cursor, epoch: Number(row.serialized.epoch), logSource })
   }
   const switchSource = ({
@@ -131,7 +133,8 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
     hubURL,
     source,
   }: SwitchGroupParams<TScope, Protocols>): Promise<GroupRecord | null> => {
-    const record = await (await storage.device(storage.base)).groups.get(expected.groupID)
+    const deviceStore = await storage.device(storage.base)
+    const record = await deviceStore.groups.get(expected.groupID)
     return record?.status === 'active' &&
       record.revision > expected.revision &&
       record.membership === expected.membership &&
@@ -169,7 +172,7 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
             signal,
             onStatus: (status) => emit('hubStatus', { hubURL, status }),
           })
-          const source = await hubs.source(hubURL, hub, signal)
+          const source = await hubs.source({ hubURL, lease: hub, signal })
           signal.throwIfAborted()
           const serverDID = hub.chain?.audience
           if (serverDID == null)
@@ -222,7 +225,9 @@ export function createHubSwitch<TScope, Protocols extends DeviceProtocols>({
     },
     switchGroup: async (params) => {
       try {
-        await stop(params.runtime, params.reason, {
+        await stop({
+          runtime: params.runtime,
+          error: params.reason,
           refusal: new HubChangingError(params.expected.groupID),
         })
         work.signal.throwIfAborted()

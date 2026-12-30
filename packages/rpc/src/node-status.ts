@@ -22,12 +22,14 @@ export type InstalledNodeWatcherParams = {
   onError: (error: unknown) => void
   signal: AbortSignal
 }
+export type AnchoredCommitInspection = { parent: ChainNodeStatus; child: ChainNodeStatus }
+
 export async function inspectAnchoredCommit(params: {
   message: StoredMessage
   binding: TopicBinding | undefined
   identity: HubGroupIdentity
   chain: HubChainCapability
-}): Promise<{ parent: ChainNodeStatus; child: ChainNodeStatus }> {
+}): Promise<AnchoredCommitInspection> {
   const identity = structuredClone(params.identity)
   const { message, binding, chain } = params
   const audience = chain.audience

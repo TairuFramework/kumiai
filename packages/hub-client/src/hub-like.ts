@@ -36,6 +36,7 @@ import {
   isRequestTimeout,
 } from './hub-errors.js'
 import type {
+  AssertCurrentParams,
   AuthenticatedHubParams,
   CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
@@ -277,7 +278,7 @@ class HubLikeAdapter {
         runOnConnection: (params) => this.#requestOnConnection(params),
         getConnection: () => this.#connection,
         assertCurrent: (client, connection) => {
-          this.#assertCurrent(client, connection)
+          this.#assertCurrent({ client, connection })
         },
         getAudience: () => {
           if (this.#audience != null) return this.#audience
@@ -459,7 +460,7 @@ class HubLikeAdapter {
     return (...args) => this.#track(operation(...args))
   }
 
-  #assertCurrent(client: Client<HubProtocol>, connection: number, sent = false): void {
+  #assertCurrent({ client, connection, sent = false }: AssertCurrentParams): void {
     if (
       this.#disposed ||
       this.#terminalError != null ||
@@ -504,7 +505,7 @@ class HubLikeAdapter {
     if (this.#connectionGate != null && this.#checkedConnection !== connection) {
       return this.#checkStore(client, connection).then(() => this.#runOnConnection(params))
     }
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     return Promise.resolve(request())
   }
 
@@ -521,12 +522,12 @@ class HubLikeAdapter {
         },
       })
     } finally {
-      this.#assertCurrent(client, connection, sent)
+      this.#assertCurrent({ client, connection, sent })
     }
   }
 
   #checkStore(client: Client<HubProtocol>, connection: number): Promise<void> {
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     if (this.#connectionGate == null || this.#checkedConnection === connection)
       return Promise.resolve()
     if (this.#storeCheck?.connection === connection) return this.#storeCheck.task
@@ -825,7 +826,7 @@ class HubLikeAdapter {
     while (this.#connectionGate != null && this.#checkedConnection !== connection) {
       await this.#checkStore(client, connection)
     }
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     const channel: ReceiveChannel = client.createChannel('hub/v1/receive', {
       param: {},
       signal: this.#controller.signal,
@@ -858,7 +859,7 @@ class HubLikeAdapter {
         }),
       ),
     )
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     this.#recoveryClient =
       this.#reconnectGate != null && this.#channel === channel && !this.#disposed ? client : null
     const declared = this.#topics.topics().filter((topicID) => !attempted.has(topicID))
@@ -881,7 +882,7 @@ class HubLikeAdapter {
         isSubscriptionProofFailure(result.reason)
       ) {
         this.#subscriptionFailed(topicID, result.reason)
-        this.#assertCurrent(client, connection)
+        this.#assertCurrent({ client, connection })
       }
     }
     const denied = results.find((result) => {
@@ -921,7 +922,7 @@ class HubLikeAdapter {
       }
       if (isSubscriptionProofFailure(result.reason)) continue
       this.#subscriptionFailed(topicID, result.reason)
-      this.#assertCurrent(client, connection)
+      this.#assertCurrent({ client, connection })
       const error = result.reason
       this.#logger?.warn('hub-like re-subscribe failed', {
         topicID,
@@ -1195,7 +1196,7 @@ class HubLikeAdapter {
   info = async (): Promise<{ storeID: string }> => {
     const client = await this.#ready()
     const connection = this.#connection
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     const result = await this.#requestOnConnection({
       client,
       connection,
@@ -1226,7 +1227,7 @@ class HubLikeAdapter {
     while (this.#connectionGate != null && this.#checkedConnection !== connection) {
       await this.#checkStore(client, connection)
     }
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     return client
   }
 
@@ -1418,9 +1419,9 @@ class HubLikeAdapter {
       pacer: this.#pacer,
       signal: this.#controller.signal,
       request: async () => {
-        this.#assertCurrent(client, connection)
+        this.#assertCurrent({ client, connection })
         const signedProof = await requestProof(proof)
-        this.#assertCurrent(client, connection)
+        this.#assertCurrent({ client, connection })
         return await this.#requestOnConnection({
           client,
           connection,
@@ -1464,9 +1465,9 @@ class HubLikeAdapter {
       pacer: this.#pacer,
       signal: this.#controller.signal,
       request: async () => {
-        this.#assertCurrent(client, connection)
+        this.#assertCurrent({ client, connection })
         const signedProof = await requestProof(proof)
-        this.#assertCurrent(client, connection)
+        this.#assertCurrent({ client, connection })
         return await this.#requestOnConnection({
           client,
           connection,

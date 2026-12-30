@@ -14,7 +14,7 @@ import {
   HubMovePendingError,
   HubUnavailableError,
 } from './errors.js'
-import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
+import type { GroupRuntime, StopGroupRuntimeParams } from './group-runtime.js'
 import { closesLog, sameHubChange } from './hub-move-record.js'
 import type { HubSwitch, RefusedSends } from './hub-switch.js'
 import type { GroupRecord, HubChange } from './records.js'
@@ -53,7 +53,7 @@ export type HubMoverParams<TScope, Protocols extends DeviceProtocols> = {
   update(groupID: string, changes: Partial<GroupRecord>): void
   notify(groupID: string): void
   refresh(record: GroupRecord): void
-  stop(runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions): Promise<void>
+  stop(params: StopGroupRuntimeParams<Protocols>): Promise<void>
 }
 type MoveHealth = NonNullable<GroupHealth['move']>
 type MoveState = {
@@ -155,7 +155,9 @@ export function createHubMover<TScope, Protocols extends DeviceProtocols>({
   ) => {
     await raceSignal(commits.get(groupID)?.drained() ?? Promise.resolve(), signal)
     try {
-      await stop(runtime, new HubChangingError(groupID, { interrupted: true }), {
+      await stop({
+        runtime,
+        error: new HubChangingError(groupID, { interrupted: true }),
         refusal: new HubChangingError(groupID),
       })
     } catch (error) {

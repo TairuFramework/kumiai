@@ -59,7 +59,11 @@ test.each([
 ])('chain preflight preserves transport errors: %s', async (error) => {
   const { hub, connections } = await fixture(error)
   await expect(
-    connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+    connections.checkChains({
+      hubURL: 'https://hub.example/',
+      lease: hub,
+      signal: new AbortController().signal,
+    }),
   ).rejects.toBe(error)
   await connections.dispose()
 })
@@ -74,13 +78,21 @@ test.each([RequestError, second.RequestError])(
     })
     const { hub, connections } = await fixture(answered)
     await expect(
-      connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+      connections.checkChains({
+        hubURL: 'https://hub.example/',
+        lease: hub,
+        signal: new AbortController().signal,
+      }),
     ).rejects.toBeInstanceOf(HubChainsUnsupportedError)
     const controller = new AbortController()
     const reason = new Error('cancelled')
     controller.abort(reason)
     await expect(
-      connections.checkChains('https://hub.example/', hub, controller.signal),
+      connections.checkChains({
+        hubURL: 'https://hub.example/',
+        lease: hub,
+        signal: controller.signal,
+      }),
     ).rejects.toBe(reason)
     await connections.dispose()
   },
@@ -91,7 +103,11 @@ test.each([new NodeUnknownError(), new RequestError(HubErrors.params('NODE_UNKNO
   async (error) => {
     const { hub, connections } = await fixture(error)
     await expect(
-      connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+      connections.checkChains({
+        hubURL: 'https://hub.example/',
+        lease: hub,
+        signal: new AbortController().signal,
+      }),
     ).resolves.toBeUndefined()
     await connections.dispose()
   },

@@ -155,10 +155,10 @@ export type DeviceCommitResult = (
   | { kind: 'ledger' | 'remove'; result: CommitLedgerEntriesResult }
   | { kind: 'invite'; result: CommitInviteResult; invite: Uint8Array }
 ) & { replay?: boolean }
-export type DeviceCommitBuild = (params: {
-  group: GroupHandle
-  snapshot: GroupSnapshot
-}) => Promise<DeviceCommitResult | null>
+export type DeviceCommitBuildParams = { group: GroupHandle; snapshot: GroupSnapshot }
+export type DeviceCommitBuild = (
+  params: DeviceCommitBuildParams,
+) => Promise<DeviceCommitResult | null>
 export type DeviceCommitParams = {
   build: DeviceCommitBuild
   appData?: Uint8Array

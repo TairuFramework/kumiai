@@ -20,4 +20,10 @@ export const PeerErrors = defineErrors('KM', {
   LOG_CLOSED: 'conflict',
   LOG_NOT_CLOSED: 'invalid',
   CLOSED_LOG_UNSETTLED: 'internal',
+  ADOPTION_PROTOCOL_INVALID: 'invalid',
+  ADOPTION_CONTROLLER_MISMATCH: 'conflict',
+  ADOPTION_ROLLBACK_SUSPECTED: 'conflict',
+  ADOPTION_SIGNER_INVALID: 'invalid',
+  RECOVERY_PUBLICATION_INCONSISTENT: 'internal',
+  RECOVERY_RECORD_INVALID: 'invalid',
 })
