@@ -1,5 +1,33 @@
 # @kumiai/rpc
 
+## 0.14.0
+
+### Breaking changes
+
+- Peers require `logSource`, which names the log they read. Peers with `mls` also require a durable `RecoveryJournal`.
+- `CommitJournal` requires `readmit`, `listRefused` and `acceptRefused`, and `clear` takes `{ publishID, outcome }`.
+- `PendingCommit` requires `tokens`, `hubWitness` and `onDiscarded`. `AppCursorStore` is keyed by `{ source, topicID }`.
+- Custom `GroupMLS` and `GroupCrypto` ports have new required methods. Run the suites of `@kumiai/rpc-conformance`.
+- Commits can have the kind `renew`.
+- Errors have a `KM` code and a reason in `PeerErrors`. A commit that may have reached the hub rejects with `COMMIT_OUTCOME_UNKNOWN`.
+- `discoveryTopic` moved to `@kumiai/hub-protocol`.
+
+### Added
+
+- Groups anchored to a hub chain through the normal `createGroupPeer`.
+- `catchUpCommits()`, which says whether every commit on the hub is applied.
+- `isLogClosed` and `leaveLog()`, to stop at one commit when a group moves to another hub.
+- `releaseReenact()`, `reconcileAdoptions()` and `isActivated()`.
+- A `GroupMLS` port can refuse a recovery for good with `RECOVERY_CANDIDATE_REFUSED`.
+
+### Fixed
+
+- Messages sent right after a commit are no longer lost while members change topics.
+- A peer recovers by itself from a failed storage read, and retries a commit that failed to apply.
+- Replies are checked against the protocol, and invalid frames no longer block later ones.
+- A `request` or `gather` waits for its own subscription, within its timeout.
+- One refused send no longer blocks later sends of the same protocol.
+
 ## 0.13.4
 
 ### Patch Changes

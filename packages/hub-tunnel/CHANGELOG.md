@@ -1,5 +1,21 @@
 # @kumiai/hub-tunnel
 
+## 0.14.0
+
+### Added
+
+- Optional types for hub chains and proofs on publish, subscribe and fetch.
+
+### Changed
+
+- `ExpiredFrameError`, `DuplicateFrameError` and `RetiredFrameError` have a reason in `TunnelErrors`.
+
+### Fixed
+
+- A tunnel closes when a write fails, and closing no longer waits for a silent hub.
+- Late replies of an ended session are dropped with `RetiredFrameError` instead of being reported as decrypt failures.
+- A callback that throws no longer stops the tunnel.
+
 ## 0.13.4
 
 ### Patch Changes

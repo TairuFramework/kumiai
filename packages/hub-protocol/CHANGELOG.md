@@ -1,5 +1,24 @@
 # @kumiai/hub-protocol
 
+## 0.14.0
+
+### Breaking changes
+
+- Upgrade hubs and clients together: the error codes on the wire changed.
+- Errors have a `KM` code and a reason. `HubErrors`, `HubErrorReason` and `getHubErrorReason` replace `HUB_ERROR_CODES`, `HubErrorCode`, `hubErrorCodeOf` and `hubErrorFromCode`.
+- `HubStore` has new required methods for hub chains, path reads, discovery topics and key package limits, and `storeID()` is now required.
+- A refused subscribe or topic fetch fails with `TOPIC_DENIED`. Other refusals keep `AUTHORIZATION_DENIED`.
+- Empty and non-digit cursors are refused.
+
+### Added
+
+- Hub chains: `hub/v1/chain/*` procedures, and proofs and signed transitions on publish, subscribe and fetch.
+- `discoveryTopic`, moved here from `@kumiai/rpc`.
+
+### Changed
+
+- A published payload can hold 5,471,232 characters and a key package upload 65,536.
+
 ## 0.13.4
 
 ### Patch Changes

@@ -20,6 +20,22 @@
   dir: packages/broadcast
   intents:
     - sozai-split-republish
+"@kumiai/broadcast@0.14.0":
+  dir: packages/broadcast
+  intents:
+    - checked-group-frames
+    - checked-group-replies
+    - controller-lifecycle-operations
+    - ended-request-send
+    - enkaku-request-ids
+    - hub-proof-authority
+    - kokuin-0-9
+    - recorded-manager-authority
+    - refused-send
+    - request-own-subscription
+    - request-timeout-while-starting
+    - stack-noble-hono-updates
+    - ts-mls-2-0-0
 "@kumiai/broadcast@0.5.0":
   dir: packages/broadcast
   intents:
@@ -42,6 +58,74 @@
   intents:
     - loose-memes-say
     - rpc-protocol-surface-typing
+"@kumiai/device-conformance@0.14.0":
+  dir: packages/device-conformance
+  intents:
+    - coded-errors
+    - commit-kind-renew
+    - controller-lifecycle-operations
+    - device-address-lists
+    - device-hub-move
+    - device-registry-anchored
+    - device-review-fixes
+    - device-storage
+    - device-suite-locking
+    - recorded-manager-authority
+    - stored-commit-readmission
+"@kumiai/device@0.14.0":
+  dir: packages/device
+  intents:
+    - checked-invite-bodies
+    - coded-errors
+    - controller-hub-services
+    - controller-leave
+    - controller-lifecycle-operations
+    - device-address-lists
+    - device-catch-up
+    - device-check-hub-connection
+    - device-commits
+    - device-controller-groups
+    - device-creator-managed
+    - device-groups
+    - device-hub-move
+    - device-joining
+    - device-membership-lifecycle
+    - device-owed-entries
+    - device-presence
+    - device-private-hubs
+    - device-recovery-health
+    - device-registry-anchored
+    - device-replaced-roles
+    - device-request-timeout
+    - device-review-fixes
+    - device-set-hub
+    - device-snapshot-registry
+    - device-stack-utilities
+    - device-storage
+    - device-suite-locking
+    - device-tunnels
+    - group-anchor-salt
+    - hub-address-candidates
+    - hub-client-resolve-did
+    - hub-receive-check
+    - mls-hub-entry
+    - presence-activation-gap
+    - recorded-manager-authority
+    - recovery-policy
+    - refused-hub-did
+    - stored-commit-readmission
+    - subscription-recovery-cleanup
+"@kumiai/hub-chain@0.14.0":
+  dir: packages/hub-chain
+  intents:
+    - anchored-peer-activation
+    - coded-errors
+    - controller-lifecycle-operations
+    - hub-chain-primitives
+    - hub-proof-authority
+    - recorded-manager-authority
+    - recovery-final-refusal
+    - stack-noble-hono-updates
 "@kumiai/hub-client@0.10.0":
   dir: packages/hub-client
   intents:
@@ -75,6 +159,43 @@
   dir: packages/hub-client
   intents:
     - sozai-package-split
+"@kumiai/hub-client@0.14.0":
+  dir: packages/hub-client
+  intents:
+    - anchored-peer-activation
+    - authenticated-hub-chain
+    - chain-transport
+    - checked-hub-replies
+    - checked-push-tickets
+    - coded-errors
+    - controller-lifecycle-operations
+    - device-registry-anchored
+    - http-hub-client-crypto-provider
+    - hub-address-candidates
+    - hub-chain-authority
+    - hub-client-host-redial
+    - hub-client-resolve-did
+    - hub-client-resubscribe-options
+    - hub-frame-transport
+    - hub-info-errors
+    - hub-info-null-protocols
+    - hub-proof-authority
+    - hub-receive-check
+    - hub-subscribe-timeouts
+    - hybrid-device-hub-client
+    - kokuin-0-9
+    - late-hub-store-pin
+    - recorded-manager-authority
+    - refused-hub-did
+    - short-hub-identities
+    - stack-noble-hono-updates
+    - sweet-bears-sing
+    - terminal-hub-denials
+    - topic-denied
+    - tough-beds-smoke
+    - ts-mls-2-0-0
+    - tunnel-write-failure
+    - unhandled-failures
 "@kumiai/hub-client@0.5.0":
   dir: packages/hub-client
   intents:
@@ -121,6 +242,25 @@
   dir: packages/hub-conformance
   intents:
     - subscription-generation
+"@kumiai/hub-conformance@0.14.0":
+  dir: packages/hub-conformance
+  intents:
+    - anchored-peer-activation
+    - chain-transport
+    - coded-errors
+    - controller-lifecycle-operations
+    - delegated-recovery
+    - discovery-topics
+    - durable-key-package-limits
+    - hub-chain-authority
+    - hub-chain-hot-path
+    - hub-frame-transport
+    - hub-proof-authority
+    - hub-read-performance
+    - recorded-manager-authority
+    - topic-denied
+    - tough-beds-smoke
+    - ts-mls-2-0-0
 "@kumiai/hub-conformance@0.5.0":
   dir: packages/hub-conformance
   intents:
@@ -169,6 +309,21 @@
   dir: packages/hub-http
   intents:
     - hub-http-owned-composition
+"@kumiai/hub-http@0.14.0":
+  dir: packages/hub-http
+  intents:
+    - coded-errors
+    - controller-lifecycle-operations
+    - default-deny
+    - enkaku-request-ids
+    - hub-frame-transport
+    - hub-proof-authority
+    - hybrid-controller-limits
+    - hybrid-device-hub-http
+    - kokuin-0-9
+    - recorded-manager-authority
+    - stack-noble-hono-updates
+    - ts-mls-2-0-0
 "@kumiai/hub-protocol@0.10.0":
   dir: packages/hub-protocol
   intents:
@@ -210,6 +365,31 @@
   dir: packages/hub-protocol
   intents:
     - sozai-split-republish
+"@kumiai/hub-protocol@0.14.0":
+  dir: packages/hub-protocol
+  intents:
+    - anchored-peer-activation
+    - authenticated-hub-chain
+    - chain-transport
+    - checked-group-frames
+    - coded-errors
+    - controller-lifecycle-operations
+    - delegated-recovery
+    - discovery-topics
+    - durable-key-package-limits
+    - hub-chain-authority
+    - hub-chain-hot-path
+    - hub-cursor-hardening
+    - hub-frame-transport
+    - hub-proof-authority
+    - hybrid-controller-limits
+    - kokuin-0-9
+    - recorded-controller-key-denials
+    - recorded-manager-authority
+    - stack-noble-hono-updates
+    - topic-denied
+    - tough-beds-smoke
+    - ts-mls-2-0-0
 "@kumiai/hub-protocol@0.5.0":
   dir: packages/hub-protocol
   intents:
@@ -298,6 +478,35 @@
   dir: packages/hub-server
   intents:
     - sozai-package-split
+"@kumiai/hub-server@0.14.0":
+  dir: packages/hub-server
+  intents:
+    - anchored-peer-activation
+    - authenticated-hub-chain
+    - chain-transport
+    - checked-hub-replies
+    - coded-errors
+    - controller-lifecycle-operations
+    - default-deny
+    - delegated-recovery
+    - discovery-topics
+    - durable-key-package-limits
+    - enkaku-request-ids
+    - hub-chain-authority
+    - hub-chain-hot-path
+    - hub-frame-transport
+    - hub-proof-authority
+    - hub-read-performance
+    - hub-receive-live-dedup
+    - hub-server-write-recheck
+    - hybrid-device-hub-server
+    - kokuin-0-9
+    - recorded-manager-authority
+    - stack-noble-hono-updates
+    - topic-denied
+    - tough-beds-smoke
+    - ts-mls-2-0-0
+    - wake-access-gate
 "@kumiai/hub-server@0.5.0":
   dir: packages/hub-server
   intents:
@@ -354,6 +563,25 @@
   dir: packages/hub-store
   intents:
     - mls-required-now-clock
+"@kumiai/hub-store@0.14.0":
+  dir: packages/hub-store
+  intents:
+    - anchored-peer-activation
+    - chain-transport
+    - coded-errors
+    - controller-lifecycle-operations
+    - delegated-recovery
+    - discovery-topics
+    - durable-key-package-limits
+    - hub-chain-authority
+    - hub-chain-hot-path
+    - hub-proof-authority
+    - hub-read-performance
+    - recorded-manager-authority
+    - stack-noble-hono-updates
+    - topic-denied
+    - tough-beds-smoke
+    - ts-mls-2-0-0
 "@kumiai/hub-tunnel@0.10.0":
   dir: packages/hub-tunnel
   intents:
@@ -408,6 +636,24 @@
   dir: packages/hub-tunnel
   intents:
     - sozai-package-split
+"@kumiai/hub-tunnel@0.14.0":
+  dir: packages/hub-tunnel
+  intents:
+    - anchored-peer-activation
+    - authenticated-hub-chain
+    - chain-transport
+    - checked-group-frames
+    - coded-errors
+    - controller-lifecycle-operations
+    - enkaku-request-ids
+    - hub-proof-authority
+    - hub-tunnel-release-waiting-writes
+    - recorded-manager-authority
+    - retired-tunnel-frames
+    - stack-noble-hono-updates
+    - ts-mls-2-0-0
+    - tunnel-write-failure
+    - unhandled-failures
 "@kumiai/hub-tunnel@0.5.0":
   dir: packages/hub-tunnel
   intents:
@@ -445,6 +691,15 @@
   dir: packages/hub-wake
   intents:
     - sozai-split-republish
+"@kumiai/hub-wake@0.14.0":
+  dir: packages/hub-wake
+  intents:
+    - checked-push-tickets
+    - controller-lifecycle-operations
+    - hub-proof-authority
+    - recorded-manager-authority
+    - stack-noble-hono-updates
+    - ts-mls-2-0-0
 "@kumiai/hub-wake@0.6.0":
   dir: packages/hub-wake
   intents:
@@ -490,6 +745,21 @@
   dir: packages/mls-hub
   intents:
     - sozai-package-split
+"@kumiai/mls-hub@0.14.0":
+  dir: packages/mls-hub
+  intents:
+    - coded-errors
+    - controller-lifecycle-operations
+    - hub-proof-authority
+    - kokuin-0-9
+    - mls-hub-device-identities
+    - mls-hub-typed-results
+    - recorded-manager-authority
+    - split-key-package-uploads
+    - stack-noble-hono-updates
+    - sweet-bears-sing
+    - topic-denied
+    - ts-mls-2-0-0
 "@kumiai/mls-hub@0.5.0":
   dir: packages/mls-hub
   intents:
@@ -511,6 +781,17 @@
   dir: packages/mls-hub
   intents:
     - band-align-0-9
+"@kumiai/mls-rpc-testing@0.14.0":
+  dir: packages/mls-rpc-testing
+  intents:
+    - controller-lifecycle-operations
+    - delegated-recovery
+    - hub-proof-authority
+    - hybrid-device-mls-rpc-testing
+    - mls-xwing-suite
+    - publish-mls-rpc-testing
+    - recorded-manager-authority
+    - stack-noble-hono-updates
 "@kumiai/mls-rpc@0.10.0":
   dir: packages/mls-rpc
   intents:
@@ -561,6 +842,44 @@
   dir: packages/mls-rpc
   intents:
     - sozai-package-split
+"@kumiai/mls-rpc@0.14.0":
+  dir: packages/mls-rpc
+  intents:
+    - anchored-group-prepare
+    - anchored-peer-activation
+    - chain-transport
+    - coded-errors
+    - commit-controller-chain-evidence
+    - commit-kind-renew
+    - commit-lifecycle-gaps
+    - controller-head-credentials
+    - controller-key-algorithm
+    - controller-lifecycle-operations
+    - controller-member-documents
+    - creator-managed-recovery
+    - delegated-recovery
+    - device-stack-utilities
+    - direct-grants-only
+    - group-anchor-salt
+    - handle-precondition
+    - hub-chain-primitives
+    - hub-proof-authority
+    - hybrid-device-mls-rpc
+    - kokuin-0-9
+    - leaf-change-events
+    - leaf-lifecycle-publishers
+    - mls-hub-entry
+    - parallel-controller-validation
+    - pending-commit-builders
+    - recorded-manager-authority
+    - recovery-policy
+    - recovery-renewal-managers
+    - retired-tunnel-frames
+    - seal-entries-for-handle
+    - stack-noble-hono-updates
+    - sweet-bears-sing
+    - transactional-controller-chains
+    - ts-mls-2-0-0
 "@kumiai/mls-rpc@0.5.0":
   dir: packages/mls-rpc
   intents:
@@ -667,6 +986,50 @@
   dir: packages/mls
   intents:
     - sozai-package-split
+"@kumiai/mls@0.14.0":
+  dir: packages/mls
+  intents:
+    - anchored-peer-activation
+    - checked-group-claims
+    - coded-errors
+    - commit-controller-chain-evidence
+    - commit-lifecycle-gaps
+    - commit-recovery-driver
+    - controller-head-credentials
+    - controller-hub-services
+    - controller-leave
+    - controller-lifecycle-operations
+    - controller-member-documents
+    - controller-operation-folds
+    - creator-managed-groups
+    - credential-audience-key-denials
+    - delegated-recovery
+    - direct-grants-only
+    - engine-boundary-accessors
+    - group-anchor-salt
+    - group-handle-clone-sharing
+    - hub-chain-primitives
+    - hub-proof-authority
+    - hybrid-controller-limits
+    - hybrid-mls-authority
+    - kokuin-0-9
+    - mls-credential-document-match
+    - mls-hub-entry
+    - mls-suite-tables
+    - mls-xwing-suite
+    - native-xwing-kem
+    - parallel-controller-validation
+    - recorded-controller-key-denials
+    - recorded-manager-authority
+    - recovery-policy
+    - recovery-renewal-managers
+    - restore-deletion-api
+    - seal-entries-for-handle
+    - sozai-cache
+    - stack-noble-hono-updates
+    - sweet-bears-sing
+    - ts-mls-2-0-0
+    - tunnel-keys
 "@kumiai/mls@0.5.0":
   dir: packages/mls
   intents:
@@ -716,6 +1079,33 @@
   dir: packages/rpc-conformance
   intents:
     - group-state-store-port
+"@kumiai/rpc-conformance@0.14.0":
+  dir: packages/rpc-conformance
+  intents:
+    - anchored-peer-activation
+    - chain-transport
+    - coded-errors
+    - commit-journal-outcome
+    - commit-kind-renew
+    - commit-lifecycle-gaps
+    - commit-tracking-faults
+    - conformance-overcap-optional
+    - controller-lifecycle-operations
+    - delegated-recovery
+    - device-creator-managed
+    - device-stack-utilities
+    - durable-controller-adoption
+    - hub-chain-primitives
+    - hub-proof-authority
+    - own-recovery-walk
+    - recorded-manager-authority
+    - recovery-final-refusal
+    - recovery-journal
+    - recovery-policy
+    - stored-commit-readmission
+    - sweet-bears-sing
+    - ts-mls-2-0-0
+    - tunnel-label-conformance
 "@kumiai/rpc-conformance@0.5.0":
   dir: packages/rpc-conformance
   intents:
@@ -810,6 +1200,65 @@
   dir: packages/rpc
   intents:
     - sozai-package-split
+"@kumiai/rpc@0.14.0":
+  dir: packages/rpc
+  intents:
+    - anchored-peer-activation
+    - anchored-start-requests
+    - catch-up-commits
+    - chain-transport
+    - checked-group-frames
+    - checked-group-replies
+    - coded-errors
+    - commit-controller-chain-evidence
+    - commit-journal-outcome
+    - commit-kind-renew
+    - commit-lifecycle-gaps
+    - commit-recovery-driver
+    - commit-tracking-faults
+    - committer-reads-new-topics
+    - controller-key-algorithm
+    - controller-lifecycle-operations
+    - delegated-recovery
+    - device-recovery-health
+    - device-stack-utilities
+    - discovery-topics
+    - durable-controller-adoption
+    - ended-request-send
+    - enkaku-request-ids
+    - first-subscription-proof-wait
+    - hub-chain-primitives
+    - hub-frame-transport
+    - hub-proof-authority
+    - hybrid-device-rpc
+    - idle-retry-startup-catch-up
+    - kokuin-0-9
+    - oversized-recovery-replies
+    - own-recovery-walk
+    - reauthorize-open-subscribes
+    - recorded-manager-authority
+    - recovery-final-refusal
+    - recovery-journal
+    - recovery-policy
+    - recovery-trusted-responders
+    - refused-send
+    - request-own-subscription
+    - request-timeout-while-starting
+    - rpc-ahead-frames
+    - rpc-closed-log
+    - rpc-rebuild-hold
+    - rpc-release-reenact
+    - rpc-storage-read-retries
+    - stack-noble-hono-updates
+    - stored-commit-readmission
+    - subscription-recovery-cleanup
+    - sweet-bears-sing
+    - topic-denied
+    - trimmed-recovery-record
+    - ts-mls-2-0-0
+    - tunnel-write-failure
+    - unanswered-subscription
+    - unhandled-failures
 "@kumiai/rpc@0.5.0":
   dir: packages/rpc
   intents:

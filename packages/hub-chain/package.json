@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/hub-chain",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Hub chain identifiers, key derivations and signed statements for Kumiai groups",
   "keywords": [
     "hub",

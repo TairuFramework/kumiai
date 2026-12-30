@@ -1,5 +1,16 @@
 # @kumiai/hub-conformance
 
+## 0.14.0
+
+### Breaking changes
+
+- The suites cover the new required `HubStore` methods and check exact error reasons. Custom stores and doubles must be updated.
+
+### Added
+
+- `testHubChainConformance` for hub chains.
+- Tests for paging, discovery topics and key package limits.
+
 ## 0.13.1
 
 ### Patch Changes

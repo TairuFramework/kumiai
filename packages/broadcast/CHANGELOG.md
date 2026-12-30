@@ -1,5 +1,21 @@
 # @kumiai/broadcast
 
+## 0.14.0
+
+### Breaking changes
+
+- `decodeFrame` refuses a frame that is not an object with a typed payload. The transport drops and acknowledges it.
+
+### Added
+
+- `BroadcastClient` accepts `waitForReplies`, which counts towards `timeoutMs`, and `logger`.
+- `request` and `gather` accept `acceptReply`, which ignores unsuitable replies. `request` also accepts `signal`.
+
+### Fixed
+
+- A call that ends before its message is encrypted is no longer sent.
+- One refused send no longer blocks later sends of the same protocol.
+
 ## 0.13.1
 
 ### Patch Changes

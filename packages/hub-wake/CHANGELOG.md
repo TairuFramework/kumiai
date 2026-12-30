@@ -1,5 +1,11 @@
 # @kumiai/hub-wake
 
+## 0.14.0
+
+### Changed
+
+- `createExpoSender` also reads a push ticket that Expo returns as a single object.
+
 ## 0.13.1
 
 ### Patch Changes

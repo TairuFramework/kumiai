@@ -1,5 +1,20 @@
 # @kumiai/hub-store
 
+## 0.14.0
+
+### Breaking changes
+
+- Start with a new database. Databases from 0.13 cannot be used, and there is no migration.
+- Stores implement the new required `HubStore` methods.
+
+### Added
+
+- Storage for hub chains, path-scoped reads and key package limits.
+
+### Changed
+
+- Purging opens transactions only for topics that have expired frames.
+
 ## 0.13.4
 
 ### Patch Changes

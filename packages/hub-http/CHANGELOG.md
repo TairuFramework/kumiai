@@ -1,5 +1,17 @@
 # @kumiai/hub-http
 
+## 0.14.0
+
+### Breaking changes
+
+- Start with a new database. Databases from 0.13 cannot be used, and there is no migration.
+- Requires Hono 5 as a peer dependency.
+- Topics that are not bound to a hub chain are refused without an `authorize` hook. Pass `authorize: () => true` to keep them open.
+
+### Changed
+
+- Request and session limits follow the larger payload limits of `@kumiai/hub-protocol`.
+
 ## 0.13.2
 
 ### Patch Changes
