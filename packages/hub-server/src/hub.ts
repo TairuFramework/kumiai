@@ -12,7 +12,7 @@ import type { VerifyTokenHook } from '@kokuin/capability'
 import type { CryptoOptions, Identity } from '@kokuin/token'
 import type { HubProtocol, HubStore, WakeRegistry, WakeSender } from '@kumiai/hub-protocol'
 import { hubProtocol } from '@kumiai/hub-protocol'
-import type { Now } from '@sozai/runtime'
+import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 import type { AuthorizeHook } from './authorize.js'
 import type { DiscoveryOptions } from './discovery.js'
@@ -44,6 +44,7 @@ type SubscriptionReapingStore = HubStore & {
 export type HubReplayOptions = Omit<ReplayOptions, 'enabled' | 'rejectStale'>
 
 export type CreateHubParams = CryptoOptions & {
+  runtime?: Runtime
   now?: Now
   monotonicNow?: Now
   transport: ServerTransportOf<HubProtocol>
@@ -77,12 +78,14 @@ export type HubInstance = {
 }
 
 export function createHub(params: CreateHubParams): HubInstance {
+  const runtime = params.runtime ?? createRuntime()
   const registry = new HubClientRegistry()
   const storeErrorReporter = createStoreErrorReporter(params.onStoreError)
   const policy = createTopicPolicy({
     serverDID: params.identity.id,
     store: params.store,
     registry,
+    runtime,
     now: params.now,
     authorize: params.authorize,
     discovery: params.discovery,
@@ -101,6 +104,7 @@ export function createHub(params: CreateHubParams): HubInstance {
   const handlers = createPolicyHandlers({
     policy,
     serverDID: params.identity.id,
+    runtime,
     now: params.now,
     monotonicNow: params.monotonicNow,
     registry,
