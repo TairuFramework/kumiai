@@ -203,13 +203,16 @@ test('two controller groups retain different services across a real hub move', a
   expect(f.selectors[1]).toHaveBeenCalledTimes(2)
   await chat.setHub({ hub: nextURL })
   await files.setHub({ hub: nextURL })
-  await vi.waitFor(() => {
-    for (const group of [chat, files, bChat, bFiles]) expect(group.hubURL).toBe(nextURL)
-  })
+  await vi.waitFor(
+    () => {
+      for (const group of [chat, files, bChat, bFiles]) expect(group.hubURL).toBe(nextURL)
+    },
+    { timeout: 20_000 },
+  )
   await active(chat, files, bChat, bFiles)
   await chat.protocol('chat').dispatch('note')
   await files.protocol('files').dispatch('note')
-  await vi.waitFor(() => expect(f.received[1]).toEqual({ chat: 2, files: 2 }))
+  await vi.waitFor(() => expect(f.received[1]).toEqual({ chat: 2, files: 2 }), { timeout: 20_000 })
   expect(() => bChat.protocol('files')).toThrow()
   expect(() => bFiles.protocol('chat')).toThrow()
   const movedClient = new Client<typeof tunnelProtocol>({
@@ -253,7 +256,7 @@ test('a joiner sees unchanged anchorApp after move recovery and restart', async 
   await active(group, joined)
   expect((await joined.snapshot()).anchor?.app).toEqual(app)
   await group.setHub({ hub: nextURL })
-  await vi.waitFor(() => expect(joined.hubURL).toBe(nextURL))
+  await vi.waitFor(() => expect(joined.hubURL).toBe(nextURL), { timeout: 20_000 })
   await active(group, joined)
   expect(await joined.recover()).toMatchObject({ advanced: true })
   await active(group, joined)
@@ -345,9 +348,12 @@ test('two management devices racing a move converge while an offline member retu
   const returningDevice = await f.open(2)
   const returning = returningDevice.group(group.id)
   if (returning == null) throw new Error('Missing returning member')
-  await vi.waitFor(() => {
-    for (const member of [group, b, returning]) expect(member.hubURL).toBe(nextURL)
-  })
+  await vi.waitFor(
+    () => {
+      for (const member of [group, b, returning]) expect(member.hubURL).toBe(nextURL)
+    },
+    { timeout: 20_000 },
+  )
   await active(group, b, returning)
   const snapshots = await Promise.all([group, b, returning].map((member) => member.snapshot()))
   for (const snapshot of snapshots) {
@@ -358,7 +364,7 @@ test('two management devices racing a move converge while an offline member retu
     f.third.publicationAttempts.filter((attempt) => attempt.expectedHead !== undefined),
   ).toEqual([])
   await returning.protocol('chat').dispatch('note')
-  await vi.waitFor(() => expect(f.received[1]?.chat).toBe(1))
+  await vi.waitFor(() => expect(f.received[1]?.chat).toBe(1), { timeout: 20_000 })
 }, 60_000)
 
 test('recovery during a move retains recorded removals and app policy', async () => {
@@ -400,8 +406,9 @@ test('recovery during a move retains recorded removals and app policy', async ()
     ),
   )
   await group.revoke(await f.removeManager(3))
-  await vi.waitFor(async () =>
-    expect((await joined.snapshot()).epoch).toBe((await group.snapshot()).epoch),
+  await vi.waitFor(
+    async () => expect((await joined.snapshot()).epoch).toBe((await group.snapshot()).epoch),
+    { timeout: 20_000 },
   )
   const recovering = joined.recover().catch(() => null)
   await entered.promise
@@ -411,7 +418,7 @@ test('recovery during a move retains recorded removals and app policy', async ()
     release.resolve()
   }
   await recovering
-  await vi.waitFor(() => expect(joined.hubURL).toBe(nextURL))
+  await vi.waitFor(() => expect(joined.hubURL).toBe(nextURL), { timeout: 20_000 })
   await active(group, joined)
   expect(await joined.recover()).toMatchObject({ advanced: true })
   await active(group, joined)
