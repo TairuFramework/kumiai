@@ -162,6 +162,7 @@ export class RegistryReceive<TScope> {
 
   async #drainReceives(groupID: string, entry: Entry<TScope>): Promise<void> {
     while (entry.receiverDirty > 0 && this.#params.core.entries.get(groupID) === entry) {
+      await this.#params.mutations.writesReleased(groupID)
       if (entry.writeGate != null) await entry.writeGate
       if (entry.intent != null) await entry.intent.settled
       if (this.#params.core.entries.get(groupID) !== entry) return

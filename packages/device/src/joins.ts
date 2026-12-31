@@ -191,106 +191,111 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         })
       }
       const install = () =>
-        registry.withTransaction(storage.base, async (tx) => {
-          const { current, request: latest } = await inspect(tx)
-          if (latest?.status === 'consumed') {
-            if (current == null) throw new GroupForgottenError()
-            return current
-          }
-          if (BigInt(Math.floor(device.runtime.now() / 1000)) < info.notBefore)
-            throw new UnknownJoinError()
-          const store = await storage.device(tx)
-          if (
-            current != null &&
-            (current.anchored !== anchored || !equalBytes(anchor, current.anchor))
-          )
-            throw new AnchorMismatchError(body.groupID)
-          const consume = async () => {
-            if (
-              !(await store.joins.consume({
-                requestDigest,
-                inviteDigest,
+        registry.registry.holdGroupWrites({
+          groupID: body.groupID,
+          fn: () =>
+            registry.withTransaction(storage.base, async (tx) => {
+              const { current, request: latest } = await inspect(tx)
+              if (latest?.status === 'consumed') {
+                if (current == null) throw new GroupForgottenError()
+                return current
+              }
+              if (BigInt(Math.floor(device.runtime.now() / 1000)) < info.notBefore)
+                throw new UnknownJoinError()
+              const store = await storage.device(tx)
+              if (
+                current != null &&
+                (current.anchored !== anchored || !equalBytes(anchor, current.anchor))
+              )
+                throw new AnchorMismatchError(body.groupID)
+              const consume = async () => {
+                if (
+                  !(await store.joins.consume({
+                    requestDigest,
+                    inviteDigest,
+                    groupID: body.groupID,
+                    now: device.runtime.now(),
+                  }))
+                )
+                  throw new UnknownJoinError()
+              }
+              if (current != null) {
+                const handleStore = await storage.store(tx)
+                const row = await handleStore.get(body.groupID, { includeDeleted: true })
+                if (
+                  row != null &&
+                  group.epoch <= BigInt(row.deleted ? row.epoch : row.serialized.epoch)
+                ) {
+                  await consume()
+                  return current
+                }
+                if (anchored && current.hubStoreID !== body.hubStoreID)
+                  throw new HubStoreMismatchError(body.groupID)
+                const ports = await storage.group(tx, body.groupID)
+                const entry = await ports.commitJournal.get()
+                const receipts = current.receipts.filter((receipt) => receipt.kind !== 'renew')
+                if (
+                  entry != null &&
+                  entry.refused !== true &&
+                  entry.kind !== 'renew' &&
+                  !receipts.some((receipt) => receipt.publishID === entry.publishID)
+                ) {
+                  const receipt = createCommitReceipt({
+                    entry,
+                    outcome: 'lost',
+                    isCovered: current.installedPublishID === entry.publishID,
+                  })
+                  if (receipt != null) receipts.push(receipt)
+                }
+                await storage.clearMembership(tx, body.groupID)
+                const next: GroupRecord = {
+                  ...current,
+                  status: 'active',
+                  membership: current.membership + 1,
+                  installedPublishID: null,
+                  receipts,
+                  ...hub,
+                  hubChange: null,
+                }
+                if (!(await store.groups.replace(next)))
+                  throw new GroupRecordConflictError(body.groupID)
+                await registry.seed({
+                  groupID: body.groupID,
+                  handle: group,
+                  scope: tx,
+                  cause: 'rejoin',
+                  appData: body.appData,
+                })
+                await savePosition(tx)
+                await consume()
+                return (await store.groups.get(body.groupID)) ?? next
+              }
+              const record: GroupRecord = {
                 groupID: body.groupID,
-                now: device.runtime.now(),
-              }))
-            )
-              throw new UnknownJoinError()
-          }
-          if (current != null) {
-            const handleStore = await storage.store(tx)
-            const row = await handleStore.get(body.groupID, { includeDeleted: true })
-            if (
-              row != null &&
-              group.epoch <= BigInt(row.deleted ? row.epoch : row.serialized.epoch)
-            ) {
-              await consume()
-              return current
-            }
-            if (anchored && current.hubStoreID !== body.hubStoreID)
-              throw new HubStoreMismatchError(body.groupID)
-            const ports = await storage.group(tx, body.groupID)
-            const entry = await ports.commitJournal.get()
-            const receipts = current.receipts.filter((receipt) => receipt.kind !== 'renew')
-            if (
-              entry != null &&
-              entry.refused !== true &&
-              entry.kind !== 'renew' &&
-              !receipts.some((receipt) => receipt.publishID === entry.publishID)
-            ) {
-              const receipt = createCommitReceipt({
-                entry,
-                outcome: 'lost',
-                isCovered: current.installedPublishID === entry.publishID,
+                revision: 0,
+                status: 'active',
+                membership: 0,
+                anchored,
+                anchor,
+                hubStoreID: anchored ? body.hubStoreID : null,
+                ...hub,
+                hubChange: null,
+                installedPublishID: null,
+                receipts: [],
+              }
+              if (!(await store.groups.insert(record)))
+                throw new GroupRecordConflictError(body.groupID)
+              await registry.seed({
+                groupID: body.groupID,
+                handle: group,
+                scope: tx,
+                cause: 'join',
+                appData: body.appData,
               })
-              if (receipt != null) receipts.push(receipt)
-            }
-            await storage.clearMembership(tx, body.groupID)
-            const next: GroupRecord = {
-              ...current,
-              status: 'active',
-              membership: current.membership + 1,
-              installedPublishID: null,
-              receipts,
-              ...hub,
-              hubChange: null,
-            }
-            if (!(await store.groups.replace(next)))
-              throw new GroupRecordConflictError(body.groupID)
-            await registry.seed({
-              groupID: body.groupID,
-              handle: group,
-              scope: tx,
-              cause: 'rejoin',
-              appData: body.appData,
-            })
-            await savePosition(tx)
-            await consume()
-            return (await store.groups.get(body.groupID)) ?? next
-          }
-          const record: GroupRecord = {
-            groupID: body.groupID,
-            revision: 0,
-            status: 'active',
-            membership: 0,
-            anchored,
-            anchor,
-            hubStoreID: anchored ? body.hubStoreID : null,
-            ...hub,
-            hubChange: null,
-            installedPublishID: null,
-            receipts: [],
-          }
-          if (!(await store.groups.insert(record))) throw new GroupRecordConflictError(body.groupID)
-          await registry.seed({
-            groupID: body.groupID,
-            handle: group,
-            scope: tx,
-            cause: 'join',
-            appData: body.appData,
-          })
-          await savePosition(tx)
-          await consume()
-          return (await store.groups.get(body.groupID)) ?? record
+              await savePosition(tx)
+              await consume()
+              return (await store.groups.get(body.groupID)) ?? record
+            }),
         })
       const isNewer = async () => {
         if (initial.current == null) return true

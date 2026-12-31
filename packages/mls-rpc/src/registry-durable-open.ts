@@ -68,124 +68,132 @@ export class RegistryDurableOpen<TScope> {
     this.#openStaging.add(groupID)
     try {
       for (let attempt = 0; attempt < 8; attempt++) {
-        const captured = await this.#params.mutations.withLockedHandle({
-          groupID,
-          fn: async (entry) => {
-            if (entry.intent != null) throw new GroupHandleConflictError(groupID)
-            const handle = entry.handle as GroupHandle
-            const serialized = serializeGroupState(handle)
-            return {
-              result: {
-                entry,
-                serialized,
-                clone: handle.clone(),
-                expected: {
-                  epoch: entry.durableEpoch ?? serialized.epoch,
-                  stateVersion: entry.durableVersion,
-                },
-                mutations: entry.mutations,
-              },
-              persist: false,
-            }
-          },
-        })
-        let staged: { state: Uint8Array; record: PendingAppFrame } | undefined
-        let writeAttempted = false
-        let committed = false
-        let result: T
+        const endSave = await this.#params.mutations.beginBackgroundSave(groupID)
         try {
+          const captured = await this.#params.mutations.withLockedHandle({
+            groupID,
+            fn: async (entry) => {
+              if (entry.intent != null) throw new GroupHandleConflictError(groupID)
+              const handle = entry.handle as GroupHandle
+              const serialized = serializeGroupState(handle)
+              return {
+                result: {
+                  entry,
+                  serialized,
+                  clone: handle.clone(),
+                  expected: {
+                    epoch: entry.durableEpoch ?? serialized.epoch,
+                    stateVersion: entry.durableVersion,
+                  },
+                  mutations: entry.mutations,
+                },
+                persist: false,
+              }
+            },
+          })
+          let staged: { state: Uint8Array; record: PendingAppFrame } | undefined
+          let writeAttempted = false
+          let committed = false
+          let result: T
           try {
-            result = await fn(captured.clone, async (state, record) => {
-              staged = { state, record }
+            try {
+              result = await fn(captured.clone, async (state, record) => {
+                staged = { state, record }
+              })
+            } catch (error) {
+              try {
+                this.#onAppOpenFailure?.call(this.#params.facade, { groupID, error })
+              } catch {}
+              throw error
+            }
+            if (staged == null) return result
+            const store = await this.#params.core.scopes.store(this.#params.core.scopes.base)
+            this.throwIfUncertainOpen(groupID)
+            writeAttempted = true
+            const saved = await store.saveOpened({
+              groupID,
+              serialized: { ...captured.serialized, mlsState: staged.state },
+              stateVersion: captured.expected.stateVersion + 1,
+              expected: captured.expected,
+              record: staged.record,
+            })
+            if (!saved) throw new OpenCASConflictError()
+            committed = true
+          } catch (error) {
+            if (writeAttempted && !committed) {
+              if (
+                !(error instanceof OpenCASConflictError) &&
+                this.#params.core.entries.get(groupID) === captured.entry
+              ) {
+                captured.entry.uncertainOpen = {
+                  epoch: captured.expected.epoch,
+                  stateVersion: captured.expected.stateVersion + 1,
+                }
+                this.#params.receive.scheduleReceiveFlush(groupID, captured.entry)
+              }
+              let flushed = false
+              try {
+                endSave()
+                await this.#flushDirtyAfterOpen(groupID, captured.entry)
+                flushed = true
+              } catch (recoveryError) {
+                if (MLSErrors.isDirect(recoveryError, 'GROUP_STATE_MISMATCH')) throw recoveryError
+                if (error instanceof OpenCASConflictError) throw recoveryError
+                if (this.#params.core.entries.get(groupID) === captured.entry)
+                  this.#params.receive.scheduleReceiveFlush(groupID, captured.entry)
+              }
+              if (flushed && this.#params.core.entries.get(groupID) === captured.entry)
+                this.#params.facade.invalidate(groupID)
+              if (error instanceof OpenCASConflictError) continue
+            }
+            throw error
+          }
+          let published: boolean
+          try {
+            published = await this.#params.mutations.runLocked({
+              groupID,
+              entry: captured.entry,
+              fn: async () => {
+                if (
+                  this.#params.core.entries.get(groupID) === captured.entry &&
+                  captured.entry.mutations === captured.mutations
+                ) {
+                  return this.#params.snapshots.publishCommitted(groupID, {
+                    handle: captured.clone,
+                    version: {
+                      epoch: captured.serialized.epoch,
+                      stateVersion: captured.expected.stateVersion + 1,
+                    },
+                  })
+                }
+                return false
+              },
             })
           } catch (error) {
             try {
-              this.#onAppOpenFailure?.call(this.#params.facade, { groupID, error })
-            } catch {}
-            throw error
-          }
-          if (staged == null) return result
-          const store = await this.#params.core.scopes.store(this.#params.core.scopes.base)
-          this.throwIfUncertainOpen(groupID)
-          writeAttempted = true
-          const saved = await store.saveOpened({
-            groupID,
-            serialized: { ...captured.serialized, mlsState: staged.state },
-            stateVersion: captured.expected.stateVersion + 1,
-            expected: captured.expected,
-            record: staged.record,
-          })
-          if (!saved) throw new OpenCASConflictError()
-          committed = true
-        } catch (error) {
-          if (writeAttempted && !committed) {
-            if (
-              !(error instanceof OpenCASConflictError) &&
-              this.#params.core.entries.get(groupID) === captured.entry
-            ) {
-              captured.entry.uncertainOpen = {
-                epoch: captured.expected.epoch,
-                stateVersion: captured.expected.stateVersion + 1,
-              }
-              this.#params.receive.scheduleReceiveFlush(groupID, captured.entry)
-            }
-            let flushed = false
-            try {
+              endSave()
               await this.#flushDirtyAfterOpen(groupID, captured.entry)
-              flushed = true
             } catch (recoveryError) {
               if (MLSErrors.isDirect(recoveryError, 'GROUP_STATE_MISMATCH')) throw recoveryError
-              if (error instanceof OpenCASConflictError) throw recoveryError
+            } finally {
               if (this.#params.core.entries.get(groupID) === captured.entry)
-                this.#params.receive.scheduleReceiveFlush(groupID, captured.entry)
+                this.#params.facade.invalidate(groupID)
             }
-            if (flushed && this.#params.core.entries.get(groupID) === captured.entry)
-              this.#params.facade.invalidate(groupID)
-            if (error instanceof OpenCASConflictError) continue
+            throw error
           }
-          throw error
-        }
-        let published: boolean
-        try {
-          published = await this.#params.mutations.runLocked({
-            groupID,
-            entry: captured.entry,
-            fn: async () => {
-              if (
-                this.#params.core.entries.get(groupID) === captured.entry &&
-                captured.entry.mutations === captured.mutations
-              ) {
-                return this.#params.snapshots.publishCommitted(groupID, {
-                  handle: captured.clone,
-                  version: {
-                    epoch: captured.serialized.epoch,
-                    stateVersion: captured.expected.stateVersion + 1,
-                  },
-                })
-              }
-              return false
-            },
-          })
-        } catch (error) {
-          try {
-            await this.#flushDirtyAfterOpen(groupID, captured.entry)
-          } catch (recoveryError) {
-            if (MLSErrors.isDirect(recoveryError, 'GROUP_STATE_MISMATCH')) throw recoveryError
-          } finally {
-            if (this.#params.core.entries.get(groupID) === captured.entry)
-              this.#params.facade.invalidate(groupID)
+          if (!published) {
+            try {
+              endSave()
+              await this.#flushDirtyAfterOpen(groupID, captured.entry)
+            } finally {
+              if (this.#params.core.entries.get(groupID) === captured.entry)
+                this.#params.facade.invalidate(groupID)
+            }
           }
-          throw error
+          return result
+        } finally {
+          endSave()
         }
-        if (!published) {
-          try {
-            await this.#flushDirtyAfterOpen(groupID, captured.entry)
-          } finally {
-            if (this.#params.core.entries.get(groupID) === captured.entry)
-              this.#params.facade.invalidate(groupID)
-          }
-        }
-        return result
       }
       throw new GroupHandleConflictError(groupID)
     } finally {
@@ -245,50 +253,56 @@ export class RegistryDurableOpen<TScope> {
     }
     let release: (() => void) | undefined
     for (;;) {
-      const captured = await this.#params.mutations.runLocked({
-        groupID,
-        entry,
-        fn: async () => {
-          if (this.#params.core.entries.get(groupID) !== entry || entry.receiverDirty === 0)
-            return null
-          if (entry.writeGate != null) return { wait: entry.writeGate }
-          let finish: () => void = () => {}
-          entry.writeGate = new Promise<void>((resolve) => {
-            finish = resolve
-          })
-          release = () => {
-            entry.writeGate = null
-            finish()
-          }
-          return { serialized: serializeGroupState(entry.handle as GroupHandle) }
-        },
-      })
-      if (captured == null) return
-      if ('wait' in captured) {
-        await captured.wait
-        continue
-      }
+      const endSave = await this.#params.mutations.beginBackgroundSave(groupID)
       try {
-        const store = await this.#params.core.scopes.store(this.#params.core.scopes.base)
-        for (let attempt = 0; attempt < 8; attempt++) {
-          const row = await store.get(groupID)
-          if (row == null || row.deleted || storedEpoch(row) !== captured.serialized.epoch) return
-          const merged = this.#params.receive.mergeReceiveState({
-            groupID,
-            durable: row.serialized,
-            volatile: captured.serialized.mlsState,
-          })
-          const saved = await store.save({
-            groupID,
-            serialized: merged,
-            stateVersion: row.stateVersion + 1,
-            expected: { epoch: storedEpoch(row), stateVersion: row.stateVersion },
-          })
-          if (saved) return
+        const captured = await this.#params.mutations.runLocked({
+          groupID,
+          entry,
+          fn: async () => {
+            if (this.#params.core.entries.get(groupID) !== entry || entry.receiverDirty === 0)
+              return null
+            if (entry.writeGate != null) return { wait: entry.writeGate }
+            let finish: () => void = () => {}
+            entry.writeGate = new Promise<void>((resolve) => {
+              finish = resolve
+            })
+            release = () => {
+              entry.writeGate = null
+              finish()
+            }
+            return { serialized: serializeGroupState(entry.handle as GroupHandle) }
+          },
+        })
+        if (captured == null) return
+        if ('wait' in captured) {
+          endSave()
+          await captured.wait
+          continue
         }
-        throw new GroupHandleConflictError(groupID)
+        try {
+          const store = await this.#params.core.scopes.store(this.#params.core.scopes.base)
+          for (let attempt = 0; attempt < 8; attempt++) {
+            const row = await store.get(groupID)
+            if (row == null || row.deleted || storedEpoch(row) !== captured.serialized.epoch) return
+            const merged = this.#params.receive.mergeReceiveState({
+              groupID,
+              durable: row.serialized,
+              volatile: captured.serialized.mlsState,
+            })
+            const saved = await store.save({
+              groupID,
+              serialized: merged,
+              stateVersion: row.stateVersion + 1,
+              expected: { epoch: storedEpoch(row), stateVersion: row.stateVersion },
+            })
+            if (saved) return
+          }
+          throw new GroupHandleConflictError(groupID)
+        } finally {
+          release?.()
+        }
       } finally {
-        release?.()
+        endSave()
       }
     }
   }

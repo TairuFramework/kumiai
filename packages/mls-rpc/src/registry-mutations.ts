@@ -9,6 +9,7 @@ import { equalBytes } from '@sozai/bytes'
 
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { GroupStateVersion, StoredGroupState } from './group-state-store.js'
+import { PendingWork } from './pending-work.js'
 import type { RegistryCore } from './registry-core.js'
 import type { RegistryDurableOpen } from './registry-durable-open.js'
 import type { RegistryLifecycle } from './registry-lifecycle.js'
@@ -21,6 +22,7 @@ import {
   GroupHandleConflictError,
   GroupHandleLockedError,
   GroupStateUncertainError,
+  type HoldGroupWritesParams,
   MissingGroupMLSStateError,
   prepareRestoredHandle,
   type RunLockedParams,
@@ -45,6 +47,8 @@ export type RegistryMutationsParams<TScope> = {
 
 export class RegistryMutations<TScope> {
   #params: RegistryMutationsParams<TScope>
+  #holds = new PendingWork()
+  #saves = new PendingWork()
 
   constructor(params: RegistryMutationsParams<TScope>) {
     this.#params = params
@@ -85,9 +89,32 @@ export class RegistryMutations<TScope> {
     options,
   }: WithHandleReplacingInTransactionParams<T, TScope>): Promise<T> {
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
-    return this.#params.core.scopes.withTransaction(scope, (tx) =>
-      this.durableMutation({ groupID, scope: tx, fn, options }),
-    )
+    const run = () =>
+      this.#params.core.scopes.withTransaction(scope, (tx) =>
+        this.durableMutation({ groupID, scope: tx, fn, options }),
+      )
+    return this.#params.core.scopes.isTransactionBound(scope)
+      ? run()
+      : this.holdGroupWrites({ groupID, fn: run })
+  }
+
+  async holdGroupWrites<T>({ groupID, fn }: HoldGroupWritesParams<T>): Promise<T> {
+    const release = this.#holds.add(groupID)
+    try {
+      await this.#saves.settled(groupID)
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+
+  async writesReleased(groupID: string): Promise<void> {
+    while (this.#holds.has(groupID)) await this.#holds.settled(groupID)
+  }
+
+  async beginBackgroundSave(groupID: string): Promise<() => void> {
+    while (this.#holds.has(groupID)) await this.#holds.settled(groupID)
+    return this.#saves.add(groupID)
   }
 
   async durableMutation<T>({
@@ -455,161 +482,167 @@ export class RegistryMutations<TScope> {
       const generation = this.#params.core.generation(groupID)
       if (entry.handle == null)
         await this.#params.lifecycle.restoreShared({ scope, groupID, generation })
-      const outcome = await this.runLocked({
-        groupID,
-        entry,
-        fn: async () => {
-          this.#params.durableOpen.throwIfUncertainOpen(groupID)
-          if (
-            this.#params.core.generation(groupID) !== generation ||
-            this.#params.core.entries.get(groupID) !== entry
-          ) {
-            return { retry: true as const }
-          }
-          if (scope === this.#params.core.scopes.base && entry.writeGate != null) {
-            return { wait: entry.writeGate }
-          }
-          if (entry.handle == null) return { retry: true as const }
-          const { result, persist } = await fn(entry, scope)
-          const snapshot = entry.handle as GroupHandle
-          return {
-            result,
-            snapshot,
-            serialized: persist ? serializeGroupState(snapshot) : null,
-            expected: {
-              epoch: entry.durableEpoch ?? Number(snapshot.epoch),
-              stateVersion: entry.durableVersion,
-            },
-          }
-        },
-      })
-      if ('wait' in outcome) {
-        await outcome.wait
-        continue
-      }
-      if ('retry' in outcome) {
-        if (this.#params.core.runtime.monotonicNow() >= deadline) {
-          throw new GroupHandleLockedError(
-            `Group ${groupID} handle could not be held after repeated invalidation`,
-          )
-        }
-        continue
-      }
-      if (outcome.serialized != null) {
-        const serialized = outcome.serialized
-        try {
-          this.#params.durableOpen.throwIfUncertainOpen(groupID)
-          let version: number
-          let merged: SerializedGroupState | undefined
-          let senderHWM: number | undefined
-          try {
-            version = await this.#params.lifecycle.persist({
-              scope,
-              groupID,
-              serialized,
-              stateVersion: outcome.expected.stateVersion + 1,
-              expected: outcome.expected,
-            })
-          } catch (error) {
-            if (!keepOnPersistError || !(error instanceof GroupHandleConflictError)) throw error
-            const store = await this.#params.core.scopes.store(scope)
-            let savedVersion: number | undefined
-            let attempts = 0
-            for (; attempts < 8; attempts++) {
-              const row = await store.get(groupID)
-              if (row == null || row.deleted || storedEpoch(row) !== serialized.epoch) {
-                if (
-                  this.#params.core.entries.get(groupID) === entry &&
-                  !this.#params.durableOpen.openStaging.has(groupID)
-                ) {
-                  this.#params.facade.invalidate(groupID)
-                }
-                throw error
-              }
-              merged = this.#params.receive.mergeReceiveState({
-                groupID,
-                durable: row.serialized,
-                volatile: serialized.mlsState,
-              })
-              const saved = await store.save({
-                groupID,
-                serialized: merged,
-                stateVersion: row.stateVersion + 1,
-                expected: { epoch: storedEpoch(row), stateVersion: row.stateVersion },
-              })
-              if (saved) {
-                savedVersion = row.stateVersion + 1
-                senderHWM = row.senderGenerationHWM
-                break
-              }
+      const endSave = keepOnPersistError ? await this.beginBackgroundSave(groupID) : undefined
+      try {
+        const outcome = await this.runLocked({
+          groupID,
+          entry,
+          fn: async () => {
+            this.#params.durableOpen.throwIfUncertainOpen(groupID)
+            if (
+              this.#params.core.generation(groupID) !== generation ||
+              this.#params.core.entries.get(groupID) !== entry
+            ) {
+              return { retry: true as const }
             }
-            if (savedVersion == null) throw error
-            this.#params.core.logger.info('persist: merged superseded receiver MLS state', {
-              groupID,
-              attempts: attempts + 1,
-            })
-            version = savedVersion
-          }
-          const written = { epoch: serialized.epoch, stateVersion: version }
-          if (merged == null) {
-            if (this.#params.core.entries.get(groupID) !== entry) {
-              this.#dropSupersededEntry(groupID, written)
-            } else if (entry.handle === outcome.snapshot) {
-              this.#params.snapshots.publishCommitted(groupID, {
-                handle: outcome.snapshot,
-                version: written,
-              })
+            if (scope === this.#params.core.scopes.base && entry.writeGate != null) {
+              return { wait: entry.writeGate }
             }
-          } else {
-            await this.runLocked({
-              groupID,
-              entry,
-              fn: async () => {
-                if (this.#params.core.entries.get(groupID) !== entry) {
-                  this.#dropSupersededEntry(groupID, written)
-                  return
-                }
-                const current = entry.handle
-                if (current == null) return
-                if (entry.durableEpoch !== serialized.epoch || entry.durableVersion > version)
-                  return
-                const live = this.#params.receive.mergeReceiveState({
-                  groupID,
-                  durable: merged,
-                  volatile: serializeGroupState(current).mlsState,
-                })
-                const handle = await restoreGroupState({
-                  resolveControllerChain: this.#params.core.resolverFor(scope),
-                  serialized: live,
-                  yield: !this.#params.core.scopes.isTransactionBound(scope),
-                  crypto: this.#params.core.crypto,
-                })
-                await prepareRestoredHandle(
-                  handle,
-                  this.#params.senderLease.restoredSenderTarget({
-                    groupID,
-                    epoch: live.epoch,
-                    hwm: senderHWM ?? 0,
-                  }),
-                )
-                const baseResolver = this.#params.core.resolverFor(this.#params.core.scopes.base)
-                if (baseResolver != null) handle.setControllerChainResolver(baseResolver)
-                entry.handle = handle
-                this.#params.snapshots.publishCommitted(groupID, {
-                  handle,
-                  version: written,
-                  senderHWM,
-                })
+            if (entry.handle == null) return { retry: true as const }
+            const { result, persist } = await fn(entry, scope)
+            const snapshot = entry.handle as GroupHandle
+            return {
+              result,
+              snapshot,
+              serialized: persist ? serializeGroupState(snapshot) : null,
+              expected: {
+                epoch: entry.durableEpoch ?? Number(snapshot.epoch),
+                stateVersion: entry.durableVersion,
               },
-            })
-          }
-        } catch (error) {
-          if (!keepOnPersistError && !(error instanceof GroupStateUncertainError))
-            this.#params.facade.invalidate(groupID)
-          throw error
+            }
+          },
+        })
+        if ('wait' in outcome) {
+          endSave?.()
+          await outcome.wait
+          continue
         }
+        if ('retry' in outcome) {
+          if (this.#params.core.runtime.monotonicNow() >= deadline) {
+            throw new GroupHandleLockedError(
+              `Group ${groupID} handle could not be held after repeated invalidation`,
+            )
+          }
+          continue
+        }
+        if (outcome.serialized != null) {
+          const serialized = outcome.serialized
+          try {
+            this.#params.durableOpen.throwIfUncertainOpen(groupID)
+            let version: number
+            let merged: SerializedGroupState | undefined
+            let senderHWM: number | undefined
+            try {
+              version = await this.#params.lifecycle.persist({
+                scope,
+                groupID,
+                serialized,
+                stateVersion: outcome.expected.stateVersion + 1,
+                expected: outcome.expected,
+              })
+            } catch (error) {
+              if (!keepOnPersistError || !(error instanceof GroupHandleConflictError)) throw error
+              const store = await this.#params.core.scopes.store(scope)
+              let savedVersion: number | undefined
+              let attempts = 0
+              for (; attempts < 8; attempts++) {
+                const row = await store.get(groupID)
+                if (row == null || row.deleted || storedEpoch(row) !== serialized.epoch) {
+                  if (
+                    this.#params.core.entries.get(groupID) === entry &&
+                    !this.#params.durableOpen.openStaging.has(groupID)
+                  ) {
+                    this.#params.facade.invalidate(groupID)
+                  }
+                  throw error
+                }
+                merged = this.#params.receive.mergeReceiveState({
+                  groupID,
+                  durable: row.serialized,
+                  volatile: serialized.mlsState,
+                })
+                const saved = await store.save({
+                  groupID,
+                  serialized: merged,
+                  stateVersion: row.stateVersion + 1,
+                  expected: { epoch: storedEpoch(row), stateVersion: row.stateVersion },
+                })
+                if (saved) {
+                  savedVersion = row.stateVersion + 1
+                  senderHWM = row.senderGenerationHWM
+                  break
+                }
+              }
+              if (savedVersion == null) throw error
+              this.#params.core.logger.info('persist: merged superseded receiver MLS state', {
+                groupID,
+                attempts: attempts + 1,
+              })
+              version = savedVersion
+            }
+            const written = { epoch: serialized.epoch, stateVersion: version }
+            if (merged == null) {
+              if (this.#params.core.entries.get(groupID) !== entry) {
+                this.#dropSupersededEntry(groupID, written)
+              } else if (entry.handle === outcome.snapshot) {
+                this.#params.snapshots.publishCommitted(groupID, {
+                  handle: outcome.snapshot,
+                  version: written,
+                })
+              }
+            } else {
+              await this.runLocked({
+                groupID,
+                entry,
+                fn: async () => {
+                  if (this.#params.core.entries.get(groupID) !== entry) {
+                    this.#dropSupersededEntry(groupID, written)
+                    return
+                  }
+                  const current = entry.handle
+                  if (current == null) return
+                  if (entry.durableEpoch !== serialized.epoch || entry.durableVersion > version)
+                    return
+                  const live = this.#params.receive.mergeReceiveState({
+                    groupID,
+                    durable: merged,
+                    volatile: serializeGroupState(current).mlsState,
+                  })
+                  const handle = await restoreGroupState({
+                    resolveControllerChain: this.#params.core.resolverFor(scope),
+                    serialized: live,
+                    yield: !this.#params.core.scopes.isTransactionBound(scope),
+                    crypto: this.#params.core.crypto,
+                  })
+                  await prepareRestoredHandle(
+                    handle,
+                    this.#params.senderLease.restoredSenderTarget({
+                      groupID,
+                      epoch: live.epoch,
+                      hwm: senderHWM ?? 0,
+                    }),
+                  )
+                  const baseResolver = this.#params.core.resolverFor(this.#params.core.scopes.base)
+                  if (baseResolver != null) handle.setControllerChainResolver(baseResolver)
+                  entry.handle = handle
+                  this.#params.snapshots.publishCommitted(groupID, {
+                    handle,
+                    version: written,
+                    senderHWM,
+                  })
+                },
+              })
+            }
+          } catch (error) {
+            if (!keepOnPersistError && !(error instanceof GroupStateUncertainError))
+              this.#params.facade.invalidate(groupID)
+            throw error
+          }
+        }
+        return outcome.result
+      } finally {
+        endSave?.()
       }
-      return outcome.result
     }
   }
 

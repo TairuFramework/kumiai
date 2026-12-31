@@ -17,6 +17,7 @@ import {
   type EncryptMessageParams,
   type EpochChangeListener,
   type GroupHandleRegistryParams,
+  type HoldGroupWritesParams,
   type IsPersistedEpochParams,
   MissingGroupMLSStateError,
   MUTEX_ACQUIRE_TIMEOUT_MS,
@@ -47,6 +48,7 @@ export {
   type GroupHandleRegistryParams,
   GroupStateUncertainError,
   type HandleCallOptions,
+  type HoldGroupWritesParams,
   type InTransactionMutation,
   type IsPersistedEpochParams,
   MissingGroupMLSStateError,
@@ -365,6 +367,10 @@ export class GroupHandleRegistry<TScope> {
     params: WithHandleReplacingInTransactionParams<T, TScope>,
   ): Promise<T> {
     return this.#mutations.withHandleReplacingInTransaction(params)
+  }
+
+  holdGroupWrites<T>(params: HoldGroupWritesParams<T>): Promise<T> {
+    return this.#mutations.holdGroupWrites(params)
   }
 
   groupEpoch(groupID: string): number | null {

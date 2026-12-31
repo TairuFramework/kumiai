@@ -1514,3 +1514,187 @@ test('a reload during an open transaction still publishes what it commits', asyn
   expect(changes).toEqual([before + 1])
   expect(await registry.readHandle({ groupID: s.groupID, fn: epoch })).toBe(before + 1)
 })
+
+test.each(['before the transaction', 'before its first read ends'] as const)(
+  'a transactional commit succeeds when a receive flush starts %s',
+  async (start) => {
+    const s = await setup()
+    const registry = s.alice.registry
+    await s.aliceCrypto.unwrap({ bytes: await s.bobCrypto.wrap({ bytes }) })
+    const commit = await buildRealCommit(s.group.real)
+    const before = (await s.stored()).serialized.epoch
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const unhook = s.alice.store.intercept('save', (next, scope) => async (params) => {
+      if (scope === s.scopes.base) {
+        started.resolve()
+        await release.promise
+      }
+      return next(params)
+    })
+    let flushing: Promise<void> | undefined
+    if (start === 'before the transaction') {
+      flushing = registry.flushReceives(s.groupID)
+      await started.promise
+    }
+    const unread = s.alice.store.intercept('get', (next, scope) => async (...args) => {
+      const row = await next(...args)
+      if (scope !== s.scopes.base && flushing == null) {
+        release.resolve()
+        flushing = registry.flushReceives(s.groupID)
+        await Promise.race([flushing, new Promise((resolve) => setTimeout(resolve, 20))])
+      }
+      return row
+    })
+    const mutating = registry.withHandleReplacingInTransaction({
+      groupID: s.groupID,
+      scope: s.scopes.base,
+      fn: async ({ handle }) => {
+        release.resolve()
+        if (start === 'before the transaction') await flushing
+        await handle.processMessage({ message: commit })
+        return { result: undefined, updated: handle }
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    release.resolve()
+    await expect(mutating).resolves.toBeUndefined()
+    await flushing
+    unhook()
+    unread()
+    expect((await s.stored()).serialized.epoch).toBe(before + 1)
+    expect(await registry.readHandle({ groupID: s.groupID, fn: epoch })).toBe(before + 1)
+  },
+)
+
+test('a transactional commit succeeds while an opened message is being saved', async () => {
+  const s = await setup()
+  const registry = s.alice.registry
+  const crypto = createRegistryGroupCrypto({
+    registry,
+    groupID: s.groupID,
+    initialEpoch: 2,
+    runtime,
+    pending: {
+      scope: s.scopes.base,
+      list: () => s.store.listOpened(s.groupID),
+      complete: (id) => s.store.completeOpened(s.groupID, id),
+    },
+  })
+  const frame = await s.bobCrypto.wrap({ bytes })
+  const commit = await buildRealCommit(s.group.real)
+  const before = (await s.stored()).serialized.epoch
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const unhook = s.alice.store.intercept('saveOpened', (next) => async (params) => {
+    started.resolve()
+    await release.promise
+    return next(params)
+  })
+  const opening = crypto.unwrap({
+    bytes: frame,
+    frame: { id: 'one', topicID: 'topic', protocol: 'test/log', segment: 1, position: '1' },
+  })
+  await started.promise
+  const mutating = registry.withHandleReplacingInTransaction({
+    groupID: s.groupID,
+    scope: s.scopes.base,
+    fn: async ({ handle }) => {
+      release.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await handle.processMessage({ message: commit })
+      return { result: undefined, updated: handle }
+    },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  release.resolve()
+  await expect(mutating).resolves.toBeUndefined()
+  expect((await opening).payload).toEqual(bytes)
+  unhook()
+  expect((await s.stored()).serialized.epoch).toBe(before + 1)
+  expect(await s.store.listOpened(s.groupID)).toHaveLength(1)
+})
+
+test('a receive flush that waits for the handle ends before a transactional commit starts', async () => {
+  const s = await setup()
+  const registry = s.alice.registry
+  await s.aliceCrypto.unwrap({ bytes: await s.bobCrypto.wrap({ bytes }) })
+  const commit = await buildRealCommit(s.group.real)
+  const before = (await s.stored()).serialized.epoch
+  const reading = Promise.withResolvers<void>()
+  const read = Promise.withResolvers<void>()
+  const reader = registry.readHandle({
+    groupID: s.groupID,
+    fn: async () => {
+      reading.resolve()
+      await read.promise
+    },
+  })
+  await reading.promise
+  const flushing = registry.flushReceives(s.groupID)
+  const mutating = registry.withHandleReplacingInTransaction({
+    groupID: s.groupID,
+    scope: s.scopes.base,
+    fn: async ({ handle }) => {
+      await handle.processMessage({ message: commit })
+      return { result: undefined, updated: handle }
+    },
+  })
+  read.resolve()
+  await reader
+  await expect(mutating).resolves.toBeUndefined()
+  await expect(flushing).resolves.toBeUndefined()
+  expect((await s.stored()).serialized.epoch).toBe(before + 1)
+})
+
+test('a delete succeeds while a receive flush is being saved', async () => {
+  const s = await setup()
+  const registry = s.alice.registry
+  await s.aliceCrypto.unwrap({ bytes: await s.bobCrypto.wrap({ bytes }) })
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const unhook = s.alice.store.intercept('save', (next) => async (params) => {
+    started.resolve()
+    await release.promise
+    return next(params)
+  })
+  const unread = s.alice.store.intercept('get', (next, scope) => async (...args) => {
+    const row = await next(...args)
+    if (scope !== s.scopes.base) {
+      release.resolve()
+      await flushing
+    }
+    return row
+  })
+  const flushing = registry.flushReceives(s.groupID).catch(() => {})
+  await started.promise
+  const deleting = registry.deleteHandle({ groupID: s.groupID, scope: s.scopes.base })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  release.resolve()
+  await expect(deleting).resolves.toBeUndefined()
+  unhook()
+  unread()
+  expect((await s.store.get(s.groupID, { includeDeleted: true }))?.deleted).toBe(true)
+})
+
+test('held saves continue after the held function throws', async () => {
+  const s = await setup()
+  const registry = s.alice.registry
+  await s.aliceCrypto.unwrap({ bytes: await s.bobCrypto.wrap({ bytes }) })
+  const before = await s.stored()
+  const failure = new Error('held')
+  let flushing: Promise<void> | undefined
+  await expect(
+    registry.holdGroupWrites({
+      groupID: s.groupID,
+      fn: async () => {
+        flushing = registry.flushReceives(s.groupID)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect((await s.stored()).stateVersion).toBe(before.stateVersion)
+        throw failure
+      },
+    }),
+  ).rejects.toBe(failure)
+  await flushing
+  expect((await s.stored()).stateVersion).toBe(before.stateVersion + 1)
+})
