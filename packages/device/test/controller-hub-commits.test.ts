@@ -29,7 +29,7 @@ for (const method of ['ledger', 'custom', 'custom-true', 'remove', 'invite'] as 
       const runtime = createRuntime()
       const registry = createDeviceGroupRegistry({ storage, runtime })
       const notices: Array<DeviceCommitNotice> = []
-      const admitCommit = vi.fn(async () => {})
+      const admitCommit = vi.fn(async (_ledgerTokens: Array<string>) => {})
       const open = () =>
         createDeviceGroupCommits({
           device: {
@@ -39,7 +39,7 @@ for (const method of ['ledger', 'custom', 'custom-true', 'remove', 'invite'] as 
             protocols: {},
             handlers: () => ({}),
             hooks: {
-              admitCommit,
+              admitCommit: (_tx, { ledgerTokens }) => admitCommit(ledgerTokens),
               commitLost: async (tx, notice) => {
                 storage.onCommit(tx, () => notices.push(notice))
               },
@@ -173,7 +173,7 @@ for (const method of ['ledger', 'custom', 'custom-true', 'remove', 'invite'] as 
         expect(settlePeer.commit).not.toHaveBeenCalled()
       }
       if (method !== 'ledger') expect(input.build).toHaveBeenCalledOnce()
-      expect(admitCommit).toHaveBeenCalledOnce()
+      expect(admitCommit).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(tokens))
       expect(peer.commit).toHaveBeenCalledOnce()
       expect(notices).toMatchObject(
         path === 'restart' || path === 'recovery'

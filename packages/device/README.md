@@ -86,6 +86,7 @@ A refused commit may be a new attempt for a lost one, because the device commits
 Each notice stands for one lost commit. If one refusal ends two of them, `commitLost` runs once for each, with different publish IDs.
 A commit that the hub already has is installed without asking.
 A refused commit whose publication was already under way can still reach the hub. The device keeps it until another commit of the same epoch is installed. If it does arrive, the device applies it although `commitLost` was reported, and `stateChanged` carries its `publishID` with cause `ownCommit`.
+Its notice lists in `ledgerTokens` all ledger entries that the commit adds, also those that the device signs itself, for example for `setHub` or `leave`, and those it commits again after a loss. An app can decide by entry type.
 `admitCommit` receives the only copy of the encoded invite that survives a crash.
 The app must store it durably and send it only after the commit is installed.
 A commit that has to be rebuilt is admitted again under a new publish ID, which replaces the earlier one without a notice. A stored commit that is asked about again keeps its publish ID.
