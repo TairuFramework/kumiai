@@ -1,4 +1,5 @@
 import { createControllerIdentity, keyTarget } from '@kokuin/controller'
+import { decodePeer4, encodePublicKey } from '@kokuin/token'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
@@ -7,6 +8,7 @@ import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential } from '../src/engine/credential.js'
 import {
   commitInvite,
+  commitLedgerEntries,
   createInvite,
   createKeyPackageBundle,
   exportGroupInfo,
@@ -15,11 +17,18 @@ import {
   publishControllerLog,
   renewLeaf,
   revokeWithProof,
+  signLedgerEntry,
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { validateWelcomeTree } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
-import { fixtureLookup, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
+import {
+  bindingTokens,
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureToken,
+} from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { identityForGroup } from './fixtures/device.js'
@@ -29,12 +38,13 @@ import {
   controllerID,
   inception,
   pipelineGroup,
+  rawAdd,
   timedBinding,
 } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.restoreAllMocks())
 
-async function fixture(deny = true) {
+async function fixture(deny: boolean | string = true) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const old = await createControllerIdentity({
     seed: controllerSeed,
@@ -55,7 +65,7 @@ async function fixture(deny = true) {
     profile: 0,
     did: controllerID,
     chain: beforeDenied.chain,
-    deny: deny ? [keyTarget(key)] : [],
+    deny: deny ? [keyTarget(typeof deny === 'string' ? deny : key)] : [],
   })
   const log = asControllerLog([...beforeDenied.chain, rotation])
   const registry = await registryForLog({
@@ -146,9 +156,9 @@ test.each(['holder', 'parent'] as const)(
   },
 )
 
-async function recordedGroup() {
-  const f = await fixture()
-  const { group, identity } = await pipelineGroup()
+async function recordedGroup(key?: string) {
+  const f = await fixture(key)
+  const { group, identity, tokens } = await pipelineGroup()
   const bundle = await createKeyPackageBundle(
     fixtureOptions({ now: Date.now, identity: f.device, controller: f.binding }),
   )
@@ -189,11 +199,11 @@ async function recordedGroup() {
     message: published.commitMessage,
     resolveCarriedTokens: async () => published.carriedTokens,
   })
-  return { ...f, identity, bodies, group: published.newGroup, joined: joined.group }
+  return { ...f, identity, tokens, bodies, group: published.newGroup, joined: joined.group }
 }
 
-test('a group that already holds such a leaf still commits', async () => {
-  const f = await recordedGroup()
+async function commitWithRetainedLeaf(key?: string) {
+  const f = await recordedGroup(key)
   const renewed = await renewLeaf(
     fixtureOptions({
       identity: identityForGroup(f.group),
@@ -213,6 +223,39 @@ test('a group that already holds such a leaf still commits', async () => {
     resolveCarriedTokens: async () => renewed.carriedTokens,
   })
   expect(f.joined.listMembers()).toHaveLength(2)
+}
+
+test('a group that already holds such a leaf still commits', () => commitWithRetainedLeaf())
+
+test('another member can commit while a retained leaf has a denied key', async () => {
+  await commitWithRetainedLeaf(await writeKeyOf(62))
+})
+
+test('a retained leaf with a denied key can commit', async () => {
+  const f = await recordedGroup(await writeKeyOf(62))
+  const { groupID } = f.group
+  const token = await signLedgerEntry({
+    identity: f.device,
+    entry: { type: 'app.value', groupID, subject: f.device.id, value: 'retained' },
+  })
+  const committed = await commitLedgerEntries({
+    group: f.joined,
+    identity: f.device,
+    tokens: [token],
+  })
+  f.tokens.set(ledgerEntryDigest(token), token)
+  await f.group.processMessage({
+    message: committed.commitMessage,
+    resolveCarriedTokens: async () => committed.carriedTokens,
+  })
+  expect(f.group.epoch).toBe(committed.newGroup.epoch)
+  expect(f.group.ledgerTokens).toContain(token)
+  expect(f.group.listMembers()).toHaveLength(2)
+})
+
+test('Welcome receiver validation checks its own document against recorded key targets', async () => {
+  const f = await recordedGroup(await writeKeyOf(62))
+  await expect(validateWelcomeTree(f.joined)).rejects.toMatchObject(deniedLeaf)
 })
 
 test('Welcome receiver validation refuses its own leaf when the recorded log denies its grant key', async () => {
@@ -242,8 +285,8 @@ test('external rejoin refuses its own grant signed by a denied controller key', 
   ).rejects.toMatchObject({ name: 'LeafBindingError', detail: 'denied-issuer' })
 })
 
-test('a new device joins by Welcome while such a leaf is in the group', async () => {
-  const f = await recordedGroup()
+async function welcomeWithRetainedLeaf(key?: string) {
+  const f = await recordedGroup(key)
   const newcomer = await agent(63)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
@@ -277,6 +320,13 @@ test('a new device joins by Welcome while such a leaf is in the group', async ()
     keyPackageBundle: bundle,
   })
   expect(group.listMembers()).toHaveLength(3)
+}
+
+test('a new device joins by Welcome while such a leaf is in the group', () =>
+  welcomeWithRetainedLeaf())
+
+test('Welcome preserves an existing leaf with a denied key', async () => {
+  await welcomeWithRetainedLeaf(await writeKeyOf(62))
 })
 
 test('revoking the device removes such a leaf', async () => {
@@ -312,4 +362,124 @@ test('such a leaf cannot renew its credential with a grant signed by the denied 
       }),
     ),
   ).rejects.toMatchObject({ detail: 'denied-issuer' })
+})
+
+const deniedLeaf = { name: 'LeafBindingError', detail: 'denied-id' }
+
+async function writeKeyOf(seed: number) {
+  const device = await agent(seed)
+  return encodePublicKey({ publicKey: device.writeKey.publicKey, alg: 'EdDSA' })
+}
+
+test('each verification method of a peer document counts at admission', async () => {
+  const device = await agent(62)
+  const { doc } = decodePeer4({ longForm: device.longForm })
+  expect(doc.verificationMethod.length).toBeGreaterThan(1)
+  for (const method of doc.verificationMethod) {
+    const f = await fixture(method.publicKeyMultibase)
+    await expect(f.verify()).rejects.toMatchObject(deniedLeaf)
+    await expect(f.verify({ stage: 'structural' })).resolves.toBeUndefined()
+    await expect(f.verify({ keep: true })).resolves.toBeUndefined()
+  }
+})
+
+test('a recorded target for another key permits admission', async () => {
+  const f = await fixture(await writeKeyOf(63))
+  await expect(f.verify()).resolves.toBeUndefined()
+})
+
+async function inviteFixture() {
+  const f = await recordedGroup(await writeKeyOf(63))
+  const identity = await agent(63)
+  const binding = await timedBinding({ identity, prefix: f.log.chain, iat: 120, exp: 220 })
+  return { ...f, recipient: identity, recipientBinding: binding }
+}
+
+test('the inviter checks the leaf document against recorded key targets', async () => {
+  const { group, identity, recipient, recipientBinding } = await inviteFixture()
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: recipient, controller: recipientBinding }),
+  )
+  const { invite } = await createInvite({ group, identity, recipientDID: recipient.id })
+  await expect(
+    commitInvite({ group, identity, now: Date.now, invite, keyPackage: bundle.publicPackage }),
+  ).rejects.toMatchObject(deniedLeaf)
+})
+
+test('a receiving member checks the added leaf against recorded key targets', async () => {
+  const { group, joined, recipient, recipientBinding } = await inviteFixture()
+  const { message } = await rawAdd({ group, identity: recipient, binding: recipientBinding })
+  await expect(
+    joined.processMessage({
+      message,
+      resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+    }),
+  ).rejects.toMatchObject({ name: 'CommitRejectedError', detail: 'invalid', cause: deniedLeaf })
+})
+
+test('external rejoin checks the leaf document against recorded key targets', async () => {
+  const f = await recordedGroup(await writeKeyOf(62))
+  const { groupInfo } = await exportGroupInfo({ group: f.group })
+  await expect(
+    joinGroupExternal({
+      now: Date.now,
+      identity: f.device,
+      groupInfo,
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: bindingTokens(f.binding),
+      },
+      credential: { id: f.device.id, groupID: f.group.groupID },
+      resync: true,
+      ledgerEntries: f.group.ledgerTokens,
+      controller: f.binding,
+    }),
+  ).rejects.toMatchObject(deniedLeaf)
+})
+
+test('renewal checks the leaf document against recorded key targets', async () => {
+  const f = await recordedGroup(await writeKeyOf(62))
+  const binding = await timedBinding({
+    identity: f.device,
+    prefix: f.log.chain,
+    iat: 120,
+    exp: 220,
+  })
+  await expect(
+    renewLeaf(fixtureOptions({ identity: f.device, group: f.joined, now: Date.now, binding })),
+  ).rejects.toMatchObject(deniedLeaf)
+})
+
+test('renewal uses the controller log recorded in the same commit', async () => {
+  const f = await fixture(await writeKeyOf(41))
+  const { group, identity } = await pipelineGroup()
+  const binding = await timedBinding({ identity, prefix: f.log.chain, iat: 120, exp: 220 })
+  await expect(
+    renewLeaf(
+      fixtureOptions({
+        identity,
+        group,
+        now: Date.now,
+        binding,
+        controllerLog: f.log,
+      }),
+    ),
+  ).rejects.toMatchObject(deniedLeaf)
+})
+
+test('an invite uses the controller log recorded in the same commit', async () => {
+  const f = await fixture(await writeKeyOf(62))
+  const { group, identity } = await pipelineGroup()
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: f.device, controller: f.binding }),
+  )
+  const { invite } = await createInvite({
+    group,
+    identity,
+    recipientDID: f.device.id,
+    controllerLog: f.log,
+  })
+  await expect(
+    commitInvite({ group, identity, now: Date.now, invite, keyPackage: bundle.publicPackage }),
+  ).rejects.toMatchObject(deniedLeaf)
 })

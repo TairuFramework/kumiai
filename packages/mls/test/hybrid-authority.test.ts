@@ -313,9 +313,10 @@ test.each(['write', 'kem', 'authority'] as const)(
             resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
             judging: () => ({ registry, stage: 'full', mode }),
+            mayKeepDeniedIssuer: () => mode === 'retain',
           },
         }),
-      ).rejects.toMatchObject({ detail: 'member-removed' })
+      ).rejects.toMatchObject({ detail: mode === 'admit' ? 'denied-id' : 'member-removed' })
     }
   },
 )

@@ -32,6 +32,8 @@ export {
   compareSnapshots,
   type GroupSnapshot,
   type SnapshotChange,
+  type SnapshotManagerEntriesParams,
+  snapshotManagerEntries,
   snapshotOf,
 } from './snapshot.js'
 export * from './storage.js'

@@ -379,7 +379,7 @@ export {
   recordedController,
 } from './lifecycle.js'
 export { type IsManagementDeviceParams, isManagementDevice } from './manager-authority.js'
-export { managerEntries } from './manager-entries.js'
+export { type ManagerEntriesSource, managerEntries } from './manager-entries.js'
 export type {
   CascadeOfParams,
   ClaimsForParams,

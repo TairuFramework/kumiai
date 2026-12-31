@@ -256,6 +256,8 @@ A direct grant is a capability that the controller or one of its management devi
 The first ledger entry seeds the registry, including existing denials and removed incarnations.
 `ControllerBinding` carries a signed `head` reference and either `capabilityDigest` or `member: { add, g }` plus ordering-only `iat`. Grant strings travel in the capability token set.
 Member-issued capabilities carry `mbr: { add, g }`. The registry-held log supplies their pinned keys and leases.
+Admission and renewal check the key targets recorded in the candidate group state, including log changes in the same commit. A match on any verification method in the leaf's DID document gives `LeafBindingError('denied-id')`. Unchanged leaves remain in the group, including when a new member joins by Welcome.
+
 Member roots are supported only in lifecycle groups. Admission refuses removed or unavailable roots.
 
 `publishControllerLog` publishes effect-free log changes and settlement.
@@ -283,7 +285,7 @@ Recovery refuses candidates that discard known lifecycle effects, floors or effe
 
 The rule applies to every binding form, including controller grants, holder evidence and survivors, at admission, renewal, Welcome, restore, external rejoin and recovery. Blocked leaves are removed without a ban. Recovery cannot disclose group information, ledger entries or verdicts to a blocked requester, and cannot discard known removals across a reset unless a qualifying add is recorded. A blocked recovery requester gets no answer. Removed state remains available for deletion; messages from an earlier authorised epoch retain their historical judgement. All members of a controller group must upgrade together. Groups without a controller keep their existing rules.
 
-`managerEntries(group)` returns a detached set of ledger entry IDs whose issuer was an effective, unremoved management device immediately before that entry. It makes one ordered pass over the recorded ledger. The first occurrence of a repeated entry ID decides whether it counts, even if that occurrence was dropped or had no effect. The seed has no preceding manager authority. Entries before a removal keep counting; a new effective add allows later entries to count again. No clock, current tree, leaf grant or fetched log changes this history. Groups without a controller return an empty set.
+`managerEntries(group)` accepts a `GroupHandle` or any `ManagerEntriesSource` with the anchor, group ID, ledger, token lookup and optional crypto provider. It returns a detached set of ledger entry IDs whose issuer was an effective, unremoved management device immediately before that entry. It makes one ordered pass over the recorded ledger. The first occurrence of a repeated entry ID decides whether it counts, even if that occurrence was dropped or had no effect. The seed has no preceding manager authority. Entries before a removal keep counting; a new effective add allows later entries to count again. No clock, current tree, leaf grant or fetched log changes this history. Groups without a controller return an empty set.
 
 `removeLapsedLeaves({ group, identity, dids? })` optionally selects normalised DIDs and always keeps the caller. An empty selection or no lapsed target produces no commit. Expiry still uses attested tree time.
 

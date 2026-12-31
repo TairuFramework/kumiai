@@ -1,12 +1,33 @@
+import type { CryptoProvider } from '@kokuin/crypto'
 import { normalizeDID } from '@kokuin/token'
 import type { GroupHandle, GroupMember, GroupPermission, VerifiedLedgerEntry } from '@kumiai/mls'
-import { leavingOf } from '@kumiai/mls'
+import { leavingOf, managerEntries } from '@kumiai/mls'
 import { type RecoverySnapshot, recoverySnapshotOf } from '@kumiai/mls-rpc'
 
 export type GroupSnapshot = RecoverySnapshot & {
   leaving: Array<string>
   ownDID: string | null
   removedDIDs: Set<string>
+}
+
+export type SnapshotManagerEntriesParams = {
+  snapshot: GroupSnapshot
+  crypto?: CryptoProvider
+}
+
+export async function snapshotManagerEntries({
+  snapshot,
+  crypto,
+}: SnapshotManagerEntriesParams): Promise<ReadonlySet<string>> {
+  const { anchor, groupID, ledger, capabilityTokens } = snapshot
+  if (anchor == null) return new Set()
+  return managerEntries({
+    anchor,
+    groupID,
+    ledger,
+    tokenLookup: () => ({ held: capabilityTokens, carried: new Map() }),
+    crypto,
+  })
 }
 
 export type SnapshotChange = {
