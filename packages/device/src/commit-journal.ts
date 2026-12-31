@@ -24,17 +24,19 @@ export type DeviceCommitNotice = {
   removed: Array<string>
   droppedTokens: Array<string>
 }
+export type DeviceCommitAdmission = DeviceCommitNotice & { ledgerTokens: Array<string> }
 export type CommitHooks<TScope> = {
-  admitCommit?(tx: TScope, commit: DeviceCommitNotice): Promise<void>
+  admitCommit?(tx: TScope, commit: DeviceCommitAdmission): Promise<void>
   commitLost?(tx: TScope, commit: DeviceCommitNotice): Promise<void>
 }
 export type DeviceCommitJournalParams<TScope> = {
   storage: DeviceStorage<TScope>
   groupID: string
   hooks?: CommitHooks<TScope>
+  onRefused?(entry: JournalEntry): void
   observe?(params: { record: Uint8Array; evidence: RenewalEvidence }): void
 }
-type CommitNoticeParams = { groupID: string; publishID: string; record: DeviceCommitRecord }
+type CommitAdmissionParams = { groupID: string; entry: JournalEntry; record: DeviceCommitRecord }
 type OwedEntryParams = {
   entry: Pick<CommitReceipt, 'kind' | 'bodies'>
   receipts: Array<CommitReceipt>
@@ -54,14 +56,14 @@ function isUndecided(error: unknown): boolean {
   return hasCategory(error, 'unavailable')
 }
 
-function createCommitNotice({
+function createCommitAdmission({
   groupID,
-  publishID,
+  entry,
   record,
-}: CommitNoticeParams): DeviceCommitNotice {
+}: CommitAdmissionParams): DeviceCommitAdmission {
   return {
     groupID,
-    publishID,
+    publishID: entry.publishID,
     kind: record.operation ?? record.kind,
     ...(record.removal == null ? {} : { removal: structuredClone(record.removal) }),
     ...(record.reset == null ? {} : { reset: structuredClone(record.reset) }),
@@ -78,6 +80,7 @@ function createCommitNotice({
     added: record.added,
     removed: record.removed,
     droppedTokens: record.droppedTokens ?? [],
+    ledgerTokens: [...entry.bodies],
   }
 }
 
@@ -107,6 +110,7 @@ export function createDeviceCommitJournal<TScope>({
   storage,
   groupID,
   hooks,
+  onRefused,
   observe,
 }: DeviceCommitJournalParams<TScope>): CommitJournal {
   return {
@@ -123,19 +127,23 @@ export function createDeviceCommitJournal<TScope>({
           message: 'Commit journal kind differs',
         })
       let completed = false
+      let isRefused = false
       try {
         await storage.withTransaction(storage.base, async (tx) => {
           completed = false
+          isRefused = false
           const groupStore = await storage.group(tx, groupID)
           const existing = await groupStore.commitJournal.get()
           if (existing != null) decodeCommitRecord(existing.journal)
           const deviceStore = await storage.device(tx)
           const current = await deviceStore.groups.get(groupID)
           for (const receipt of current?.receipts ?? []) decodeCommitRecord(receipt.journal)
-          await hooks?.admitCommit?.(
-            tx,
-            createCommitNotice({ groupID, publishID: entry.publishID, record }),
-          )
+          try {
+            await hooks?.admitCommit?.(tx, createCommitAdmission({ groupID, entry, record }))
+          } catch (error) {
+            isRefused = !isUndecided(error)
+            throw error
+          }
           const records = (await storage.device(tx)).groups
           const group = await records.get(groupID)
           if (group == null)
@@ -154,6 +162,7 @@ export function createDeviceCommitJournal<TScope>({
           completed = true
         })
       } catch (error) {
+        if (isRefused) onRefused?.(entry)
         observe?.({
           record: entry.journal,
           evidence: { state: completed ? 'uncertain' : 'unstored', error },
@@ -178,7 +187,7 @@ export function createDeviceCommitJournal<TScope>({
             })
           const record = decodeCommitRecord(entry.journal)
           try {
-            await hooks?.admitCommit?.(tx, createCommitNotice({ groupID, publishID, record }))
+            await hooks?.admitCommit?.(tx, createCommitAdmission({ groupID, entry, record }))
           } catch (error) {
             refusal = { error }
             throw error

@@ -7,7 +7,7 @@ import { testCommitReadmissionConformance } from '@kumiai/rpc-conformance'
 import { defineErrors } from '@sozai/error'
 import { expect, test } from 'vitest'
 
-import { createDeviceCommitJournal, type DeviceCommitNotice } from '../src/commit-journal.js'
+import { createDeviceCommitJournal, type DeviceCommitAdmission } from '../src/commit-journal.js'
 import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
 
 const AppErrors = defineErrors('AP', { NOT_READY: 'unavailable' })
@@ -282,7 +282,8 @@ test.each(['ledger', 'invite', 'remove', 'renew'] as const)(
   'a second admission of the same publishID gets the same notice (%s)',
   async (kind) => {
     const { storage, groupID, entry } = await fixture()
-    const notices: Array<DeviceCommitNotice> = []
+    const notices: Array<DeviceCommitAdmission> = []
+    const bodies = ['first entry', 'second entry']
     const journal = createDeviceCommitJournal({
       storage,
       groupID,
@@ -305,11 +306,16 @@ test.each(['ledger', 'invite', 'remove', 'renew'] as const)(
           }
         : { droppedTokens: ['dropped'] }),
     }
-    await journal.put({ ...entry, kind, journal: encodeCommitRecord(record) })
+    await journal.put({ ...entry, kind, bodies, journal: encodeCommitRecord(record) })
     expect(await journal.readmit({ publishID: entry.publishID })).toBe('admitted')
     expect(notices).toHaveLength(2)
     expect(notices[1]).toStrictEqual(notices[0])
-    expect(notices[1]).toMatchObject({ publishID: entry.publishID, kind, invite: record.invite })
+    expect(notices[1]).toMatchObject({
+      publishID: entry.publishID,
+      kind,
+      invite: record.invite,
+      ledgerTokens: bodies,
+    })
   },
 )
 

@@ -230,7 +230,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     if (params.evidence.state === 'beaten' || params.evidence.state === 'ended')
       events.fire('settlementNeeded', {})
   }
-  const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks, observe })
+  let reissued: string | null = null
+  let isReissueRefused = false
+  const journal = createDeviceCommitJournal({
+    storage,
+    groupID,
+    hooks: device.hooks,
+    onRefused: (entry) => {
+      if (reissued === toB64U(entry.journal)) isReissueRefused = true
+    },
+    observe,
+  })
   const notes = createRemovalNotes({
     creatorManaged,
     controlled,
@@ -583,12 +593,15 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           for (let attempt = 0; attempt < 3; attempt++) {
             if ((await readUnsettled(receipt.bodies, known)).length === 0) break
             let refused = false
+            isReissueRefused = false
             try {
               const result = await peer.commit({
                 build: async () => {
                   refused = false
+                  reissued = null
+                  isReissueRefused = false
                   await assertUnsettled(receipt.publishID)
-                  return reissue({
+                  const pending = await reissue({
                     tokens: receipt.bodies,
                     appData: record.appData,
                     controllerChains: record.controllerChains,
@@ -597,6 +610,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                       refused = true
                     },
                   })
+                  if (pending != null) reissued = toB64U(pending.journal)
+                  return pending
                 },
               })
               await retainReenact({ peer, result })
@@ -607,7 +622,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             } catch (error) {
               if (DeviceErrors.isDirect(error, 'RECEIPT_SETTLED')) break
               if (PeerErrors.isDirect(error, 'LOG_CLOSED') || isLogClosed()) return lost
-              if (!refused) throw error
+              if (!refused && !isReissueRefused) throw error
               break
             }
           }
