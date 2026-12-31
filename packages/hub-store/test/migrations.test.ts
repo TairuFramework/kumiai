@@ -1,4 +1,4 @@
-import { type Migration, sql } from '@hozon/db'
+import { type Migration, SchemaVersionError, sql } from '@hozon/db'
 import { afterEach, describe, expect, inject, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
@@ -107,26 +107,32 @@ describe.each(runners)('fresh hub schema ($name)', (backend) => {
     }
   })
 
-  test('fresh migrations run down and up without an upgrade or backfill', async () => {
+  test('the migration runs down and up again', async () => {
     const db = await backend.open()
-    let steps: Array<Migration> = []
+    let init: Migration | undefined
+    let prefix = ''
     db.register({
       ...createHubStoreDefinition(),
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
-        steps = Object.entries(migrations)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([, step]) => step)
+        init = migrations['0-init']
+        prefix = ctx.tablePrefix
         return migrations
       },
     })
     await getHubStore(db)
     const tables = await hubTables(db)
-    for (const step of [...steps].reverse()) {
-      if (step.down == null) throw new Error('Missing down migration')
-      await step.down(tables)
-    }
-    for (const step of steps) await step.up(tables)
+    if (init?.down == null) throw new Error('Missing down migration')
+    await init.down(tables)
+    expect(
+      (await tables.introspection.getTables()).filter(
+        ({ name }) =>
+          name.startsWith(`${prefix}_hub_`) &&
+          !name.endsWith('_migration') &&
+          !name.endsWith('_migration_lock'),
+      ),
+    ).toEqual([])
+    await init.up(tables)
     expect(await tables.selectFrom('hub_discovery_topics').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_quotas').selectAll().execute()).toEqual([])
     expect(await tables.selectFrom('hub_node_removals').selectAll().execute()).toEqual([])
@@ -136,6 +142,30 @@ describe.each(runners)('fresh hub schema ($name)', (backend) => {
     ])
   })
 })
+
+test.each(runners)(
+  'a database with the former separate migrations is refused ($name)',
+  async (backend) => {
+    const reopen = await backend.createReopenable()
+    try {
+      const former = reopen()
+      former.register({
+        ...createHubStoreDefinition(),
+        migrations: (ctx) => ({
+          ...hubStoreMigrations(ctx),
+          '1-attribution': { up: async () => {} },
+        }),
+      })
+      await getHubStore(former)
+      await former.close()
+      const db = reopen()
+      db.register(createHubStoreDefinition())
+      await expect(getHubStore(db)).rejects.toBeInstanceOf(SchemaVersionError)
+    } finally {
+      await backend.cleanup()
+    }
+  },
+)
 
 describe.each(backends())('chain storage isolation ($name)', (backend) => {
   afterEach(async () => {

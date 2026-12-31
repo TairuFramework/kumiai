@@ -41,7 +41,9 @@ These defaults match the memory store. Periodic purge applies the age policy.
 
 ## Storage
 
-The migrations name tables without a prefix (`hub_messages`, `hub_topics`, ...). `HozonDB` applies
+The store has one migration, `0-init`, which creates all its tables. A database with the former separate
+migrations is refused with `SchemaVersionError`, and a new database is needed.
+The migration names tables without a prefix (`hub_messages`, `hub_topics`, ...). `HozonDB` applies
 its `tablePrefix`, so several hubs can share one database under different prefixes.
 
 `publish` claims the publish ID, then runs the head compare-and-set, sequence mint, append and the
@@ -117,15 +119,13 @@ It returns exactly the deleted `{ topicID, subscriberDID }` pairs. A subscriptio
 The delete and return happen atomically, so a refreshed subscription is neither removed nor reported.
 This operation emits no event. `createHub` calls it after scheduled message purge when the store supports it.
 
-## Attribution migration and occupancy
+## Attribution and occupancy
 
-Migration `1-attribution` adds `payload_size`, nullable `account`, `actor` and `via` columns, plus the `hub_meta` table.
-It backfills payload sizes and persists a generated `storeID` in `hub_meta`.
-Existing message, retention and delivery semantics remain unchanged.
+`hub_messages` keeps `payload_size` and nullable `account`, `actor` and `via` columns. `hub_meta` keeps a generated `storeID`.
 
 `publish({ ..., attribution? })` accepts `{ account, actor, via: 'direct' | 'delegated' | 'group' }`.
 Without attribution, these columns remain null.
-Legacy and unattributed rows fall back to `sender_did` for both account and actor, with `via: 'direct'`.
+Unattributed rows fall back to `sender_did` for both account and actor, with `via: 'direct'`.
 
 `store.occupancy()` returns retained payload bytes and frame counts grouped by account, actor and via.
 Each physical frame counts once, regardless of recipient count.

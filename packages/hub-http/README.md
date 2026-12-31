@@ -115,8 +115,8 @@ Transport options accept `transport.onFrameWritten` and `transport.enforceSessio
 Hosts can observe output bytes and enforce authenticated session ownership through these optional hooks.
 This package does not enable relay metering automatically.
 
-The SQL store applies migration `1-attribution`, adding payload sizes, optional attribution columns and a persistent store identifier.
-Legacy rows retain their existing delivery semantics and attribute occupancy to `sender_did`.
+The SQL store keeps payload sizes, optional attribution columns and a persistent store identifier.
+Rows without attribution count for `sender_did`.
 Extra plugins can call `occupancy()` and `storeID()` on the store returned by `getHubStore`.
 
 ## Transport size defaults

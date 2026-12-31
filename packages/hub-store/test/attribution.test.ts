@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
-import { hubStoreMigrations } from '../src/migrations.js'
 import { backends, hubTables } from './databases.js'
 
 describe.each(backends())('hub attribution ($name)', (backend) => {
@@ -116,40 +115,6 @@ describe.each(backends())('hub attribution ($name)', (backend) => {
     })
     expect(await store.occupancy()).toEqual([
       { account: 'sender', actor: 'sender', via: 'direct', bytes: 1, frames: 1 },
-    ])
-  })
-
-  test('legacy rows attribute to sender and migration backfills binary length', async () => {
-    const reopen = await backend.createReopenable()
-    const db = reopen()
-    const definition = createHubStoreDefinition()
-    db.register({
-      ...definition,
-      migrations: (ctx) => {
-        return Object.fromEntries(
-          Object.entries(hubStoreMigrations(ctx)).filter(([name]) => name === '0-init'),
-        )
-      },
-    })
-    await getHubStore(db)
-    const tables = await hubTables(db)
-    await tables
-      .insertInto('hub_messages')
-      .values({
-        sequence_id: 'legacy',
-        sender_did: 'legacy-sender',
-        topic_id: 'topic',
-        payload: new Uint8Array([0, 128, 255]),
-        stored_at: 0,
-        retain: 'log',
-      })
-      .execute()
-    await db.close()
-    const upgraded = reopen()
-    upgraded.register(createHubStoreDefinition())
-    const store = await getHubStore(upgraded)
-    expect(await store.occupancy()).toEqual([
-      { account: 'legacy-sender', actor: 'legacy-sender', via: 'direct', bytes: 3, frames: 1 },
     ])
   })
 

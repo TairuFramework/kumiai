@@ -13,6 +13,6 @@ Add optional `FetchTopicParams.expectedBinding`, including explicit null for unb
 Reject stale expectations with `StaleViewError` and retry authorisation once in the server.
 Return `StoredMessage.binding` from fetch and pending reads in the same snapshot.
 
-Apply migration `5-hub-hot-path` for chain versions and persistent per-topic fences.
+The hub store keeps chain versions and persistent per-topic fences.
 Member publishes use shared chain locks. Registration and binding fence only their topics.
 The global publish sequence remains the hub-wide throughput ceiling.

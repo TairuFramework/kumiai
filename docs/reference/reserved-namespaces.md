@@ -110,7 +110,7 @@ Hosts must not register their own procedures under this prefix.
 ## Hub chain storage names
 
 Reserved within each hub store's database namespace. `HozonDB` applies its configured table prefix.
-Migration `3-hub-chain` in `packages/hub-store/src/migrations.ts` introduces these tables.
+Migration `0-init` in `packages/hub-store/src/migrations.ts` creates these tables.
 
 | Table | Purpose |
 | --- | --- |
