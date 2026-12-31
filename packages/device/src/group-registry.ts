@@ -396,7 +396,8 @@ export function createDeviceGroupRegistry<TScope>(
   const install = async ({ input, source, publishID }: InstallWithOriginParams<TScope>) => {
     if (input.groupID !== input.handle.groupID)
       throw DeviceErrors.create('GROUP_ID_MISMATCH', { message: 'Group ID differs' })
-    await withTransaction(input.scope ?? storage.base, async (tx) => {
+    const scope = input.scope ?? storage.base
+    const write = async (tx: TScope) => {
       await validate({ tx, handle: input.handle, hubStoreID: input.hubStoreID })
       origin({
         tx,
@@ -423,7 +424,13 @@ export function createDeviceGroupRegistry<TScope>(
         throw DeviceErrors.create('GROUP_REPLACEMENT_REFUSED', {
           message: 'Group state replacement refused',
         })
-    })
+    }
+    if (storage.isTransactionBound(scope)) await withTransaction(scope, write)
+    else
+      await registry.holdGroupWrites({
+        groupID: input.groupID,
+        fn: () => withTransaction(scope, write),
+      })
   }
   return {
     events,
@@ -524,26 +531,32 @@ export function createDeviceGroupRegistry<TScope>(
       }),
     replaceRecovery: (input) => install({ input, source: { cause: 'recovery' } }),
     adoptJournalled: ({ groupID, blob, restore }) =>
-      withTransaction(storage.base, async (tx) => {
-        const groupStore = await storage.group(tx, groupID)
-        const entry = await groupStore.commitJournal.get()
-        if (entry == null || !equalBytes(entry.journal, blob))
-          throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
-            message: 'Commit journal blob differs',
-          })
-        const deviceStore = await storage.device(tx)
-        const record = await deviceStore.groups.get(groupID)
-        if (record?.installedPublishID === entry.publishID) return
-        const candidate = await restore(entry.journal.slice(), tx, entry.controllerChains)
-        await install({
-          input: { groupID, handle: candidate.handle, scope: tx },
-          source: {
-            cause: 'ownCommit',
-            appData: candidate.appData?.slice(),
-            controllerChains: structuredClone(candidate.controllerChains ?? entry.controllerChains),
-          },
-          publishID: entry.publishID,
-        })
+      registry.holdGroupWrites({
+        groupID,
+        fn: () =>
+          withTransaction(storage.base, async (tx) => {
+            const groupStore = await storage.group(tx, groupID)
+            const entry = await groupStore.commitJournal.get()
+            if (entry == null || !equalBytes(entry.journal, blob))
+              throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
+                message: 'Commit journal blob differs',
+              })
+            const deviceStore = await storage.device(tx)
+            const record = await deviceStore.groups.get(groupID)
+            if (record?.installedPublishID === entry.publishID) return
+            const candidate = await restore(entry.journal.slice(), tx, entry.controllerChains)
+            await install({
+              input: { groupID, handle: candidate.handle, scope: tx },
+              source: {
+                cause: 'ownCommit',
+                appData: candidate.appData?.slice(),
+                controllerChains: structuredClone(
+                  candidate.controllerChains ?? entry.controllerChains,
+                ),
+              },
+              publishID: entry.publishID,
+            })
+          }),
       }),
   }
 }

@@ -98,9 +98,13 @@ export class RegistryLifecycle<TScope> {
 
     const scope = options?.scope ?? this.#params.core.scopes.base
     if (options?.precondition != null && !this.#params.core.scopes.isTransactionBound(scope)) {
-      return this.#params.core.scopes.withTransaction(scope, (tx) =>
-        this.#params.facade.replaceHandle({ groupID, handle, ...options, scope: tx }),
-      )
+      return this.#params.mutations.holdGroupWrites({
+        groupID,
+        fn: () =>
+          this.#params.core.scopes.withTransaction(scope, (tx) =>
+            this.#params.facade.replaceHandle({ groupID, handle, ...options, scope: tx }),
+          ),
+      })
     }
     return this.#params.mutations.durableMutation({
       groupID,
@@ -133,9 +137,13 @@ export class RegistryLifecycle<TScope> {
     authoritativeHandle,
   }: DeleteHandleParams<TScope>): Promise<void> {
     if (!this.#params.core.scopes.isTransactionBound(scope))
-      return this.#params.core.scopes.withTransaction(scope, (tx) =>
-        this.#params.facade.deleteHandle({ groupID, scope: tx, expected, authoritativeHandle }),
-      )
+      return this.#params.mutations.holdGroupWrites({
+        groupID,
+        fn: () =>
+          this.#params.core.scopes.withTransaction(scope, (tx) =>
+            this.#params.facade.deleteHandle({ groupID, scope: tx, expected, authoritativeHandle }),
+          ),
+      })
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     const p2pStore = await this.#params.core.scopes.store(scope)
     const row = await p2pStore.get(groupID, { includeDeleted: true })

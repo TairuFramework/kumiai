@@ -91,6 +91,8 @@ export type WithHandleReplacingInTransactionParams<T, TScope> = {
   options?: HandleCallOptions
 }
 
+export type HoldGroupWritesParams<T> = { groupID: string; fn: () => Promise<T> }
+
 export type IsPersistedEpochParams<TScope> = { groupID: string; epoch: number; scope: TScope }
 
 export type ReplaceHandleParams<TScope> = {

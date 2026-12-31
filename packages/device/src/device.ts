@@ -263,32 +263,36 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           params.logger?.warn('Group shutdown failed before forgetting', { groupID, error })
         }
         work.signal.throwIfAborted()
-        const erase = registry.withTransaction(storage.base, async (tx) => {
-          const records = (await storage.device(tx)).groups
-          const record = await records.get(groupID)
-          if (record == null) throw new GroupForgottenError()
-          await registry.registry.deleteHandle({ groupID, scope: tx })
-          await storage.clearMembership(tx, groupID)
-          if (
-            !(await records.replace({
-              ...record,
-              status: 'forgotten',
-              receipts: [],
-              installedPublishID: null,
-              hubChange: null,
-            }))
-          )
-            throw new GroupRecordConflictError(groupID)
-          await params.hooks?.forgotten?.(tx, groupID, lastSnapshots.get(tx))
-          storage.onCommit(tx, () => {
-            load.update(groupID, { status: 'forgotten', hubChange: null })
-            mover.drop(groupID, new GroupForgottenError({ interrupted: true }))
-            views.delete(groupID)
-            failures.delete(groupID)
-            runtimes.delete(groupID)
-            restarts.delete(groupID)
-            commits.delete(groupID)
-          })
+        const erase = registry.registry.holdGroupWrites({
+          groupID,
+          fn: () =>
+            registry.withTransaction(storage.base, async (tx) => {
+              const records = (await storage.device(tx)).groups
+              const record = await records.get(groupID)
+              if (record == null) throw new GroupForgottenError()
+              await registry.registry.deleteHandle({ groupID, scope: tx })
+              await storage.clearMembership(tx, groupID)
+              if (
+                !(await records.replace({
+                  ...record,
+                  status: 'forgotten',
+                  receipts: [],
+                  installedPublishID: null,
+                  hubChange: null,
+                }))
+              )
+                throw new GroupRecordConflictError(groupID)
+              await params.hooks?.forgotten?.(tx, groupID, lastSnapshots.get(tx))
+              storage.onCommit(tx, () => {
+                load.update(groupID, { status: 'forgotten', hubChange: null })
+                mover.drop(groupID, new GroupForgottenError({ interrupted: true }))
+                views.delete(groupID)
+                failures.delete(groupID)
+                runtimes.delete(groupID)
+                restarts.delete(groupID)
+                commits.delete(groupID)
+              })
+            }),
         })
         try {
           await erase
