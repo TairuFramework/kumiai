@@ -1,8 +1,14 @@
+import type { MultiKeyIdentity } from '@kokuin/token'
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
 import {
   commitLedgerEntries,
+  createGroup,
   encodeGroupAnchor,
+  type GroupHandle,
   HUB_ENTRY_TYPE,
+  ledgerEntryDigest,
+  managerEntries,
+  revokeWithProof,
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
@@ -11,12 +17,13 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test } from 'vitest'
 
 import { createDeviceGroupRegistry, type StateChange } from '../src/group-registry.js'
-import { compareSnapshots, snapshotOf } from '../src/snapshot.js'
+import { compareSnapshots, snapshotManagerEntries, snapshotOf } from '../src/snapshot.js'
 import {
   clearControllers,
   createControlledGroup,
   recordedChainOf,
 } from './fixtures/controlled-group.js'
+import { controllerFixture } from './fixtures/controller-team.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -24,6 +31,7 @@ test('snapshots copy control values and equal snapshots compare to null', async 
   const real = await createRealGroup(1, 'snapshot-copy')
   const handle = real.committer.handle
   const first = snapshotOf(handle)
+  expect(await snapshotManagerEntries({ snapshot: first })).toEqual(new Set())
   const second = snapshotOf(handle)
   expect(compareSnapshots({ before: first, after: second })).toBeNull()
   expect(first.roster).not.toBe(handle.roster)
@@ -34,8 +42,7 @@ test('snapshots copy control values and equal snapshots compare to null', async 
   expect(handle.listMembers().length).toBeGreaterThan(0)
 })
 
-test('a snapshot carries an independent copy of the device registry', async () => {
-  const { group, identity, controllerID } = await createControlledGroup('snapshot-registry')
+async function storeChange(group: GroupHandle, identity: MultiKeyIdentity) {
   const { groupID } = group
   const storage = await createMemoryDeviceWorld().open()
   await (await storage.device(storage.base)).groups.insert({
@@ -52,6 +59,7 @@ test('a snapshot carries an independent copy of the device registry', async () =
     installedPublishID: null,
     receipts: [],
   })
+  let entries: ReadonlySet<string> = new Set()
   const changes: Array<StateChange> = []
   const device = createDeviceGroupRegistry({
     storage,
@@ -59,6 +67,7 @@ test('a snapshot carries an independent copy of the device registry', async () =
     hooks: {
       stateChanged: async (_tx, change) => {
         changes.push(change)
+        entries = await snapshotManagerEntries({ snapshot: change.after })
       },
     },
   })
@@ -72,6 +81,13 @@ test('a snapshot carries an independent copy of the device registry', async () =
   await device.access(groupID).replace({ next: newGroup, guard: async () => {} })
   const change = changes[0]
   if (change == null) throw new Error('Missing state change')
+  return { device, before, change, newGroup, entries, token }
+}
+
+test('a snapshot carries an independent copy of the device registry', async () => {
+  const { group, identity, controllerID } = await createControlledGroup('snapshot-registry')
+  const { device, before, change, newGroup } = await storeChange(group, identity)
+  const { groupID } = group
   const registry = structuredClone(newGroup.registry)
   const copies = [
     snapshotOf(newGroup),
@@ -219,4 +235,46 @@ test('reports the first role grant and role removal for an existing member', asy
   expect(compareSnapshots({ before: after, after: before })?.roleChanged).toEqual([
     { member, before: 'admin', after: undefined },
   ])
+})
+
+test('snapshot manager entries follow the recorded membership at each entry', async () => {
+  const f = await controllerFixture()
+  const identity = f.second.member.identity
+  const { binding, capabilityTokens } = await f.bindingFor({
+    member: f.second.member,
+    kind: 'controller',
+  })
+  const { group } = await createGroup({
+    identity,
+    groupID: 'snapshot-managers',
+    now: Date.now,
+    controller: binding,
+    capabilityTokens,
+    controllerLog: f.log,
+  })
+  const { device, newGroup, entries, token } = await storeChange(group, identity)
+  await device.registry.dispose()
+  expect(entries).toContain(ledgerEntryDigest(token))
+  const ordinary = await f.addMember()
+  const note = (signer: MultiKeyIdentity, value: string) =>
+    signLedgerEntry({
+      identity: signer,
+      entry: { type: 'app.value', groupID: group.groupID, subject: signer.id, value },
+    })
+  const before = await note(f.first.member.identity, 'before')
+  const other = await note(ordinary.identity, 'ordinary')
+  await newGroup.applyLedgerEntries([before, other])
+  const removal = await revokeWithProof({ group: newGroup, identity, ...(await f.removeManager()) })
+  if (removal.status !== 'built') throw new Error(removal.status)
+  const current = removal.result.newGroup
+  const after = await note(f.first.member.identity, 'after')
+  await current.applyLedgerEntries([after])
+  const snapshot = structuredClone(snapshotOf(current))
+  const ids = await snapshotManagerEntries({ snapshot, crypto: current.crypto })
+  expect(ids).toEqual(await managerEntries(current))
+  expect(ids).toContain(ledgerEntryDigest(before))
+  for (const entry of [after, other]) {
+    expect(snapshot.ledger.map(({ entryID }) => entryID)).toContain(ledgerEntryDigest(entry))
+    expect(ids).not.toContain(ledgerEntryDigest(entry))
+  }
 })

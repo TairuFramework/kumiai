@@ -1,9 +1,17 @@
+import type { CryptoProvider } from '@kokuin/crypto'
+
+import type { TokenLookup } from './capability-tokens.js'
 import { createControllerHeadCache } from './embedded-resolver.js'
 import type { GroupHandle } from './group-handle.js'
 import { isManagementDevice } from './manager-authority.js'
 import { foldControl } from './registry.js'
 
-export async function managerEntries(group: GroupHandle): Promise<ReadonlySet<string>> {
+export type ManagerEntriesSource = Pick<GroupHandle, 'anchor' | 'groupID' | 'ledger'> & {
+  tokenLookup: () => TokenLookup
+  crypto?: CryptoProvider
+}
+
+export async function managerEntries(group: ManagerEntriesSource): Promise<ReadonlySet<string>> {
   const controller = group.anchor.controller
   const result = new Set<string>()
   if (controller == null) return result
