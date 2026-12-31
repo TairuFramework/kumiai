@@ -45,7 +45,7 @@ One call tries each group at most once, however many groups fail while it runs, 
 A group that takes longer than the wait can fail after the call has ended. Calling `retryHubs()` then starts it again.
 
 `joined` and `stateChanged` hooks run in the same transaction as the corresponding MLS and group records.
-Inside either hook, `await snapshotManagerEntries({ snapshot, crypto })` returns the set of entry IDs signed by effective managers at the time of each entry. Use `change.after` for the new state in `stateChanged`. The helper reads only the snapshot, including its copied capability tokens. The crypto provider is optional. Groups without a controller return an empty set.
+Inside either hook, `await snapshotManagerEntries({ snapshot, crypto })` returns the set of entry IDs signed by effective managers at the time of each entry. Use `change.after` for the new state in `stateChanged`. The helper reads only the snapshot, including its copied capability tokens. The crypto provider is optional. Each call reads the whole ledger while the transaction is open, so call it only when a change needs it. Groups without a controller return an empty set.
 A throwing hook rolls everything back. Hooks use their transaction scope for app writes.
 Hooks must never call the device or a group: those calls can wait for the transaction running the hook.
 Events run after commit and are not durable. Listener failures are isolated.

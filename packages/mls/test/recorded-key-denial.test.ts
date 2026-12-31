@@ -8,6 +8,7 @@ import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential } from '../src/engine/credential.js'
 import {
   commitInvite,
+  commitLedgerEntries,
   createInvite,
   createKeyPackageBundle,
   exportGroupInfo,
@@ -16,6 +17,7 @@ import {
   publishControllerLog,
   renewLeaf,
   revokeWithProof,
+  signLedgerEntry,
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { validateWelcomeTree } from '../src/lifecycle.js'
@@ -156,7 +158,7 @@ test.each(['holder', 'parent'] as const)(
 
 async function recordedGroup(key?: string) {
   const f = await fixture(key)
-  const { group, identity } = await pipelineGroup()
+  const { group, identity, tokens } = await pipelineGroup()
   const bundle = await createKeyPackageBundle(
     fixtureOptions({ now: Date.now, identity: f.device, controller: f.binding }),
   )
@@ -197,7 +199,7 @@ async function recordedGroup(key?: string) {
     message: published.commitMessage,
     resolveCarriedTokens: async () => published.carriedTokens,
   })
-  return { ...f, identity, bodies, group: published.newGroup, joined: joined.group }
+  return { ...f, identity, tokens, bodies, group: published.newGroup, joined: joined.group }
 }
 
 async function commitWithRetainedLeaf(key?: string) {
@@ -227,6 +229,33 @@ test('a group that already holds such a leaf still commits', () => commitWithRet
 
 test('another member can commit while a retained leaf has a denied key', async () => {
   await commitWithRetainedLeaf(await writeKeyOf(62))
+})
+
+test('a retained leaf with a denied key can commit', async () => {
+  const f = await recordedGroup(await writeKeyOf(62))
+  const { groupID } = f.group
+  const token = await signLedgerEntry({
+    identity: f.device,
+    entry: { type: 'app.value', groupID, subject: f.device.id, value: 'retained' },
+  })
+  const committed = await commitLedgerEntries({
+    group: f.joined,
+    identity: f.device,
+    tokens: [token],
+  })
+  f.tokens.set(ledgerEntryDigest(token), token)
+  await f.group.processMessage({
+    message: committed.commitMessage,
+    resolveCarriedTokens: async () => committed.carriedTokens,
+  })
+  expect(f.group.epoch).toBe(committed.newGroup.epoch)
+  expect(f.group.ledgerTokens).toContain(token)
+  expect(f.group.listMembers()).toHaveLength(2)
+})
+
+test('Welcome receiver validation checks its own document against recorded key targets', async () => {
+  const f = await recordedGroup(await writeKeyOf(62))
+  await expect(validateWelcomeTree(f.joined)).rejects.toMatchObject(deniedLeaf)
 })
 
 test('Welcome receiver validation refuses its own leaf when the recorded log denies its grant key', async () => {

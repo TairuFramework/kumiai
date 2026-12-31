@@ -256,7 +256,7 @@ A direct grant is a capability that the controller or one of its management devi
 The first ledger entry seeds the registry, including existing denials and removed incarnations.
 `ControllerBinding` carries a signed `head` reference and either `capabilityDigest` or `member: { add, g }` plus ordering-only `iat`. Grant strings travel in the capability token set.
 Member-issued capabilities carry `mbr: { add, g }`. The registry-held log supplies their pinned keys and leases.
-Admission and renewal check the key targets recorded in the candidate group state, including log changes in the same commit. A match on any verification method in the leaf's DID document gives `LeafBindingError('denied-id')`. A short peer DID without its document also fails this check when key targets are present. Unchanged leaves remain in the group, including when a new member joins by Welcome.
+Admission and renewal check the key targets recorded in the candidate group state, including log changes in the same commit. A match on any verification method in the leaf's DID document gives `LeafBindingError('denied-id')`. Unchanged leaves remain in the group, including when a new member joins by Welcome.
 
 Member roots are supported only in lifecycle groups. Admission refuses removed or unavailable roots.
 

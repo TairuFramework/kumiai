@@ -60,11 +60,15 @@ async function storeChange(group: GroupHandle, identity: MultiKeyIdentity) {
     receipts: [],
   })
   let entries: ReadonlySet<string> = new Set()
+  let joinedEntries: ReadonlySet<string> = new Set()
   const changes: Array<StateChange> = []
   const device = createDeviceGroupRegistry({
     storage,
     runtime: createRuntime(),
     hooks: {
+      joined: async (_tx, { snapshot }) => {
+        joinedEntries = await snapshotManagerEntries({ snapshot })
+      },
       stateChanged: async (_tx, change) => {
         changes.push(change)
         entries = await snapshotManagerEntries({ snapshot: change.after })
@@ -81,7 +85,7 @@ async function storeChange(group: GroupHandle, identity: MultiKeyIdentity) {
   await device.access(groupID).replace({ next: newGroup, guard: async () => {} })
   const change = changes[0]
   if (change == null) throw new Error('Missing state change')
-  return { device, before, change, newGroup, entries, token }
+  return { device, before, change, newGroup, entries, joinedEntries, token }
 }
 
 test('a snapshot carries an independent copy of the device registry', async () => {
@@ -244,7 +248,7 @@ test('snapshot manager entries follow the recorded membership at each entry', as
     member: f.second.member,
     kind: 'controller',
   })
-  const { group } = await createGroup({
+  const { group: created } = await createGroup({
     identity,
     groupID: 'snapshot-managers',
     now: Date.now,
@@ -252,8 +256,19 @@ test('snapshot manager entries follow the recorded membership at each entry', as
     capabilityTokens,
     controllerLog: f.log,
   })
-  const { device, newGroup, entries, token } = await storeChange(group, identity)
+  const first = await signLedgerEntry({
+    identity,
+    entry: { type: 'app.value', groupID: created.groupID, subject: identity.id, value: 'first' },
+  })
+  const { newGroup: group } = await commitLedgerEntries({
+    group: created,
+    identity,
+    tokens: [first],
+  })
+  const { device, newGroup, entries, joinedEntries, token } = await storeChange(group, identity)
   await device.registry.dispose()
+  expect(joinedEntries).toEqual(await managerEntries(group))
+  expect(joinedEntries).toContain(ledgerEntryDigest(first))
   expect(entries).toContain(ledgerEntryDigest(token))
   const ordinary = await f.addMember()
   const note = (signer: MultiKeyIdentity, value: string) =>
