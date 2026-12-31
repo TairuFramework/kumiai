@@ -78,7 +78,8 @@ export function testLocalLog<TScope>(
         ).messages.map((m) => m.sequenceID),
       ).toEqual([second.sequenceID])
       const id = await log.storeID()
-      expect(await (await s.group(s.base, 'g')).localLog.storeID()).toBe(id)
+      const again = await s.group(s.base, 'g')
+      expect(await again.localLog.storeID()).toBe(id)
       await expect(
         s.withTransaction(s.base, async (tx) => {
           await s.clearMembership(tx, 'g')

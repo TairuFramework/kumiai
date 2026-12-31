@@ -1,7 +1,8 @@
 import { createMemoryDeviceWorld } from '@kumiai/device-testing'
-import type { ReconnectingDeviceHub } from '@kumiai/hub-client'
+import type { HubLikeEvent, ReconnectingDeviceHub } from '@kumiai/hub-client'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
-import { createRuntime } from '@sozai/runtime'
+import { EventEmitter } from '@sozai/event'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { createDevice } from '../src/device.js'
@@ -51,7 +52,6 @@ async function fixture(connected = true) {
     user: {},
     hubURL,
     signal: new AbortController().signal,
-    onStatus: () => {},
   })
   cleanup.push(() => connections.dispose())
   return { params, connections, first, hub, info, registry, hubURL }
@@ -84,7 +84,6 @@ test('two leases of a disconnected hub share one immediate retry', async () => {
     user: {},
     hubURL: f.hubURL,
     signal: new AbortController().signal,
-    onStatus: () => {},
   })
   await Promise.all([
     checkHubConnection(f.first, new AbortController().signal),
@@ -119,7 +118,6 @@ test('devices sharing a registry check and reconnect once when one caller stops'
     user: {},
     hubURL: f.hubURL,
     signal: new AbortController().signal,
-    onStatus: () => {},
   })
   vi.useFakeTimers()
   f.info.mockImplementation(() => new Promise(() => {}))
@@ -433,4 +431,50 @@ test('a run of retries ends when two groups take long to fail and a listener alw
   expect(callsDuringRun).toHaveLength(2)
   await new Promise((resolve) => setImmediate(resolve))
   expect(ended).toBe(2)
+})
+
+test('the limits of a network check and of restarts are work of the runtime scheduler', async () => {
+  const f = await fixture()
+  vi.spyOn(connectionsModule, 'createDeviceHubConnections').mockReturnValue(f.connections)
+  const held = Promise.withResolvers<void>()
+  let starts = 0
+  vi.spyOn(groupPeerModule, 'buildDeviceGroupPeer').mockImplementation(async () => {
+    if (++starts > 1) await held.promise
+    throw new Error('permanent start failure')
+  })
+  const device = await createDevice(f.params)
+  cleanup.push(() => device.dispose())
+  const scheduler = getScheduler(f.params.runtime)
+  const names = () => scheduler.pending().map(({ name, scope }) => [...scope, name].join('/'))
+  f.info.mockImplementation(() => new Promise(() => {}))
+  const changed = device.networkChanged()
+  expect(names()).toEqual(['runtime/device/network check limit'])
+  f.info.mockRejectedValue(new Error('offline'))
+  await device.createGroup({ groupID: 'failing' })
+  await expect.poll(() => device.failedGroups()).toHaveLength(1)
+  const retried = device.retryHubs().catch(() => {})
+  await expect.poll(names).toContain('runtime/device/group restart limit')
+  const disposing = device.dispose()
+  held.resolve()
+  await Promise.all([changed, retried, disposing])
+  expect(names()).toEqual([])
+})
+
+test('every status of a hub connection is reported, whoever opened it', async () => {
+  const f = await fixture()
+  const events = new EventEmitter<{ status: HubLikeEvent }>()
+  const connections = createDeviceHubConnections({
+    ...f.params,
+    hubs: createHubRegistry({ create: () => ({ ...f.hub, events }) }),
+  })
+  cleanup.push(() => connections.dispose())
+  const reported: Array<unknown> = []
+  connections.events.on('status', (event) => {
+    reported.push(event)
+  })
+  const input = { hubURL: f.hubURL, signal: new AbortController().signal }
+  await connections.acquire({ ...input, user: {} })
+  await connections.acquire({ ...input, user: {} })
+  await events.emit('status', { type: 'connected' })
+  expect(reported).toEqual([{ hubURL: f.hubURL, status: { type: 'connected' } }])
 })

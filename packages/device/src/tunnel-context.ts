@@ -1,6 +1,12 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
-import { checkTunnelPeer, type GroupHandle, type LeafChanges, type TunnelPeer } from '@kumiai/mls'
+import {
+  checkTunnelPeer,
+  type GroupHandle,
+  type LeafChanges,
+  type TunnelPeer,
+  type TunnelPeerStatus,
+} from '@kumiai/mls'
 import { getBackoffDelay, raceSignal, sleep } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
@@ -132,7 +138,7 @@ export async function publishTunnelMessage({
 }
 
 export async function assertTunnelPeer(context: TunnelContext, peer: TunnelPeer): Promise<void> {
-  let status: Awaited<ReturnType<typeof checkTunnelPeer>>
+  let status: TunnelPeerStatus
   try {
     status = await context.readHandle((group) => checkTunnelPeer({ group, peer }))
   } catch (cause) {

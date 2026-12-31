@@ -1,3 +1,4 @@
+import { AdapterErrors } from '@hozon/adapter'
 import { type HozonDB, type Kysely, sql } from '@hozon/db'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
@@ -354,7 +355,8 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
         cut.released.resolve()
         const error = await binding
         expect(error).not.toBeNull()
-        if (!(error instanceof TopicInUseError)) expect(error).toMatchObject({ code: '40001' })
+        if (!(error instanceof TopicInUseError))
+          expect(AdapterErrors.is(error, 'TRANSACTION_CONFLICT')).toBe(true)
         expect(await setup.getTopicBinding({ topicID })).toBeNull()
         expect(await setup.getSubscribers({ topicID })).toEqual(['did:writer'])
       } finally {
@@ -594,7 +596,8 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
         await writing
         chainCut.released.resolve()
         const error = await binding
-        if (isolation === 'repeatable read') expect(error).toMatchObject({ code: '40001' })
+        if (isolation === 'repeatable read')
+          expect(AdapterErrors.is(error, 'TRANSACTION_CONFLICT')).toBe(true)
         else expect(error).toBeInstanceOf(TopicInUseError)
         expect(await setup.getTopicBinding({ topicID })).toBeNull()
         if (writer === 'publish') {

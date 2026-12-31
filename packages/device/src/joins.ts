@@ -90,12 +90,14 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
         keyPackage: encodePendingBundle(bundle),
         expiresAt: Number(readKeyPackageInfo(bundle.publicPackage).notAfter) * 1000,
       }
-      if (!(await (await storage.device(storage.base)).joins.put(join)))
+      const deviceStore = await storage.device(storage.base)
+      if (!(await deviceStore.joins.put(join)))
         throw DeviceErrors.create('JOIN_REQUEST_CONFLICT', { message: 'Join request collision' })
       return { requestID, request }
     },
     cancel: async (requestID: string) => {
-      await (await storage.device(storage.base)).joins.cancel(requestID)
+      const deviceStore = await storage.device(storage.base)
+      await deviceStore.joins.cancel(requestID)
     },
     read: async (bytes: Uint8Array): Promise<InviteDetails> => {
       const { body } = await verify(bytes)
@@ -215,7 +217,8 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
               throw new UnknownJoinError()
           }
           if (current != null) {
-            const row = await (await storage.store(tx)).get(body.groupID, { includeDeleted: true })
+            const handleStore = await storage.store(tx)
+            const row = await handleStore.get(body.groupID, { includeDeleted: true })
             if (
               row != null &&
               group.epoch <= BigInt(row.deleted ? row.epoch : row.serialized.epoch)
@@ -289,13 +292,16 @@ export function createDeviceJoins<TScope, Protocols extends DeviceProtocols>({
           await consume()
           return (await store.groups.get(body.groupID)) ?? record
         })
-      const stored =
-        initial.current == null
-          ? null
-          : await (await storage.store(storage.base)).get(body.groupID, { includeDeleted: true })
-      const newer =
-        stored == null ||
-        group.epoch > BigInt(stored.deleted ? stored.epoch : stored.serialized.epoch)
+      const isNewer = async () => {
+        if (initial.current == null) return true
+        const handleStore = await storage.store(storage.base)
+        const stored = await handleStore.get(body.groupID, { includeDeleted: true })
+        return (
+          stored == null ||
+          group.epoch > BigInt(stored.deleted ? stored.epoch : stored.serialized.epoch)
+        )
+      }
+      const newer = await isNewer()
       const result =
         initial.current != null && newer && rejoin != null
           ? await rejoin(body.groupID, install)

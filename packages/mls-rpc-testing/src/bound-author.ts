@@ -33,6 +33,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 import {
+  type ClientState,
   createCommit,
   createGroupInfoWithExternalPubAndRatchetTree,
   type DefaultProposal,
@@ -55,6 +56,13 @@ type CommitParams = {
   proposals: Array<DefaultProposal>
   entries?: Array<string>
   adopt?: boolean
+}
+
+type ClosureParams = {
+  state?: ClientState
+  carried?: Array<string>
+  ledgerTokens?: Array<string>
+  proposals?: Array<DefaultProposal>
 }
 
 export async function boundAuthor(params: {
@@ -111,12 +119,12 @@ export async function boundAuthor(params: {
   ]
 
   await peer.create(groupID, extensions)
-  const closure = async (
+  const closure = async ({
     state = peer.state,
-    carried: Array<string> = [],
-    ledgerTokens: Array<string> = tokens,
-    proposals: Array<DefaultProposal> = [],
-  ): Promise<Array<string>> => {
+    carried = [],
+    ledgerTokens = tokens,
+    proposals = [],
+  }: ClosureParams = {}): Promise<Array<string>> => {
     const removed = new Set(
       proposals.flatMap((proposal) =>
         proposal.proposalType === defaultProposalTypes.remove ? [proposal.remove.removed] : [],
@@ -183,7 +191,12 @@ export async function boundAuthor(params: {
         : [],
     )
     const nextTokens = [...tokens, ...entries]
-    const nextClosure = await closure(peer.state, added, nextTokens, proposals)
+    const nextClosure = await closure({
+      state: peer.state,
+      carried: added,
+      ledgerTokens: nextTokens,
+      proposals,
+    })
     if (entries.length > 0) {
       const head = buildLedgerHeadExtension(
         computeHead({ groupID, entryIDs: nextTokens.map(ledgerEntryDigest) }),
@@ -239,7 +252,7 @@ export async function boundAuthor(params: {
           carried.push(...(decoded.envelope.tokens ?? []))
         }
         await peer.process(bytes)
-        available = tokenSetOf(await closure(peer.state, carried))
+        available = tokenSetOf(await closure({ state: peer.state, carried }))
       },
     },
     commit,
@@ -297,7 +310,11 @@ export async function boundAuthor(params: {
       })
       peer.adopt(result.newState)
       available = tokenSetOf(
-        await closure(result.newState, capabilityTokens, [...tokens, ...entries]),
+        await closure({
+          state: result.newState,
+          carried: capabilityTokens,
+          ledgerTokens: [...tokens, ...entries],
+        }),
       )
       tokens.push(...entries)
       return { message: encode(mlsMessageEncoder, result.commit) }

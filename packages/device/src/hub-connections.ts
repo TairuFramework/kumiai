@@ -12,6 +12,7 @@ import {
 import { HubErrors, type HubProtocol, isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import { createKeyedQueue, defer, raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
+import { EventEmitter, type EventsSource } from '@sozai/event'
 
 import type { CreateDeviceParams, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -22,16 +23,17 @@ import { createHubAddresses } from './hub-url.js'
 import type { LogSource } from './records.js'
 import { HUB_REQUEST_TIMEOUT_MS } from './timeout.js'
 
+export type HubLeaseParams = {
+  hubURL: string
+  lease: ReconnectingDeviceHub
+  signal: AbortSignal
+}
+
 export function createDeviceHubConnections<TScope, Protocols extends DeviceProtocols>(
-  params: CreateDeviceParams<TScope, Protocols> & {
-    onHubIdentityChanged?: (change: {
-      hubURL: string
-      previousDID: string
-      serverDID: string
-    }) => void
-  },
+  params: CreateDeviceParams<TScope, Protocols>,
   onFailure: (hubURL: string, error: unknown) => Promise<void> = async () => {},
 ) {
+  const events = new EventEmitter<DeviceHubConnectionsEvents>({ logger: params.logger })
   const addresses = params.addresses ?? createHubAddresses()
   const registry = params.hubs ?? createHubRegistry({ addresses })
   const lifetime = new AbortController()
@@ -90,7 +92,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     addresses,
     signal: lifetime.signal,
     refreshIntervalMs: 0,
-    onChanged: params.onHubIdentityChanged,
+    onChanged: (change) => events.fire('identityChanged', change),
     runtime: params.runtime,
     logger: params.logger,
     records: async () => {
@@ -109,14 +111,21 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     },
     readStoreID: async ({ hubURL, serverDID, signal, address }) => {
       const owner = AbortSignal.any([signal ?? lifetime.signal, AbortSignal.timeout(5000)])
-      const client = new Client<HubProtocol>({
-        transport: await transport({ hubURL, signal: owner, address }),
-        identity: params.identity,
-        crypto: params.crypto,
-        serverID: serverDID,
-        verifyReply: isVerifiableHubProcedure,
-        embedLongForm: true,
-      })
+      const wire = await transport({ hubURL, signal: owner, address })
+      let client: Client<HubProtocol>
+      try {
+        client = new Client<HubProtocol>({
+          transport: wire,
+          identity: params.identity,
+          crypto: params.crypto,
+          serverID: serverDID,
+          verifyReply: isVerifiableHubProcedure,
+          embedLongForm: true,
+        })
+      } catch (error) {
+        await wire.dispose()
+        throw error
+      }
       const hub = new HubClient({ client })
       try {
         return (await raceSignal(hub.info(), owner)).storeID
@@ -167,11 +176,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     if (failure != null) throw failure
     return refusedDID
   }
-  const source = async (
-    hubURL: string,
-    lease: ReconnectingDeviceHub,
-    signal: AbortSignal,
-  ): Promise<LogSource> => {
+  const source = async ({ hubURL, lease, signal }: HubLeaseParams): Promise<LogSource> => {
     if (lease.info == null)
       throw DeviceErrors.create('HUB_INFO_UNSUPPORTED', {
         message: `Hub ${hubURL} has no authenticated info`,
@@ -242,6 +247,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
     for (const hubURL of before) closeUnused(hubURL)
   }
   return {
+    events,
     canonical: addresses.canonical,
     setUses,
     during: async <TValue>(
@@ -263,16 +269,14 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
       resolveDID?: boolean
       hubStoreID?: string
       signal: AbortSignal
-      onStatus: (status: HubLikeEvent) => void
     }) => {
       const hubURL = addresses.canonical(input.hubURL)
       input.signal.throwIfAborted()
       setUses(input.user, [hubURL])
       await raceSignal(Promise.resolve(releasing.get(hubURL)), input.signal)
       lifetime.signal.throwIfAborted()
-      const saved = await (await params.storage.device(params.storage.base)).hubs.getServerDID(
-        hubURL,
-      )
+      const deviceStore = await params.storage.device(params.storage.base)
+      const saved = await deviceStore.hubs.getServerDID(hubURL)
       if (saved != null && !pins.has(hubURL)) pins.set(hubURL, saved)
       if (input.resolveDID) await resolver.resolve({ hubURL, signal: input.signal })
       input.signal.throwIfAborted()
@@ -295,13 +299,12 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
             requestTimeoutMs: params.requestTimeoutMs ?? HUB_REQUEST_TIMEOUT_MS,
             getHubDID: () => pins.get(hubURL),
             resolveHubDID: async (signal) => {
-              knownBeforeResolve = firstOpening
-                ? saved != null || input.hint != null
-                : pins.has(hubURL) ||
-                  input.hint != null ||
-                  (await (
-                    await params.storage.device(params.storage.base)
-                  ).hubs.getServerDID(hubURL)) != null
+              if (firstOpening) knownBeforeResolve = saved != null || input.hint != null
+              else if (pins.has(hubURL) || input.hint != null) knownBeforeResolve = true
+              else {
+                const deviceStore = await params.storage.device(params.storage.base)
+                knownBeforeResolve = (await deviceStore.hubs.getServerDID(hubURL)) != null
+              }
               firstOpening = false
               const did = await resolver.resolve({ hubURL, hint: input.hint, signal })
               pins.set(hubURL, did)
@@ -383,7 +386,7 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         terminal.delete(hubURL)
         const owned = lease
         lease.events?.on('status', (status) => {
-          input.onStatus(status)
+          events.fire('status', { hubURL: input.hubURL, status })
           if (status.type === 'connected') {
             const audience = owned.chain?.audience
             const did = pins.get(hubURL)
@@ -430,13 +433,13 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
         audience != null &&
         normalizeDID(did) !== normalizeDID(audience)
       ) {
-        await source(hubURL, lease, input.signal)
+        await source({ hubURL, lease, signal: input.signal })
         await confirm(hubURL)
       }
       return lease
     },
     source,
-    checkChains: async (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => {
+    checkChains: async ({ hubURL, lease, signal }: HubLeaseParams) => {
       try {
         if (terminal.has(hubURL)) throw terminal.get(hubURL)
         if (lease.chain == null) throw new HubChainsUnsupportedError(hubURL)
@@ -486,7 +489,13 @@ export function createDeviceHubConnections<TScope, Protocols extends DeviceProto
   }
 }
 
+export type DeviceHubConnectionsEvents = {
+  status: { hubURL: string; status: HubLikeEvent }
+  identityChanged: { hubURL: string; previousDID: string; serverDID: string }
+}
+
 export type DeviceHubConnections = {
+  events: EventsSource<DeviceHubConnectionsEvents>
   canonical: (url: string) => string
   setUses: (user: object | string, hubURLs: Array<string>) => void
   during: <TValue>(hubURL: string, fn: (user: object) => Promise<TValue>) => Promise<TValue>
@@ -497,10 +506,9 @@ export type DeviceHubConnections = {
     hint?: string
     resolveDID?: boolean
     signal: AbortSignal
-    onStatus: (status: HubLikeEvent) => void
   }) => Promise<ReconnectingDeviceHub>
-  source: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<LogSource>
-  checkChains: (hubURL: string, lease: ReconnectingDeviceHub, signal: AbortSignal) => Promise<void>
+  source: (params: HubLeaseParams) => Promise<LogSource>
+  checkChains: (params: HubLeaseParams) => Promise<void>
   confirm: (hubURL: string) => Promise<void>
   networkChanged: (signal: AbortSignal) => Promise<void>
   retry: () => Promise<void>

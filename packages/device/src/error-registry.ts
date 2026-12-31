@@ -28,6 +28,7 @@ export const DeviceErrors = defineErrors('KM', {
   GROUP_HANDLE_MISSING: 'internal',
   GROUP_TRANSACTION_MISSING: 'internal',
   GROUP_REPLACEMENT_REFUSED: 'conflict',
+  RECEIPT_SETTLED: 'conflict',
   CONTROLLER_CHAINS_REFUSED: 'internal',
   ANCHOR_MISMATCH: 'invalid',
   STALLED_FRAME_UNKNOWN: 'notFound',

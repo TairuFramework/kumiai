@@ -9,7 +9,7 @@ client registry for push fan-out, and an in-memory `HubStore` for development an
   Returns `{ registry, server, dispose }`.
 - `createHandlers({ registry, store, serverDID, ... })` - the handlers alone, for a host assembling its own
   server.
-- `createMemoryStore({ maxDepth?, retention? })` - an in-memory `HubStore`. For testing and
+- `createMemoryStore({ runtime?, maxDepth?, retention? })` - an in-memory `HubStore`. For testing and
   development. It also runs the `@kumiai/hub-conformance` suites in this repo.
 - `HubClientRegistry` - the live-connection table.
 - `createRateLimiter`, `DEFAULT_RATE_LIMITS`, `DEFAULT_KEYPACKAGE_FETCH_LIMITS`,
@@ -68,7 +68,8 @@ Custom stores must implement the extended `HubStore` contract.
 Direct `createHandlers` callers must supply `serverDID` for proof audience verification.
 `createHub` supplies `identity.id` automatically.
 Both accept optional `now: () => number` in Unix seconds for proof and delegation checks.
-The default uses the current Unix time.
+The default uses the current time of the optional `runtime`, or the platform clock without one.
+`createHub`, `createHandlers` and `createMemoryStore` accept that `runtime` from `@sozai/runtime`.
 
 Bound topics bypass `authorize` for publish, subscribe, topic fetch, receive delivery and wake.
 Chain proofs, signatures, liveness and controller authority determine access instead. Procedure access rules still apply.

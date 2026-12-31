@@ -1,4 +1,4 @@
-import { createRuntime } from '@sozai/runtime'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { createDeviceRecovery } from '../src/recovery.js'
@@ -15,19 +15,22 @@ function setup({ isLocal }: { isLocal?: boolean } = {}) {
   const eligibleCheck = vi.fn(() => eligible)
   const run = vi.fn(async () => ({ advanced: false }))
   const onAdvanced = vi.fn()
+  const runtime = createRuntime({ monotonicNow: Date.now })
+  const scheduler = getScheduler(runtime)
   const control = createDeviceRecovery({
     groupID: 'group',
     isLocal,
-    onAdvanced,
-    runtime: createRuntime({ monotonicNow: Date.now }),
+    runtime,
+    scheduler,
     eligible: eligibleCheck,
     epoch: () => epoch,
     run,
-    onChange: () => {},
   })
+  control.events.on('advanced', onAdvanced)
   controls.push(control)
   return {
     control,
+    scheduler,
     run,
     onAdvanced,
     eligibleCheck,
@@ -157,17 +160,19 @@ for (const confidence of ['claimed', 'observed', 'authenticated'] as const) {
 test('a manual call from a synchronous health listener joins the attempt being announced', async () => {
   const run = vi.fn(async () => ({ advanced: true }))
   let joined: Promise<{ advanced: boolean }> | undefined
+  const runtime = createRuntime()
   const control = createDeviceRecovery({
     groupID: 'group',
-    runtime: createRuntime(),
+    runtime,
+    scheduler: getScheduler(runtime),
     eligible: () => true,
     run,
-    onChange: () => {
-      if (control.state().recovery === 'running' && joined == null) {
-        joined = Promise.resolve({ advanced: false })
-        joined = control.recover()
-      }
-    },
+  })
+  control.events.on('changed', () => {
+    if (control.state().recovery === 'running' && joined == null) {
+      joined = Promise.resolve({ advanced: false })
+      joined = control.recover()
+    }
   })
   controls.push(control)
   await control.recover()
@@ -204,12 +209,13 @@ test('a failed attempt remains stranded after its non-advancing result is return
 test('a renewal hold with no observable epoch remains held', async () => {
   vi.useFakeTimers()
   const run = vi.fn(async () => ({ advanced: false }))
+  const runtime = createRuntime()
   const control = createDeviceRecovery({
     groupID: 'group',
-    runtime: createRuntime(),
+    runtime,
+    scheduler: getScheduler(runtime),
     eligible: () => true,
     run,
-    onChange: () => {},
   })
   controls.push(control)
   control.observe({
@@ -226,14 +232,16 @@ test('a renewal hold with no observable epoch remains held', async () => {
 
 test('disposal from a running health notification prevents the deferred attempt', async () => {
   const run = vi.fn(async () => ({ advanced: true }))
+  const runtime = createRuntime()
   const control = createDeviceRecovery({
     groupID: 'group',
-    runtime: createRuntime(),
+    runtime,
+    scheduler: getScheduler(runtime),
     eligible: () => true,
     run,
-    onChange: () => {
-      if (control.state().recovery === 'running') control.dispose()
-    },
+  })
+  control.events.on('changed', () => {
+    if (control.state().recovery === 'running') control.dispose()
   })
   await expect(control.recover()).rejects.toThrow('unavailable')
   expect(run).not.toHaveBeenCalled()
@@ -473,4 +481,27 @@ test('a recovery of the device asks for a new proof itself', async () => {
   expect(run).toHaveBeenCalledTimes(1)
   expect(onAdvanced).not.toHaveBeenCalled()
   expect(control.state().recovery).toBe('idle')
+})
+
+test('a waiting recovery is work of the given scheduler until it is disposed', async () => {
+  const { control, scheduler } = setup()
+  await control.recover()
+  control.report('stateMismatch')
+  expect(scheduler.pending()).toMatchObject([{ name: 'group recovery', kind: 'alarm' }])
+  control.dispose()
+  expect(scheduler.pending()).toEqual([])
+})
+
+test('failed recoveries wait longer up to ten times the cooldown', async () => {
+  const { control, run } = setup()
+  run.mockRejectedValue(new Error('offline'))
+  control.report('unproven')
+  await vi.advanceTimersByTimeAsync(0)
+  let calls = 1
+  for (const minutes of [2, 4, 8, 10, 10]) {
+    await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1)
+    expect(run).toHaveBeenCalledTimes(calls)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run).toHaveBeenCalledTimes(++calls)
+  }
 })

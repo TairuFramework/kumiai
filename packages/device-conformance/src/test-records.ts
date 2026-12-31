@@ -85,7 +85,8 @@ export function testRecords<TScope>(
         await s.withTransaction(s.base, set)
         await expect(
           s.withTransaction(s.base, async (tx) => {
-            await (await s.device(tx)).hubs.setAddress({
+            const device = await s.device(tx)
+            await device.hubs.setAddress({
               hubURL,
               address: 'https://rollback.example/',
             })
@@ -99,10 +100,12 @@ export function testRecords<TScope>(
         expect(await hubs.getAddress(hubURL)).toBe(address)
         expect(await hubs.getAddress(other)).toBe('https://other.example/')
         await s.withTransaction(s.base, async (tx) => {
-          await (await s.device(tx)).hubs.setAddress({ hubURL, address: 'https://work.example/' })
+          const device = await s.device(tx)
+          await device.hubs.setAddress({ hubURL, address: 'https://work.example/' })
         })
         await s.withTransaction(s.base, async (tx) => {
-          await (await s.device(tx)).hubs.setServerDID({
+          const device = await s.device(tx)
+          await device.hubs.setServerDID({
             hubURL,
             expected: 'did:key:hub',
             serverDID: 'did:key:new',
@@ -122,11 +125,13 @@ export function testRecords<TScope>(
         const hubURL = 'https://hub.example'
         const saveAddress = () =>
           s.withTransaction(s.base, async (tx) => {
-            await (await s.device(tx)).hubs.setAddress({ hubURL, address: 'https://home.example/' })
+            const device = await s.device(tx)
+            await device.hubs.setAddress({ hubURL, address: 'https://home.example/' })
           })
         const saveDID = () =>
           s.withTransaction(s.base, async (tx) => {
-            await (await s.device(tx)).hubs.setServerDID({
+            const device = await s.device(tx)
+            await device.hubs.setServerDID({
               hubURL,
               expected: null,
               serverDID: 'did:key:hub',

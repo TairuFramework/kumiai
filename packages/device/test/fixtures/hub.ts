@@ -455,16 +455,17 @@ export async function setup(params: SetupParams = {}) {
     },
   })
   const open = async (storage: Storage = base) => {
+    const runtime = createRuntime({
+      fetch: async (input) => {
+        const url = input instanceof Request ? input.url : String(input)
+        const { serverDID } = url.startsWith(otherURL) ? other : hub
+        return Response.json({ did: serverDID, protocols: {} })
+      },
+    })
     const device = await createDevice({
       identity,
       storage: wrap(storage),
-      runtime: createRuntime({
-        fetch: async (input) => {
-          const url = input instanceof Request ? input.url : String(input)
-          const { serverDID } = url.startsWith(otherURL) ? other : hub
-          return Response.json({ did: serverDID, protocols: {} })
-        },
-      }),
+      runtime,
       protocols,
       handlers:
         params.handlers ??
@@ -483,7 +484,7 @@ export async function setup(params: SetupParams = {}) {
     device.events.on('hubChanged', events.changed)
     device.events.on('groupFailed', events.failed)
     if (storage === base) cleanup.push(() => device.dispose())
-    return { device, ...events }
+    return { runtime, device, ...events }
   }
   const read = async (groupID: string): Promise<GroupRecord> => {
     const record = await (await base.device(base.base)).groups.get(groupID)

@@ -100,6 +100,41 @@ test('a subscription waiting for proof still has a deadline', async () => {
   }
 })
 
+test('a proof wait that throws because the peer closes leaves no unhandled rejection', async () => {
+  const unhandled: Array<unknown> = []
+  const record = (reason: unknown) => unhandled.push(reason)
+  const others = process.listeners('unhandledRejection')
+  process.removeAllListeners('unhandledRejection')
+  process.on('unhandledRejection', record)
+  const hub = new FakeHub()
+  const closed = new AbortController()
+  closed.abort()
+  const subscribe = vi.fn(() => {
+    throw new InstalledProofUnavailableError({
+      wait: () => {
+        closed.signal.throwIfAborted()
+        return Promise.resolve()
+      },
+      isPending: () => false,
+    })
+  })
+  hub.subscribe = subscribe
+  const onSubscribeFailed = vi.fn()
+  const mux = createHubMux({ hub, localDID: 'alice', onSubscribeFailed })
+  try {
+    mux.start()
+    mux.retainTopic('closing')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(unhandled).toEqual([])
+    expect(subscribe).toHaveBeenCalledTimes(1)
+    expect(onSubscribeFailed).not.toHaveBeenCalled()
+  } finally {
+    await mux.dispose()
+    process.off('unhandledRejection', record)
+    for (const listener of others) process.on('unhandledRejection', listener)
+  }
+})
+
 test('another holder preserves a pending proof upgrade', async () => {
   const hub = new FakeHub()
   const asked: Array<{ proof?: HubProofFactory; resolve(): void }> = []

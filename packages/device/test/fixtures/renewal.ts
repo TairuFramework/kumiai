@@ -62,8 +62,8 @@ export async function renewalFixture() {
     registry,
     groupID: group.groupID,
     controlled: true,
-    onReconcile: reconcile,
   })
+  commits.events.on('settlementNeeded', reconcile)
   const signal = new AbortController()
   cleanup.push(async () => {
     signal.abort(new Error('test ended'))

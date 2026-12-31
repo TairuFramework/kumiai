@@ -14,7 +14,11 @@ import {
   isReplyAuthenticationFailure,
   isRequestTimeout,
 } from './hub-errors.js'
-import type { HubConnectionRequestParams, RunHubConnectionRequest } from './hub-like-types.js'
+import type {
+  AssertCurrentParams,
+  HubConnectionRequestParams,
+  RunHubConnectionRequest,
+} from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
 
@@ -92,7 +96,7 @@ export class TopicSubscriptions {
     while (this.#work.size > 0) await Promise.allSettled([...this.#work])
   }
 
-  #assertCurrent(client: Client<HubProtocol>, connection: number, sent = false): void {
+  #assertCurrent({ client, connection, sent = false }: AssertCurrentParams): void {
     if (
       this.#isDisposed() ||
       this.#signal.aborted ||
@@ -107,7 +111,7 @@ export class TopicSubscriptions {
 
   #request<Result>(params: HubConnectionRequestParams<Result>): Promise<Result> {
     const request = () => {
-      this.#assertCurrent(params.client, params.connection)
+      this.#assertCurrent({ client: params.client, connection: params.connection })
       return params.request()
     }
     return this.#runOnConnection == null
@@ -145,7 +149,7 @@ export class TopicSubscriptions {
         pacer: this.#pacer,
         signal: this.#signal,
         request: async () => {
-          this.#assertCurrent(client, connection)
+          this.#assertCurrent({ client, connection })
           if (this.#activeTopics.has(topicID)) {
             onAttempt?.(topicID)
             await this.#subscribeTopic({
@@ -174,7 +178,7 @@ export class TopicSubscriptions {
           pacer: this.#pacer,
           signal: this.#signal,
           request: async () => {
-            this.#assertCurrent(client, connection)
+            this.#assertCurrent({ client, connection })
             if (options?.ownerSignal?.aborted) return
             if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
               await this.#subscribeTopic({
@@ -187,7 +191,7 @@ export class TopicSubscriptions {
           },
         })
       })
-      this.#assertCurrent(client, connection, true)
+      this.#assertCurrent({ client, connection, sent: true })
       if (record != null && this.#retains.get(topicID)?.includes(record)) {
         record.held = true
         this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
@@ -290,7 +294,7 @@ export class TopicSubscriptions {
       if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) return
       const removal = this.#pendingRemovals.get(topicID)
       if (removal == null) return
-      this.#assertCurrent(client, connection)
+      this.#assertCurrent({ client, connection })
       if (removal.failedClient === client) throw removal.error
       this.#pendingRemovals.delete(topicID)
       try {
@@ -300,12 +304,12 @@ export class TopicSubscriptions {
             connection,
             request: () => checkHubCall(client.request('hub/v1/subscribe', { param: { topicID } })),
           })
-          this.#assertCurrent(client, connection, true)
+          this.#assertCurrent({ client, connection, sent: true })
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
           this.#forgottenTopics.delete(topicID)
           if (!(await this.#acquire())) return
-          this.#assertCurrent(client, connection, true)
+          this.#assertCurrent({ client, connection, sent: true })
         }
         await this.#request({
           client,
@@ -317,7 +321,7 @@ export class TopicSubscriptions {
               }),
             ),
         })
-        this.#assertCurrent(client, connection, true)
+        this.#assertCurrent({ client, connection, sent: true })
         if (
           !this.#pendingRemovals.has(topicID) &&
           this.#topicGenerations.get(topicID) === removal.generation
@@ -455,7 +459,7 @@ export class TopicSubscriptions {
     topicID: string
     options?: HubSubscribeOptions
   }): Promise<void> {
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     const before = this.#pendingRemovals.get(topicID)
     let proof: string | undefined
     try {
@@ -463,7 +467,7 @@ export class TopicSubscriptions {
     } catch (error) {
       throw { type: PROOF_FAILURE, error } satisfies SubscriptionProofFailure
     }
-    this.#assertCurrent(client, connection)
+    this.#assertCurrent({ client, connection })
     const { generation } = await this.#request({
       client,
       connection,
@@ -479,7 +483,7 @@ export class TopicSubscriptions {
           }),
         ),
     })
-    this.#assertCurrent(client, connection, true)
+    this.#assertCurrent({ client, connection, sent: true })
     this.#topicGenerations.set(topicID, generation)
     this.#forgottenTopics.delete(topicID)
     const removal = this.#pendingRemovals.get(topicID)

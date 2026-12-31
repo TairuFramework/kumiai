@@ -76,7 +76,8 @@ export function createDeviceHubChange<TScope, Protocols extends DeviceProtocols>
   const assertRecordedManagement = (groupID: string) =>
     registry.registry.readHandle({ groupID, fn: assertManagement })
   const readChangeable = async (groupID: string): Promise<GroupRecord> => {
-    const record = await (await storage.device(storage.base)).groups.get(groupID)
+    const deviceStore = await storage.device(storage.base)
+    const record = await deviceStore.groups.get(groupID)
     if (record == null || record.status === 'forgotten') throw new GroupForgottenError()
     if (record.status !== 'active')
       throw DeviceErrors.create('GROUP_NOT_ACTIVE', { message: 'Group is not active' })

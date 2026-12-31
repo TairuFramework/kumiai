@@ -3,6 +3,7 @@ import { encodeFrame as encodeBroadcastFrame, encodeEventFrame } from '@kumiai/b
 import { decodeFrame, encodeFrame } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { defer } from '@sozai/async'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { decodeAppAAD, encodeAppAAD } from '../src/app-aad.js'
@@ -601,6 +602,7 @@ test('recipient spelling is normalized before binding and frame addressing', asy
 test('outbox uses real member sealing after node replacement with an unchanged anchor', async () => {
   const f = fixture()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox: createMemoryAppOutbox(),
     limit: 10,
     admission: () => ({ admissible: true, epoch: 1 }),

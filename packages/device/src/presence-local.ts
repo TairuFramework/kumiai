@@ -26,16 +26,16 @@ export function createLocalPresence<TScope>(params: {
       const next = queue
         .catch(() => {})
         .then(async () => {
-          const stored = await (
-            await params.storage.device(params.storage.base)
-          ).presence.getLocal()
+          const deviceStore = await params.storage.device(params.storage.base)
+          const stored = await deviceStore.presence.getLocal()
           const clock = nextPresenceClock({
             did: params.did,
             stored: stored.clock,
             now: params.now(),
           })
           await params.storage.withTransaction(params.storage.base, async (tx) => {
-            await (await params.storage.device(tx)).presence.putLocal({
+            const deviceStore = await params.storage.device(tx)
+            await deviceStore.presence.putLocal({
               profile: stored.profile,
               clock,
             })
@@ -50,9 +50,8 @@ export function createLocalPresence<TScope>(params: {
       const next = queue
         .catch(() => {})
         .then(async () => {
-          const stored = await (
-            await params.storage.device(params.storage.base)
-          ).presence.getLocal()
+          const deviceStore = await params.storage.device(params.storage.base)
+          const stored = await deviceStore.presence.getLocal()
           if (profile == null && stored.profile == null) {
             local = null
             return
@@ -63,7 +62,8 @@ export function createLocalPresence<TScope>(params: {
             clock = nextPresenceClock({ did: params.did, stored: clock, now: params.now() })
             const savedClock = clock
             await params.storage.withTransaction(params.storage.base, async (tx) => {
-              await (await params.storage.device(tx)).presence.putLocal({
+              const deviceStore = await params.storage.device(tx)
+              await deviceStore.presence.putLocal({
                 profile,
                 clock: savedClock,
               })

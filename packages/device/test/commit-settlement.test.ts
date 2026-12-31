@@ -16,7 +16,7 @@ import type { GroupPeerCommitParams } from '@kumiai/rpc'
 import { PeerErrors } from '@kumiai/rpc'
 import { defineErrors } from '@sozai/error'
 import { getLogger } from '@sozai/log'
-import { createRuntime } from '@sozai/runtime'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import type { DeviceCommitNotice } from '../src/commit-journal.js'
@@ -1596,8 +1596,8 @@ test('a waiting commit keeps its loss outcome while automatic and manual recover
   const recovery = createDeviceRecovery({
     groupID: f.groupID,
     runtime: f.runtime,
+    scheduler: getScheduler(f.runtime),
     eligible: () => true,
-    onChange: () => {},
     run: () => {
       recoveryEntered.resolve()
       return commits.recover(peer, () => true)
@@ -1643,6 +1643,7 @@ async function loadGroup() {
     tunnelSlots: createDeviceTunnelSlots({ now: () => performance.now() }),
     registry: f.registry,
     work,
+    scheduler: getScheduler(f.runtime),
     hubs,
     runtimes,
     views: new Map(),
@@ -1736,7 +1737,6 @@ test('recovery rejects a failed owed-entry write and retains the entries before 
   }
   const reconcile = vi.fn()
   const commits = createDeviceGroupCommits({
-    onReconcile: reconcile,
     device: {
       identity: f.real.committer.identity,
       runtime: f.runtime,
@@ -1747,6 +1747,7 @@ test('recovery rejects a failed owed-entry write and retains the entries before 
     registry: f.registry,
     groupID: f.groupID,
   })
+  commits.events.on('settlementNeeded', reconcile)
   const peer = {
     recover: vi
       .fn()
@@ -1979,8 +1980,8 @@ test('a rejected commit whose cleanup fails still asks for settlement', async ()
     },
     registry: f.registry,
     groupID: f.groupID,
-    onReconcile,
   })
+  commits.events.on('settlementNeeded', onReconcile)
   const refused = new Error('Commit refused')
   await expect(
     commits.remove(

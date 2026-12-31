@@ -159,12 +159,14 @@ export type MergeReceiveStateParams = {
   volatile: Uint8Array
 }
 
-export type EpochChangeListener = (
-  groupID: string,
-  epoch: number,
-  members: ReadonlySet<string> | undefined,
-  changes: LeafChanges | null,
-) => void
+export type EpochChangeListenerParams = {
+  groupID: string
+  epoch: number
+  members: ReadonlySet<string> | undefined
+  changes: LeafChanges | null
+}
+
+export type EpochChangeListener = (params: EpochChangeListenerParams) => void
 
 export type PublishEpochParams = {
   groupID: string

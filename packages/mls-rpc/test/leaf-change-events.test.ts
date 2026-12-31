@@ -28,7 +28,7 @@ type ObservedEvent = {
 function observe(registry: GroupHandleRegistry<MemoryScope>, groupID: string) {
   const events: Array<ObservedEvent> = []
   const displaced: Array<string> = []
-  registry.onEpochChanged((changed, epoch, members, changes) => {
+  registry.onEpochChanged(({ groupID: changed, epoch, members, changes }) => {
     if (changed === groupID) events.push({ epoch, available: members != null, changes })
   })
   registry.onHandleDisplaced((changed) => displaced.push(changed))

@@ -72,7 +72,8 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
     await serveTunnel({ session: opened, signal, logger: context.logger, serve: params.serve })
   }
 
-  const handOver = async (keys: TunnelSession, message: Uint8Array, decision: TunnelDecision) => {
+  type HandOverParams = { keys: TunnelSession; message: Uint8Array; decision: TunnelDecision }
+  const handOver = async ({ keys, message, decision }: HandOverParams) => {
     let topic: TunnelTopic | undefined
     const opened = createTunnelSession({
       role: 'acceptor',
@@ -155,7 +156,7 @@ export function acceptTunnel(params: AcceptTunnelParams): AcceptedTunnel {
       signal,
       discard: (late) => late.session.dispose(),
     })
-    await handOver(keys, message, decision)
+    await handOver({ keys, message, decision })
     await session?.ended
     await serving?.catch(() => {})
     await session?.closed

@@ -2,7 +2,7 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
-import type { Runtime } from '@sozai/runtime'
+import type { Runtime, Scheduler } from '@sozai/runtime'
 
 import { createAdoptionCoordinator } from './adoption.js'
 import { CONTROLLER_KEY_ALGORITHM } from './adoption-types.js'
@@ -91,6 +91,7 @@ export type AnchoredParams = {
   appliedByEpoch: Map<number, AppliedCommit & { confirmationEpoch?: number }>
   abort: AbortController
   platformRuntime: Runtime
+  scheduler: Scheduler
   logSource: string
   localDID: string
   monotonicNow: () => number
@@ -127,6 +128,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
     appliedByEpoch,
     abort,
     platformRuntime,
+    scheduler,
     logSource,
     localDID,
     monotonicNow,
@@ -205,13 +207,14 @@ export function createAnchored(params: AnchoredParams): Anchored {
       installedStatus,
       onRefusal: () => state.watcher?.trigger(),
       loadTrustedCursor: async (key) => (await appCursorStore?.load(key)) ?? null,
-      onRollback: (position) =>
-        notifyHost(host.onSecurityNotice, {
-          groupID: group.commitTopicID,
-          kind: 'rollbackSuspected',
-          ...position,
-        }),
       signal: abort.signal,
+    })
+    topicBindings.events.on('rollbackSuspected', (position) => {
+      notifyHost(host.onSecurityNotice, {
+        groupID: group.commitTopicID,
+        kind: 'rollbackSuspected',
+        ...position,
+      })
     })
     state.bindings = topicBindings
     const prepare = async () => {
@@ -424,6 +427,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       },
       watcher: () => {
         const next = createInstalledNodeWatcher({
+          scheduler,
           identity: group,
           chain: () => hub.chain,
           onStatus: (status) => {
@@ -431,8 +435,10 @@ export function createAnchored(params: AnchoredParams): Anchored {
             if (status.state === 'dead')
               void state.lifecycle?.checkInBackground({ trigger: 'adoptedRotation' })
           },
-          onError: (error) => notifyHost(onError, { error, trigger: 'timer' }),
           signal: abort.signal,
+        })
+        next.events.on('checkFailed', ({ error }) => {
+          notifyHost(onError, { error, trigger: 'timer' })
         })
         state.watcher = next
         return next
@@ -449,6 +455,7 @@ export function createAnchored(params: AnchoredParams): Anchored {
       onProved: host.onActivated,
       onSecurityNotice: host.onSecurityNotice,
       onError,
+      scheduler,
       signal: abort.signal,
     })
     state.lifecycle = active
@@ -461,10 +468,11 @@ export function createAnchored(params: AnchoredParams): Anchored {
       mux,
       commitTopicID: group.commitTopicID,
       signal: abort.signal,
-      publish: async (record) => ({
-        position: (await (await recoveryRecord.recoveryPublish(record, group.commitTopicID))())
-          .sequenceID,
-      }),
+      publish: async (record) => {
+        const publish = await recoveryRecord.recoveryPublish(record, group.commitTopicID)
+        const { sequenceID } = await publish()
+        return { position: sequenceID }
+      },
       confirm: async ({ record, pending, key }) => {
         const verified = await port.verifyRecoveryRequest(record.attempt.request)
         if (verified == null || record.position == null)

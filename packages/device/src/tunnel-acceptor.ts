@@ -74,11 +74,12 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
     const payload = await request.refuse(reason)
     signal.throwIfAborted()
     const answer = answerFor(request, payload)
-    openings.answer(known, answer)
+    openings.answer({ opening: known, answer })
     await raceSignal(answer.send(), signal)
   }
 
-  const start = (request: TunnelOpenRequest, known: KnownOpening, opening: IncomingOpening) => {
+  type StartParams = { request: TunnelOpenRequest; known: KnownOpening; opening: IncomingOpening }
+  const start = ({ request, known, opening }: StartParams) => {
     const { protocol, peer } = request
     const definition = Object.hasOwn(definitions, protocol) ? definitions[protocol] : undefined
     const { serve } = definition ?? {}
@@ -147,7 +148,7 @@ export function createTunnelAcceptor<Protocols extends DeviceProtocols>({
       }
       if (signal.aborted) return
       isStarted = true
-      start(request, known, opening)
+      start({ request, known, opening })
     } finally {
       if (!isStarted) request.dispose()
     }

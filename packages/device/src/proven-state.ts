@@ -1,4 +1,5 @@
 import type { AppOutbox, CommitCatchUp, CommitCursor, GroupPeer } from '@kumiai/rpc'
+import type { EventsSink } from '@sozai/event'
 
 import type { DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -53,11 +54,12 @@ export function createUnprovenError(): Error {
   })
 }
 
+export type ProvenStateEvents = { proofChecked: { state: CommitCatchUp } }
 export type ProvenStateParams<TScope> = {
   storage: DeviceStorage<TScope>
   groupID: string
   creatorManaged: boolean
-  onProof?(state: CommitCatchUp): void
+  events: EventsSink<ProvenStateEvents>
 }
 export type ProvenState = {
   check(peer: ProvingPeer): Promise<CommitCatchUp | undefined>
@@ -73,14 +75,14 @@ export function createProvenState<TScope>({
   storage,
   groupID,
   creatorManaged,
-  onProof,
+  events,
 }: ProvenStateParams<TScope>): ProvenState {
   let doubted = false
   const prove = async (peer: ProvingPeer): Promise<CommitCatchUp> => {
     const state = await peer.catchUpCommits()
     if (state === 'closed') return state
     doubted = state === 'stranded'
-    if (doubted) onProof?.(state)
+    if (doubted) events.fire('proofChecked', { state })
     return state
   }
   const check = async (peer: ProvingPeer): Promise<CommitCatchUp | undefined> =>
@@ -88,7 +90,7 @@ export function createProvenState<TScope>({
   const readCursor = async () =>
     (await storage.group(storage.base, groupID)).appOutbox.getCommitCursor()
   const confirm = async () => {
-    if ((await readCursor())?.unproven !== true) onProof?.('current')
+    if ((await readCursor())?.unproven !== true) events.fire('proofChecked', { state: 'current' })
   }
   return {
     check,
@@ -105,7 +107,7 @@ export function createProvenState<TScope>({
     assertStored: async () => {
       if (!creatorManaged) return
       if ((await readCursor())?.unproven !== true) return
-      onProof?.('stranded')
+      events.fire('proofChecked', { state: 'stranded' })
       throw createUnprovenError()
     },
     logPosition: async (params) =>

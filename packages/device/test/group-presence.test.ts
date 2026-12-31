@@ -1,4 +1,5 @@
 import { createCrashingStorage, createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { createGroupPresenceProjection } from '../src/group-presence.js'
@@ -179,6 +180,7 @@ test.each(['before', 'after'] as const)(
         },
         membership: { acceptedAt: 0 },
         now: () => 0,
+        scheduler: getScheduler(createRuntime()),
       })
       control.settled()
       return control

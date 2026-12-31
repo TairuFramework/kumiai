@@ -6,11 +6,12 @@ import { createUnsignedToken, isSignedToken, randomIdentity } from '@kokuin/toke
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { defer } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 
 import { HubIdentityChangedError } from '../src/errors.js'
 import type { HubLikeEvent } from '../src/hub-like.js'
 import { createHubLike } from '../src/hub-like.js'
+import { deviceIdentity } from './fixtures/device.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -291,4 +292,38 @@ test('authenticated requests honour requestTimeoutMs when the hub never replies'
     name: 'RequestTimeoutError',
     data: { timeoutMs: 300 },
   })
+})
+
+test('a hub ID that is not valid fails the connection and closes its transport', async () => {
+  const { longForm } = await deviceIdentity()
+  const wires: Array<
+    DirectTransports<AnyServerMessageOf<HubProtocol>, AnyClientMessageOf<HubProtocol>>
+  > = []
+  const closed = vi.fn()
+  const adapter = createHubLike({
+    runtime: createRuntime(),
+    localDID: randomIdentity().id,
+    authenticatedHub: {
+      identity: randomIdentity(),
+      getHubDID: () => longForm.slice(0, -1),
+      createTransport: () => {
+        const wire = new DirectTransports<
+          AnyServerMessageOf<HubProtocol>,
+          AnyClientMessageOf<HubProtocol>
+        >()
+        void wire.client.disposed.then(closed)
+        wires.push(wire)
+        return wire.client
+      },
+    },
+    backoffBaseMs: 10_000,
+    backoffMaxMs: 10_000,
+    backoffJitter: 0,
+  })
+  cleanup.push(() => adapter.dispose())
+  await expect(
+    adapter.subscribe({ subscriberDID: 'local', topicID: 'topic' }),
+  ).rejects.toMatchObject({ reason: 'INVALID_SERVER_ID' })
+  expect(wires).toHaveLength(1)
+  await expect.poll(() => closed.mock.calls.length).toBe(1)
 })

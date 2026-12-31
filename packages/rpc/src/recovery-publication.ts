@@ -1,6 +1,8 @@
 import { getHubErrorReason } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
+import { CodedError } from '@sozai/error'
 
+import { PeerErrors } from './error-registry.js'
 import type { OpenRecoveryRecord } from './recovery-record.js'
 
 export type PublishDelegatedAttemptParams = {
@@ -13,12 +15,17 @@ export type DelegatedPublication = { kind: 'accepted'; position: string } | { ki
 
 export type RecoveryConsistencyErrorParams = { publishID: string; child: string; cause: unknown }
 
-export class RecoveryConsistencyError extends Error {
+export class RecoveryConsistencyError extends CodedError {
   #publishID: string
   #child: string
 
   constructor({ publishID, child, cause }: RecoveryConsistencyErrorParams) {
-    super(`Inconsistent recovery publication ${publishID} for child ${child}`, { cause })
+    super(
+      PeerErrors.params('RECOVERY_PUBLICATION_INCONSISTENT', {
+        message: `Inconsistent recovery publication ${publishID} for child ${child}`,
+        cause,
+      }),
+    )
     this.name = 'RecoveryConsistencyError'
     this.#publishID = publishID
     this.#child = child

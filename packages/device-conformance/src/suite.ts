@@ -59,7 +59,8 @@ export function testDeviceStorageConformance<TScope>(
       publishID: 'reopen',
     })
     const second = await world.open()
-    expect(await (await second.device(second.base)).claimOwner('did:key:bob')).toBe('did:key:alice')
+    const reopened = await second.device(second.base)
+    expect(await reopened.claimOwner('did:key:bob')).toBe('did:key:alice')
     const reopenedLog = (await second.group(second.base, 'reopen')).localLog
     expect(await reopenedLog.storeID()).toBe(await log.storeID())
     expect(
@@ -67,9 +68,8 @@ export function testDeviceStorageConformance<TScope>(
         .messages[0]?.sequenceID,
     ).toBe(published.sequenceID)
     const isolated = await open()
-    expect(await (await isolated.device(isolated.base)).claimOwner('did:key:bob')).toBe(
-      'did:key:bob',
-    )
+    const isolatedDevice = await isolated.device(isolated.base)
+    expect(await isolatedDevice.claimOwner('did:key:bob')).toBe('did:key:bob')
     const isolatedLog = (await isolated.group(isolated.base, 'reopen')).localLog
     await isolatedLog.subscribe({ subscriberDID: 'did:key:bob', topicID: 'topic' })
     expect(
@@ -77,12 +77,13 @@ export function testDeviceStorageConformance<TScope>(
     ).toEqual([])
   })
   const group = () => {
-    const world = params.createWorld().then((value) => {
+    const creating = params.createWorld().then((value) => {
       if (value.close != null) closes.push(value.close)
       return value
     })
     return async (): Promise<ConformanceDeviceGroupStore> => {
-      const s = await (await world).open()
+      const world = await creating
+      const s = await world.open()
       return s.group(s.base, 'conformance')
     }
   }
@@ -144,7 +145,8 @@ export function testDeviceStorageConformance<TScope>(
             fail = false
             throw new Error('Refused')
           }
-          await (await g()).appOutbox.put(p)
+          const { appOutbox } = await g()
+          await appOutbox.put(p)
         },
         remove: async (p) => (await g()).appOutbox.remove(p),
         clear: async () => (await g()).appOutbox.clear(),
@@ -180,7 +182,10 @@ export function testDeviceStorageConformance<TScope>(
           save: async (p) => {
             const f = fault
             fault = null
-            if (f == null || f.landed) await (await g()).appCursor.save(p)
+            if (f == null || f.landed) {
+              const { appCursor } = await g()
+              await appCursor.save(p)
+            }
             if (f != null) throw new Error('Refused')
           },
         },
@@ -203,13 +208,19 @@ export function testDeviceStorageConformance<TScope>(
             put: async (p) => {
               const f = fault?.method === 'put' ? fault : null
               if (f != null) fault = null
-              if (f == null || f.landed) await (await g()).registration.put(p)
+              if (f == null || f.landed) {
+                const { registration } = await g()
+                await registration.put(p)
+              }
               if (f != null) throw new Error('Refused')
             },
             clear: async () => {
               const f = fault?.method === 'clear' ? fault : null
               if (f != null) fault = null
-              if (f == null || f.landed) await (await g()).registration.clear()
+              if (f == null || f.landed) {
+                const { registration } = await g()
+                await registration.clear()
+              }
               if (f != null) throw new Error('Refused')
             },
           },

@@ -119,7 +119,7 @@ export function testAtomicity<TScope>(
   }) => {
     const d = await s.device(scope)
     const g = await s.group(scope, id)
-    return {
+    const saved = {
       record: await d.groups.get(id),
       join: await d.joins.find(id),
       local: await d.presence.getLocal(),
@@ -138,8 +138,9 @@ export function testAtomicity<TScope>(
       registration: params.anchored === false ? null : await g.registration.get(),
       obligations: params.anchored === false ? [] : await g.adoptionObligations.list(),
       frames: await g.pendingFrames.list(),
-      mls: await (await s.store(scope)).get(id),
     }
+    const store = await s.store(scope)
+    return { ...saved, mls: await store.get(id) }
   }
   describe(`Device atomicity - ${params.label}`, () => {
     test('every store rolls back together and commits together', async () => {

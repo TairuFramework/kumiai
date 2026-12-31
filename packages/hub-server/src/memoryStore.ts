@@ -66,7 +66,7 @@ import {
 } from '@kumiai/hub-protocol'
 import { equalBytes } from '@sozai/bytes'
 import { EventEmitter } from '@sozai/event'
-import type { Now } from '@sozai/runtime'
+import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 type RetentionClass = 'log' | 'mailbox'
 
@@ -87,6 +87,7 @@ export type MemoryStoreRetention = {
 }
 
 export type MemoryStoreOptions = {
+  runtime?: Runtime
   now?: Now
   maxDepth?: number
   retention?: MemoryStoreRetention
@@ -108,8 +109,9 @@ function isLive(entry: StoredKeyPackage, nowSeconds: number): boolean {
 }
 
 export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
-  const storeID = crypto.randomUUID()
-  const wallNow = options.now ?? (() => Date.now())
+  const runtime = options.runtime ?? createRuntime()
+  const storeID = runtime.getRandomID()
+  const wallNow = options.now ?? runtime.now
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const defaultRetention = options.retention?.default ?? 0
   const maxRetention = options.retention?.max ?? DEFAULT_MAX_RETENTION

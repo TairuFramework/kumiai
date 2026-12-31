@@ -10,7 +10,12 @@ import {
 } from '@kumiai/rpc'
 
 import type { DeviceGroupCommits } from './commits.js'
-import type { CreateDeviceParams, DeviceGroup, DeviceProtocols } from './device-types.js'
+import type {
+  CreateDeviceParams,
+  DeviceGroup,
+  DeviceHandlerMap,
+  DeviceProtocols,
+} from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
 import type { DeviceGroupRegistry } from './group-registry.js'
 import type { GroupSource } from './group-runtime.js'
@@ -120,7 +125,7 @@ export async function buildDeviceGroupPeer<TScope, Protocols extends DeviceProto
   const handlers = device.handlers({ group, signal: params.signal })
   const selectedHandlers = Object.fromEntries(
     Object.keys(params.services.protocols).map((name) => [name, handlers[name]]),
-  ) as ReturnType<typeof device.handlers>
+  ) as DeviceHandlerMap<Protocols>
   const peer = createGroupPeer({
     ...source,
     crypto,

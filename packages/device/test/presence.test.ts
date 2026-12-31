@@ -1,3 +1,4 @@
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { createDevicePresence } from '../src/presence.js'
@@ -9,6 +10,7 @@ afterEach(() => {
 })
 function setup() {
   vi.useFakeTimers()
+  const scheduler = getScheduler(createRuntime())
   vi.setSystemTime(0)
   let value: {
     clock: string
@@ -39,6 +41,7 @@ function setup() {
     markAnnounced: mark,
     membership,
     now: Date.now,
+    scheduler,
   }
   const open = (overrides: { eligible?(): boolean; activating?(): boolean } = {}) => {
     const control = createDevicePresence({ ...params, ...overrides })
@@ -48,6 +51,7 @@ function setup() {
   const control = open()
   return {
     control,
+    scheduler,
     open,
     send,
     read,
@@ -337,4 +341,12 @@ test('a retry that finds the group unavailable leaves settling able to announce'
   await vi.advanceTimersByTimeAsync(50)
   expect(f.send).toHaveBeenCalledTimes(2)
   expect(f.mark).toHaveBeenCalledTimes(1)
+})
+
+test('a waiting announcement is work of the given scheduler until it is disposed', () => {
+  const f = setup()
+  f.control.trigger()
+  expect(f.scheduler.pending()).toMatchObject([{ name: 'presence announcement', kind: 'alarm' }])
+  f.control.dispose()
+  expect(f.scheduler.pending()).toEqual([])
 })

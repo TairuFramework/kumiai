@@ -59,7 +59,11 @@ test.each([
 ])('chain preflight preserves transport errors: %s', async (error) => {
   const { hub, connections } = await fixture(error)
   await expect(
-    connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+    connections.checkChains({
+      hubURL: 'https://hub.example/',
+      lease: hub,
+      signal: new AbortController().signal,
+    }),
   ).rejects.toBe(error)
   await connections.dispose()
 })
@@ -74,13 +78,21 @@ test.each([RequestError, second.RequestError])(
     })
     const { hub, connections } = await fixture(answered)
     await expect(
-      connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+      connections.checkChains({
+        hubURL: 'https://hub.example/',
+        lease: hub,
+        signal: new AbortController().signal,
+      }),
     ).rejects.toBeInstanceOf(HubChainsUnsupportedError)
     const controller = new AbortController()
     const reason = new Error('cancelled')
     controller.abort(reason)
     await expect(
-      connections.checkChains('https://hub.example/', hub, controller.signal),
+      connections.checkChains({
+        hubURL: 'https://hub.example/',
+        lease: hub,
+        signal: controller.signal,
+      }),
     ).rejects.toBe(reason)
     await connections.dispose()
   },
@@ -91,7 +103,11 @@ test.each([new NodeUnknownError(), new RequestError(HubErrors.params('NODE_UNKNO
   async (error) => {
     const { hub, connections } = await fixture(error)
     await expect(
-      connections.checkChains('https://hub.example/', hub, new AbortController().signal),
+      connections.checkChains({
+        hubURL: 'https://hub.example/',
+        lease: hub,
+        signal: new AbortController().signal,
+      }),
     ).resolves.toBeUndefined()
     await connections.dispose()
   },
@@ -136,7 +152,7 @@ test.each([true, false])(
       },
     })
     const signal = new AbortController().signal
-    const input = { user: {}, hubURL, signal, resolveDID: true, onStatus: () => {} }
+    const input = { user: {}, hubURL, signal, resolveDID: true }
     const first = await connections.acquire(input)
     const second = await connections.acquire(input)
     expect(second).toBe(first)
@@ -191,7 +207,6 @@ test('disposal during storage lookup cannot create a late lease', async () => {
     user: {},
     hubURL: 'https://hub.example/',
     signal: new AbortController().signal,
-    onStatus: () => {},
   })
   await started.promise
   await connections.dispose()
@@ -237,7 +252,6 @@ test('an unmapped single address keeps the legacy adapter path', async () => {
     user: {},
     hubURL,
     signal: new AbortController().signal,
-    onStatus: () => {},
   })
   if (adapter == null) throw new Error('Missing adapter')
   expect(adapter.authenticatedHub.candidates).toBeUndefined()
@@ -282,7 +296,6 @@ test('an invalid stored address cannot regain preference through a candidate lis
       user: {},
       hubURL,
       signal: new AbortController().signal,
-      onStatus: () => {},
     })
     if (adapter == null) throw new Error('Missing adapter')
     const signal = new AbortController().signal
@@ -334,7 +347,6 @@ test('a lease lasts until its last user and the next one waits for its end', asy
       user,
       hubURL: url,
       signal,
-      onStatus: () => {},
     })
   const lease = await acquire(first)
   expect(await acquire(second)).toBe(lease)

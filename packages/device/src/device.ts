@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { assertAnchorApp } from '@kumiai/mls'
 import { createKeyedQueue, createMutex, defer, raceSignal } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
+import { getScheduler } from '@sozai/runtime'
 
 import type { DeviceGroupCommits } from './commits.js'
 import { assertControllerCreation } from './controller-group.js'
@@ -23,7 +24,7 @@ import { copyDeviceEvent } from './events.js'
 import { createDeviceGroupCreator } from './group-creation.js'
 import { createDeviceGroupLoader } from './group-loading.js'
 import { createDeviceGroupRegistry } from './group-registry.js'
-import type { GroupRuntime, StopRuntimeOptions } from './group-runtime.js'
+import type { GroupRuntime, GroupRuntimeFailure, StopGroupRuntimeParams } from './group-runtime.js'
 import { createHostCalls, trackHooks } from './host-calls.js'
 import { createDeviceHubChange } from './hub-change.js'
 import { createDeviceHubConnections } from './hub-connections.js'
@@ -61,6 +62,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   checkRequestTimeout(params.requestTimeoutMs)
   const { storage } = params
   const work = createTaskScope()
+  const scheduler = getScheduler(params.runtime).scope('device', { disposeTimeoutMs: false })
   const joining = new Set<string>()
   const views = new Map<string, DeviceGroup<Protocols>>()
   const runtimes = new Map<string, GroupRuntime<Protocols>>()
@@ -89,15 +91,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       storage.onCommit(tx, () => lastSnapshots.delete(tx))
       storage.onRollback(tx, () => lastSnapshots.delete(tx))
     },
-    onHubChange: (change): void => load.hubChanged(change),
-    onUnconfirmedWrite: (groupID): void => {
-      if (runtimes.has(groupID)) mover.wake(groupID)
-    },
-    onReloadFailed: (groupID, error): void => {
-      params.logger?.error('Group state reload failed', { groupID, error })
-      const runtime = runtimes.get(groupID)
-      if (runtime != null) void fail(groupID, runtime, error)
-    },
     hooks: {
       joined: async (tx, event) => {
         joining.add(event.snapshot.groupID)
@@ -112,11 +105,13 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         })
       },
       stateChanged: async (tx, change) => {
-        if (change.added.length > 0)
-          await (await storage.device(tx)).presence.deleteAnnouncement({
+        if (change.added.length > 0) {
+          const deviceStore = await storage.device(tx)
+          await deviceStore.presence.deleteAnnouncement({
             groupID: change.after.groupID,
             memberDID: normalizeDID(params.identity.id),
           })
+        }
         await params.hooks?.stateChanged?.(tx, structuredClone(change))
         storage.onCommit(tx, () => {
           emitter.fire('stateChanged', change)
@@ -149,6 +144,15 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       },
     },
   })
+  registry.events.on('hubChanged', (change) => load.hubChanged(change))
+  registry.events.on('unconfirmedWrite', ({ groupID }) => {
+    if (runtimes.has(groupID)) mover.wake(groupID)
+  })
+  registry.events.on('reloadFailed', ({ groupID, error }) => {
+    params.logger?.error('Group state reload failed', { groupID, error })
+    const runtime = runtimes.get(groupID)
+    if (runtime != null) void fail({ groupID, runtime, error })
+  })
   const presenceRecords = createPresenceRecords({
     storage,
     did: normalizeDID(params.identity.id),
@@ -167,12 +171,13 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     },
   })
   const terminalRuntimes = new WeakSet<GroupRuntime<Protocols>>()
-  const fail = async (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => {
+  const fail = async ({ groupID, runtime, error }: GroupRuntimeFailure<Protocols>) => {
     if (work.signal.aborted || runtimes.get(groupID) !== runtime || terminalRuntimes.has(runtime))
       return
     let active = true
     try {
-      active = (await (await storage.device(storage.base)).groups.get(groupID))?.status === 'active'
+      const deviceStore = await storage.device(storage.base)
+      active = (await deviceStore.groups.get(groupID))?.status === 'active'
     } catch (error) {
       params.logger?.warn('Group status read failed', { groupID, error })
     }
@@ -193,25 +198,24 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     }
   }
   const broken = new WeakSet<GroupRuntime<Protocols>>()
-  const interrupt = async (groupID: string, runtime: GroupRuntime<Protocols>, error: unknown) => {
-    if (!runtime.status().closed) return await fail(groupID, runtime, error)
+  const interrupt = async ({ groupID, runtime, error }: GroupRuntimeFailure<Protocols>) => {
+    if (!runtime.status().closed) return await fail({ groupID, runtime, error })
     broken.add(runtime)
     params.logger?.warn('Old hub failed while the group moves', { groupID, error })
   }
-  const hubs = createDeviceHubConnections(
-    { ...params, onHubIdentityChanged: (change) => emitter.fire('securityNotice', change) },
-    async (hubURL, error) => {
-      if (work.signal.aborted) return
-      await Promise.all(
-        [...views]
-          .filter(([, view]) => view.hubURL === hubURL)
-          .map(async ([groupID]) => {
-            const runtime = runtimes.get(groupID)
-            if (runtime != null) await interrupt(groupID, runtime, error)
-          }),
-      )
-    },
-  )
+  const hubs = createDeviceHubConnections(params, async (hubURL, error) => {
+    if (work.signal.aborted) return
+    await Promise.all(
+      [...views]
+        .filter(([, view]) => view.hubURL === hubURL)
+        .map(async ([groupID]) => {
+          const runtime = runtimes.get(groupID)
+          if (runtime != null) await interrupt({ groupID, runtime, error })
+        }),
+    )
+  })
+  hubs.events.on('status', (event) => emitter.fire('hubStatus', event))
+  hubs.events.on('identityChanged', (change) => emitter.fire('securityNotice', change))
   let disposing: Promise<void> | undefined
   const starts = new WeakMap<GroupRuntime<Protocols>, Promise<void>>()
   const start = (groupID: string, runtime: GroupRuntime<Protocols>) => {
@@ -228,8 +232,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
             runtimes.get(groupID) !== runtime
           )
             return
-          if (load.readsOldHub(groupID)) await interrupt(groupID, runtime, error)
-          else await fail(groupID, runtime, error)
+          if (load.readsOldHub(groupID)) await interrupt({ groupID, runtime, error })
+          else await fail({ groupID, runtime, error })
         }
       })
       .catch(() => {})
@@ -248,7 +252,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const forget = (groupID: string) =>
     work.run(() =>
       control(groupID, async () => {
-        const saved = await (await storage.device(storage.base)).groups.get(groupID)
+        const deviceStore = await storage.device(storage.base)
+        const saved = await deviceStore.groups.get(groupID)
         if (saved == null || saved.status === 'forgotten') throw new GroupForgottenError()
         try {
           await runtimes.get(groupID)?.stop(new GroupForgottenError({ interrupted: true }), {
@@ -293,9 +298,9 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
       }),
     )
-  const stop = (runtime: GroupRuntime<Protocols>, error: Error, options: StopRuntimeOptions) => {
+  const stop = ({ runtime, error, refusal }: StopGroupRuntimeParams<Protocols>) => {
     terminalRuntimes.add(runtime)
-    return runtime.stop(error, options)
+    return runtime.stop(error, { refusal })
   }
   const emit = <Name extends keyof DeviceEventMap>(name: Name, event: DeviceEventMap[Name]) =>
     emitter.fire(name, event)
@@ -305,7 +310,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     hubs,
     work,
     restarts,
-    emit,
     update,
     stop,
     failed: (groupID, error) => {
@@ -318,6 +322,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     device: params,
     hubs: hubSwitch,
     work,
+    scheduler,
     control,
     canonical: hubs.canonical,
     commits,
@@ -349,6 +354,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     mover,
     tunnelSlots: createDeviceTunnelSlots({ now: () => params.runtime.monotonicNow() }),
     work,
+    scheduler,
     emit,
     start,
     fail,
@@ -370,7 +376,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const stopDisplaced = registry.registry.onHandleDisplaced((groupID) =>
     runtimes.get(groupID)?.tunnels?.displaced(),
   )
-  const stopEpoch = registry.registry.onEpochChanged((groupID, _epoch, _members, changes) => {
+  const stopEpoch = registry.registry.onEpochChanged(({ groupID, changes }) => {
     const runtime = runtimes.get(groupID)
     runtime?.tunnels?.epochChanged(changes)
     runtime?.recovery?.epochChanged()
@@ -383,7 +389,6 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
     registry,
     hubs,
     work,
-    onStatus: (event) => emitter.fire('hubStatus', event),
   })
   const joins = createDeviceJoins({
     device: params,
@@ -405,7 +410,8 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         }
         try {
           work.signal.throwIfAborted()
-          const before = await (await storage.device(storage.base)).groups.get(groupID)
+          const deviceStore = await storage.device(storage.base)
+          const before = await deviceStore.groups.get(groupID)
           const installed = await install()
           if (before != null && installed.membership !== before.membership) {
             mover.drop(
@@ -456,7 +462,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       },
       started: async () => {
         const limit = defer<void>()
-        const timer = setTimeout(limit.resolve, 5000)
+        const timer = scheduler.after(5000, () => limit.resolve(), { name: 'group restart limit' })
         try {
           const outcomes = [...attempted].map((groupID) => {
             const runtime = runtimes.get(groupID)
@@ -464,7 +470,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           })
           await raceSignal(Promise.race([Promise.all(outcomes), limit.promise]), work.signal)
         } finally {
-          clearTimeout(timer)
+          timer.cancel()
         }
       },
     }
@@ -531,11 +537,11 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
           creating.add(groupID)
         }
         try {
-          if (
-            groupID != null &&
-            (await (await storage.device(storage.base)).groups.get(groupID)) != null
-          )
-            throw new GroupRecordConflictError(groupID)
+          if (groupID != null) {
+            const deviceStore = await storage.device(storage.base)
+            const existing = await deviceStore.groups.get(groupID)
+            if (existing != null) throw new GroupRecordConflictError(groupID)
+          }
           const record = await create(input, user)
           work.signal.throwIfAborted()
           return await load(record)
@@ -564,7 +570,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         return changing
       }
       const limit = new AbortController()
-      const timer = setTimeout(() => limit.abort(), 5000)
+      const timer = scheduler.after(5000, () => limit.abort(), { name: 'network check limit' })
       const signal = AbortSignal.any([work.signal, limit.signal])
       changing = (async () => {
         for (let round = 0; round < 2; round++) {
@@ -581,7 +587,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
       })()
         .catch(() => {})
         .finally(() => {
-          clearTimeout(timer)
+          timer.cancel()
           changing = undefined
           if (changeAgain) void device.networkChanged()
         })
@@ -619,6 +625,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
         } finally {
           clearTimeout(waiting)
         }
+        await scheduler.dispose()
         try {
           await registry.registry.dispose()
         } catch (error) {

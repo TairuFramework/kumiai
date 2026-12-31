@@ -266,7 +266,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
       if (error instanceof InstalledProofUnavailableError) {
         asking.proofWait = error
         for (const waiter of asking.waiters) waiter.proofUnavailable(error)
-        await error.wait(signal).catch(() => {})
+        try {
+          await error.wait(signal)
+        } catch {
+          return
+        }
         if (disposed || signal.aborted) return
         return attemptSubscribe({ topicID, options, attempt, asking })
       }

@@ -1,6 +1,6 @@
 import type { HubStore } from '@kumiai/hub-protocol'
 import { discoveryTopic, HubErrors } from '@kumiai/hub-protocol'
-import type { Now } from '@sozai/runtime'
+import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 import type { AuthorizeDecision, AuthorizeRequest } from './authorize.js'
 import { type AuthorizeHook, normalizeAuthorizeDecision } from './authorize.js'
@@ -25,6 +25,7 @@ export type CreateTopicPolicyParams = {
   serverDID: string
   store: HubStore
   registry: HubClientRegistry
+  runtime?: Runtime
   now?: Now
   discovery?: DiscoveryOptions
   authorize?: AuthorizeHook
@@ -32,14 +33,14 @@ export type CreateTopicPolicyParams = {
 }
 
 export function createTopicPolicy(params: CreateTopicPolicyParams): TopicPolicy {
-  const { store, registry, reportStoreError } = params
+  const { store, registry, reportStoreError, runtime = createRuntime() } = params
   const cache = createChainCache({ store })
   const chain = createChainLayer({
     store,
     cache,
     serverDID: params.serverDID,
     onProved: ({ did, chainID }) => registry.onProved(did, chainID),
-    now: params.now ?? (() => Math.floor(Date.now() / 1000)),
+    now: params.now ?? (() => Math.floor(runtime.now() / 1000)),
   })
   const authorize: AuthorizeHook =
     params.authorize ??

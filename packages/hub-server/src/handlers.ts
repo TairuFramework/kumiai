@@ -28,7 +28,7 @@ import {
 } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
 import { getLogger, getReporter } from '@sozai/log'
-import type { Now } from '@sozai/runtime'
+import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 import { type AuthorizeHook, normalizeAuthorizeDecision } from './authorize.js'
 import type { ReadAction, ReadAuthorization } from './chain.js'
@@ -155,6 +155,7 @@ export const DEFAULT_RECEIVE_ACK_TIMEOUT = 15_000
 
 export type CreateHandlersParams = {
   serverDID: string
+  runtime?: Runtime
   now?: Now
   monotonicNow?: Now
   registry: HubClientRegistry
@@ -241,11 +242,13 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
 }
 
 export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<HubProtocol> {
+  const runtime = params.runtime ?? createRuntime()
   const policy = createTopicPolicy({
     ...params,
+    runtime,
     reportStoreError: createStoreErrorReporter(params.onStoreError),
   })
-  return createPolicyHandlers({ ...params, policy })
+  return createPolicyHandlers({ ...params, runtime, policy })
 }
 
 export type CreatePolicyHandlersParams = CreateHandlersParams & { policy: TopicPolicy }
@@ -260,7 +263,8 @@ export function createPolicyHandlers(
   })
   void storeID.catch(() => {})
   const { cache, chain, authorize, classify, authorizeUnbound } = params.policy
-  const monotonicNow = params.monotonicNow ?? (() => performance.now())
+  const { runtime = createRuntime() } = params
+  const monotonicNow = params.monotonicNow ?? runtime.monotonicNow
   const rateLimits: HubRateLimits = {
     perDID: { ...DEFAULT_RATE_LIMITS.perDID, ...params.rateLimits?.perDID },
     perTopic: { ...DEFAULT_RATE_LIMITS.perTopic, ...params.rateLimits?.perTopic },

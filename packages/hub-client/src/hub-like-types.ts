@@ -97,6 +97,12 @@ export type HubLikeEvent =
 
 export type HubLikeEvents = EventEmitter<{ status: HubLikeEvent }>
 
+export type AssertCurrentParams = {
+  client: Client<HubProtocol>
+  connection: number
+  sent?: boolean
+}
+
 export type HubConnectionRequestParams<Result> = {
   client: Client<HubProtocol>
   connection: number

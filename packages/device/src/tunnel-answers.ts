@@ -40,12 +40,17 @@ export function createTunnelAnswer({
 }
 
 export type KnownOpening = { memberDID: string; digest: string }
+export type AnswerOpeningParams = {
+  opening: KnownOpening
+  answer?: TunnelAnswer
+  lifetimeMs?: number
+}
 export type TunnelOpenings = {
   has(opening: KnownOpening): boolean
   repeat(opening: KnownOpening): void
   remember(opening: KnownOpening): void
   forget(opening: KnownOpening): void
-  answer(opening: KnownOpening, answer: TunnelAnswer | undefined, lifetimeMs?: number): void
+  answer(params: AnswerOpeningParams): void
   clear(): void
 }
 
@@ -75,7 +80,7 @@ export function createTunnelOpenings(context: TunnelContext): TunnelOpenings {
       known?.delete(digest)
       if (known?.size === 0) members.delete(memberDID)
     },
-    answer: (opening, answer, lifetimeMs = REFUSAL_LIFETIME_MS) => {
+    answer: ({ opening, answer, lifetimeMs = REFUSAL_LIFETIME_MS }) => {
       const known = find(opening)
       if (known == null) return
       known.answer = answer

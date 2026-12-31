@@ -4,6 +4,7 @@ import { HubClientErrors } from '@kumiai/hub-client'
 import { HUB_ENTRY_TYPE, type HubValue, ROLE_ENTRY_TYPE, signLedgerEntry } from '@kumiai/mls'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import { defineErrors } from '@sozai/error'
+import { getScheduler } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import type { Device, DeviceGroup, GroupMoveStep } from '../src/device-types.js'
@@ -1348,4 +1349,19 @@ test('a message that is never accepted delays a move for 30 seconds', async () =
   await arrived(group)
   await active(group)
   await onOther(f, group)
+}, 60_000)
+
+test('the retry of a waiting move is work of the runtime scheduler until the device stops', async () => {
+  const f = await setup()
+  const { device, group, runtime } = await openGroup(f)
+  await commitMove({ f, group, value: target(f, { hubStoreID: 'expected' }) })
+  await waitForError(group, 'store')
+  const scheduler = getScheduler(runtime)
+  await waitFor(() =>
+    expect(scheduler.pending()).toContainEqual(
+      expect.objectContaining({ name: 'hub move retry', scope: ['runtime', 'device'] }),
+    ),
+  )
+  await device.dispose()
+  expect(scheduler.pending()).toEqual([])
 }, 60_000)
