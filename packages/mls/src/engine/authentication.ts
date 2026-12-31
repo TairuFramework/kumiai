@@ -489,6 +489,11 @@ export async function verifyLeafCredential({
       deps.mayKeepDeniedIssuer?.({ credential, signaturePublicKey }) !== true
         ? await recordedKeyDenials({ registry, controllerID: binding.id, ...options })
         : EMPTY_DENY
+    if (
+      keyDenials.size > 0 &&
+      documentDenied({ deny: keyDenials, did: parsed.longForm ?? parsed.id })
+    )
+      throw new LeafBindingError('denied-id')
     const roots = memberRootsOf({ tokens, binding, leafDID: parsed.id })
     const primary = roots[0]
     const checkEpochCap = async () => {
