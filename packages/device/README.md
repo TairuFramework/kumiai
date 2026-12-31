@@ -115,7 +115,7 @@ Commit methods other than `renewBinding` wait up to 30 seconds for replay and se
 Unreadable journals and receipts retain their bytes and block the group.
 Once a command installs its own commit, settlement failures are logged and retried in the background without rejecting that command.
 Only ledger receipts are reissued. Membership receipts are compared with installed state, then reported lost if still absent.
-A ledger receipt that this device is refused to commit, for example because it is no longer an admin, is also reported lost.
+A ledger receipt that this device is refused to commit, for example because it is no longer an admin or because `admitCommit` refuses it, is also reported lost. If `admitCommit` throws an error of the category `unavailable`, the device keeps the receipt and tries again.
 If storage or the hub fails while the device tries, it keeps the receipt and tries again. Entries that are still in a stored receipt after a restart are not reported a second time. An attempt to commit such an entry again adds no receipt of its own, so `commitLost` reports the entry once, under the publish ID of its receipt.
 Before the device settles a ledger receipt, it removes the entries of that receipt from the recovery intent. If that write fails, it keeps the receipt and tries again, so an entry reported by `commitLost` is not reported or committed later.
 If a command rejects after its attempt ends, its rebuilding receipt is removed without a later `commitLost` notice.

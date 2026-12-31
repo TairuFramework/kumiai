@@ -1,14 +1,19 @@
 import { createMultiKeyIdentity } from '@kokuin/token'
-import { createMemoryDeviceWorld } from '@kumiai/device-testing'
+import { createMemoryDeviceWorld, type MemoryScope } from '@kumiai/device-testing'
 import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
 import { randomDeviceIdentity } from '@kumiai/mls-rpc-testing'
 import type { JournalEntry } from '@kumiai/rpc'
+import { defineErrors } from '@sozai/error'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
+import type { CommitHooks } from '../src/commit-journal.js'
 import { decodeCommitRecord, encodeCommitRecord } from '../src/commit-record.js'
 import * as commitsModule from '../src/commits.js'
 import { createDevice } from '../src/device.js'
+import type { DeviceStorage } from '../src/storage.js'
+
+const AppErrors = defineErrors('AP', { NOT_READY: 'unavailable' })
 
 for (const custom of [false, true]) {
   test(`local ledger commits install with their app effect, custom ${custom}`, async () => {
@@ -128,7 +133,7 @@ test('a custom candidate with another anchor is rejected before journalling', as
   }
 }, 30_000)
 
-async function holdFixture() {
+async function holdFixture(hooks?: CommitHooks<MemoryScope>) {
   const storage = await createMemoryDeviceWorld().open()
   const identity = await randomDeviceIdentity()
   const joined = vi.fn()
@@ -158,6 +163,7 @@ async function holdFixture() {
     runtime: createRuntime(),
     protocols: {},
     handlers: () => ({}),
+    hooks,
   })
   const group = await device.createGroup()
   const { commits, peer } = await replayed.promise
@@ -215,38 +221,120 @@ test('a hold lets queued commits finish and rejects later ones until it is relea
   }
 }, 30_000)
 
+type OwedGroup = { storage: DeviceStorage<MemoryScope>; group: { id: string } }
+
+async function receiptsOf({ storage, group }: OwedGroup) {
+  return (await (await storage.device(storage.base)).groups.get(group.id))?.receipts
+}
+
+async function owe(f: OwedGroup, token: string) {
+  const records = (await f.storage.device(f.storage.base)).groups
+  const record = await records.get(f.group.id)
+  const state = await (await f.storage.store(f.storage.base)).get(f.group.id)
+  if (record == null || state == null || state.deleted) throw new Error('Missing group')
+  await records.replace({
+    ...record,
+    receipts: [
+      {
+        publishID: 'owed',
+        outcome: 'recovered',
+        kind: 'ledger',
+        bodies: [token],
+        journal: encodeCommitRecord({
+          kind: 'ledger',
+          candidate: state.serialized,
+          added: [],
+          removed: [],
+        }),
+      },
+    ],
+  })
+}
+
 test('a held group still settles a receipt with an owed ledger entry', async () => {
   const f = await holdFixture()
   try {
-    const records = (await f.storage.device(f.storage.base)).groups
-    const record = await records.get(f.group.id)
-    const state = await (await f.storage.store(f.storage.base)).get(f.group.id)
-    if (record == null || state == null || state.deleted) throw new Error('Missing group')
-    const token = await f.token('owed')
-    await records.replace({
-      ...record,
-      receipts: [
-        {
-          publishID: 'owed',
-          outcome: 'recovered',
-          kind: 'ledger',
-          bodies: [token],
-          journal: encodeCommitRecord({
-            kind: 'ledger',
-            candidate: state.serialized,
-            added: [],
-            removed: [],
-          }),
-        },
-      ],
-    })
+    await owe(f, await f.token('owed'))
     const release = f.commits.hold(new Error('held'))
     await f.commits.replay(f.peer)
     release()
-    expect((await records.get(f.group.id))?.receipts).toEqual([])
+    expect(await receiptsOf(f)).toEqual([])
     expect((await f.group.snapshot()).ledger.map((entry) => entry.verified.entry.value)).toEqual([
       'owed',
     ])
+  } finally {
+    await f.close()
+  }
+}, 30_000)
+
+test.each(['refused', 'unavailable'] as const)(
+  'an entry committed again is settled when the app answers %s',
+  async (answer) => {
+    const admitted: Array<Array<string>> = []
+    const lost: Array<Array<string>> = []
+    let error: Error | undefined
+    const f = await holdFixture({
+      admitCommit: async (_tx, { ledgerTokens }) => {
+        admitted.push(ledgerTokens)
+        if (error != null) throw error
+      },
+      commitLost: async (_tx, { droppedTokens }) => {
+        lost.push(droppedTokens)
+      },
+    })
+    try {
+      const token = await f.token('owed')
+      await owe(f, token)
+      error =
+        answer === 'refused'
+          ? new Error('refused')
+          : AppErrors.create('NOT_READY', { message: 'x' })
+      const settled = f.commits.replay(f.peer)
+      if (answer === 'refused') await settled
+      else await expect(settled).rejects.toBe(error)
+      expect(admitted).toEqual([[token]])
+      expect(await receiptsOf(f)).toHaveLength(answer === 'refused' ? 0 : 1)
+      expect(lost).toEqual(answer === 'refused' ? [[token]] : [])
+      error = undefined
+      await f.commits.replay(f.peer)
+      const { ledger } = await f.group.snapshot()
+      expect(ledger.map((entry) => entry.verified.entry.value)).toEqual(
+        answer === 'refused' ? [] : ['owed'],
+      )
+    } finally {
+      await f.close()
+    }
+  },
+  30_000,
+)
+
+test('a commit that fails before its build keeps the receipt after an earlier refusal', async () => {
+  const lost: Array<Array<string>> = []
+  let refuse = true
+  const f = await holdFixture({
+    admitCommit: async () => {
+      if (refuse) throw new Error('refused')
+    },
+    commitLost: async (_tx, { droppedTokens }) => {
+      lost.push(droppedTokens)
+    },
+  })
+  try {
+    const first = await f.token('first')
+    await owe(f, first)
+    await f.commits.replay(f.peer)
+    expect(lost).toEqual([[first]])
+    refuse = false
+    await owe(f, await f.token('second'))
+    const unavailable = new Error('Hub unavailable')
+    const commit = vi.spyOn(f.peer, 'commit').mockRejectedValueOnce(unavailable)
+    await expect(f.commits.replay(f.peer)).rejects.toBe(unavailable)
+    commit.mockRestore()
+    expect(await receiptsOf(f)).toHaveLength(1)
+    expect(lost).toEqual([[first]])
+    await f.commits.replay(f.peer)
+    const { ledger } = await f.group.snapshot()
+    expect(ledger.map((entry) => entry.verified.entry.value)).toEqual(['second'])
   } finally {
     await f.close()
   }

@@ -33,6 +33,7 @@ export type DeviceCommitJournalParams<TScope> = {
   storage: DeviceStorage<TScope>
   groupID: string
   hooks?: CommitHooks<TScope>
+  onRefused?(entry: JournalEntry): void
   observe?(params: { record: Uint8Array; evidence: RenewalEvidence }): void
 }
 type CommitAdmissionParams = { groupID: string; entry: JournalEntry; record: DeviceCommitRecord }
@@ -109,6 +110,7 @@ export function createDeviceCommitJournal<TScope>({
   storage,
   groupID,
   hooks,
+  onRefused,
   observe,
 }: DeviceCommitJournalParams<TScope>): CommitJournal {
   return {
@@ -124,14 +126,21 @@ export function createDeviceCommitJournal<TScope>({
           message: 'Commit journal kind differs',
         })
       let completed = false
+      let isRefused = false
       try {
         await storage.withTransaction(storage.base, async (tx) => {
           completed = false
+          isRefused = false
           const existing = await (await storage.group(tx, groupID)).commitJournal.get()
           if (existing != null) decodeCommitRecord(existing.journal)
           const current = await (await storage.device(tx)).groups.get(groupID)
           for (const receipt of current?.receipts ?? []) decodeCommitRecord(receipt.journal)
-          await hooks?.admitCommit?.(tx, createCommitAdmission({ groupID, entry, record }))
+          try {
+            await hooks?.admitCommit?.(tx, createCommitAdmission({ groupID, entry, record }))
+          } catch (error) {
+            isRefused = !isUndecided(error)
+            throw error
+          }
           const records = (await storage.device(tx)).groups
           const group = await records.get(groupID)
           if (group == null)
@@ -150,6 +159,7 @@ export function createDeviceCommitJournal<TScope>({
           completed = true
         })
       } catch (error) {
+        if (isRefused) onRefused?.(entry)
         observe?.({
           record: entry.journal,
           evidence: { state: completed ? 'uncertain' : 'unstored', error },
