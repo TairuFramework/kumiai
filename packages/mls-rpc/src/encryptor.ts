@@ -28,7 +28,7 @@ export type MLSEncryptorRegistry = {
   withReceiveHandle<T>(groupID: string, fn: ReceiveFn<T>): Promise<T>
   groupEpoch?(groupID: string): number | null | undefined
   onEpochChanged?(
-    listener: (groupID: string, epoch: number, members?: ReadonlySet<string>) => void,
+    listener: (params: { groupID: string; epoch: number; members?: ReadonlySet<string> }) => void,
   ): () => void
   reportDecryptFailure?(failure: DecryptFailure): void
 }
@@ -238,7 +238,7 @@ export class MLSEncryptor implements Encryptor {
       void dispose().catch(() => {})
     }
     this.#closeForRemoval = close
-    const unsubscribe = this.#registry.onEpochChanged?.((groupID, epoch, members) => {
+    const unsubscribe = this.#registry.onEpochChanged?.(({ groupID, epoch, members }) => {
       if (groupID !== this.#groupID) return
       try {
         if (

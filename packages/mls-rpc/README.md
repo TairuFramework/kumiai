@@ -146,7 +146,7 @@ Cold transaction-scope reads publish restored state to the shared cache before c
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
 A newer epoch can revive a deleted group. A replayed old Welcome cannot.
 
-`onEpochChanged(listener)` calls the listener with the group ID, the new epoch, the members and the leaf changes.
+`onEpochChanged(listener)` calls the listener with one object: `groupID`, the new `epoch`, `members` and the leaf `changes`.
 The members are `undefined` while they cannot be read.
 The changes are the `LeafChanges` of the one commit between the last published epoch and the new one.
 They are `null` in every other case, such as several commits in one transaction, a rejoin, a restored state or another branch: anything may have changed.

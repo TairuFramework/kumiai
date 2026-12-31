@@ -5,7 +5,11 @@ import { createMutex, type Mutex } from '@sozai/async'
 
 import type { DecryptFailure, MLSEncryptorRegistry } from '../../src/encryptor.js'
 
-type EpochListener = (groupID: string, epoch: number, members?: ReadonlySet<string>) => void
+type EpochListener = (params: {
+  groupID: string
+  epoch: number
+  members?: ReadonlySet<string>
+}) => void
 
 export class EncryptorTestRegistry implements MLSEncryptorRegistry {
   #handles = new Map<string, GroupHandle>()
@@ -71,7 +75,7 @@ export class EncryptorTestRegistry implements MLSEncryptorRegistry {
     this.#epochs.set(handle.groupID, epoch)
     if (previous === undefined || previous === epoch) return
     const members = new Set(handle.listMembers().map((member) => normalizeDID(member.id)))
-    for (const listener of this.#listeners) listener(handle.groupID, epoch, members)
+    for (const listener of this.#listeners) listener({ groupID: handle.groupID, epoch, members })
   }
 
   #handle(groupID: string): GroupHandle {

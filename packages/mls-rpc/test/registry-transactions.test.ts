@@ -166,7 +166,7 @@ test('committed deletion clears an unavailable roster snapshot before a same-epo
   const s = await setup()
   const registry = s.alice.registry
   const observed: Array<ReadonlySet<string> | undefined> = []
-  registry.onEpochChanged((groupID, _epoch, members) => {
+  registry.onEpochChanged(({ groupID, members }) => {
     if (groupID === s.groupID) observed.push(members)
   })
   const admitted = await s.advance()
@@ -261,7 +261,7 @@ test('a delayed seed commit hook cannot publish an older epoch over a newer base
   const advanced = await s.advance()
   const hooks: Array<() => void> = []
   const changes: Array<number> = []
-  registry.onEpochChanged((_, value) => changes.push(value))
+  registry.onEpochChanged(({ epoch: value }) => changes.push(value))
   const held = vi.spyOn(s.scopes, 'onCommit').mockImplementation((_scope, hook) => hooks.push(hook))
   await s.scopes.withTransaction(s.scopes.base, (scope) =>
     registry.seed({ groupID, handle: initial, scope }),
@@ -301,7 +301,7 @@ test('a rolled-back replace never moves the published epoch ahead of the row', a
   const advanced = await s.advance()
   const before = registry.groupEpoch(s.groupID)
   const changes: Array<number> = []
-  registry.onEpochChanged((_, value) => changes.push(value))
+  registry.onEpochChanged(({ epoch: value }) => changes.push(value))
   const rollback = new Error('rollback')
   await expect(
     s.scopes.withTransaction(s.scopes.base, async (scope) => {
@@ -384,7 +384,7 @@ test('a transactional seed is private to its scope and gone after rollback', asy
   const groupID = `${s.groupID}-absent`
   const handle = await s.alice.registry.readHandle({ groupID: s.groupID, fn: (handle) => handle })
   const changes: Array<number> = []
-  registry.onEpochChanged((_, value) => changes.push(value))
+  registry.onEpochChanged(({ epoch: value }) => changes.push(value))
   const rollback = new Error('seed rollback')
   await expect(
     s.scopes.withTransaction(s.scopes.base, async (scope) => {
@@ -445,7 +445,7 @@ test('seed then replace in one transaction publishes only the final epoch on com
   expect(Number(replacement.epoch)).toBe(nextEpoch)
   expect(registry.groupEpoch(s.groupID)).toBe(initial.serialized.epoch)
   const changes: Array<number> = []
-  registry.onEpochChanged((_, value) => changes.push(value))
+  registry.onEpochChanged(({ epoch: value }) => changes.push(value))
   await s.scopes.withTransaction(s.scopes.base, async (scope) => {
     await registry.seed({ groupID: s.groupID, handle: seedHandle, scope, replace: true })
     await registry.replaceHandle({ groupID: s.groupID, handle: replacement, scope })
@@ -1130,7 +1130,7 @@ test('withHandleReplacingInTransaction stays private to its scope', async () => 
   const before = await registry.readHandle({ groupID: s.groupID, fn: epoch })
   const control = await registry.readControlSnapshot(s.groupID)
   const changes: Array<number> = []
-  registry.onEpochChanged((_, value) => changes.push(value))
+  registry.onEpochChanged(({ epoch: value }) => changes.push(value))
   const rollback = new Error('receive rollback')
   await expect(
     s.scopes.withTransaction(s.scopes.base, async (scope) => {
@@ -1209,7 +1209,7 @@ test('an epoch is never published before the row that carries it', async () => {
     return result
   })
   const registry = restart(s.alice)
-  const stop = registry.onEpochChanged((changed, value) => {
+  const stop = registry.onEpochChanged(({ groupID: changed, epoch: value }) => {
     if (changed === s.groupID) order.push(`publish:${value}`)
   })
   try {
@@ -1506,7 +1506,7 @@ test('a reload during an open transaction still publishes what it commits', asyn
   const before = await registry.readHandle({ groupID: s.groupID, fn: epoch })
   const advanced = await s.advance()
   const changes: Array<number> = []
-  registry.onEpochChanged((_, value) => changes.push(value))
+  registry.onEpochChanged(({ epoch: value }) => changes.push(value))
   await s.scopes.withTransaction(s.scopes.base, async (scope) => {
     await registry.replaceHandle({ groupID: s.groupID, handle: advanced, scope })
     await registry.reload(s.groupID)

@@ -95,12 +95,14 @@ export type EpochRuntime = {
 
 type AppInboundPath = (onOpened: (payload: Uint8Array) => void) => () => void
 
-function reusePath<Path>(
-  current: Map<string, Path>,
-  next: Map<string, Path>,
-  topicID: string,
-  create: () => Path,
-): Path {
+type ReusePathParams<Path> = {
+  current: Map<string, Path>
+  next: Map<string, Path>
+  topicID: string
+  create: () => Path
+}
+
+function reusePath<Path>({ current, next, topicID, create }: ReusePathParams<Path>): Path {
   const path = current.get(topicID) ?? create()
   next.set(topicID, path)
   return path
@@ -234,20 +236,24 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       const selfInbox = params.member?.resolve(selfTag) ?? selfTag
       const nextInboxLane = {
         topicID: selfInbox,
-        path: reusePath(inboxPaths, nextInboxPaths, selfInbox, () =>
-          createInboxPath({
-            mux,
-            topicID: selfInbox,
-            ingress,
-            unwrap: (b) =>
-              crypto.unwrap({
-                bytes: b,
-                expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
-              }),
-            retainOnFailure,
-            hold: deliveryHold,
-          }),
-        ),
+        path: reusePath({
+          current: inboxPaths,
+          next: nextInboxPaths,
+          topicID: selfInbox,
+          create: () =>
+            createInboxPath({
+              mux,
+              topicID: selfInbox,
+              ingress,
+              unwrap: (b) =>
+                crypto.unwrap({
+                  bytes: b,
+                  expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
+                }),
+              retainOnFailure,
+              hold: deliveryHold,
+            }),
+        }),
       }
       nextUnrouted = createUnroutedTagResponder({
         mux,
@@ -266,9 +272,12 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
         const topicID = params.member?.resolve(tag) ?? tag
         mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
-        const inbound = reusePath(appPaths, nextAppPaths, topicID, () =>
-          createInboundPath(name, topicID),
-        )
+        const inbound = reusePath({
+          current: appPaths,
+          next: nextAppPaths,
+          topicID,
+          create: () => createInboundPath(name, topicID),
+        })
         const client = new BroadcastClient({
           transport: segmentBoundTransport({ name, topicID, inbound }),
           logger,

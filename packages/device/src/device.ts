@@ -376,7 +376,7 @@ export async function createDevice<TScope, Protocols extends DeviceProtocols>(
   const stopDisplaced = registry.registry.onHandleDisplaced((groupID) =>
     runtimes.get(groupID)?.tunnels?.displaced(),
   )
-  const stopEpoch = registry.registry.onEpochChanged((groupID, _epoch, _members, changes) => {
+  const stopEpoch = registry.registry.onEpochChanged(({ groupID, changes }) => {
     const runtime = runtimes.get(groupID)
     runtime?.tunnels?.epochChanged(changes)
     runtime?.recovery?.epochChanged()
