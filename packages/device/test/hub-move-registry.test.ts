@@ -64,11 +64,10 @@ async function fixture(members = 0) {
   const changes: Array<SavedHubChange> = []
   const seen: Array<unknown> = []
   const faults = { refuse: false }
-  const open = (from: DeviceStorage<MemoryScope> = storage) =>
-    createDeviceGroupRegistry({
+  const open = (from: DeviceStorage<MemoryScope> = storage) => {
+    const registry = createDeviceGroupRegistry({
       storage: from,
       runtime: createRuntime(),
-      onHubChange: (change) => changes.push(change),
       hooks: {
         stateChanged: async (tx, { after }) => {
           seen.push((await (await from.device(tx)).groups.get(after.groupID))?.hubChange)
@@ -76,6 +75,11 @@ async function fixture(members = 0) {
         },
       },
     })
+    registry.events.on('hubChanged', (change) => {
+      changes.push(change)
+    })
+    return registry
+  }
   const read = async () =>
     (await (await storage.device(storage.base)).groups.get(groupID))?.hubChange
   return {

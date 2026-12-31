@@ -1,3 +1,4 @@
+import { ClientErrors } from '@enkaku/client'
 import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { EnkakuErrors } from '@enkaku/protocol'
 import { getHubErrorReason } from '@kumiai/hub-protocol'
@@ -13,12 +14,15 @@ export function isInvalidHubReply(error: unknown): boolean {
 }
 
 export function isReplyAuthenticationFailure(error: unknown): boolean {
-  return EnkakuErrors.isDirect(
-    error,
-    'REPLY_UNSIGNED',
-    'REPLY_INVALID_SIGNATURE',
-    'REPLY_IDENTITY_MISMATCH',
-    'REPLY_UNBOUND',
+  return (
+    ClientErrors.isDirect(error, 'INVALID_SERVER_ID') ||
+    EnkakuErrors.isDirect(
+      error,
+      'REPLY_UNSIGNED',
+      'REPLY_INVALID_SIGNATURE',
+      'REPLY_IDENTITY_MISMATCH',
+      'REPLY_UNBOUND',
+    )
   )
 }
 

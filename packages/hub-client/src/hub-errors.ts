@@ -1,4 +1,4 @@
-import { RequestError } from '@enkaku/client'
+import { ClientErrors, RequestError } from '@enkaku/client'
 import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { EnkakuErrors } from '@enkaku/protocol'
 import { getHubErrorReason, HubErrors } from '@kumiai/hub-protocol'
@@ -21,14 +21,15 @@ export function isRequestTimeout(error: unknown): boolean {
 
 export function isReplyAuthenticationFailure(error: unknown): boolean {
   return (
-    !(error instanceof RequestError) &&
-    EnkakuErrors.isDirect(
-      error,
-      'REPLY_UNSIGNED',
-      'REPLY_INVALID_SIGNATURE',
-      'REPLY_IDENTITY_MISMATCH',
-      'REPLY_UNBOUND',
-    )
+    ClientErrors.isDirect(error, 'INVALID_SERVER_ID') ||
+    (!(error instanceof RequestError) &&
+      EnkakuErrors.isDirect(
+        error,
+        'REPLY_UNSIGNED',
+        'REPLY_INVALID_SIGNATURE',
+        'REPLY_IDENTITY_MISMATCH',
+        'REPLY_UNBOUND',
+      ))
   )
 }
 
@@ -47,6 +48,8 @@ export function isHTTPFailure(error: unknown): boolean {
     'HTTP_NOT_FOUND',
     'HTTP_LIMITED',
     'HTTP_OUTCOME_UNKNOWN',
+    'HTTP_RESPONSE_TOO_LARGE',
+    'HTTP_RESPONSE_UNREADABLE',
   )
 }
 

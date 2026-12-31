@@ -3,6 +3,7 @@ import { HubClientErrors } from '@kumiai/hub-client'
 import { type GroupPeer, PeerErrors } from '@kumiai/rpc'
 import { getErrorDetails } from '@sozai/error'
 import { getLogger } from '@sozai/log'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { DeviceErrors } from '../src/error-registry.js'
@@ -47,6 +48,7 @@ for (const stage of ['source', 'build'] as const) {
       reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
     }
     const runtime = createGroupRuntime<Record<string, never>>({
+      scheduler: getScheduler(createRuntime()),
       source: async () => {
         if (stage === 'source') {
           entered.resolve()
@@ -115,6 +117,7 @@ test('messages use a built peer while replay is blocked and commits await settle
     reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
   }
   const runtime = createGroupRuntime({
+    scheduler: getScheduler(createRuntime()),
     source: async () => ({ hub, logSource: 'loopback:replay' }),
     build: async () => peer,
   })
@@ -167,6 +170,7 @@ test('a commit waiting on a failed replay is released by its retry', async () =>
     reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
   }
   const runtime = createGroupRuntime({
+    scheduler: getScheduler(createRuntime()),
     source: async () => ({ hub, logSource: 'loopback:retry' }),
     build: async () => peer,
     logger,
@@ -191,6 +195,7 @@ test('commit settlement has a deadline without cancelling replay', async () => {
   const release = Promise.withResolvers<void>()
   const entered = Promise.withResolvers<void>()
   const runtime = createGroupRuntime<Record<string, never>>({
+    scheduler: getScheduler(createRuntime()),
     hubURL: 'https://offline.invalid',
     source: async () => ({ hub, logSource: 'loopback:deadline' }),
     build: async () => ({
@@ -249,6 +254,7 @@ test('settlement that keeps reaching the commit deadline is reported until it su
   const failures: Array<Error> = []
   const passes: Array<Error | undefined> = []
   const runtime = createGroupRuntime<Record<string, never>>({
+    scheduler: getScheduler(createRuntime()),
     groupID: 'stalled',
     logger,
     retry: isRetryableSettlementError,
@@ -354,6 +360,7 @@ for (const operation of ['commit', 'dispatch', 'rejoin'] as const) {
     const pending = Promise.withResolvers<void>()
     const entered = Promise.withResolvers<void>()
     const runtime = createGroupRuntime<Record<string, never>>({
+      scheduler: getScheduler(createRuntime()),
       hubURL: 'https://offline.invalid',
       source: async () => ({ hub, logSource: `loopback:${operation}` }),
       build: async () => ({
@@ -428,6 +435,7 @@ async function runtimeWithTunnels() {
   const logger = getLogger(['runtime-tunnels'])
   vi.spyOn(logger, 'warn').mockImplementation(warn)
   const runtime = createGroupRuntime<Record<string, never>>({
+    scheduler: getScheduler(createRuntime()),
     logger,
     source: async () => ({ hub, logSource: 'loopback:tunnels' }),
     build: async () => {
@@ -532,6 +540,7 @@ test('a call still waiting for the peer is refused, and only a started call is i
   const refusal = DeviceErrors.create('HUB_CHANGING', {})
   const interrupted = DeviceErrors.create('HUB_CHANGE_INTERRUPTED', {})
   const runtime = createGroupRuntime<Record<string, never>>({
+    scheduler: getScheduler(createRuntime()),
     hubURL: 'https://hub.invalid',
     source: async () => {
       await release.promise
@@ -558,6 +567,7 @@ test('a group that failed with an unknown outcome refuses new calls as unavailab
   const storage = await createMemoryDeviceWorld().open()
   const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'ended')).localLog })
   const runtime = createGroupRuntime<Record<string, never>>({
+    scheduler: getScheduler(createRuntime()),
     source: async () => ({ hub, logSource: 'loopback:ended' }),
     build: async () => {
       throw new Error('not reached')
@@ -569,4 +579,44 @@ test('a group that failed with an unknown outcome refuses new calls as unavailab
   const error = await runtime.run(async () => {}).catch((error: unknown) => error)
   expect(getErrorDetails(error)).toMatchObject({ category: 'unavailable' })
   expect(error).toMatchObject({ cause: failure })
+})
+
+test('a settlement retry is work of the given scheduler until the group stops', async () => {
+  const scheduler = getScheduler(createRuntime())
+  const storage = await createMemoryDeviceWorld().open()
+  const hub = createLocalLogHub({ store: (await storage.group(storage.base, 'pending')).localLog })
+  const runtime = createGroupRuntime<Record<string, never>>({
+    scheduler,
+    source: async () => ({ hub, logSource: 'loopback:pending' }),
+    retry: () => true,
+    settle: async () => {
+      throw new Error('network')
+    },
+    build: async () => ({
+      protocol: () => {
+        throw new Error('No protocols')
+      },
+      dropAppFrame: async () => {},
+      retryAppDelivery: async () => {},
+      commit: async () => ({}),
+      catchUpCommits: async () => 'current',
+      replay: async () => ({}),
+      releaseReenact: async () => {},
+      recover: async () => ({ advanced: false, reenact: [] }),
+      leaveLog: async () => {
+        throw new Error('The log is open')
+      },
+      resync: async () => {},
+      anchorEpoch: () => 0,
+      reauthorize: () => {},
+      dispose: async () => {},
+      drained: async () => {},
+      isActivated: () => true,
+      reconcileAdoptions: async () => ({ state: 'ready', pending: 0 }),
+    }),
+  })
+  await runtime.start()
+  expect(scheduler.pending()).toMatchObject([{ name: 'group settlement retry', kind: 'alarm' }])
+  await runtime.stop()
+  expect(scheduler.pending()).toEqual([])
 })

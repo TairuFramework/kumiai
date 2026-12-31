@@ -12,7 +12,6 @@ import { refuseAnchored } from './creator-managed.js'
 import type {
   CreateDeviceGroupParams,
   CreateDeviceParams,
-  DeviceEventMap,
   DeviceProtocols,
 } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -28,14 +27,12 @@ export type GroupCreationParams<TScope, Protocols extends DeviceProtocols> = {
   registry: DeviceGroupRegistry<TScope>
   hubs: DeviceHubConnections
   work: TaskScope
-  onStatus: (event: DeviceEventMap['hubStatus']) => void
 }
 export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtocols>({
   params,
   registry,
   hubs,
   work,
-  onStatus,
 }: GroupCreationParams<TScope, Protocols>) {
   const { storage } = params
   return async (input: CreateDeviceGroupParams, user: object): Promise<GroupRecord> => {
@@ -51,15 +48,17 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
         hubURL,
         resolveDID: true,
         signal: work.signal,
-        onStatus: (status) => onStatus({ hubURL, status }),
       })
-      source = await hubs.source(hubURL, hub, work.signal)
-      await hubs.checkChains(hubURL, hub, work.signal)
+      source = await hubs.source({ hubURL, lease: hub, signal: work.signal })
+      await hubs.checkChains({ hubURL, lease: hub, signal: work.signal })
       await hubs.confirm(hubURL)
     }
     work.signal.throwIfAborted()
-    const localStoreID =
-      hubURL == null ? await (await storage.group(storage.base, groupID)).localLog.storeID() : null
+    let localStoreID: string | null = null
+    if (hubURL == null) {
+      const groupStore = await storage.group(storage.base, groupID)
+      localStoreID = await groupStore.localLog.storeID()
+    }
     const creation = {
       identity: params.identity,
       groupID,
@@ -112,8 +111,8 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
           installedPublishID: null,
           receipts: [],
         }
-        if (!(await (await storage.device(tx)).groups.insert(value)))
-          throw new GroupRecordConflictError(groupID)
+        const deviceStore = await storage.device(tx)
+        if (!(await deviceStore.groups.insert(value))) throw new GroupRecordConflictError(groupID)
         await registry.seed({
           groupID,
           handle: created.group,
@@ -121,11 +120,13 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
           cause: 'create',
           appData: input.appData,
         })
-        return (await (await storage.device(tx)).groups.get(groupID)) ?? value
+        const saved = await deviceStore.groups.get(groupID)
+        return saved ?? value
       }
       if (anchored) {
         if (params.controllerSigner == null) throw new ControllerSignerMissingError()
         let saved: GroupRecord | undefined
+        const groupStore = await storage.group(tx, groupID)
         await createHubAnchoredGroup({
           ...creation,
           controllerSigner: params.controllerSigner,
@@ -143,7 +144,7 @@ export function createDeviceGroupCreator<TScope, Protocols extends DeviceProtoco
               ).newGroup,
             }
           },
-          registrationStore: (await storage.group(tx, groupID)).registration,
+          registrationStore: groupStore.registration,
           persist: async (result) => {
             saved = await persist(result)
           },

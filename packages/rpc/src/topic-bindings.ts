@@ -4,6 +4,8 @@ import { getHubErrorReason } from '@kumiai/hub-protocol'
 import type { HubChainCapability, LogHub } from '@kumiai/hub-tunnel'
 import { createKeyedQueue, onAbort } from '@sozai/async'
 import { fromB64U } from '@sozai/codec'
+import { EventEmitter, type EventsSource } from '@sozai/event'
+import { getLogger } from '@sozai/log'
 
 import { RollbackSuspectedError } from './adoption-errors.js'
 import type { ProvedPosition } from './adoption-types.js'
@@ -14,7 +16,11 @@ import type { HubGroupIdentity } from './hub-activation.js'
 import type { HubProofManager } from './hub-proof.js'
 import { createTopicResolver } from './topic-resolver.js'
 
+const logger = getLogger(['kumiai', 'rpc'])
+
+export type TopicBindingsEvents = { rollbackSuspected: ProvedPosition }
 export type TopicBindings = {
+  events: EventsSource<TopicBindingsEvents>
   prepare(params: { tag: string; historical: boolean }): Promise<'bound' | 'empty'>
   guard(topicID: string): Promise<void>
   acknowledge(params: { topicID: string; audience: string; chainID: string }): void
@@ -38,7 +44,6 @@ export type TopicBindingsParams = {
   localDID: string
   installedStatus: () => Promise<ChainNodeStatus>
   loadTrustedCursor: (key: AppCursorKey) => Promise<string | null>
-  onRollback: (proved: ProvedPosition) => void
   onRefusal?: () => void
   signal: AbortSignal
 }
@@ -56,6 +61,7 @@ function isSameScope(a: Scope, b: Scope): boolean {
 export function createTopicBindings(params: TopicBindingsParams): TopicBindings {
   const { source, hub, proofs, signal } = params
   const identity = structuredClone(params.identity)
+  const notices = new EventEmitter<TopicBindingsEvents>({ logger })
   const resolver = createTopicResolver({ chainID: fromB64U(identity.chainID) })
   const known = new Set<string>()
   const loaded = new Set<string>()
@@ -178,7 +184,7 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
           const saved = evidence.get(knownID)
           if (saved != null || known.has(knownID)) {
             const proved = saved ?? position
-            params.onRollback(proved)
+            notices.fire('rollbackSuspected', proved)
             const rollback = new RollbackSuspectedError(proved)
             rollback.cause = error
             throw rollback
@@ -218,6 +224,7 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
     await run({ topicID, historical: true, canReuse: false })
   }
   return {
+    events: notices,
     prepare: ({ tag, historical }) =>
       run({ topicID: resolver.resolve(tag), tag, historical, canReuse: true }),
     guard,

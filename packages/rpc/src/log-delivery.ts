@@ -1,9 +1,13 @@
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { EventEmitter, type EventsSource } from '@sozai/event'
+import { getLogger } from '@sozai/log'
 import { createRuntime, type Now } from '@sozai/runtime'
 
 import type { AppOutboxAcceptance, AppOutboxEntry } from './app-outbox.js'
 import type { LogPosition } from './cursor.js'
 import type { SegmentFrame } from './peer-epoch.js'
+
+const logger = getLogger(['kumiai', 'rpc'])
 
 export type EpochFloor = { epoch: number; position: LogPosition | null; covered: boolean }
 export type AppOutboxCleared = { reason: 'removed'; seqs: Array<number> }
@@ -37,12 +41,14 @@ export type LogDeliveryParams = {
   remove: (seq: number) => Promise<void>
   clear: () => Promise<void>
   cleared: (notice: AppOutboxCleared) => void
-  onPassFailed?: (error: unknown) => void
   deliveredWindowMs: number
   deliveredLimit: number
 }
 
+export type LogDeliveryEvents = { passFailed: { error: unknown } }
+
 export type LogDelivery = {
+  events: EventsSource<LogDeliveryEvents>
   trigger: () => void
   beginWalk: () => number
   certify: (epoch: number, started: number) => void
@@ -53,6 +59,7 @@ export type LogDelivery = {
 
 export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
   const monotonicNow = params.monotonicNow ?? createRuntime().monotonicNow
+  const events = new EventEmitter<LogDeliveryEvents>({ logger })
   const publications = new Map<number, Publication>()
   const proven = new Set<number>()
   const delivered: Array<Delivered> = []
@@ -236,7 +243,7 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
           backoff = 1000
         } catch (error) {
           failed = true
-          params.onPassFailed?.(error)
+          events.fire('passFailed', { error })
         } finally {
           active = false
           if (!closed) {
@@ -259,6 +266,7 @@ export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
   }
 
   return {
+    events,
     trigger: (): void => {
       needed = true
       if (!active && !retrying && timer != null) {

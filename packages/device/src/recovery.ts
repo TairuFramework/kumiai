@@ -3,8 +3,10 @@ import {
   type RecoveryEvent,
   type StrandObservation,
 } from '@kumiai/rpc'
+import { getBackoffDelay } from '@sozai/async'
+import { EventEmitter, type EventsSource } from '@sozai/event'
 import type { Logger } from '@sozai/log'
-import type { Runtime } from '@sozai/runtime'
+import type { Runtime, Scheduler } from '@sozai/runtime'
 
 import { DeviceErrors } from './error-registry.js'
 
@@ -14,7 +16,9 @@ export type RecoveryState = {
   refused: boolean
   error?: unknown
 }
+export type DeviceRecoveryEvents = { changed: undefined; advanced: undefined }
 export type DeviceRecovery = {
+  events: EventsSource<DeviceRecoveryEvents>
   report(reason: Exclude<RecoveryReason, 'manual'>): void
   recover(): Promise<{ advanced: boolean }>
   observe(event: RecoveryEvent): void
@@ -27,16 +31,17 @@ export type DeviceRecovery = {
 export type DeviceRecoveryParams = {
   groupID: string
   runtime: Runtime
+  scheduler: Scheduler
   eligible(): boolean
   isLocal?: boolean
   epoch?(): number | null
   run(): Promise<{ advanced: boolean }>
   cooldownMs?: number
-  onChange(): void
-  onAdvanced?(): void
   logger?: Logger
 }
 export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecovery {
+  const { cooldownMs = DEFAULT_RECOVERY_COOLDOWN_MS } = params
+  const events = new EventEmitter<DeviceRecoveryEvents>({ logger: params.logger })
   let disposed = false
   let pending = false
   let unproven = false
@@ -45,13 +50,12 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
   let failures = 0
   let lastStart = Number.NEGATIVE_INFINITY
   let running: Promise<{ advanced: boolean }> | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
   let renewalEpoch: number | null | undefined
   let state: RecoveryState = { recovery: 'idle', refused: false }
   let completed: string | undefined
   const update = (next: RecoveryState) => {
     state = next
-    params.onChange()
+    events.fire('changed')
   }
   const isWanted = () => pending || (unproven && params.isLocal !== true)
   const held = () => {
@@ -66,29 +70,27 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
     const epoch = params.epoch?.()
     if (reports === atStart || (epoch != null && reportEpoch !== epoch)) pending = false
   }
+  const attempt = params.scheduler.alarm(
+    () => {
+      if (disposed || !params.eligible()) {
+        pending = false
+        return
+      }
+      if (held()) return
+      void start().catch((error) =>
+        params.logger?.warn('Group recovery failed', { groupID: params.groupID, error }),
+      )
+    },
+    { name: 'group recovery', keepAlive: true },
+  )
   const schedule = () => {
-    clearTimeout(timer)
-    timer = undefined
+    attempt.clear()
     if (disposed || !isWanted() || running != null || held()) return
-    timer = setTimeout(
-      () => {
-        timer = undefined
-        if (disposed || !params.eligible()) {
-          pending = false
-          return
-        }
-        if (held()) return
-        void start().catch((error) =>
-          params.logger?.warn('Group recovery failed', { groupID: params.groupID, error }),
-        )
-      },
-      Math.max(
-        0,
-        lastStart +
-          (params.cooldownMs ?? DEFAULT_RECOVERY_COOLDOWN_MS) * Math.min(10, 2 ** failures) -
-          params.runtime.monotonicNow(),
-      ),
+    const cooldown = getBackoffDelay(
+      { initialMs: cooldownMs, maxMs: cooldownMs * 10 },
+      failures + 1,
     )
+    attempt.set(Math.max(0, lastStart + cooldown - params.runtime.monotonicNow()))
   }
   const start = (manual = false): Promise<{ advanced: boolean }> => {
     if (running != null) return running
@@ -96,8 +98,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       return Promise.reject(
         DeviceErrors.create('RECOVERY_UNAVAILABLE', { message: 'Group recovery is unavailable' }),
       )
-    clearTimeout(timer)
-    timer = undefined
+    attempt.clear()
     const atStart = reports
     lastStart = params.runtime.monotonicNow()
     running = Promise.resolve()
@@ -136,6 +137,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
     return running
   }
   return {
+    events,
     report: (reason) => {
       if (disposed || !params.eligible()) return
       if (reason === 'unproven') {
@@ -180,7 +182,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
           if (!unproven) update({ recovery: 'idle', refused: false })
           else if (running == null) {
             update({ recovery: 'stranded', refused: false })
-            params.onAdvanced?.()
+            events.fire('advanced')
           }
         }
       }
@@ -211,8 +213,7 @@ export function createDeviceRecovery(params: DeviceRecoveryParams): DeviceRecove
       disposed = true
       pending = false
       unproven = false
-      clearTimeout(timer)
-      timer = undefined
+      attempt.cancel()
       state = { recovery: 'idle', refused: false }
     },
   }

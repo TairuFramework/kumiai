@@ -265,7 +265,7 @@ async function rosterSetup() {
 test('epoch events carry the committed roster across removal and re-add', async () => {
   const s = await rosterSetup()
   const observed: Array<{ epoch: number; present: boolean | undefined }> = []
-  s.registry.onEpochChanged((groupID, epoch, members) => {
+  s.registry.onEpochChanged(({ groupID, epoch, members }) => {
     if (groupID === s.groupID) observed.push({ epoch, present: members?.has(s.member.id) })
   })
   const admitted = await s.invite(s.initial)
@@ -286,7 +286,7 @@ test('epoch events carry the committed roster across removal and re-add', async 
 test('an unavailable committed roster publishes no members and allows same-epoch recovery', async () => {
   const s = await rosterSetup()
   const observed: Array<ReadonlySet<string> | undefined> = []
-  s.registry.onEpochChanged((groupID, _epoch, members) => {
+  s.registry.onEpochChanged(({ groupID, members }) => {
     if (groupID === s.groupID) observed.push(members)
   })
   const dialer = new MLSEncryptor({

@@ -15,10 +15,13 @@ export function testTransactions<TScope>(
         const d = await s.device(tx)
         await d.claimOwner('did:key:alice')
         await d.groups.insert(groupRecord())
-        await (await s.group(tx, 'g')).recoveryJournal.putIntent(new Uint8Array([1]))
+        const g = await s.group(tx, 'g')
+        await g.recoveryJournal.putIntent(new Uint8Array([1]))
         expect(await d.groups.get('g')).not.toBeNull()
-        if (params.concurrentBaseReads)
-          expect(await (await s.device(s.base)).groups.get('g')).toBeNull()
+        if (params.concurrentBaseReads) {
+          const outside = await s.device(s.base)
+          expect(await outside.groups.get('g')).toBeNull()
+        }
       }
       await expect(
         s.withTransaction(s.base, async (tx) => {
@@ -26,10 +29,13 @@ export function testTransactions<TScope>(
           throw new Error('Rollback')
         }),
       ).rejects.toThrow('Rollback')
-      expect(await (await s.device(s.base)).groups.get('g')).toBeNull()
-      expect(await (await s.group(s.base, 'g')).recoveryJournal.getIntent()).toBeNull()
+      const device = await s.device(s.base)
+      expect(await device.groups.get('g')).toBeNull()
+      const group = await s.group(s.base, 'g')
+      expect(await group.recoveryJournal.getIntent()).toBeNull()
       await s.withTransaction(s.base, write)
-      expect(await (await s.device(s.base)).groups.get('g')).not.toBeNull()
+      const written = await s.device(s.base)
+      expect(await written.groups.get('g')).not.toBeNull()
     })
     test('clearMembership requires a transaction and rolls back every deletion', async () => {
       const s = await open()
@@ -54,7 +60,8 @@ export function testTransactions<TScope>(
     })
     test('detachSource clears abandoned publications and retains owed intent', async () => {
       const s = await open()
-      await (await s.device(s.base)).groups.insert(groupRecord())
+      const device = await s.device(s.base)
+      await device.groups.insert(groupRecord())
       const g = await s.group(s.base, 'g')
       await g.recoveryJournal.put({
         publishID: 'p',

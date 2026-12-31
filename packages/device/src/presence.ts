@@ -1,4 +1,5 @@
 import type { Logger } from '@sozai/log'
+import type { Scheduler } from '@sozai/runtime'
 
 import type { PresenceEnvelope } from './presence-protocol.js'
 
@@ -23,29 +24,31 @@ export function createDevicePresence(params: {
   markAnnounced(value: PresenceEnvelope): Promise<void>
   membership: PresenceMembership
   now(): number
+  scheduler: Scheduler
   logger?: Logger
 }): DevicePresence {
   let stopped = false
   let revision = 0
   let sending = false
-  let timer: ReturnType<typeof setTimeout> | undefined
   let retrying = false
   let failed = false
   let activationDelay = ACTIVATION_RETRY_MS
   const available = () => !stopped && params.eligible()
-  const schedule = (delay = 50) => {
-    if (stopped || sending || (timer != null && (!retrying || delay > 50))) return
-    clearTimeout(timer)
-    retrying = delay > 50
-    timer = setTimeout(() => {
-      timer = undefined
+  const announcement = params.scheduler.alarm(
+    () => {
       void announce().catch((error) => {
         if (stopped) return
         failed = true
         params.logger?.warn('Presence announcement failed', { error })
         schedule(RETRY_MS)
       })
-    }, delay)
+    },
+    { name: 'presence announcement', keepAlive: true },
+  )
+  const schedule = (delay = 50) => {
+    if (stopped || sending || (announcement.isSet && (!retrying || delay > 50))) return
+    retrying = delay > 50
+    announcement.set(delay)
   }
   const awaitActivation = () => {
     if (available()) schedule()
@@ -102,7 +105,7 @@ export function createDevicePresence(params: {
     },
     dispose: () => {
       stopped = true
-      clearTimeout(timer)
+      announcement.cancel()
     },
   }
   return control

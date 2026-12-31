@@ -1,4 +1,9 @@
-import { RequestError, RequestTimeoutError, ServerAuthenticationError } from '@enkaku/client'
+import {
+  ClientErrors,
+  RequestError,
+  RequestTimeoutError,
+  ServerAuthenticationError,
+} from '@enkaku/client'
 import { HTTPTransportErrors } from '@enkaku/http-fetch'
 import { EnkakuErrors } from '@enkaku/protocol'
 import { AuthorizationDeniedError, HubErrors, TopicDeniedError } from '@kumiai/hub-protocol'
@@ -93,6 +98,9 @@ test.each([
   [new RequestError(HTTPTransportErrors.params('HTTP_NOT_FOUND')), false, false, false],
   [new RequestError(HTTPTransportErrors.params('HTTP_LIMITED')), false, false, false],
   [new RequestError(HTTPTransportErrors.params('HTTP_OUTCOME_UNKNOWN')), false, false, false],
+  [new RequestError(HTTPTransportErrors.params('HTTP_RESPONSE_TOO_LARGE')), false, false, false],
+  [new RequestError(HTTPTransportErrors.params('HTTP_RESPONSE_UNREADABLE')), false, false, false],
+  [ClientErrors.create('INVALID_SERVER_ID'), false, false, false],
   [new RequestError(EnkakuErrors.params('REQUEST_TIMEOUT')), false, false, false],
   [new RequestTimeoutError('subscribe', 10), false, false, false],
   [new RequestError({ code: 'ZZ02', data: { reason: 'LATER_REASON' } }), true, false, false],

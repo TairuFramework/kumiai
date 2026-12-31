@@ -400,7 +400,7 @@ export class RegistrySnapshots<TScope> {
         : null
     for (const listener of this.#epochListeners) {
       try {
-        listener(groupID, epoch, members, changes)
+        listener({ groupID, epoch, members, changes })
       } catch (error) {
         this.#params.core.logger.warn('epoch-change listener threw', { groupID, epoch, error })
       }

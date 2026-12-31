@@ -77,7 +77,8 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
   let owesFrame = false
   let unreadable = 0
 
-  const setTimer = (name: TimerName, delay: number, fn: () => void) => {
+  type SetTimerParams = { name: TimerName; delay: number; fn: () => void }
+  const setTimer = ({ name, delay, fn }: SetTimerParams) => {
     clearTimeout(timers.get(name))
     timers.set(
       name,
@@ -166,7 +167,7 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
       finish()
       return
     }
-    setTimer('end', ERROR_END_TIMEOUT_MS, finish)
+    setTimer({ name: 'end', delay: ERROR_END_TIMEOUT_MS, fn: finish })
     void sender.send({ plaintext: encodeEndFrame(false) }).then(finish, finish)
     sender.start()
     sender.retryNow()
@@ -176,9 +177,13 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
     settle('local')
     streams.endReading()
     if (confirming == null) void confirm().catch(() => {})
-    setTimer('end', CLEAN_END_TIMEOUT_MS, () => {
-      logger?.warn('A tunnel ended before its last messages were sent')
-      fail(new TunnelClosedError('hub'), true)
+    setTimer({
+      name: 'end',
+      delay: CLEAN_END_TIMEOUT_MS,
+      fn: () => {
+        logger?.warn('A tunnel ended before its last messages were sent')
+        fail(new TunnelClosedError('hub'), true)
+      },
     })
     void (async () => {
       await streams.stopWriting()
@@ -224,7 +229,7 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
       ...(isOpen ? [idleAt] : []),
       ...(owes ? [owedAt] : []),
     ]
-    setTimer('clock', Math.min(...next) - now, watch)
+    setTimer({ name: 'clock', delay: Math.min(...next) - now, fn: watch })
   }
   const open = () => {
     if (isOpen) return
@@ -239,9 +244,13 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
     sender.repeat(firstFrame)
   }
   const keepConfirming = () => {
-    setTimer('repeat', CONFIRM_REPEAT_MS, () => {
-      if (sender.isIdle()) repeatFirstFrame()
-      keepConfirming()
+    setTimer({
+      name: 'repeat',
+      delay: CONFIRM_REPEAT_MS,
+      fn: () => {
+        if (sender.isIdle()) repeatFirstFrame()
+        keepConfirming()
+      },
     })
   }
   const confirm = (): Promise<void> => {
@@ -254,7 +263,11 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
       firstFrameAt = runtime.monotonicNow()
       if (params.role === 'opener' && end == null && window.expected() === 0) {
         keepConfirming()
-        setTimer('peer', CONFIRM_TIMEOUT_MS, () => fail(new TunnelClosedError('peer'), true))
+        setTimer({
+          name: 'peer',
+          delay: CONFIRM_TIMEOUT_MS,
+          fn: () => fail(new TunnelClosedError('peer'), true),
+        })
       }
     })()
     return confirming
@@ -317,7 +330,11 @@ export function createTunnelSession(params: CreateTunnelSessionParams): DeviceTu
     if (end != null) return
     if (window.waiting() === 0) clearTimer('gap')
     else if (window.expected() > expected || !timers.has('gap'))
-      setTimer('gap', GAP_TIMEOUT_MS, () => fail(new TunnelClosedError('missing'), true))
+      setTimer({
+        name: 'gap',
+        delay: GAP_TIMEOUT_MS,
+        fn: () => fail(new TunnelClosedError('missing'), true),
+      })
     watch()
   }
 

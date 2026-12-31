@@ -1,5 +1,5 @@
 import type { CommitJournalOutcome } from '@kumiai/rpc'
-import { defer } from '@sozai/async'
+import { type Deferred, defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 
 export type RenewalEvidence =
@@ -25,10 +25,11 @@ type Attempt = {
 }
 export type RenewalClaim = {
   records: Array<Attempt>
-  changed: ReturnType<typeof defer<void>>
+  changed: Deferred<void>
   active: boolean
   failure?: { error: unknown }
 }
+export type ObserveRenewalParams = { record: Uint8Array; evidence: RenewalEvidence }
 export type RenewalDecision =
   | { state: 'installed' | 'unknown' }
   | { state: 'wait'; reconcile?: boolean }
@@ -43,7 +44,7 @@ export function createRenewalClaims() {
     claim.changed.resolve()
     claim.changed = defer<void>()
   }
-  const observe = ({ record, evidence }: { record: Uint8Array; evidence: RenewalEvidence }) => {
+  const observe = ({ record, evidence }: ObserveRenewalParams) => {
     const claim = records.get(toB64U(record))
     if (claim == null || !claim.active) return
     const attempt = claim.records.find((item) => toB64U(item.record) === toB64U(record))

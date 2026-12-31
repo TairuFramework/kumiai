@@ -1,6 +1,7 @@
 import { decodeFrame, encodeEventFrame } from '@kumiai/broadcast'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
+import { createRuntime, getScheduler } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createAppOutboxAcceptance } from '../src/app-outbox.js'
@@ -1442,6 +1443,7 @@ describe('recovery ordering', { concurrent: false }, () => {
 test('outbox preserves the sealed node and rechecks publication after durable put', async () => {
   const outbox = createMemoryAppOutbox()
   const queue = createAppOutboxAcceptance({
+    scheduler: getScheduler(createRuntime()),
     outbox,
     limit: 10,
     admission: () => ({ admissible: true, epoch: 1 }),
@@ -1497,6 +1499,7 @@ test.each([
   'an uncovered floor heals only after a complete pass (complete: $isComplete)',
   async ({ isComplete, heals }) => {
     const queue = createAppOutboxAcceptance({
+      scheduler: getScheduler(createRuntime()),
       outbox: createMemoryAppOutbox(),
       limit: 10,
       admission: () => ({ admissible: true, epoch: 1 }),

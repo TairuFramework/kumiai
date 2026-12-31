@@ -41,6 +41,7 @@ export {
   type DeleteHandleParams,
   type EncryptMessageParams,
   type EpochChangeListener,
+  type EpochChangeListenerParams,
   GroupHandleConflictError,
   GroupHandleRegistryDisposedError,
   type GroupHandleRegistryParams,

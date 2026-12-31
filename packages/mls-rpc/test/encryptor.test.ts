@@ -63,7 +63,7 @@ async function rotatedDialerWithEpochEvents() {
   const registry = new EncryptorTestRegistry()
   registry.track(group.committer.handle)
   let epochChanged:
-    | ((groupID: string, epoch: number, members?: ReadonlySet<string>) => void)
+    | ((params: { groupID: string; epoch: number; members?: ReadonlySet<string> }) => void)
     | undefined
   vi.spyOn(registry, 'onEpochChanged').mockImplementation((listener) => {
     epochChanged = listener
@@ -124,7 +124,7 @@ async function rotatedDialerWithEpochEvents() {
     reply,
     startEpoch,
     notify: (epoch: number, members?: ReadonlySet<string>) =>
-      epochChanged?.(groupID, epoch, members),
+      epochChanged?.({ groupID, epoch, members }),
   }
 }
 

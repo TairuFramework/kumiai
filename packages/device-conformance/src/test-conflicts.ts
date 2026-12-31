@@ -15,27 +15,29 @@ export function testConflicts<TScope>(
       const staged = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
       const first = s.withTransaction(s.base, async (tx) => {
-        await (await s.device(tx)).groups.insert(groupRecord('one'))
-        await (await s.group(tx, 'one')).recoveryJournal.putIntent(new Uint8Array([1]))
+        const device = await s.device(tx)
+        await device.groups.insert(groupRecord('one'))
+        const group = await s.group(tx, 'one')
+        await group.recoveryJournal.putIntent(new Uint8Array([1]))
         staged.resolve()
         await release.promise
       })
       await staged.promise
       await s.withTransaction(s.base, async (tx) => {
-        await (await s.device(tx)).groups.insert(groupRecord('two'))
-        await (await s.group(tx, 'two')).recoveryJournal.putIntent(new Uint8Array([2]))
+        const device = await s.device(tx)
+        await device.groups.insert(groupRecord('two'))
+        const group = await s.group(tx, 'two')
+        await group.recoveryJournal.putIntent(new Uint8Array([2]))
       })
       release.resolve()
       await first
       const d = await s.device(s.base)
       expect(await d.groups.get('one')).not.toBeNull()
       expect(await d.groups.get('two')).not.toBeNull()
-      expect(await (await s.group(s.base, 'one')).recoveryJournal.getIntent()).toEqual(
-        new Uint8Array([1]),
-      )
-      expect(await (await s.group(s.base, 'two')).recoveryJournal.getIntent()).toEqual(
-        new Uint8Array([2]),
-      )
+      const one = await s.group(s.base, 'one')
+      expect(await one.recoveryJournal.getIntent()).toEqual(new Uint8Array([1]))
+      const two = await s.group(s.base, 'two')
+      expect(await two.recoveryJournal.getIntent()).toEqual(new Uint8Array([2]))
     })
     test('a base write survives another group transaction and its commit reservation', async () => {
       const s = await open()
@@ -44,7 +46,8 @@ export function testConflicts<TScope>(
       const baseGroup = await s.group(s.base, 'three')
       let pending: Promise<void> | undefined
       const transaction = s.withTransaction(s.base, async (tx) => {
-        await (await s.group(tx, 'one')).recoveryJournal.putIntent(new Uint8Array([1]))
+        const group = await s.group(tx, 'one')
+        await group.recoveryJournal.putIntent(new Uint8Array([1]))
         staged.resolve()
         await release.promise
         queueMicrotask(() =>
@@ -54,20 +57,20 @@ export function testConflicts<TScope>(
         )
       })
       await staged.promise
-      await (await s.group(s.base, 'two')).recoveryJournal.putIntent(new Uint8Array([2]))
+      const written = await s.group(s.base, 'two')
+      await written.recoveryJournal.putIntent(new Uint8Array([2]))
       release.resolve()
       await transaction
       await pending
-      expect(await (await s.group(s.base, 'two')).recoveryJournal.getIntent()).toEqual(
-        new Uint8Array([2]),
-      )
-      expect(await (await s.group(s.base, 'three')).recoveryJournal.getIntent()).toEqual(
-        new Uint8Array([3]),
-      )
+      const two = await s.group(s.base, 'two')
+      expect(await two.recoveryJournal.getIntent()).toEqual(new Uint8Array([2]))
+      const three = await s.group(s.base, 'three')
+      expect(await three.recoveryJournal.getIntent()).toEqual(new Uint8Array([3]))
     })
     test('of two transactions on one record, one wins and the other leaves nothing', async () => {
       const s = await open()
-      await (await s.device(s.base)).groups.insert(groupRecord())
+      const seeded = await s.device(s.base)
+      await seeded.groups.insert(groupRecord())
       const serialized = {
         mlsState: new Uint8Array([1]),
         credential: '{}',
@@ -94,7 +97,8 @@ export function testConflicts<TScope>(
               senderDID: 'did:key:alice',
             },
           })
-          const replaced = await (await s.device(tx)).groups.replace(groupRecord())
+          const device = await s.device(tx)
+          const replaced = await device.groups.replace(groupRecord())
           s.onCommit(tx, () => {
             committed = true
           })
@@ -114,10 +118,13 @@ export function testConflicts<TScope>(
       const [firstWon, secondWon] = await Promise.all([first, second])
       expect([firstWon, secondWon].filter(Boolean)).toHaveLength(1)
       expect(committed).toBe(firstWon)
-      const record = await (await s.device(s.base)).groups.get('g')
+      const device = await s.device(s.base)
+      const record = await device.groups.get('g')
       expect(record).toMatchObject({ revision: 1, status: firstWon ? 'active' : 'removed' })
-      const state = await (await s.store(s.base)).get('g')
-      const frames = await (await s.group(s.base, 'g')).pendingFrames.list()
+      const store = await s.store(s.base)
+      const state = await store.get('g')
+      const group = await s.group(s.base, 'g')
+      const frames = await group.pendingFrames.list()
       expect(state != null).toBe(firstWon)
       expect(frames).toHaveLength(firstWon ? 1 : 0)
     })

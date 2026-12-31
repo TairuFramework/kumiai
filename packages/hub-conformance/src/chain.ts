@@ -24,11 +24,13 @@ export type HubChainConformanceParams = {
   createStore(options?: ChainConformanceStoreOptions): HubStore | Promise<HubStore>
 }
 
-function fixture(seed = 1): {
+type ChainFixture = {
   chain: ChainRecord & { controllerKey: Uint8Array }
   root: ChainNodeRecord
   topicIDs: [string, string, string, string]
-} {
+}
+
+function fixture(seed = 1): ChainFixture {
   const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
   const key = hubKeyPairFromSeed(new Uint8Array(32).fill(seed + 1)).publicKey
   const rendezvousKey = hubKeyPairFromSeed(new Uint8Array(32).fill(seed + 2)).publicKey
@@ -2771,7 +2773,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await adopt({ ...target, controllerKey: chain.controllerKey })
     })
 
-    async function memberState(store: HubStore, data: ReturnType<typeof fixture>) {
+    async function memberState(store: HubStore, data: ChainFixture) {
       return {
         view: await store.getChainView({ chainID: data.chain.chainID }),
         pending: await store.fetch({ recipientDID: 'did:key:bob' }),

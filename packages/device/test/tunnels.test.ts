@@ -1,4 +1,5 @@
 import { TopicDeniedError } from '@kumiai/hub-protocol'
+import { getScheduler } from '@sozai/runtime'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { GroupForgottenError, HubChangingError, HubUnavailableError } from '../src/errors.js'
@@ -474,4 +475,13 @@ test('without a connection a stop sends nothing', async () => {
   const { length } = f.world.hub.published
   await f.stop()
   expect(f.world.hub.published).toHaveLength(length)
+})
+
+test('the check of tunnel members is work of the given scheduler until the group stops', async () => {
+  const f = await setupTunnelManagers()
+  await f.open()
+  const scheduler = getScheduler(f.world.at(1).context.runtime)
+  expect(scheduler.pending()).toMatchObject([{ name: 'tunnel peer check', kind: 'alarm' }])
+  await f.stop()
+  expect(scheduler.pending()).toEqual([])
 })

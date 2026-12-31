@@ -32,14 +32,16 @@ export function createPresenceRecords<TScope>({
   const serial = <T>(groupID: string, fn: () => Promise<T>): Promise<T> =>
     queues.run(groupID, () => run(fn))
   const current = async (groupID: string): Promise<Set<string>> => {
-    const record = await (await storage.device(storage.base)).groups.get(groupID)
+    const deviceStore = await storage.device(storage.base)
+    const record = await deviceStore.groups.get(groupID)
     return new Set(record?.status === 'active' ? (await members(groupID)).map(normalizeDID) : [])
   }
   const rows = async (groupID: string) =>
     (await storage.device(storage.base)).presence.listAnnouncements(groupID)
   const remove = async (row: PresenceAnnouncement) => {
     await storage.withTransaction(storage.base, async (tx) => {
-      await (await storage.device(tx)).presence.deleteAnnouncement(row)
+      const deviceStore = await storage.device(tx)
+      await deviceStore.presence.deleteAnnouncement(row)
     })
     if (row.memberDID !== did)
       emit({ groupID: row.groupID, memberDID: row.memberDID, profile: null })
@@ -73,12 +75,14 @@ export function createPresenceRecords<TScope>({
       }),
     markAnnounced: (value) =>
       serial(value.groupID, async () => {
-        const before = await (await storage.device(storage.base)).groups.get(value.groupID)
+        const deviceStore = await storage.device(storage.base)
+        const before = await deviceStore.groups.get(value.groupID)
         if (!(await current(value.groupID)).has(did)) return
         await storage.withTransaction(storage.base, async (tx) => {
-          await (await storage.device(tx)).presence.putAnnouncement({ ...value, memberDID: did })
+          const deviceStore = await storage.device(tx)
+          await deviceStore.presence.putAnnouncement({ ...value, memberDID: did })
         })
-        const after = await (await storage.device(storage.base)).groups.get(value.groupID)
+        const after = await deviceStore.groups.get(value.groupID)
         if (before?.membership !== after?.membership || !(await current(value.groupID)).has(did))
           await remove({ ...value, memberDID: did })
       }),

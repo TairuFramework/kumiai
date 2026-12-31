@@ -3,7 +3,7 @@ import type { LogHub } from '@kumiai/hub-tunnel'
 import type { GroupHandle, LeafChanges } from '@kumiai/mls'
 import { defer, raceSignal } from '@sozai/async'
 import type { Logger } from '@sozai/log'
-import type { Runtime } from '@sozai/runtime'
+import type { Runtime, Scheduler } from '@sozai/runtime'
 
 import type { DeviceGroup, DeviceProtocols } from './device-types.js'
 import { DeviceErrors } from './error-registry.js'
@@ -50,6 +50,7 @@ export type CreateGroupTunnelsParams<Protocols extends DeviceProtocols> = {
   definitions: TunnelDefinitions<Protocols>
   slots: DeviceTunnelSlots
   runtime: Runtime
+  scheduler: Scheduler
   logger?: Logger
   group(): DeviceGroup<Protocols>
   groupEpoch(): number | null
@@ -96,7 +97,6 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
   let isSettled = false
   let isClosed = false
   let closing: Promise<void> | undefined
-  let checkTimer: ReturnType<typeof setTimeout> | undefined
   let isChecking = false
 
   const hub = (): LogHub => {
@@ -130,12 +130,15 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
   })
 
   const entries = () => [...outgoing.keys(), ...acceptor.entries()]
+  const peerCheck = params.scheduler.alarm(() => void checkPeers(), {
+    name: 'tunnel peer check',
+    keepAlive: true,
+  })
   const watchPeers = () => {
-    if (checkTimer != null || isChecking || isClosed) return
-    checkTimer = setTimeout(() => void checkPeers(), PEER_CHECK_MS)
+    if (peerCheck.isSet || isChecking || isClosed) return
+    peerCheck.set(PEER_CHECK_MS)
   }
   const checkPeers = async () => {
-    checkTimer = undefined
     isChecking = true
     await Promise.all(
       entries().map(async (entry) => {
@@ -161,7 +164,7 @@ export function createGroupTunnels<Protocols extends DeviceProtocols>(
     for (const entry of [...outgoing.keys()]) entry.end(end)
   }
   const shutDown = async (error: unknown) => {
-    clearTimeout(checkTimer)
+    peerCheck.cancel()
     incoming.close()
     const refusal = params.refusal()
     const detail = DeviceErrors.isDirect(refusal, 'HUB_CHANGING') ? 'hub' : 'stopped'

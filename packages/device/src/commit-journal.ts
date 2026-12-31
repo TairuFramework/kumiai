@@ -111,7 +111,8 @@ export function createDeviceCommitJournal<TScope>({
 }: DeviceCommitJournalParams<TScope>): CommitJournal {
   return {
     get: async () => {
-      const entry = await (await storage.group(storage.base, groupID)).commitJournal.get()
+      const groupStore = await storage.group(storage.base, groupID)
+      const entry = await groupStore.commitJournal.get()
       if (entry != null) decodeCommitRecord(entry.journal)
       return entry
     },
@@ -125,9 +126,11 @@ export function createDeviceCommitJournal<TScope>({
       try {
         await storage.withTransaction(storage.base, async (tx) => {
           completed = false
-          const existing = await (await storage.group(tx, groupID)).commitJournal.get()
+          const groupStore = await storage.group(tx, groupID)
+          const existing = await groupStore.commitJournal.get()
           if (existing != null) decodeCommitRecord(existing.journal)
-          const current = await (await storage.device(tx)).groups.get(groupID)
+          const deviceStore = await storage.device(tx)
+          const current = await deviceStore.groups.get(groupID)
           for (const receipt of current?.receipts ?? []) decodeCommitRecord(receipt.journal)
           await hooks?.admitCommit?.(
             tx,
@@ -147,7 +150,7 @@ export function createDeviceCommitJournal<TScope>({
             !(await records.replace({ ...group, receipts }))
           )
             throw new GroupRecordConflictError(groupID)
-          await (await storage.group(tx, groupID)).commitJournal.put(entry)
+          await groupStore.commitJournal.put(entry)
           completed = true
         })
       } catch (error) {
@@ -167,7 +170,8 @@ export function createDeviceCommitJournal<TScope>({
       try {
         await storage.withTransaction(storage.base, async (tx) => {
           refusal = undefined
-          const entry = await (await storage.group(tx, groupID)).commitJournal.get()
+          const groupStore = await storage.group(tx, groupID)
+          const entry = await groupStore.commitJournal.get()
           if (entry?.publishID !== publishID)
             throw DeviceErrors.create('COMMIT_JOURNAL_MISMATCH', {
               message: 'Commit journal does not hold this commit',
@@ -188,7 +192,8 @@ export function createDeviceCommitJournal<TScope>({
       }
     },
     listRefused: async () => {
-      const refused = await (await storage.group(storage.base, groupID)).commitJournal.listRefused()
+      const groupStore = await storage.group(storage.base, groupID)
+      const refused = await groupStore.commitJournal.listRefused()
       for (const entry of refused) decodeCommitRecord(entry.journal)
       return refused
     },

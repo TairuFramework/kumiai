@@ -36,6 +36,7 @@ import { createMutex, getBackoffDelay, raceSignal } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
+import { EventEmitter, type EventsSource } from '@sozai/event'
 
 import { createDeviceCommitJournal } from './commit-journal.js'
 import {
@@ -49,7 +50,9 @@ import type {
   ApplyResetParams,
   AttestTimeParams,
   CreateDeviceParams,
+  DeviceCommitBuildParams,
   DeviceCommitParams,
+  DeviceCommitResult,
   DeviceLedgerCommitParams,
   DeviceProtocols,
   DeviceRemovalRequest,
@@ -71,14 +74,20 @@ import {
   HubUnavailableError,
   NoHubError,
 } from './errors.js'
-import type { DeviceGroupRegistry } from './group-registry.js'
+import type { AdoptJournalledParams, DeviceGroupRegistry } from './group-registry.js'
 import { settlementHook } from './hook-errors.js'
 import { buildMemberRemoval } from './member-removal.js'
-import { createProvenState, createUnprovenError, type ProvingPeer } from './proven-state.js'
+import {
+  createProvenState,
+  createUnprovenError,
+  type ProvenStateEvents,
+  type ProvingPeer,
+} from './proven-state.js'
 import type { CommitReceipt } from './records.js'
 import { createRemovalNotes, type OwedEntriesPeer } from './removal-notes.js'
 import {
   createRenewalClaims,
+  type ObserveRenewalParams,
   type RenewalClaim,
   type RenewalDecision,
   type RenewalStored,
@@ -93,6 +102,7 @@ export type DeviceRecoveryPeer = RecoveryDriverPeer & SettlementPeer
 export type ReplayPeer = Pick<GroupPeer<DeviceProtocols>, 'replay'> & SettlementPeer
 
 export type DeviceGroupCommits = {
+  events: EventsSource<DeviceGroupCommitsEvents>
   journal: CommitJournal
   dependentsOf(add: string): Promise<Array<{ did: string; leafKey: Uint8Array }>>
   applyReset(peer: SettlementPeer, params: ApplyResetParams): Promise<void>
@@ -130,14 +140,15 @@ export type LeaveLogParams = {
   peer: Pick<GroupPeer<DeviceProtocols>, 'leaveLog'> & OwedEntriesPeer
   read: boolean
 }
+export type DeviceGroupCommitsEvents = ProvenStateEvents & {
+  settlementNeeded: { preserveRetry?: boolean }
+}
 export type DeviceGroupCommitsParams<TScope, Protocols extends DeviceProtocols> = {
   device: CreateDeviceParams<TScope, Protocols>
   registry: DeviceGroupRegistry<TScope>
   groupID: string
   creatorManaged?: boolean
   controlled?: boolean
-  onReconcile?(options?: { preserveRetry?: boolean }): void
-  onProof?(state: CommitCatchUp): void
   isLogClosed?(): boolean
   isRecovering?(): boolean
 }
@@ -174,18 +185,15 @@ type RetainReenactParams = {
   result: LaneResult
   membership?: number
 }
-class ReceiptSettledError extends Error {}
 type InternalCommitResult = (
-  | NonNullable<Awaited<ReturnType<DeviceCommitParams['build']>>>
+  | DeviceCommitResult
   | { kind: 'renew'; result: DeviceWriteResult; renewal: DeviceRenewal; replay?: false }
 ) & { removal?: DeviceRemovalRequest; reset?: DeviceResetRequest }
 type InternalCommitParams = Omit<DeviceCommitParams, 'build'> & {
   claim?: RenewalClaim
   lifecycle?: boolean
   operation?: 'leave'
-  build: (
-    params: Parameters<DeviceCommitParams['build']>[0],
-  ) => Promise<InternalCommitResult | null>
+  build: (params: DeviceCommitBuildParams) => Promise<InternalCommitResult | null>
 }
 
 type LedgerLoss = Pick<CommitReceipt, 'publishID' | 'bodies'> & {
@@ -210,17 +218,17 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   groupID,
   creatorManaged = false,
   controlled = false,
-  onReconcile,
-  onProof,
   isLogClosed = () => false,
   isRecovering = () => false,
 }: DeviceGroupCommitsParams<TScope, Protocols>): DeviceGroupCommits {
   const { storage } = device
+  const events = new EventEmitter<DeviceGroupCommitsEvents>({ logger: device.logger })
   const claims = createRenewalClaims()
-  const observe: (params: Parameters<typeof claims.observe>[0]) => void = (params) => {
+  const observe: (params: ObserveRenewalParams) => void = (params) => {
     if (claims.find(params.record) == null) return
     claims.observe(params)
-    if (params.evidence.state === 'beaten' || params.evidence.state === 'ended') onReconcile?.()
+    if (params.evidence.state === 'beaten' || params.evidence.state === 'ended')
+      events.fire('settlementNeeded', {})
   }
   const journal = createDeviceCommitJournal({ storage, groupID, hooks: device.hooks, observe })
   const notes = createRemovalNotes({
@@ -229,7 +237,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     ownDID: device.identity.id,
     crypto: device.crypto,
   })
-  const proven = createProvenState({ storage, groupID, creatorManaged, onProof })
+  const proven = createProvenState({ storage, groupID, creatorManaged, events })
   const settling = createMutex()
   let commands: Promise<unknown> = Promise.resolve()
   const holds = new Set<{ error: Error }>()
@@ -240,7 +248,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   const refusal = () =>
     closing() ?? (creatorManaged && isRecovering() ? createUnprovenError() : undefined)
   let sends = createTaskScope()
-  const adopt = async (input: Parameters<typeof registry.adoptJournalled>[0]) => {
+  const adopt = async (input: AdoptJournalledParams<TScope>) => {
     await registry.adoptJournalled(input)
     observe({ record: input.blob, evidence: { state: 'installed' } })
   }
@@ -532,9 +540,11 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     )
   }
   const assertUnsettled = async (publishID: string) => {
-    const group = await (await storage.device(storage.base)).groups.get(groupID)
+    const deviceStore = await storage.device(storage.base)
+    const group = await deviceStore.groups.get(groupID)
     const receipt = group?.receipts.find((item) => item.publishID === publishID)
-    if (receipt == null || receipt.outcome === 'refused') throw new ReceiptSettledError()
+    if (receipt == null || receipt.outcome === 'refused')
+      throw DeviceErrors.create('RECEIPT_SETTLED', { message: 'Receipt is settled' })
   }
   const settle = (
     peer?: SettlementPeer,
@@ -546,7 +556,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         await storeLosses()
         if (peer != null) await notes.release(peer)
         if (isLogClosed()) return lost
-        const group = await (await storage.device(storage.base)).groups.get(groupID)
+        const deviceStore = await storage.device(storage.base)
+        const group = await deviceStore.groups.get(groupID)
         claims.wake()
         const protectedRenewal = (receipt: CommitReceipt) =>
           receipt.kind === 'renew' &&
@@ -594,7 +605,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                   message: 'Ledger settlement made no progress',
                 })
             } catch (error) {
-              if (error instanceof ReceiptSettledError) break
+              if (DeviceErrors.isDirect(error, 'RECEIPT_SETTLED')) break
               if (PeerErrors.isDirect(error, 'LOG_CLOSED') || isLogClosed()) return lost
               if (!refused) throw error
               break
@@ -749,7 +760,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         const callerRecords = new Set<string>()
         const waiting = (blob: Uint8Array) => callerRecords.has(toB64U(blob))
         const settleCaller = async () => {
-          const current = await (await storage.device(storage.base)).groups.get(groupID)
+          const deviceStore = await storage.device(storage.base)
+          const current = await deviceStore.groups.get(groupID)
           for (const receipt of current?.receipts ?? []) {
             if (
               receipt.kind !== 'renew' &&
@@ -778,7 +790,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           },
           onHousekeepingError: (error) => {
             device.logger?.warn('Commit settlement failed', { groupID, error })
-            onReconcile?.()
+            events.fire('settlementNeeded', {})
           },
         }
         try {
@@ -798,7 +810,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
                   DeviceErrors.isDirect(error, 'UNEXPECTED_REMOVALS')
                 )
                   throw error
-                const current = await (await storage.device(storage.base)).groups.get(groupID)
+                const deviceStore = await storage.device(storage.base)
+                const current = await deviceStore.groups.get(groupID)
                 if (
                   roles.dropped.size > 0 ||
                   current?.receipts.some(
@@ -845,7 +858,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
         } catch (error) {
           if (installed) {
             device.logger?.warn('Commit settlement failed', { groupID, error })
-            onReconcile?.()
+            events.fire('settlementNeeded', {})
             if (roles.dropped.size > 0) throw await createLost(error)
             return
           }
@@ -869,10 +882,10 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
               )
                 throw new GroupRecordConflictError(groupID)
             })
-            if ((await journal.get()) != null) onReconcile?.()
+            if ((await journal.get()) != null) events.fire('settlementNeeded', {})
           } catch (cleanupError) {
             device.logger?.warn('Commit cleanup failed', { groupID, error: cleanupError })
-            onReconcile?.()
+            events.fire('settlementNeeded', {})
           }
           throw PeerErrors.isDirect(error, 'LOG_CLOSED') ? new HubChangingError(groupID) : error
         }
@@ -880,7 +893,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           await settleCaller()
         } catch (error) {
           device.logger?.warn('Commit settlement failed', { groupID, error })
-          onReconcile?.()
+          events.fire('settlementNeeded', {})
           if (!installed) {
             if (lost) throw await createLost(error)
             throw asUnknownOutcome(error, 'COMMIT_OUTCOME_UNKNOWN')
@@ -893,7 +906,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   }
   const readStored = (): Promise<RenewalStored> =>
     storage.withTransaction(storage.base, async (tx) => {
-      const group = await (await storage.device(tx)).groups.get(groupID)
+      const deviceStore = await storage.device(tx)
+      const group = await deviceStore.groups.get(groupID)
       const port = (await storage.group(tx, groupID)).commitJournal
       return {
         entry: await port.get(),
@@ -999,7 +1013,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
     const reconcile = () => {
       if (reconciled === version) return
       reconciled = version
-      onReconcile?.({ preserveRetry: true })
+      events.fire('settlementNeeded', { preserveRetry: true })
     }
     try {
       for (;;) {
@@ -1122,6 +1136,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
   })
   return {
     ...lifecycle,
+    events,
     journal,
     changed: claims.wake,
     renew,
@@ -1154,7 +1169,8 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
       const run = commands
         .catch(() => {})
         .then(async () => {
-          const group = await (await storage.device(storage.base)).groups.get(groupID)
+          const deviceStore = await storage.device(storage.base)
+          const group = await deviceStore.groups.get(groupID)
           await retainReenact({
             peer,
             result: await peer.leaveLog({ read }),
@@ -1222,7 +1238,7 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
           return { advanced: result.advanced }
         })
         .catch((error) => {
-          onReconcile?.()
+          events.fire('settlementNeeded', {})
           throw PeerErrors.isDirect(error, 'LOG_CLOSED')
             ? new HubChangingError(groupID, { interrupted: true })
             : error
@@ -1245,11 +1261,12 @@ export function createDeviceGroupCommits<TScope, Protocols extends DeviceProtoco
             })
         },
       })
-      const group = await (await storage.device(storage.base)).groups.get(groupID)
+      const deviceStore = await storage.device(storage.base)
+      const group = await deviceStore.groups.get(groupID)
       if (group?.designatedHubURL == null) throw new NoHubError()
       const hubURL = group.designatedHubURL
       const { hubStoreID, logSource } = group.source ?? {}
-      const hubServerDID = await (await storage.device(storage.base)).hubs.getServerDID(hubURL)
+      const hubServerDID = await deviceStore.hubs.getServerDID(hubURL)
       if (hubStoreID == null || logSource == null || hubServerDID == null)
         throw DeviceErrors.create('HUB_SOURCE_PENDING', {
           message: 'Hub source is not authenticated',

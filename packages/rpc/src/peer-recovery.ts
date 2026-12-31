@@ -2,6 +2,7 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import { encodeSignedHubStatement } from '@kumiai/hub-chain'
 import { toB64U } from '@sozai/codec'
 import { hasCategory } from '@sozai/error'
+import type { Scheduler } from '@sozai/runtime'
 
 import { type AppliedCommit, digestAppliedCommit } from './classify.js'
 import { isHeadMismatch } from './commit.js'
@@ -83,6 +84,7 @@ export type RecoveryParams = {
   replayJournal: () => Promise<boolean>
   rebuildEpoch: () => Promise<void>
   owePass: () => void
+  scheduler: Scheduler
   requestAppPull: () => void
   assertLive: () => void
   isStranded: () => boolean
@@ -156,13 +158,22 @@ export function createRecovery(params: RecoveryParams): Recovery {
   let freshSpent = false
   let replaceablePublication: { publishID: string; refused: boolean } | null = null
   let attemptRefused = false
-  let recoveryRetryTimer: ReturnType<typeof setTimeout> | undefined
+  const recoveryRetry = params.scheduler.alarm(
+    () => {
+      if (state.disposed || renewalHeld() || refusalHeld || state.activeRecovery != null) return
+      if (freshCaughtUp()) settleFresh()
+      else state.healRequested = true
+      void healIfRequested()
+    },
+    { name: 'recovery-retry', keepAlive: true },
+  )
   const recoveryBlock = () => state.recordBlock ?? state.consistencyBlock ?? state.intentBlock
-  const reportBlock = (
-    error: RecoveryConsistencyError | RecoveryRecordError,
-    source: 'record' | 'intent' | 'consistency',
-    ownFailure = false,
-  ): void => {
+  type ReportBlockParams = {
+    error: RecoveryConsistencyError | RecoveryRecordError
+    source: 'record' | 'intent' | 'consistency'
+    ownFailure?: boolean
+  }
+  const reportBlock = ({ error, source, ownFailure = false }: ReportBlockParams): void => {
     if (reportedBlocks.has(source) && reportedBlocks.get(source) === error.publishID) return
     if (state.commitTopicID == null || (state.activeRecovery != null && !ownFailure)) return
     reportedBlocks.set(source, error.publishID)
@@ -190,16 +201,18 @@ export function createRecovery(params: RecoveryParams): Recovery {
     if (state.activeRecovery != null) state.healRequested = true
     state.pendingRecovery = null
     state.openRecoveryRecord = null
-    if (recoveryRetryTimer != null) state.healRequested = true
+    if (recoveryRetry.isSet) state.healRequested = true
     clearRecoveryRetry()
-    reportBlock(error, error instanceof RecoveryConsistencyError ? 'consistency' : source)
+    reportBlock({
+      error,
+      source: error instanceof RecoveryConsistencyError ? 'consistency' : source,
+    })
   }
   let recoveryBackoff = 1000
   let adoptions = 0
   let queuedFresh: { epoch: number; heal: boolean } | null = null
   const clearRecoveryRetry = (): void => {
-    if (recoveryRetryTimer != null) clearTimeout(recoveryRetryTimer)
-    recoveryRetryTimer = undefined
+    recoveryRetry.clear()
   }
   const freshCaughtUp = (): boolean =>
     queuedFresh != null &&
@@ -228,14 +241,8 @@ export function createRecovery(params: RecoveryParams): Recovery {
       state.healRequested = true
       return
     }
-    if (recoveryRetryTimer != null) return
-    recoveryRetryTimer = setTimeout(() => {
-      recoveryRetryTimer = undefined
-      if (state.disposed || renewalHeld() || refusalHeld || state.activeRecovery != null) return
-      if (freshCaughtUp()) settleFresh()
-      else state.healRequested = true
-      void healIfRequested()
-    }, recoveryBackoff)
+    if (recoveryRetry.isSet) return
+    recoveryRetry.set(recoveryBackoff)
     recoveryBackoff = Math.min(recoveryBackoff * 2, 60_000)
   }
   const endRefusedAttempt = (): void => {
@@ -942,15 +949,16 @@ export function createRecovery(params: RecoveryParams): Recovery {
       }
       if (!hasOnlyBootstrapLeft || recoveryBlock() != null) retryRecovery()
       if (error instanceof RecoveryConsistencyError || error instanceof RecoveryRecordError)
-        reportBlock(
+        reportBlock({
           error,
-          error === state.intentBlock
-            ? 'intent'
-            : error instanceof RecoveryConsistencyError
-              ? 'consistency'
-              : 'record',
-          true,
-        )
+          source:
+            error === state.intentBlock
+              ? 'intent'
+              : error instanceof RecoveryConsistencyError
+                ? 'consistency'
+                : 'record',
+          ownFailure: true,
+        })
       lane.emitRecovery({ ...base, phase: 'failed', reason: 'error', error })
       throw error
     }
@@ -1018,7 +1026,7 @@ export function createRecovery(params: RecoveryParams): Recovery {
     reportedBlocks.delete('consistency')
     renewalRequiredEpoch = null
     refusalHeld = false
-    if (recoveryRetryTimer != null) state.healRequested = true
+    if (recoveryRetry.isSet) state.healRequested = true
     clearRecoveryRetry()
     const adoptedBefore = adoptions
     try {

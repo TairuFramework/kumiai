@@ -13,7 +13,7 @@ import type { HubGroupIdentity } from './hub-activation.js'
 import type { HubMux } from './hub-mux.js'
 import type { HubProofManager } from './hub-proof.js'
 import { checkedFetchResult } from './log-delivery.js'
-import type { InstalledNodeWatcher } from './node-status.js'
+import type { AnchoredCommitInspection, InstalledNodeWatcher } from './node-status.js'
 import { inspectAnchoredCommit } from './node-status.js'
 import type { TopicBindings } from './topic-bindings.js'
 
@@ -287,7 +287,7 @@ export function createAnchoredCommitWalker(
       let switched = false
       for (const message of result.messages) {
         check()
-        let inspection: Awaited<ReturnType<typeof inspectAnchoredCommit>>
+        let inspection: AnchoredCommitInspection
         let statusLookup = false
         const inspectingChain: HubChainCapability = {
           get audience() {

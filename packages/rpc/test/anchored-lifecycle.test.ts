@@ -21,7 +21,8 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { fromB64U, fromUTF, toB64U } from '@sozai/codec'
 import { defineErrors } from '@sozai/error'
 import { EventEmitter } from '@sozai/event'
-import { afterEach, expect, test, vi } from 'vitest'
+import { createRuntime, getScheduler } from '@sozai/runtime'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import { createAdoptionCoordinator } from '../src/adoption.js'
 import type {
@@ -353,8 +354,10 @@ async function fixture(
     return value
   })
   const statuses = vi.fn((_status: ChainNodeStatus) => {})
+  const scheduler = getScheduler(createRuntime())
   const watcher = vi.fn(() =>
     createInstalledNodeWatcher({
+      scheduler,
       identity,
       chain: () => checkedHub.chain,
       signal: abort.signal,
@@ -362,7 +365,6 @@ async function fixture(
         order.push('classification')
         statuses(status)
       },
-      onError: () => {},
     }),
   )
   const prepare = vi.fn(async () => {
@@ -377,6 +379,7 @@ async function fixture(
     publishingAtActivation.push(lifecycle.isPublishing())
   })
   const lifecycle: AnchoredLifecycle = createAnchoredLifecycle({
+    scheduler,
     identity,
     hub: checkedHub,
     registration,
@@ -403,6 +406,7 @@ async function fixture(
     await boundary.drained(tail)
   })
   return {
+    scheduler,
     lifecycle,
     order,
     nodes,
@@ -481,11 +485,13 @@ async function composeStartupHistory(f: Fixture) {
     localDID,
     installedStatus: status,
     loadTrustedCursor: async () => null,
-    onRollback: () => {
-      throw new Error('Unexpected rollback')
-    },
     signal: f.abort.signal,
   })
+  const rollbacks: Array<unknown> = []
+  bindings.events.on('rollbackSuspected', (position) => {
+    rollbacks.push(position)
+  })
+  onTestFinished(() => expect(rollbacks).toEqual([]))
   const prepare = bindings.prepare
   vi.spyOn(bindings, 'prepare').mockImplementation(async (query) => {
     const result = await prepare(query)
@@ -625,14 +631,17 @@ async function composeStartupHistory(f: Fixture) {
     signal: f.abort.signal,
   })
   const historyWatcher = createInstalledNodeWatcher({
+    scheduler: getScheduler(createRuntime()),
     identity: f.identity,
     chain: () => f.hub.chain,
     onStatus: () => {},
-    onError: (error) => {
-      throw error
-    },
     signal: f.abort.signal,
   })
+  const failedChecks: Array<unknown> = []
+  historyWatcher.events.on('checkFailed', ({ error }) => {
+    failedChecks.push(error)
+  })
+  onTestFinished(() => expect(failedChecks).toEqual([]))
   const outbox = createMemoryAppOutbox()
   const walker = createAnchoredCommitWalker({
     source,
@@ -795,6 +804,18 @@ test('reconnect verifies durable evidence before proof and reopening', async () 
   expect(f.prepare).toHaveBeenCalledTimes(4)
 })
 
+test('the watcher check and the activation retry wait in the given scheduler until disposal', async () => {
+  const f = await fixture()
+  const names = () => f.scheduler.pending().map(({ name }) => name)
+  await f.lifecycle.check({ trigger: 'startup' })
+  expect(names()).toEqual(['installed-node-check'])
+  f.prepare.mockRejectedValueOnce(new Error('prepare unavailable'))
+  await expect(f.lifecycle.check({ trigger: 'reconnect' })).rejects.toThrow('prepare unavailable')
+  expect(names()).toEqual(['anchored-activation-retry'])
+  f.lifecycle.dispose()
+  expect(names()).toEqual([])
+})
+
 test('disconnect drains a permanently disposed watcher before reconnect resumes watching', async () => {
   vi.useFakeTimers()
   const f = await fixture()
@@ -919,6 +940,7 @@ test('propagation and stale epoch retries preserve queued work', async () => {
   mux.start()
   const attemptQueuedWork = async (attempts: number) => {
     const queue = createAppOutboxAcceptance({
+      scheduler: getScheduler(createRuntime()),
       outbox,
       limit: 4,
       admission: () => ({ epoch: 1, admissible: true }),
@@ -1837,11 +1859,13 @@ test('binding evidence never substitutes for a successful subscription on repair
       return current.check()
     },
     loadTrustedCursor: async () => null,
-    onRollback: () => {
-      throw new Error('Unexpected rollback')
-    },
     signal: f.abort.signal,
   })
+  const rollbacks: Array<unknown> = []
+  bindings.events.on('rollbackSuspected', (position) => {
+    rollbacks.push(position)
+  })
+  onTestFinished(() => expect(rollbacks).toEqual([]))
   f.prepare.mockImplementation(async () => {
     await bindings.prepare({ tag: f.identity.commitTag, historical: true })
   })
