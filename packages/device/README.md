@@ -100,6 +100,7 @@ When this device is removed, its outbox is cleared and `outboxCleared` fires aft
 
 `prepareJoin()` stores a private key package and returns `{ requestID, request }` for manual exchange.
 An admin of a group without a controller calls `group.invite(request, { permission, ledgerEntries, appData })` and returns the signed bytes. In a controller group, a bound member invites with `controllerLog` instead of `permission`.
+`readJoinRequest(request)` returns the recipient DID, its leaf key and the expiry time in milliseconds, as the request states them. It checks the format only: the signature and the controller binding are verified by `group.invite`. It throws `ENVELOPE_MALFORMED` on malformed bytes.
 The recipient can inspect `readInvite(bytes)`, then accept with `join(bytes)` or cancel with `cancelJoin(requestID)`.
 Welcome opening uses the base scope resolver before the storage transaction, allowing network chain lookup without holding a transaction.
 The transaction rechecks the request, expiry, group record, epoch and anchor before installing state, consuming the request and running `joined`.

@@ -30,6 +30,7 @@ export {
   type HubAddresses,
   type HubAddressesParams,
 } from './hub-url.js'
+export { type JoinRequestDetails, readJoinRequest } from './join-request.js'
 export { createLocalLogHub, LocalLogChainUnsupportedError } from './local-log-hub.js'
 export * from './records.js'
 export {
