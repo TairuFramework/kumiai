@@ -354,6 +354,7 @@ async function boundSetup(lifetime = 3600) {
         profile: 0,
         did: controllerID,
         chain: [inception],
+        events: [],
         subject: did,
       }),
     ],

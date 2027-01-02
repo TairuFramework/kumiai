@@ -37,7 +37,7 @@ catalog:
   '@enkaku/server': ^0.24.3
   '@enkaku/transport': ^0.24.3
   '@kokuin/capability': ^0.9.5
-  '@kokuin/controller': ^0.9.9
+  '@kokuin/controller': ^0.9.10
   '@kokuin/crypto': ^0.9.6
   '@kokuin/crypto-napi': ^0.9.3
   '@kokuin/crypto-node': ^0.9.3

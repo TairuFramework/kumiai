@@ -303,12 +303,20 @@ test('re-revoke after reset is proved at gen 2', async () => {
     profile: 0,
     did: f.did,
     chain: f.log.chain,
+    events: [],
     subject: target,
   })
   const reset = await createReset({ seed: f.seed, profile: 0, gen: 2 })
   const chain = [f.inception, first, reset]
   chain.push(
-    await createSubjectRevoke({ seed: f.seed, profile: 0, did: f.did, chain, subject: target }),
+    await createSubjectRevoke({
+      seed: f.seed,
+      profile: 0,
+      did: f.did,
+      chain,
+      events: [],
+      subject: target,
+    }),
   )
   const log = { chain, events: [] }
   const claims = await api.claimsFor({
@@ -412,6 +420,7 @@ test('claimsFor proves a carried denial at the reset that introduces its generat
     profile: 0,
     did: f.did,
     chain: f.log.chain,
+    events: [],
     subject: target,
   })
   const reset = await createReset({

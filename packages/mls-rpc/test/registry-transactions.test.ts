@@ -1417,6 +1417,7 @@ test.each(['replacement', 'private mutation', 'seed'] as const)(
         profile: 0,
         did: bound.controllerID,
         chain: [bound.inception],
+        events: [],
         subject: bound.bobIdentity.id,
       }),
     ]
